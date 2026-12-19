@@ -793,7 +793,11 @@ pub fn cleanup_stale_update_dirs() {
         let Ok(modified) = metadata.modified() else {
             continue;
         };
-        if metadata.is_dir() && now.duration_since(modified).is_ok_and(|age| age >= STALE_AFTER) {
+        if metadata.is_dir()
+            && now
+                .duration_since(modified)
+                .is_ok_and(|age| age >= STALE_AFTER)
+        {
             let path = entry.path();
             // Only the two files this app creates are removed, and the
             // directory is removed only when that leaves it empty. Anything
