@@ -25,9 +25,14 @@ impl IslandWindowCleanup {
 impl Drop for IslandWindowCleanup {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: the guarded window was created on this thread and is not
-            // owned by a `DynamicIslandWindow` yet.
-            unsafe { DestroyWindow(self.0) };
+            // Construction can panic after the window object was published and
+            // then dropped; clearing GWLP_USERDATA first keeps WM_DESTROY from
+            // dereferencing freed memory.
+            // SAFETY: the guarded window was created on this thread.
+            unsafe {
+                set_window_long_ptr(self.0, GWLP_USERDATA, 0);
+                DestroyWindow(self.0);
+            }
         }
     }
 }
