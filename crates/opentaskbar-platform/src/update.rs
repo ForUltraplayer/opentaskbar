@@ -1397,11 +1397,39 @@ fn launch_updater(
         }
     } else {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        std::process::Command::new(updater_exe)
+        match std::process::Command::new(updater_exe)
             .args(&args)
             .creation_flags(DETACHED_PROCESS)
             .spawn()
-            .is_ok()
+        {
+            Ok(mut child) => {
+                // The helper is detached, but its exit code is the only
+                // in-process evidence of whether the swap actually happened:
+                // 0 means it installed and relaunched, 7 means the dock did
+                // not exit in time. Observe it on a short-lived thread instead
+                // of blocking the update worker.
+                let observing = std::thread::Builder::new()
+                    .name("opentaskbar-updater-wait".into())
+                    .spawn(move || match child.wait() {
+                        Ok(status) if !status.success() => opentaskbar_core::log::warn(format!(
+                            "Native updater exited with {status}; the update was not installed."
+                        )),
+                        Ok(_) => {}
+                        Err(err) => opentaskbar_core::log::warn(format!(
+                            "Could not observe the native updater: {err}"
+                        )),
+                    })
+                    .is_ok();
+                if !observing {
+                    opentaskbar_core::log::warn("Could not start the updater observation thread.");
+                }
+                true
+            }
+            Err(err) => {
+                opentaskbar_core::log::warn(format!("Could not launch the native updater: {err}"));
+                false
+            }
+        }
     }
 }
 
