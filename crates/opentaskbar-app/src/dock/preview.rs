@@ -927,6 +927,20 @@ impl PreviewPopup {
             self.hide();
             return;
         }
+        // The popup is created with `WS_EX_NOREDIRECTIONBITMAP`, so it has no
+        // GDI redirection bitmap and only DirectComposition can present it. A
+        // GDI fallback would leave an invisible window that still hit-tests and
+        // eats clicks under the cursor; keep it hidden instead.
+        if self.dcomp_fg.is_none() {
+            self.dcomp_fg = DCompForeground::new(self.hwnd as usize);
+        }
+        if self.dcomp_fg.is_none() {
+            opentaskbar_core::log::warn(
+                "Preview popup has no DirectComposition foreground; keeping it hidden.",
+            );
+            self.hide();
+            return;
+        }
 
         self.deactivate_peek();
         self.clear_thumbnails();
