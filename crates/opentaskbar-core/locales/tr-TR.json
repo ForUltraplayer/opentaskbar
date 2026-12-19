@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Piyasalar araç çubuğunda sabitlenen sembol. Tüm beş sembol arasında geçmek için orta tıklayın.",
     "SettingDescKickChannels": "Canlı yayınları ve takipçileri izlemek için virgülle ayrılmış Kick kanal adları. Hesap veya giriş gerekmez.",
     "SettingDescTwitchChannels": "Canlı yayınları izlemek için virgülle ayrılmış Twitch kanal adları. Hesap veya giriş gerekmez.",
-    "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın."
+    "SettingDescWeatherPlace": "Daha doğru tahmin için ilçe veya semt adı yazın.",
+    "SettingDescScreenTime": "Son 7 gündeki ön plan uygulama süresini bu cihazda takip edin.",
+    "SettingDescScreenTimeTracking": "Ön plandaki uygulamaların kullanımını 7 gün boyunca yalnızca bu cihazda kaydedin. Hiçbir veri bu cihazdan çıkmaz.",
+    "SettingDescScreenTimeClearHistory": "Kaydedilmiş tüm yerel ekran süresi geçmişini silin."
   },
   "other": {
     "AltTabScopeAllMonitors": "Tüm ekranlar",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Toplam",
     "StopwatchLapSummary": "En hızlı tur {0} · {1}  /  Ortalama {2}",
     "QuickNotesIndex": "Not {0} / {1}",
-    "TodoCompletedCount": "Tamamlananlar ({0})"
+    "TodoCompletedCount": "Tamamlananlar ({0})",
+    "WidgetScreenTime": "Ekran süresi",
+    "ScreenTimeAtPcToday": "bugün bilgisayar başında",
+    "ScreenTimeDayDateFormat": "{2} {1} {0}",
+    "ScreenTimeWeeklyFooter": "Son yedi günde günde ortalama {0}. Uygulamaları görmek için bir gün seçin.",
+    "ScreenTimeNoActivity": "Bu gün için uygulama etkinliği kaydedilmedi.",
+    "ScreenTimeTrackingPaused": "Ekran süresi takibi duraklatıldı.",
+    "ScreenTimeLessThanMinute": "< 1 dk",
+    "ScreenTimeTrackingToggle": "Ekran süresini takip et",
+    "ScreenTimeClearHistory": "Geçmişi temizle",
+    "ScreenTimeHistoryCleared": "Ekran süresi geçmişi temizlendi.",
+    "ScreenTimeSevenDays": "Son 7 gün"
   },
   "common": {
     "SearchButtonColor": "Arama simgesi rengi",

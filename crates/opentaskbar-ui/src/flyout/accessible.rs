@@ -45,6 +45,7 @@ pub(crate) struct AccessibleItems {
 /// technology would otherwise see only an empty popup.
 pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
     tag == "tray"
+        || is_screen_time_panel(spec)
         || tag.starts_with("stack:")
         // App group flyouts carry their id as the tag; their spec is the
         // editable title plus the member tile grid.
@@ -59,6 +60,19 @@ pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
 /// Accessible name of the target `id`, or `None` when it gets no element.
 pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
     spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            if id >= SCREEN_TIME_ROW_BASE {
+                panel
+                    .apps
+                    .get((id - SCREEN_TIME_ROW_BASE) as usize)
+                    .map(|row| row.accessible_name.as_str())
+            } else {
+                panel
+                    .days
+                    .get(id.checked_sub(SCREEN_TIME_DAY_BASE)? as usize)
+                    .map(|day| day.accessible_name.as_str())
+            }
+        }
         FlyoutBlock::TrayIconGrid(cells) => cells
             .iter()
             .find(|cell| cell.id == id)
@@ -223,7 +237,13 @@ impl AccessibleItems {
             } else {
                 self.last_token += 1;
                 let token = self.last_token;
-                let class = wide("BUTTON");
+                let class = wide(
+                    if is_screen_time_panel(spec) && id >= SCREEN_TIME_ROW_BASE {
+                        "STATIC"
+                    } else {
+                        "BUTTON"
+                    },
+                );
                 // SAFETY: standard child-window creation under this thread's flyout
                 // window; both strings are NUL-terminated and outlive the call.
                 unsafe {

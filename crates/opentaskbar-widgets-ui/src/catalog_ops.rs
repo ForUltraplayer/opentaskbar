@@ -190,7 +190,8 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             | "brightnessunison"
             | "brightnessshowpercent"
             | "brightnesswheelenabled"
-            | "brightnesswheelstep" => return None,
+            | "brightnesswheelstep"
+            | "screentimetrackingenabled" => return None,
             // Remaining hot typed fields accessed by widget chip/flyout/layout
             // renderers; checked after `extra` as before (not typed-authority keys).
             "weathercity" => return Some(Value::String(settings.weather_city.clone())),

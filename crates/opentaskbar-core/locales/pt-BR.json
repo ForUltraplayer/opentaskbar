@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Símbolo fixado no chip de Mercados. Clique com o botão do meio para alternar entre os cinco símbolos.",
     "SettingDescKickChannels": "Nomes de canais da Kick separados por vírgula para acompanhar transmissões ao vivo e seguidores. Não é necessária conta nem login.",
     "SettingDescTwitchChannels": "Nomes de canais da Twitch separados por vírgula para acompanhar transmissões ao vivo. Não é necessária conta nem login.",
-    "SettingDescWeatherPlace": "Digite um distrito ou bairro para uma previsão mais precisa em uma cidade grande."
+    "SettingDescWeatherPlace": "Digite um distrito ou bairro para uma previsão mais precisa em uma cidade grande.",
+    "SettingDescScreenTime": "Acompanhe localmente o tempo dos apps em primeiro plano nos últimos 7 dias.",
+    "SettingDescScreenTimeTracking": "Registre o uso dos apps em primeiro plano por 7 dias somente neste dispositivo. Nada sai deste aparelho.",
+    "SettingDescScreenTimeClearHistory": "Remova todo o histórico local de tempo de tela salvo."
   },
   "other": {
     "AltTabScopeAllMonitors": "Todas as telas",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Total",
     "StopwatchLapSummary": "Volta mais rápida {0} · {1}  /  Méd. {2}",
     "QuickNotesIndex": "Nota {0} / {1}",
-    "TodoCompletedCount": "Concluídas ({0})"
+    "TodoCompletedCount": "Concluídas ({0})",
+    "WidgetScreenTime": "Tempo de tela",
+    "ScreenTimeAtPcToday": "hoje no PC",
+    "ScreenTimeDayDateFormat": "{0}, {2} de {1}",
+    "ScreenTimeWeeklyFooter": "Últimos sete dias: média de {0} por dia. Escolha um dia para ver os apps.",
+    "ScreenTimeNoActivity": "Nenhuma atividade de app registrada neste dia.",
+    "ScreenTimeTrackingPaused": "O acompanhamento do tempo de tela está pausado.",
+    "ScreenTimeLessThanMinute": "< 1 min",
+    "ScreenTimeTrackingToggle": "Acompanhar tempo de tela",
+    "ScreenTimeClearHistory": "Limpar histórico",
+    "ScreenTimeHistoryCleared": "Histórico de tempo de tela limpo.",
+    "ScreenTimeSevenDays": "Últimos 7 dias"
   },
   "common": {
     "SearchButtonColor": "Cor do ícone de pesquisa",

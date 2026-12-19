@@ -1052,7 +1052,8 @@ pub fn image_strip_tile_rects(index: usize, pad: i32, top: i32, dpi: f32) -> (RE
     (tile, delete)
 }
 
-/// `true` when `spec` uses the Team B redesigned panel layout (`HeaderBar` or `ClockHero` lead).
+/// `true` when `spec` uses the Team B redesigned panel layout (`HeaderBar`, `ClockHero`,
+/// gallery surface, or Screen Time dashboard lead).
 #[must_use]
 pub fn is_team_b_panel(spec: &FlyoutSpec) -> bool {
     matches!(
@@ -1060,12 +1061,20 @@ pub fn is_team_b_panel(spec: &FlyoutSpec) -> bool {
         Some(
             FlyoutBlock::HeaderBar { .. }
                 | FlyoutBlock::ClockHero { .. }
+                | FlyoutBlock::ScreenTimePanel(_)
                 | FlyoutBlock::Gallery {
                     item: super::GalleryItem::Surface(_),
                     ..
                 }
         )
     )
+}
+
+#[must_use]
+pub(crate) fn is_screen_time_panel(spec: &FlyoutSpec) -> bool {
+    spec.blocks
+        .iter()
+        .any(|block| matches!(block, FlyoutBlock::ScreenTimePanel(_)))
 }
 
 /// Outer padding in DIPs, including the border for panels with inset headers.
@@ -1482,6 +1491,92 @@ pub fn prayer_grid_height_px(item_count: usize, dpi: f32) -> i32 {
     rows * s(45.0)
 }
 
+/// Shared pixel metrics for [`FlyoutBlock::ScreenTimePanel`] so layout, hit
+/// testing, and Direct2D painting stay pixel-locked across all DPI scales.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScreenTimeLayoutMetrics {
+    pub header_top: i32,
+    pub header_h: i32,
+    pub hero_top: i32,
+    pub hero_h: i32,
+    pub divider_y: i32,
+    pub day_header_top: i32,
+    pub day_header_h: i32,
+    pub rows_top: i32,
+    pub row_h: i32,
+    pub rows_h: i32,
+    pub chart_top: i32,
+    pub chart_h: i32,
+    pub footer_top: i32,
+    pub footer_h: i32,
+    pub total_h: i32,
+}
+
+#[must_use]
+pub(crate) fn screen_time_layout_metrics(
+    panel: &ScreenTimePanelSpec,
+    dpi: f32,
+    content_w: i32,
+) -> ScreenTimeLayoutMetrics {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let header_top = 0;
+    let header_h = s(18.0);
+    let hero_top = header_top + header_h + s(6.0);
+    let hero_h = s(58.0);
+    let divider_y = hero_top + hero_h + s(6.0);
+    let day_header_top = divider_y + s(7.0);
+    let day_header_h = s(20.0);
+    let rows_top = day_header_top + day_header_h + s(6.0);
+    let row_h = s(35.0);
+    let rows_h = row_h * 5;
+    let chart_top = rows_top + rows_h + s(10.0);
+    let chart_h = s(98.0);
+    let footer_top = chart_top + chart_h + s(10.0);
+    let footer_rows = wrapped_text_rows_for(&panel.footer, dpi, content_w, 11.0, 0.0).max(2);
+    let footer_h = footer_rows * s(15.0) + s(4.0);
+    let total_h = footer_top + footer_h;
+    ScreenTimeLayoutMetrics {
+        header_top,
+        header_h,
+        hero_top,
+        hero_h,
+        divider_y,
+        day_header_top,
+        day_header_h,
+        rows_top,
+        row_h,
+        rows_h,
+        chart_top,
+        chart_h,
+        footer_top,
+        footer_h,
+        total_h,
+    }
+}
+
+/// Horizontal column bounds `(left, right)` for day `index` (`0..7`) in the
+/// 7-day Screen Time bar chart.
+#[must_use]
+pub(crate) fn screen_time_day_column_x(
+    index: usize,
+    pad: i32,
+    content_w: i32,
+    dpi: f32,
+) -> (i32, i32) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let inset = s(8.0);
+    let inner_l = pad + inset;
+    let inner_r = (pad + content_w - inset).max(inner_l + 7);
+    let inner_w = inner_r - inner_l;
+    let left = inner_l + (inner_w * index as i32) / 7;
+    let right = if index == 6 {
+        inner_r
+    } else {
+        inner_l + (inner_w * (index as i32 + 1)) / 7
+    };
+    (left, right)
+}
+
 #[must_use]
 pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
@@ -1692,6 +1787,9 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::PrayerGrid { items, .. } => prayer_grid_height_px(items.len(), dpi),
         FlyoutBlock::PeriodVisual(visual) => period_visual_height_px(visual, dpi, content_w),
         FlyoutBlock::PeriodFooter { .. } => s(54.0),
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            screen_time_layout_metrics(panel, dpi, content_w).total_h
+        }
     }
 }
 
@@ -2777,6 +2875,27 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += period_visual_height_px(visual, dpi, content_w);
             }
             FlyoutBlock::PeriodFooter { .. } => y += s(54.0),
+            FlyoutBlock::ScreenTimePanel(panel) => {
+                let m = screen_time_layout_metrics(panel, dpi, content_w);
+                let chart_hit_top = y + m.chart_top + s(4.0);
+                let chart_hit_bot = y + m.chart_top + m.chart_h - s(4.0);
+                for day_idx in 0..7 {
+                    let (col_l, col_r) = screen_time_day_column_x(day_idx, pad, content_w, dpi);
+                    targets.push(HitTarget::click(
+                        SCREEN_TIME_DAY_BASE + day_idx as u32,
+                        rect_i32(col_l, chart_hit_top, col_r, chart_hit_bot),
+                    ));
+                }
+                let row_count = panel.apps.len().min(5);
+                for row_idx in 0..row_count {
+                    let top = y + m.rows_top + row_idx as i32 * m.row_h;
+                    targets.push(HitTarget::click(
+                        SCREEN_TIME_ROW_BASE + row_idx as u32,
+                        rect_i32(pad, top, pad + content_w, top + m.row_h),
+                    ));
+                }
+                y += m.total_h;
+            }
         }
     }
     // A trailing button bar or inline add row sits on the outer padding, so drop its inter-block gap

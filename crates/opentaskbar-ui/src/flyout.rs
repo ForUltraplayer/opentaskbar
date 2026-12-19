@@ -110,6 +110,7 @@ mod input;
 mod layout;
 mod model;
 mod render;
+mod screen_time_anim;
 mod spec;
 
 pub use self::gallery::*;
@@ -118,6 +119,7 @@ pub use self::layout::*;
 pub(crate) use self::layout::{paragraph_height_px, text_area_height_px};
 pub use self::model::*;
 pub use self::render::*;
+pub use self::screen_time_anim::*;
 pub use self::spec::*;
 
 #[cfg(test)]

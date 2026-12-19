@@ -442,6 +442,9 @@ fn vertical_widget_summary(
             },
             Some(*progress),
         ),
+        WidgetChipSpec::ScreenTime { total, .. } => {
+            (total.to_string(), loc::t("WidgetScreenTime"), None)
+        }
         WidgetChipSpec::Audio { volume, muted } => (
             crate::widgets::format_percent(*volume),
             if *muted {
@@ -3898,6 +3901,104 @@ impl DcompEngine {
                         }
                     }
                 }
+                WidgetChipSpec::ScreenTime { total, top_apps, .. } => {
+                    draw_card(border_rgb)?;
+                    let shown = top_apps.len().min(3);
+                    let text_w = measure_text_w(total, &fmt_12_b_l);
+                    let natural_w = opentaskbar_ui::chip_spec::screen_time_chip_width(shown, text_w);
+                    let compact = width_dips < natural_w - 0.5;
+                    let pad = if compact { 7.0 } else { opentaskbar_ui::chip_spec::SCREEN_TIME_PILL_PAD };
+                    let stack_w = opentaskbar_ui::chip_spec::screen_time_stack_width(shown);
+                    if shown == 0 {
+                        let sz = opentaskbar_ui::chip_spec::SCREEN_TIME_PILL_EMPTY_ICON;
+                        draw_glyph(
+                            opentaskbar_widgets_ui::screen_time::SCREEN_TIME_GLYPH_STR,
+                            rect(pad, cy - sz * 0.5, pad + sz, cy + sz * 0.5),
+                            sz - 1.0,
+                            pal.widget_accent,
+                            0.96,
+                        )?;
+                    } else {
+                        let icon = opentaskbar_ui::chip_spec::SCREEN_TIME_PILL_ICON;
+                        let step = opentaskbar_ui::chip_spec::SCREEN_TIME_PILL_STEP;
+                        let halo = color_rgba(pal.dock_pill.0, pal.dock_pill.1, pal.dock_pill.2, 0.96);
+                        let halo_brush = dc.CreateSolidColorBrush(&halo, None)?;
+                        let accent_brush = dc.CreateSolidColorBrush(
+                            &color_rgba(pal.widget_accent.0, pal.widget_accent.1, pal.widget_accent.2, 0.30),
+                            None,
+                        )?;
+                        // Back-to-front so the top app overlaps the others.
+                        for (idx, app) in top_apps.iter().take(3).enumerate().rev() {
+                            let left = pad + idx as f32 * step;
+                            let cx = left + icon * 0.5;
+                            let r = icon * 0.5;
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r + 1.3, radiusY: r + 1.3 },
+                                &halo_brush,
+                            );
+                            let dest = rect(left, cy - r, left + icon, cy + r);
+                            let mut drew = false;
+                            if let Some((bw, bh, straight)) = app.icon.as_ref()
+                                && let Some(pitch) = bgra_upload_pitch(*bw, *bh, straight.len())
+                            {
+                                // Cached icons are straight-alpha BGRA; D2D wants premultiplied.
+                                let mut pixels = straight.to_vec();
+                                for px in pixels.as_chunks_mut::<4>().0 {
+                                    let a = u32::from(px[3]);
+                                    px[0] = ((u32::from(px[0]) * a + 127) / 255) as u8;
+                                    px[1] = ((u32::from(px[1]) * a + 127) / 255) as u8;
+                                    px[2] = ((u32::from(px[2]) * a + 127) / 255) as u8;
+                                }
+                                let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+                                    pixelFormat: D2D1_PIXEL_FORMAT {
+                                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                                    },
+                                    dpiX: 96.0,
+                                    dpiY: 96.0,
+                                };
+                                if let Ok(bitmap) = dc.CreateBitmap(
+                                    D2D_SIZE_U { width: *bw, height: *bh },
+                                    Some(pixels.as_ptr().cast()),
+                                    pitch,
+                                    &props,
+                                ) {
+                                    dc.DrawBitmap(
+                                        &bitmap,
+                                        Some(&dest),
+                                        1.0,
+                                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                        None,
+                                    );
+                                    drew = true;
+                                }
+                            }
+                            if !drew {
+                                // No cached icon yet: accent monogram badge keeps the stack readable.
+                                dc.FillEllipse(
+                                    &D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r },
+                                    &accent_brush,
+                                );
+                                let initial = app
+                                    .display_name
+                                    .chars()
+                                    .find(|c| c.is_alphanumeric())
+                                    .and_then(|c| c.to_uppercase().next())
+                                    .unwrap_or('A');
+                                let mut buf = [0u8; 4];
+                                draw_text(initial.encode_utf8(&mut buf), &fmt_9_l, dest, &p_brush);
+                            }
+                        }
+                    }
+                    let text_l = pad + stack_w + opentaskbar_ui::chip_spec::SCREEN_TIME_PILL_GAP;
+                    let text_r = (width_dips - pad).max(text_l + 1.0);
+                    draw_text(
+                        total,
+                        if compact { &fmt_11_b_l } else { &fmt_12_b_l },
+                        rect(text_l, 0.0, text_r, height_dips - 3.0),
+                        &p_brush,
+                    );
+                }
                 WidgetChipSpec::Audio { volume, muted } => {
                     draw_card(border_rgb)?;
                     let silent = *muted || *volume == 0;
@@ -6330,5 +6431,43 @@ fn stacked_heatmap_layout(
         origin_x,
         origin_y,
         radius,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn screen_time_pill_renders_in_both_themes() {
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let spec = opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec();
+    let width = engine.dock_count_chip_width(&spec).expect("content sized");
+    for (theme, dark) in [("dark", true), ("light", false)] {
+        let mut image = engine
+            .paint_widget_chip_surface(
+                &spec,
+                width,
+                40.0,
+                2.0,
+                dark,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::FrostedPill,
+                &ChipPaintData::Live,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
+            )
+            .expect("render screen time pill");
+        assert!(image.pixels().any(|p| p[3] > 200));
+        if let Some(dir) = std::env::var_os("OPENTASKBAR_DUMP_SCREEN_TIME") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("create preview directory");
+            for pixel in image.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            image
+                .save(dir.join(format!("pill-{theme}.png")))
+                .expect("save pill preview");
+        }
     }
 }

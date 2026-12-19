@@ -85,6 +85,7 @@ impl FlyoutState<'_> {
         let strip_content_w_px = self.strip_content_w_px;
         let spatial_glass = &mut self.spatial_glass;
         let icon_bitmaps = &mut self.icon_bitmaps;
+        let screen_time_anim = self.screen_time_anim.as_deref();
         let tooltip_fit = &mut self.tray_ui.tooltip;
         let _ = self.shadow_rings;
 
@@ -7400,6 +7401,22 @@ impl FlyoutState<'_> {
                         }
                         y += total_h;
                     }
+                    FlyoutBlock::ScreenTimePanel(panel) => {
+                        y += super::screen_time::paint_screen_time_panel(
+                            d2d,
+                            icon_bitmaps,
+                            panel,
+                            screen_time_anim,
+                            y,
+                            pad,
+                            content_w,
+                            dpi,
+                            is_dark,
+                            &pal,
+                            hovered_id,
+                            focused_id,
+                        );
+                    }
                     other => {
                         let _ = super::team_b::paint_team_b_block(d2d, &team_b_ctx, &mut y, other);
                     }
@@ -7577,7 +7594,7 @@ pub fn render_flyout_spec_offscreen(
     };
     let s = |v: f32| (v * safe_dpi).round() as i32;
     let width_px = resolve_flyout_width_px(spec.width_dips, 1200, safe_dpi);
-    let pad = s(if is_gallery_panel(spec) {
+    let pad = s(if is_gallery_panel(spec) || is_screen_time_panel(spec) {
         flyout_pad_dips(spec)
     } else {
         FLYOUT_PAD_DIPS
@@ -7651,10 +7668,16 @@ pub fn render_flyout_spec_offscreen(
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,
+        pressed_id: None,
         hover_pt: None,
         hover_t: HashMap::new(),
         hover_anim: false,
         hover_frame: Instant::now(),
+        screen_time_anim: spec.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::ScreenTimePanel(panel) => Some(Box::new(ScreenTimeMotion::settled(panel))),
+            _ => None,
+        }),
+        screen_time_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
         editing: None,
@@ -7886,7 +7909,7 @@ pub(crate) fn offscreen_state(
     };
     let s = |v: f32| (v * safe_dpi).round() as i32;
     let width_px = resolve_flyout_width_px(spec.width_dips, 1920, safe_dpi);
-    let pad = s(if is_gallery_panel(spec) {
+    let pad = s(if is_gallery_panel(spec) || is_screen_time_panel(spec) {
         flyout_pad_dips(spec)
     } else {
         FLYOUT_PAD_DIPS
@@ -7904,7 +7927,7 @@ pub(crate) fn offscreen_state(
     let viewport_h_px = (height_px - content_top_px - pad).max(1);
     // The grid tooltip depends on the hovered icon, so resolve it like a live move.
     let hovered_id = hover_pt
-        .filter(|_| tray_grid_cells(spec).is_some())
+        .filter(|_| tray_grid_cells(spec).is_some() || is_screen_time_panel(spec))
         .and_then(|(x, y)| {
             let point = (x as i32, y as i32);
             resolve_hit_target(&targets, None, content_top_px, viewport_h_px, 0, 0, point)
@@ -7922,6 +7945,16 @@ pub(crate) fn offscreen_state(
         border.rgb = opentaskbar_design::active_palette(is_dark).border_rgb;
     }
     let now = Instant::now();
+    let screen_time_anim = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            let mut anim = ScreenTimeMotion::settled(panel);
+            if hovered_id.is_some() {
+                anim.set_interaction(hovered_id, None, false);
+            }
+            Some(Box::new(anim))
+        }
+        _ => None,
+    });
     FlyoutState {
         hwnd: std::ptr::null_mut(),
         tag: String::new(),
@@ -7979,10 +8012,13 @@ pub(crate) fn offscreen_state(
         targets,
         tray_click: TrayClickState::default(),
         hovered_id,
+        pressed_id: None,
         hover_pt,
         hover_t: HashMap::new(),
         hover_anim: false,
         hover_frame: now,
+        screen_time_anim,
+        screen_time_frame: now,
         row_drag: None,
         dragging_slider: None,
         editing: None,

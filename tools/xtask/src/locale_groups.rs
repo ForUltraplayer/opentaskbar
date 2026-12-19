@@ -106,6 +106,7 @@ const RULES: &[(&str, &[&str])] = &[
             "Brightness",
             "Social",
             "Awake",
+            "ScreenTime",
             "Finance",
             "Calendar",
         ],
@@ -214,6 +215,14 @@ mod tests {
             "widgets.SocialYoutubeChannelLabel"
         );
         assert_eq!(path_for("AwakeKeepDisplay"), "widgets.AwakeKeepDisplay");
+        assert_eq!(
+            path_for("ScreenTimeClearHistory"),
+            "widgets.ScreenTimeClearHistory"
+        );
+        assert_eq!(
+            path_for("SettingDescScreenTime"),
+            "settings.SettingDescScreenTime"
+        );
         assert_eq!(category_for("Calendar"), "other");
         assert_eq!(category_for("CalendarJoinProvider"), "widgets");
         assert_eq!(category_for("MiddleClickClose"), "dock");

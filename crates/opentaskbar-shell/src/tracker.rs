@@ -535,6 +535,31 @@ fn hosted_process_info(
     best.map(|(_, info)| info)
 }
 
+/// Resolve a single foreground event without enumerating windows or reading
+/// titles. Packaged frames use the same child ranking as a dock snapshot.
+#[must_use]
+pub fn foreground_executable(window: usize) -> Option<String> {
+    let hwnd = window as HWND;
+    let pid = window_pid(hwnd);
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    let path = process_image_path(pid)?;
+    if is_application_frame(hwnd, &path) {
+        let info = hosted_process_info(hwnd, pid, false, None, &mut SnapshotCache::new())?;
+        return (!info.exe_path.is_empty()).then_some(info.exe_path);
+    }
+    Some(path)
+}
+
+fn is_application_frame(hwnd: HWND, path: &str) -> bool {
+    window_has_class(hwnd, "ApplicationFrameWindow")
+        || std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+}
+
 fn window_title(hwnd: HWND) -> String {
     // SAFETY: reading window title into buffer.
     unsafe {
@@ -619,11 +644,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if is_shell_noise(&owner.exe_path) {
             return 1;
         }
-        let is_frame = window_has_class(hwnd, "ApplicationFrameWindow")
-            || std::path::Path::new(&owner.exe_path)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"));
+        let is_frame = is_application_frame(hwnd, &owner.exe_path);
         let info = if is_frame {
             hosted_process_info(
                 hwnd,

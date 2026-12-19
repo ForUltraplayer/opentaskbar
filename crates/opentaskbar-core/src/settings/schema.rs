@@ -1670,7 +1670,7 @@ pub fn replace_file_with_retry(tmp: &Path, target: &Path) -> io::Result<()> {
 
 // Keep the lock file separate from the settings file, whose inode is replaced
 // on every save. All cooperating processes must lock the same persistent file.
-pub(crate) fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
+pub fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

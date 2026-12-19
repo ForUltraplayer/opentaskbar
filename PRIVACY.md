@@ -18,6 +18,7 @@ OpenTaskbar stores its settings, pinned apps, widget data, themes, and logs in `
 - A few values are stored in plain text in the settings file (and therefore in backups that include it): your weather place (city name and, if you used "Detect location", coordinates), and any site-uptime URLs you configure.
 - If you turn on Clipboard History, copied text and images are kept on this device only, in plain text, for up to 50 items and 1–30 days by your choice; pinned items stay until you remove them.
 - Notes, to-dos, and File Drop entries are local. File Drop stores file paths, not file contents, and clearing it does not delete the original files.
+- When you enable Screen time, OpenTaskbar stores daily foreground usage totals, executable paths, display names and icon references for seven days in `screen-time.json` on this device. It records no window titles or input content and uploads nothing. You can pause tracking or clear history in Settings.
 
 ## When a feature talks to a service
 

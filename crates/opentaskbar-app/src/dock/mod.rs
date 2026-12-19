@@ -156,6 +156,7 @@ mod metrics;
 mod monitors;
 mod reflow;
 mod run;
+mod screen_time;
 mod shell_buttons;
 mod slots;
 mod stacks;

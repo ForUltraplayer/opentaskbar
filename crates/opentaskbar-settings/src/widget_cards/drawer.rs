@@ -7,6 +7,9 @@ use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonVariant as PlainButtonVariant,
 };
 
+/// Settings key bumped on clear so the running dock reloads and re-reads the emptied store.
+const SCREEN_TIME_CLEARED_SEQ_KEY: &str = "ScreenTimeClearedSeq";
+
 fn list_remove_button(
     id: impl Into<gpui::ElementId>,
     t: &UiTheme,
@@ -1953,6 +1956,65 @@ impl SettingsView {
                                 view.auto_save(cx);
                             },
                             cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                ]
+            }
+            "screentime" => {
+                let cleared = self
+                    .screen_time_last_clear
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
+                vec![
+                    self.setting_row(
+                        Some("ScreenTimeTrackingEnabled"),
+                        t,
+                        Some(widgets::screen_time::SCREEN_TIME_GLYPH_STR),
+                        loc::t("ScreenTimeTrackingToggle"),
+                        Some(loc::t("SettingDescScreenTimeTracking").into()),
+                        self.bool_switch(
+                            "sw-screen-time-tracking",
+                            t,
+                            BoolSwitchBinding::Extra {
+                                key: DockSettings::SCREEN_TIME_TRACKING_SETTING.into(),
+                                default: true,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
+                        Some("ScreenTimeClearHistory"),
+                        t,
+                        Some("\u{E74D}"),
+                        loc::t("ScreenTimeClearHistory"),
+                        Some(loc::t("SettingDescScreenTimeClearHistory").into()),
+                        button_with_state(
+                            SharedString::from("screen-time-clear"),
+                            t,
+                            if cleared {
+                                loc::t("ScreenTimeHistoryCleared")
+                            } else {
+                                loc::t("ScreenTimeClearHistory")
+                            },
+                            ButtonVariant::Secondary,
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                match opentaskbar_widgets::screen_time::clear_default_history() {
+                                    Ok(seq) => {
+                                        // The running dock re-reads the store when it sees the
+                                        // settings file change; bumping this key makes it do so.
+                                        this.settings.extra.insert(
+                                            SCREEN_TIME_CLEARED_SEQ_KEY.to_owned(),
+                                            serde_json::json!(seq),
+                                        );
+                                        this.screen_time_last_clear =
+                                            Some(std::time::Instant::now());
+                                        this.auto_save(cx);
+                                    }
+                                    Err(err) => this.report_save_error(err, cx),
+                                }
+                            }),
                         ),
                         SettingRowLayout::Inline,
                     ),

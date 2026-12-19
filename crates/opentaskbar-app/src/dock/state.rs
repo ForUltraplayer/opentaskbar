@@ -1090,6 +1090,8 @@ pub struct DockState {
     /// Secondary docks either mirror the main strip or reserve a light shelf.
     pub(crate) is_secondary: bool,
     pub(crate) clipboard_history_listener_registered: bool,
+    /// Foreground WinEvent hook feeding Screen Time (primary dock only; `None` when off).
+    pub(crate) screen_time_hook: Option<opentaskbar_platform::screen_time::ForegroundHookGuard>,
     pub(crate) light_strip: bool,
     pub(crate) appbar_registered: bool,
     /// Reason/tag passed to `appbar::register` so shutdown removes the same
@@ -1817,6 +1819,7 @@ impl DockState {
             last_widget_refresh: None,
             is_secondary,
             clipboard_history_listener_registered: false,
+            screen_time_hook: None,
             light_strip,
             appbar_registered: false,
             appbar_reason: "secondary-light-strip",

@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "마켓 칩에 고정할 종목입니다. 가운데 클릭으로 다섯 종목을 순환 전환할 수 있습니다.",
     "SettingDescKickChannels": "라이브 방송과 팔로워를 확인할 Kick 채널 이름을 쉼표로 구분해 입력하세요. 계정이나 로그인이 필요하지 않습니다.",
     "SettingDescTwitchChannels": "라이브 방송을 확인할 Twitch 채널 이름을 쉼표로 구분해 입력하세요. 계정이나 로그인이 필요하지 않습니다.",
-    "SettingDescWeatherPlace": "대도시에서 더 정확한 날씨를 보려면 구나 동네 이름을 입력하세요."
+    "SettingDescWeatherPlace": "대도시에서 더 정확한 날씨를 보려면 구나 동네 이름을 입력하세요.",
+    "SettingDescScreenTime": "최근 7일 동안 전경 앱 사용 시간을 이 기기에 기록합니다.",
+    "SettingDescScreenTimeTracking": "전경 앱 사용 시간을 7일간 이 기기에만 저장합니다. 데이터는 기기 밖으로 나가지 않습니다.",
+    "SettingDescScreenTimeClearHistory": "저장된 화면 사용 시간 기록을 모두 삭제합니다."
   },
   "other": {
     "AltTabScopeAllMonitors": "모든 화면",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "합계",
     "StopwatchLapSummary": "가장 빠른 랩 {0} · {1}  /  평균 {2}",
     "QuickNotesIndex": "메모 {0} / {1}",
-    "TodoCompletedCount": "완료됨 ({0})"
+    "TodoCompletedCount": "완료됨 ({0})",
+    "WidgetScreenTime": "화면 사용 시간",
+    "ScreenTimeAtPcToday": "오늘 PC 사용",
+    "ScreenTimeDayDateFormat": "{1} {2}일 {0}",
+    "ScreenTimeWeeklyFooter": "최근 7일간 하루 평균 {0}입니다. 날짜를 선택하면 해당 앱이 표시됩니다.",
+    "ScreenTimeNoActivity": "이 날짜에 기록된 앱 활동이 없습니다.",
+    "ScreenTimeTrackingPaused": "화면 사용 시간 기록이 일시 중지되었습니다.",
+    "ScreenTimeLessThanMinute": "< 1분",
+    "ScreenTimeTrackingToggle": "화면 사용 시간 기록",
+    "ScreenTimeClearHistory": "기록 지우기",
+    "ScreenTimeHistoryCleared": "화면 사용 시간 기록을 지웠습니다.",
+    "ScreenTimeSevenDays": "최근 7일"
   },
   "common": {
     "SearchButtonColor": "검색 아이콘 색",

@@ -373,7 +373,11 @@ fn preview_spec(
         }
         _ => {}
     }
-    let spec = runtime.chip_spec(id, settings, is_dark);
+    let spec = if id == "screentime" {
+        opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec()
+    } else {
+        runtime.chip_spec(id, settings, is_dark)
+    };
     with_preview_fixtures(runtime, id, settings, is_dark, spec)
 }
 

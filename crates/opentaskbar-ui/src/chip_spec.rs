@@ -295,9 +295,34 @@ pub fn chip_motif_fits(width: f32, content_end: f32, chrome: ChipChrome) -> bool
     chrome != ChipChrome::Bare && width >= 120.0 && content_end + 36.0 <= width
 }
 
+/// One app icon slot inside [`WidgetChipSpec::ScreenTime`]: executable key,
+/// localized/resolved display name, and optional cached BGRA32 icon bitmap.
+#[derive(Clone)]
+pub struct ScreenTimeChipApp {
+    pub exe_key: String,
+    pub display_name: String,
+    pub icon: Option<(u32, u32, Arc<[u8]>)>,
+}
+
+impl std::fmt::Debug for ScreenTimeChipApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenTimeChipApp")
+            .field("exe_key", &self.exe_key)
+            .field("display_name", &self.display_name)
+            .field("icon_dims", &self.icon.as_ref().map(|i| (i.0, i.1)))
+            .finish()
+    }
+}
+
 /// Exact reference 1-to-1 dock widget specs ported from `Widgets/*.xaml` and `Widgets/*.cs`.
 #[derive(Clone, Debug)]
 pub enum WidgetChipSpec {
+    /// Local Screen Time pill: up to 3 overlapping top-app icons + today's total ("4h 13m").
+    ScreenTime {
+        total: Arc<str>,
+        top_apps: Arc<[ScreenTimeChipApp]>,
+        revision: u64,
+    },
     /// Dynamic Island capsule of a productivity widget (World Clock, Sticky Notes,
     /// Clipboard History, Keep Awake).
     IslandProductivity(ProductivityChip),
@@ -769,6 +794,18 @@ impl WidgetChipSpec {
     /// refresh invalidates cached surfaces without extra allocations.
     pub fn write_cache_key(&self, out: &mut String) {
         out.clear();
+        if let Self::ScreenTime {
+            total,
+            top_apps,
+            revision,
+        } = self
+        {
+            let _ = write!(out, "ScreenTime|{total}|{revision}");
+            for app in top_apps.iter().take(3) {
+                let _ = write!(out, "|{}:{}", app.exe_key, u8::from(app.icon.is_some()));
+            }
+            return;
+        }
         let _ = write!(out, "{self:?}");
         match self {
             Self::Timed { is_focus, text, .. } => {
@@ -832,6 +869,15 @@ impl WidgetChipSpec {
         // New keys are listed in the localization handoff and added to all locale catalogs.
         let line = |key: &str, value: String| (loc::t(key), value);
         match self {
+            Self::ScreenTime {
+                total, top_apps, ..
+            } => {
+                let mut rows = vec![line("Today", total.to_string())];
+                if let Some(first) = top_apps.first() {
+                    rows.push(line("WidgetScreenTime", first.display_name.clone()));
+                }
+                rows
+            }
             Self::Clock {
                 time,
                 date,
@@ -1505,6 +1551,12 @@ impl WidgetChipSpec {
                 let count_w = measure(&label, 15.0, true, false)?;
                 Some(stream_count_chip_width(count_w))
             }
+            Self::ScreenTime {
+                total, top_apps, ..
+            } => {
+                let text_w = measure(total, 12.5, true, false)?;
+                Some(screen_time_chip_width(top_apps.len(), text_w))
+            }
             Self::Audio { volume, .. } => {
                 let txt = format_percent(*volume);
                 let text_w = measure(&txt, 12.0, true, false)?;
@@ -1532,6 +1584,7 @@ pub fn is_content_sized_count_widget(canonical_id: &str) -> bool {
             | "dev_datafast"
             | "dev_dub"
             | "audio"
+            | "screentime"
     )
 }
 
@@ -1839,6 +1892,34 @@ pub const AUDIO_CHIP_ICON_GAP: f32 = 4.0;
 #[must_use]
 pub fn audio_chip_width(text_w: f32) -> f32 {
     AUDIO_CHIP_PAD + AUDIO_CHIP_ICON + AUDIO_CHIP_ICON_GAP + text_w.max(0.0) + AUDIO_CHIP_PAD
+}
+
+pub const SCREEN_TIME_PILL_PAD: f32 = 10.0;
+pub const SCREEN_TIME_PILL_ICON: f32 = 18.0;
+pub const SCREEN_TIME_PILL_STEP: f32 = 11.0;
+pub const SCREEN_TIME_PILL_EMPTY_ICON: f32 = 16.0;
+pub const SCREEN_TIME_PILL_GAP: f32 = 7.0;
+
+/// Width in DIPs of the overlapping top-app icon stack (up to 3 icons, or the
+/// fallback Screen Time glyph when no apps have been recorded yet).
+#[must_use]
+pub fn screen_time_stack_width(icon_count: usize) -> f32 {
+    let clamped = icon_count.min(3);
+    if clamped == 0 {
+        SCREEN_TIME_PILL_EMPTY_ICON
+    } else {
+        SCREEN_TIME_PILL_ICON + (clamped - 1) as f32 * SCREEN_TIME_PILL_STEP
+    }
+}
+
+/// Content-sized dock pill width in DIPs for [`WidgetChipSpec::ScreenTime`].
+#[must_use]
+pub fn screen_time_chip_width(icon_count: usize, text_w: f32) -> f32 {
+    SCREEN_TIME_PILL_PAD
+        + screen_time_stack_width(icon_count)
+        + SCREEN_TIME_PILL_GAP
+        + text_w.max(0.0)
+        + SCREEN_TIME_PILL_PAD
 }
 
 impl ProductivityChip {

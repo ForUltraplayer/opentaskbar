@@ -43,6 +43,7 @@ mod local_store;
 pub mod local_widgets;
 pub mod registry;
 pub mod reminders;
+pub mod screen_time;
 pub mod shutdown_timer;
 pub mod sticky_notes;
 mod system_info;

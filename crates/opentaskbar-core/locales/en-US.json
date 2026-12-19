@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Pinned ticker shown on the Markets dock chip. Middle-click the chip to cycle through all five symbols.",
     "SettingDescKickChannels": "Comma-separated Kick channel names to watch for live streams and followers. No account or login required.",
     "SettingDescTwitchChannels": "Comma-separated Twitch channel names to watch for live streams. No account or login required.",
-    "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city."
+    "SettingDescWeatherPlace": "Type a district or neighbourhood for a more precise forecast in a large city.",
+    "SettingDescScreenTime": "Track local foreground app time over the last 7 days.",
+    "SettingDescScreenTimeTracking": "Record foreground app usage locally for the last 7 days. Nothing leaves this device.",
+    "SettingDescScreenTimeClearHistory": "Remove all saved local screen time history."
   },
   "other": {
     "AltTabScopeAllMonitors": "All screens",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Total",
     "StopwatchLapSummary": "Fastest lap {0} · {1}  /  Avg {2}",
     "QuickNotesIndex": "Note {0} / {1}",
-    "TodoCompletedCount": "Completed ({0})"
+    "TodoCompletedCount": "Completed ({0})",
+    "WidgetScreenTime": "Screen time",
+    "ScreenTimeAtPcToday": "at the PC today",
+    "ScreenTimeDayDateFormat": "{0}, {1} {2}",
+    "ScreenTimeWeeklyFooter": "The last seven days: {0} a day on average. Pick a day to see its apps.",
+    "ScreenTimeNoActivity": "No app activity recorded for this day.",
+    "ScreenTimeTrackingPaused": "Screen time tracking is paused.",
+    "ScreenTimeLessThanMinute": "< 1m",
+    "ScreenTimeTrackingToggle": "Track screen time",
+    "ScreenTimeClearHistory": "Clear history",
+    "ScreenTimeHistoryCleared": "Screen time history cleared.",
+    "ScreenTimeSevenDays": "Last 7 days"
   },
   "common": {
     "SearchButtonColor": "Search icon color",

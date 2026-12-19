@@ -376,6 +376,7 @@ impl DockState {
         self.effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
         self.replace_settings(next);
         self.sync_clipboard_history_listener();
+        self.sync_screen_time_tracking();
         // Settings reload is a full rebuild: styles/visibility may have changed
         // outside the per-frame sync, so force a fresh native-state read.
         self.invalidate_native_visibility();

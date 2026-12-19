@@ -408,6 +408,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("messages/session.rs"),
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
+        include_str!("screen_time.rs"),
         include_str!("dcomp.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),

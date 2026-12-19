@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Przypięty symbol na kafelku Rynki. Kliknij środkowym przyciskiem, aby przełączać między pięcioma symbolami.",
     "SettingDescKickChannels": "Nazwy kanałów Kick oddzielone przecinkami do śledzenia transmisji na żywo i obserwujących. Konto ani logowanie nie jest wymagane.",
     "SettingDescTwitchChannels": "Nazwy kanałów Twitch oddzielone przecinkami do śledzenia transmisji na żywo. Konto ani logowanie nie jest wymagane.",
-    "SettingDescWeatherPlace": "Wpisz dzielnicę lub osiedle, aby uzyskać dokładniejszą prognozę w dużym mieście."
+    "SettingDescWeatherPlace": "Wpisz dzielnicę lub osiedle, aby uzyskać dokładniejszą prognozę w dużym mieście.",
+    "SettingDescScreenTime": "Śledź lokalnie czas aplikacji na pierwszym planie z ostatnich 7 dni.",
+    "SettingDescScreenTimeTracking": "Zapisuj lokalnie użycie aplikacji na pierwszym planie przez 7 dni. Nic nie opuszcza tego urządzenia.",
+    "SettingDescScreenTimeClearHistory": "Usuń całą zapisaną lokalną historię czasu przed ekranem."
   },
   "other": {
     "AltTabScopeAllMonitors": "Wszystkie ekrany",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Łącznie",
     "StopwatchLapSummary": "Najszybsze okrążenie {0} · {1}  /  Śr. {2}",
     "QuickNotesIndex": "Notatka {0} / {1}",
-    "TodoCompletedCount": "Ukończone ({0})"
+    "TodoCompletedCount": "Ukończone ({0})",
+    "WidgetScreenTime": "Czas przed ekranem",
+    "ScreenTimeAtPcToday": "dziś przy komputerze",
+    "ScreenTimeDayDateFormat": "{0}, {2} {1}",
+    "ScreenTimeWeeklyFooter": "Ostatnie siedem dni: średnio {0} dziennie. Wybierz dzień, aby zobaczyć aplikacje.",
+    "ScreenTimeNoActivity": "Brak zarejestrowanej aktywności aplikacji w tym dniu.",
+    "ScreenTimeTrackingPaused": "Śledzenie czasu przed ekranem jest wstrzymane.",
+    "ScreenTimeLessThanMinute": "< 1 min",
+    "ScreenTimeTrackingToggle": "Śledź czas przed ekranem",
+    "ScreenTimeClearHistory": "Wyczyść historię",
+    "ScreenTimeHistoryCleared": "Historia czasu przed ekranem została wyczyszczona.",
+    "ScreenTimeSevenDays": "Ostatnie 7 dni"
   },
   "common": {
     "SearchButtonColor": "Kolor ikony wyszukiwania",

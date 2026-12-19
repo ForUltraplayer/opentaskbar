@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Закреплённый тикер на чипе «Рынки». Нажмите средней кнопкой мыши, чтобы переключить все пять тикеров.",
     "SettingDescKickChannels": "Имена каналов Kick через запятую для отслеживания прямых трансляций и подписчиков. Аккаунт или вход не требуются.",
     "SettingDescTwitchChannels": "Имена каналов Twitch через запятую для отслеживания прямых трансляций. Аккаунт или вход не требуются.",
-    "SettingDescWeatherPlace": "Введите район или квартал, чтобы получить более точный прогноз в большом городе."
+    "SettingDescWeatherPlace": "Введите район или квартал, чтобы получить более точный прогноз в большом городе.",
+    "SettingDescScreenTime": "Учитывать локально время приложений на переднем плане за последние 7 дней.",
+    "SettingDescScreenTimeTracking": "Сохранять использование приложений на переднем плане 7 дней только на этом устройстве. Данные его не покидают.",
+    "SettingDescScreenTimeClearHistory": "Удалить всю сохранённую локальную историю экранного времени."
   },
   "other": {
     "AltTabScopeAllMonitors": "Все экраны",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Всего",
     "StopwatchLapSummary": "Быстрейший круг {0} · {1}  /  Ср. {2}",
     "QuickNotesIndex": "Заметка {0} / {1}",
-    "TodoCompletedCount": "Выполнено ({0})"
+    "TodoCompletedCount": "Выполнено ({0})",
+    "WidgetScreenTime": "Экранное время",
+    "ScreenTimeAtPcToday": "сегодня за компьютером",
+    "ScreenTimeDayDateFormat": "{0}, {2} {1}",
+    "ScreenTimeWeeklyFooter": "За последние семь дней в среднем {0} в день. Выберите день, чтобы увидеть приложения.",
+    "ScreenTimeNoActivity": "За этот день активность приложений не записана.",
+    "ScreenTimeTrackingPaused": "Учёт экранного времени приостановлен.",
+    "ScreenTimeLessThanMinute": "< 1 мин",
+    "ScreenTimeTrackingToggle": "Учитывать экранное время",
+    "ScreenTimeClearHistory": "Очистить историю",
+    "ScreenTimeHistoryCleared": "История экранного времени очищена.",
+    "ScreenTimeSevenDays": "Последние 7 дней"
   },
   "common": {
     "SearchButtonColor": "Цвет значка поиска",

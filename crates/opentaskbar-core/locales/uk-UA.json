@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Закріплений тикер на чипі «Ринки». Натисніть середньою кнопкою миші, щоб перемикати всі п’ять тикерів.",
     "SettingDescKickChannels": "Назви каналів Kick через кому для відстеження прямих трансляцій та підписників. Обліковий запис чи вхід не потрібні.",
     "SettingDescTwitchChannels": "Назви каналів Twitch через кому для відстеження прямих трансляцій. Обліковий запис чи вхід не потрібні.",
-    "SettingDescWeatherPlace": "Введіть район або квартал, щоб отримати точніший прогноз у великому місті."
+    "SettingDescWeatherPlace": "Введіть район або квартал, щоб отримати точніший прогноз у великому місті.",
+    "SettingDescScreenTime": "Локально відстежувати час програм на передньому плані за останні 7 днів.",
+    "SettingDescScreenTimeTracking": "Зберігати використання програм на передньому плані 7 днів лише на цьому пристрої. Дані його не залишають.",
+    "SettingDescScreenTimeClearHistory": "Видалити всю збережену локальну історію екранного часу."
   },
   "other": {
     "AltTabScopeAllMonitors": "Усі екрани",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Усього",
     "StopwatchLapSummary": "Найшвидше коло {0} · {1}  /  Сер. {2}",
     "QuickNotesIndex": "Нотатка {0} / {1}",
-    "TodoCompletedCount": "Виконано ({0})"
+    "TodoCompletedCount": "Виконано ({0})",
+    "WidgetScreenTime": "Екранний час",
+    "ScreenTimeAtPcToday": "сьогодні за комп’ютером",
+    "ScreenTimeDayDateFormat": "{0}, {2} {1}",
+    "ScreenTimeWeeklyFooter": "За останні сім днів у середньому {0} на день. Виберіть день, щоб побачити програми.",
+    "ScreenTimeNoActivity": "За цей день активність програм не записано.",
+    "ScreenTimeTrackingPaused": "Облік екранного часу призупинено.",
+    "ScreenTimeLessThanMinute": "< 1 хв",
+    "ScreenTimeTrackingToggle": "Відстежувати екранний час",
+    "ScreenTimeClearHistory": "Очистити історію",
+    "ScreenTimeHistoryCleared": "Історію екранного часу очищено.",
+    "ScreenTimeSevenDays": "Останні 7 днів"
   },
   "common": {
     "SearchButtonColor": "Колір значка пошуку",

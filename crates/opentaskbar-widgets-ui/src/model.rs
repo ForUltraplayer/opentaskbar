@@ -332,6 +332,17 @@ pub struct WidgetRuntime {
     pub brightness: Arc<brightness::BrightnessController>,
     /// Active wakeup handle while the `brightness` flyout is open.
     pub brightness_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
+    /// Local Screen Time tracker (lazily loaded only when the widget is enabled).
+    pub screen_time: Arc<Mutex<Option<opentaskbar_widgets::screen_time::ScreenTimeTracker>>>,
+    /// Active wakeup handle while the `screentime` flyout is open.
+    pub screen_time_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
+    /// Coalesces background app-icon extraction for Screen Time.
+    pub screen_time_icon_in_flight: Arc<AtomicBool>,
+    /// Incremented whenever background icon extraction populates a newly cached app icon.
+    pub screen_time_icon_rev: Arc<AtomicU64>,
+    /// Last periodic idle/rollover/flush check timestamp for Screen Time.
+    pub screen_time_last_check: Option<Instant>,
+    pub(crate) screen_time_chip: Mutex<crate::screen_time::ChipCache>,
     /// Accumulated mouse-wheel delta for brightness stepping (`120` = one configured step).
     pub brightness_wheel_remainder: i32,
     /// Last background brightness scan; shared by every dock runtime.
@@ -1196,6 +1207,12 @@ impl WidgetRuntime {
             release_mask: None,
             release_fingerprint: None,
             timer_sync: TimerSync::default(),
+            screen_time: crate::screen_time::shared_screen_time(),
+            screen_time_live_update: Arc::new(Mutex::new(None)),
+            screen_time_icon_in_flight: Arc::new(AtomicBool::new(false)),
+            screen_time_icon_rev: Arc::new(AtomicU64::new(0)),
+            screen_time_last_check: None,
+            screen_time_chip: Mutex::default(),
         }
     }
 

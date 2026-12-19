@@ -160,6 +160,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             s.markets_primary_symbol = defaults.markets_primary_symbol;
             &["MarketsExtraSymbols"]
         }
+        "screentime" => &[opentaskbar_core::settings::DockSettings::SCREEN_TIME_TRACKING_SETTING],
         "storage" => &["StorageCompactMode"],
         "netspeed" => &["NetSpeedCompactMode", "NetSpeedPerAppUsage"],
         "audio" => &[

@@ -1322,6 +1322,18 @@ impl WidgetRuntime {
                     keep_display: snapshot.keep_display,
                 }
             }
+            "screentime" => {
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let icon_rev = self.screen_time_icon_rev.load(Ordering::Relaxed);
+                let guard = self
+                    .screen_time
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.screen_time_chip
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(guard.as_ref(), today, icon_rev)
+            }
             "twitch" => {
                 let configured_channels = twitch_channels(settings);
                 let configured = !configured_channels.is_empty();
@@ -1924,6 +1936,28 @@ impl WidgetRuntime {
                     awake::status_badge(&snapshot)
                 )
             }
+            "screentime" => {
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let total_secs = self
+                    .screen_time
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().map(|t| t.store().day_total_secs(today)))
+                    .unwrap_or(0);
+                if !settings.screen_time_tracking_enabled() {
+                    format!(
+                        "{} · {}",
+                        loc::t("WidgetScreenTime"),
+                        loc::t("WidgetDetailPaused")
+                    )
+                } else {
+                    format!(
+                        "{} · {}",
+                        loc::t("WidgetScreenTime"),
+                        flyout::format_screen_time_duration(total_secs)
+                    )
+                }
+            }
             "keyboard" => loc::t_fmt("KeyboardLayoutTooltip", &[&self.current_keyboard_code()]),
             "storage" => self
                 .poll_snapshot
@@ -2483,6 +2517,7 @@ impl WidgetRuntime {
             | "social_x"
             | "kick"
             | "twitch"
+            | "screentime"
             | sticky_notes::WIDGET_ID => DirectClickOutcome::OpenFlyout,
             _ => DirectClickOutcome::Handled,
         }

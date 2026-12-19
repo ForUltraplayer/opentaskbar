@@ -80,6 +80,7 @@ pub struct FlyoutState<'a> {
     pub(crate) targets: Vec<HitTarget>,
     pub(crate) tray_click: TrayClickState,
     pub(crate) hovered_id: Option<u32>,
+    pub(crate) pressed_id: Option<u32>,
     /// Last pointer position inside the flyout client area (physical px) for interactive charts.
     pub(crate) hover_pt: Option<(f32, f32)>,
     /// Animated `0..=1` hover intensity per target id, stepped by the existing animation timer
@@ -89,6 +90,9 @@ pub struct FlyoutState<'a> {
     /// (stopped once every value settles; no continuous timer while idle).
     pub(crate) hover_anim: bool,
     pub(crate) hover_frame: Instant,
+    /// Spring-driven motion channels for [`FlyoutBlock::ScreenTimePanel`].
+    pub(crate) screen_time_anim: Option<Box<ScreenTimeMotion>>,
+    pub(crate) screen_time_frame: Instant,
     /// A pressed row of a drag group, until the button is released.
     pub(crate) row_drag: Option<RowDrag>,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.
@@ -115,6 +119,7 @@ mod gallery;
 mod helpers;
 mod methods;
 mod paint;
+mod screen_time;
 mod team_b;
 
 pub use self::charts::*;

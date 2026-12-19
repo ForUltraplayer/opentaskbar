@@ -1809,6 +1809,54 @@ impl WidgetRuntime {
                     actions,
                 )
             }
+            "screentime" => {
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let tracking = settings.screen_time_tracking_enabled();
+                let (total_secs, avg_secs, top_apps) = self
+                    .screen_time
+                    .lock()
+                    .ok()
+                    .and_then(|guard| {
+                        guard.as_ref().map(|tracker| {
+                            let store = tracker.store();
+                            (
+                                store.day_total_secs(today),
+                                store.seven_day_average_secs(today),
+                                store.top_apps_for_day(today, 3),
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| (0, 0, Vec::new()));
+                let top_secs = top_apps.first().map_or(1, |a| a.seconds).max(1);
+                let mut rows: Vec<IslandDetailRow> = top_apps
+                    .into_iter()
+                    .map(|app| {
+                        row(
+                            app.display_name,
+                            flyout::format_screen_time_duration(app.seconds),
+                            Some((app.seconds as f32 / top_secs as f32).clamp(0.0, 1.0)),
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push(row(
+                        loc::t("ScreenTimeSevenDays"),
+                        flyout::format_screen_time_duration(avg_secs),
+                        None,
+                    ));
+                }
+                let subtitle = if tracking {
+                    loc::t("ScreenTimeAtPcToday")
+                } else {
+                    loc::t("ScreenTimeTrackingPaused")
+                };
+                make_spec(
+                    flyout::format_screen_time_duration(total_secs),
+                    subtitle,
+                    rows,
+                    Vec::new(),
+                )
+            }
             "focus" => {
                 self.focus.with_mut(|s| s.sync_from_settings(settings));
                 self.sync_focus_mirrors();

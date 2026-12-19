@@ -830,11 +830,20 @@ mod dc_renderer {
 
         /// Draws an already-uploaded `ID2D1Bitmap` into `dst`.
         pub fn draw_bitmap(&self, bitmap: &ID2D1Bitmap, dst: D2D_RECT_F) {
+            self.draw_bitmap_alpha(bitmap, dst, 1.0);
+        }
+
+        /// Draws an already-uploaded `ID2D1Bitmap` into `dst` with an explicit opacity.
+        pub fn draw_bitmap_alpha(&self, bitmap: &ID2D1Bitmap, dst: D2D_RECT_F, alpha: f32) {
+            let alpha = alpha.clamp(0.0, 1.0);
+            if alpha <= 0.001 {
+                return;
+            }
             unsafe {
                 self.target.DrawBitmap(
                     bitmap,
                     Some(&dst),
-                    1.0,
+                    alpha,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
@@ -1029,6 +1038,22 @@ mod dc_renderer {
             straight_bgra: &[u8],
             dst: D2D_RECT_F,
         ) {
+            self.draw_revision_icon_alpha(d2d, width, height, straight_bgra, dst, 1.0);
+        }
+
+        pub fn draw_revision_icon_alpha(
+            &mut self,
+            d2d: &DcD2d,
+            width: u32,
+            height: u32,
+            straight_bgra: &[u8],
+            dst: D2D_RECT_F,
+            alpha: f32,
+        ) {
+            let alpha = alpha.clamp(0.0, 1.0);
+            if alpha <= 0.001 {
+                return;
+            }
             let expected = match (width as usize)
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
@@ -1056,11 +1081,11 @@ mod dc_renderer {
             self.clock = self.clock.wrapping_add(1);
             if let Some((stamp, _, bitmap)) = self.entries.get_mut(&key) {
                 *stamp = self.clock;
-                d2d.draw_bitmap(bitmap, dst);
+                d2d.draw_bitmap_alpha(bitmap, dst, alpha);
                 return;
             }
             if let Some(bitmap) = d2d.create_bgra_bitmap(width, height, pixels) {
-                d2d.draw_bitmap(&bitmap, dst);
+                d2d.draw_bitmap_alpha(&bitmap, dst, alpha);
                 if expected > super::D2D_BITMAP_CACHE_LIMIT {
                     return;
                 }

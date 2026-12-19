@@ -3749,6 +3749,74 @@ impl WidgetRuntime {
                 });
                 return Self::flyout_settings_changed("awake", settings_changed);
             }
+            "screentime" => {
+                self.ensure_screen_time_loaded();
+                let tracking_enabled = settings.screen_time_tracking_enabled();
+                if tracking_enabled {
+                    self.observe_screen_time_now();
+                }
+                let live_handle = flyout::LiveUpdateHandle::new();
+                if let Ok(mut slot) = self.screen_time_live_update.lock() {
+                    *slot = Some(live_handle.clone());
+                }
+                flyout::set_next_live_update_handle(Some(live_handle));
+                let mut selected_day = 6usize;
+                let build = |runtime: &Self, day: usize, tracking: bool| {
+                    let today = opentaskbar_widgets::screen_time::local_now().0;
+                    let guard = runtime
+                        .screen_time
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(tracker) = guard.as_ref() {
+                        screen_time::build_screen_time_flyout(tracker.store(), today, day, tracking)
+                    } else {
+                        screen_time::build_screen_time_flyout(
+                            &opentaskbar_widgets::screen_time::ScreenTimeStore::default(),
+                            today,
+                            day,
+                            tracking,
+                        )
+                    }
+                };
+                let today = opentaskbar_widgets::screen_time::local_now().0;
+                self.prefetch_screen_time_icons(today, 5);
+                let init = build(self, selected_day, tracking_enabled);
+                show_live!("screentime", init, |ev| match ev {
+                    LiveEvent::Click(id)
+                        if (flyout::SCREEN_TIME_DAY_BASE..flyout::SCREEN_TIME_DAY_BASE + 7)
+                            .contains(&id) =>
+                    {
+                        let next_day = (id - flyout::SCREEN_TIME_DAY_BASE) as usize;
+                        selected_day = next_day.min(6);
+                        let now_today = opentaskbar_widgets::screen_time::local_now().0;
+                        let target_date = now_today.add_days(selected_day as i64 - 6);
+                        self.prefetch_screen_time_icons(target_date, 5);
+                        LiveOutcome::Update(build(
+                            self,
+                            selected_day,
+                            settings.screen_time_tracking_enabled(),
+                        ))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::SCREEN_TIME_ROW_BASE..flyout::SCREEN_TIME_ROW_BASE + 5)
+                            .contains(&id) =>
+                    {
+                        LiveOutcome::KeepOpen
+                    }
+                    LiveEvent::Update => {
+                        let tracking = settings.screen_time_tracking_enabled();
+                        if tracking {
+                            self.observe_screen_time_now();
+                        }
+                        LiveOutcome::Update(build(self, selected_day, tracking))
+                    }
+                    _ => LiveOutcome::KeepOpen,
+                });
+                if let Ok(mut slot) = self.screen_time_live_update.lock() {
+                    *slot = None;
+                }
+                return false;
+            }
             "focus" => {
                 self.tick_timers(settings);
                 self.focus.with_mut(|s| s.sync_from_settings(settings));

@@ -24,6 +24,7 @@ pub mod hover;
 pub mod lyrics;
 pub mod media_ambient;
 pub mod media_ext;
+pub mod screen_time;
 pub mod telemetry;
 pub mod uia_raw;
 pub mod widget_snapshot;

@@ -11,6 +11,29 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ENDSESSION, WM_MOUSEACTIVATE, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_THEMECHANGED,
 };
 
+const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+
+/// # Safety
+/// The arguments must be the original power broadcast parameters.
+unsafe fn display_power_change(event: u32, lparam: LPARAM) -> Option<bool> {
+    if event != PBT_POWERSETTINGCHANGE || lparam == 0 {
+        return None;
+    }
+    // SAFETY: the power setting payload is valid for this dispatch.
+    let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
+    if !guid_eq(setting.PowerSetting, GUID_SESSION_DISPLAY_STATUS) || setting.DataLength == 0 {
+        return None;
+    }
+    let status = if setting.DataLength >= 4 {
+        let ptr = std::ptr::addr_of!(setting.Data).cast::<u32>();
+        unsafe { ptr.read_unaligned() }
+    } else {
+        u32::from(setting.Data[0])
+    };
+    Some(status == 0)
+}
+
 /// Returns `true` when clicking the dock should activate it on `WM_MOUSEACTIVATE`
 /// so Windows natively light-dismisses an open Start/Search/Quick Settings shell
 /// flyout and grants foreground permission for switching to the clicked app.
@@ -226,6 +249,7 @@ unsafe extern "system" fn dock_wnd_proc(
         return 0;
     }
     if msg == WM_ENDSESSION && wparam != 0 {
+        opentaskbar_widgets_ui::screen_time::flush_shared_screen_time();
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::SystemShutdown);
@@ -236,6 +260,7 @@ unsafe extern "system" fn dock_wnd_proc(
     // A flyout pumps messages while the dock handler that opened it owns the state.
     // Handle shutdown before the reentrancy guard without accessing that state.
     if msg == WM_CLOSE {
+        opentaskbar_widgets_ui::screen_time::flush_shared_screen_time();
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::WindowClose);
@@ -254,6 +279,7 @@ unsafe extern "system" fn dock_wnd_proc(
             command,
             opentaskbar_core::external_command::ExternalCommand::Quit
         ) {
+            opentaskbar_widgets_ui::screen_time::flush_shared_screen_time();
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();
             crate::dock::run::prepare_shutdown(ShutdownReason::ExternalQuit);
@@ -305,6 +331,63 @@ unsafe extern "system" fn dock_wnd_proc(
                 drag_input::generation(),
             );
             return 0;
+        }
+        if msg == crate::dock::screen_time::WM_APP_SCREEN_TIME_FOREGROUND
+            && opentaskbar_platform::screen_time::is_hook_owner(hwnd as usize)
+        {
+            opentaskbar_widgets_ui::screen_time::record_foreground(wparam);
+            return 0;
+        }
+        // A modal loop can span a lock or sleep while DockState is borrowed.
+        if matches!(
+            msg,
+            WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | crate::dock::screen_time::WM_TIMECHANGE
+        ) && opentaskbar_platform::screen_time::is_hook_owner(hwnd as usize)
+        {
+            let event = wparam as u32;
+            let display_off = if msg == WM_POWERBROADCAST {
+                unsafe { display_power_change(event, lparam) }
+            } else {
+                None
+            };
+            let slot = opentaskbar_widgets_ui::screen_time::shared_screen_time();
+            if let Ok(mut guard) = slot.try_lock()
+                && let Some(tracker) = guard.as_mut()
+            {
+                let now = std::time::Instant::now();
+                let (today, seconds) = opentaskbar_widgets::screen_time::local_now();
+                let idle = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
+                match msg {
+                    WM_WTSSESSION_CHANGE => match event {
+                        WTS_SESSION_LOCK | WTS_SESSION_LOGOFF => {
+                            tracker.set_locked(true, now, today, seconds, idle);
+                        }
+                        WTS_SESSION_UNLOCK => {
+                            tracker.set_locked(false, now, today, seconds, idle);
+                            tracker.set_display_off(false, now, today, seconds, idle);
+                        }
+                        _ => {}
+                    },
+                    WM_POWERBROADCAST if event == crate::dock::screen_time::PBT_APMSUSPEND => {
+                        tracker.on_suspend(now, today, seconds, idle);
+                    }
+                    WM_POWERBROADCAST
+                        if matches!(event, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) =>
+                    {
+                        tracker.on_resume(now, today);
+                        tracker.set_display_off(false, now, today, seconds, idle);
+                    }
+                    WM_POWERBROADCAST => {
+                        if let Some(off) = display_off {
+                            tracker.set_display_off(off, now, today, seconds, idle);
+                        }
+                    }
+                    crate::dock::screen_time::WM_TIMECHANGE => {
+                        tracker.on_clock_change(now, today, seconds, idle);
+                    }
+                    _ => {}
+                }
+            }
         }
         // If an external Command Palette / launcher activates while a modal flyout or
         // context menu is pumping messages on this dock, dismiss our popup immediately
@@ -1298,28 +1381,30 @@ unsafe extern "system" fn dock_wnd_proc(
             1
         }
         WM_POWERBROADCAST => {
-            const PBT_APMRESUMESUSPEND: u32 = 0x0007;
-            const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
             let event = wparam as u32;
-            if event == PBT_POWERSETTINGCHANGE && lparam != 0 {
-                let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
-                if guid_eq(setting.PowerSetting, GUID_SESSION_DISPLAY_STATUS) {
-                    let status = if setting.DataLength >= 4 {
-                        let ptr = std::ptr::addr_of!(setting.Data) as *const u32;
-                        unsafe { ptr.read_unaligned() }
-                    } else if setting.DataLength >= 1 {
-                        u32::from(setting.Data[0])
-                    } else {
-                        1
-                    };
-                    state.update_suspension_state(state.session_locked, status == 0);
+            if let Some(off) = unsafe { display_power_change(event, lparam) } {
+                state.update_suspension_state(state.session_locked, off);
+            } else if matches!(event, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC) {
+                if state.display_off {
+                    state.update_suspension_state(state.session_locked, false);
                 }
-            } else if matches!(event, PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC)
-                && state.display_off
-            {
-                state.update_suspension_state(state.session_locked, false);
+                if !state.is_secondary {
+                    state.widget_runtime.on_screen_time_resume(&state.settings);
+                }
+            } else if event == crate::dock::screen_time::PBT_APMSUSPEND && !state.is_secondary {
+                state.widget_runtime.on_screen_time_suspend();
             }
             1
+        }
+        crate::dock::screen_time::WM_TIMECHANGE => {
+            if !state.is_secondary {
+                state.widget_runtime.on_screen_time_clock_change();
+            }
+            0
+        }
+        crate::dock::screen_time::WM_APP_SCREEN_TIME_FOREGROUND => {
+            state.handle_screen_time_foreground(wparam);
+            0
         }
         WM_WTSSESSION_CHANGE => {
             let event = wparam as u32;
@@ -1667,6 +1752,9 @@ unsafe extern "system" fn dock_wnd_proc(
             state.set_clipboard_history_listener(false);
             if !state.is_secondary {
                 sync_keyboard_hook(false);
+                // Unhook on this thread, then persist the batched tracker data.
+                state.screen_time_hook = None;
+                opentaskbar_widgets_ui::screen_time::flush_shared_screen_time();
             }
             unsafe {
                 KillTimer(hwnd, TIMER_POLL);

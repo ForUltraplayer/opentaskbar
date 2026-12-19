@@ -425,6 +425,10 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("keyboard", "\u{E765}"),
     ("focus", "\u{E7C8}"),
     ("awake", opentaskbar_widgets_ui::awake::AWAKE_GLYPH_STR),
+    (
+        "screentime",
+        opentaskbar_widgets_ui::screen_time::SCREEN_TIME_GLYPH_STR,
+    ),
     ("screenshot", "\u{E8FE}"),
     ("twitch", "\u{E990}"),
     ("quicknotes", "\u{E70B}"),
@@ -547,6 +551,8 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "FocusMinutes" => "SettingDescFocusMinutes",
         "FocusBreakMinutes" => "SettingDescFocusBreakMinutes",
         "FocusSessions" => "SettingDescFocusSessions",
+        "ScreenTimeTrackingEnabled" => "SettingDescScreenTimeTracking",
+        "ScreenTimeClearHistory" => "SettingDescScreenTimeClearHistory",
         "AwakeKeepDisplay" => "AwakeKeepDisplayDesc",
         "AwakeDefaultMinutes" => "AwakeDefaultDurationDesc",
         "CountdownDefaultMinutes" => "SettingDescCountdownDefaultMinutes",
@@ -1064,6 +1070,7 @@ pub struct SettingsView {
     pub stock_market_secret_buffer: String,
     pub stock_market_secret_selection: Range<usize>,
     pub stock_market_secret_focus: FocusHandle,
+    pub screen_time_last_clear: Option<std::time::Instant>,
     pub stock_market_key_status: Option<String>,
     /// Masked GitHub personal access token buffer. Only the encrypted DPAPI value persists.
     pub github_activity_secret_buffer: String,

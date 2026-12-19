@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Vastgezet symbool op de Markten-chip. Middelklik om door alle vijf symbolen te bladeren.",
     "SettingDescKickChannels": "Door komma's gescheiden Kick-kanaalnamen om livestreams en volgers te volgen. Geen account of login nodig.",
     "SettingDescTwitchChannels": "Door komma's gescheiden Twitch-kanaalnamen om op livestreams te letten. Geen account of login nodig.",
-    "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad."
+    "SettingDescWeatherPlace": "Typ een stadsdeel of wijk voor een preciezere voorspelling in een grote stad.",
+    "SettingDescScreenTime": "Houd lokaal de tijd van apps op de voorgrond bij over de laatste 7 dagen.",
+    "SettingDescScreenTimeTracking": "Bewaar het gebruik van apps op de voorgrond 7 dagen alleen op dit apparaat. Er gaat niets van dit apparaat af.",
+    "SettingDescScreenTimeClearHistory": "Wis alle lokaal opgeslagen schermtijdgeschiedenis."
   },
   "other": {
     "AltTabScopeAllMonitors": "Alle schermen",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Totaal",
     "StopwatchLapSummary": "Snelste ronde {0} · {1}  /  Gem. {2}",
     "QuickNotesIndex": "Notitie {0} / {1}",
-    "TodoCompletedCount": "Voltooid ({0})"
+    "TodoCompletedCount": "Voltooid ({0})",
+    "WidgetScreenTime": "Schermtijd",
+    "ScreenTimeAtPcToday": "vandaag op de pc",
+    "ScreenTimeDayDateFormat": "{0} {2} {1}",
+    "ScreenTimeWeeklyFooter": "Afgelopen zeven dagen: gemiddeld {0} per dag. Kies een dag om de apps te zien.",
+    "ScreenTimeNoActivity": "Geen app-activiteit vastgelegd voor deze dag.",
+    "ScreenTimeTrackingPaused": "Schermtijd bijhouden is gepauzeerd.",
+    "ScreenTimeLessThanMinute": "< 1 min",
+    "ScreenTimeTrackingToggle": "Schermtijd bijhouden",
+    "ScreenTimeClearHistory": "Geschiedenis wissen",
+    "ScreenTimeHistoryCleared": "Schermtijdgeschiedenis gewist.",
+    "ScreenTimeSevenDays": "Laatste 7 dagen"
   },
   "common": {
     "SearchButtonColor": "Kleur van het zoekpictogram",

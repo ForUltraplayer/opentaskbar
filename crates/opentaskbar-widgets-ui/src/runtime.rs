@@ -280,6 +280,7 @@ const REL_BRIGHTNESS: u64 = 1 << 17;
 const REL_SOCIAL_YOUTUBE: u64 = 1 << 18;
 const REL_MARKETS: u64 = 1 << 19;
 const REL_KICK: u64 = 1 << 22;
+const REL_SCREEN_TIME: u64 = 1 << 24;
 const REL_SOCIAL_TWITCH: u64 = 1 << 28;
 const REL_SOCIAL_KICK: u64 = 1 << 29;
 const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
@@ -663,6 +664,7 @@ impl WidgetRuntime {
             (REL_SOCIAL_X, "social_x"),
             (REL_MARKETS, "markets"),
             (REL_KICK, "kick"),
+            (REL_SCREEN_TIME, "screentime"),
         ] {
             if settings.is_widget_enabled(id) {
                 mask |= bit;
@@ -925,6 +927,19 @@ impl WidgetRuntime {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             self.brightness_width = brightness_width_dips(true);
+        }
+        if released & REL_SCREEN_TIME != 0 {
+            // Only the hook owner can release the shared tracker.
+            if let Ok(mut slot) = self.screen_time_live_update.lock() {
+                *slot = None;
+            }
+            self.screen_time_last_check = None;
+            *self
+                .screen_time_chip
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                screen_time::ChipCache::default();
+            opentaskbar_platform::screen_time::release_identity_cache();
         }
         if released & REL_MARKETS != 0 {
             {
@@ -1391,6 +1406,9 @@ impl WidgetRuntime {
                 self.brightness
                     .refresh_async(false, Some(self.brightness_live_notify_cb()));
             }
+        }
+        if settings.is_widget_enabled("screentime") {
+            self.tick_screen_time(settings, now);
         }
         if need_media {
             telemetry::refresh_media_session(&self.media_session, false);
@@ -2508,6 +2526,183 @@ impl WidgetRuntime {
         Arc::new(move || {
             notify_wireless_flyout(&live_update);
         })
+    }
+
+    /// Lazily loads the local Screen Time tracker from disk on first use.
+    pub fn ensure_screen_time_loaded(&self) {
+        let mut guard = self
+            .screen_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(opentaskbar_widgets::screen_time::ScreenTimeTracker::open_default());
+        }
+    }
+
+    /// Runs a lightweight periodic Screen Time accounting check on the existing
+    /// dock tick (at most once every 30 s) to detect idle thresholds, midnight
+    /// rollover, and batched disk flushes — never polling foreground windows.
+    fn tick_screen_time(&mut self, settings: &DockSettings, now: Instant) {
+        if !settings.screen_time_tracking_enabled() {
+            return;
+        }
+        if self
+            .screen_time_last_check
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(30))
+        {
+            return;
+        }
+        self.screen_time_last_check = Some(now);
+        self.ensure_screen_time_loaded();
+        let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
+        let mut pill_changed = false;
+        // The tracker accounts across idle gaps itself: even while it is paused for
+        // idleness this check is what notices the user's return, so it must run.
+        if let Ok(mut guard) = self.screen_time.lock()
+            && let Some(tracker) = guard.as_mut()
+            && tracker.session_started()
+        {
+            let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
+            pill_changed = tracker.observe_activity(now, today, secs_since_midnight, idle_ms);
+        }
+        if pill_changed {
+            self.prefetch_screen_time_icons(today, 3);
+            self.tooltip_text = None;
+        }
+    }
+
+    /// Refreshes active Screen Time accounting immediately (called when opening
+    /// or updating the live flyout).
+    pub fn observe_screen_time_now(&self) {
+        let now = Instant::now();
+        let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
+        if let Ok(mut guard) = self.screen_time.lock()
+            && let Some(tracker) = guard.as_mut()
+            && tracker.session_started()
+        {
+            let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
+            let _ = tracker.observe_activity(now, today, secs_since_midnight, idle_ms);
+        }
+    }
+
+    /// Event-driven foreground window switch delivered by `EVENT_SYSTEM_FOREGROUND`.
+    pub fn on_screen_time_foreground(&mut self, hwnd: usize, settings: &DockSettings) {
+        if !settings.is_widget_enabled("screentime") || !settings.screen_time_tracking_enabled() {
+            return;
+        }
+        if screen_time::record_foreground(hwnd) {
+            self.prefetch_screen_time_icons(opentaskbar_widgets::screen_time::local_now().0, 3);
+            self.tooltip_text = None;
+        }
+    }
+
+    /// Stops attributing time to the previous foreground app when tracking is turned
+    /// off, so re-enabling later never credits the whole disabled span to it.
+    pub fn on_screen_time_tracking_off(&self, release: bool) {
+        screen_time::flush_shared_screen_time();
+        if release && let Ok(mut guard) = self.screen_time.lock() {
+            *guard = None;
+        }
+    }
+
+    /// Updates Screen Time pause state on session lock/unlock or display off/on.
+    pub fn on_screen_time_suspension(&self, session_locked: bool, display_off: bool) {
+        let now = Instant::now();
+        let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
+        let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
+        if let Ok(mut guard) = self.screen_time.lock()
+            && let Some(tracker) = guard.as_mut()
+        {
+            tracker.set_locked(session_locked, now, today, secs_since_midnight, idle_ms);
+            tracker.set_display_off(display_off, now, today, secs_since_midnight, idle_ms);
+        }
+    }
+
+    /// Pauses and flushes Screen Time before system sleep (`PBT_APMSUSPEND`).
+    pub fn on_screen_time_suspend(&self) {
+        let now = Instant::now();
+        let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
+        let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
+        if let Ok(mut guard) = self.screen_time.lock()
+            && let Some(tracker) = guard.as_mut()
+        {
+            tracker.on_suspend(now, today, secs_since_midnight, idle_ms);
+        }
+    }
+
+    /// Resumes Screen Time after system wake (`PBT_APMRESUMESUSPEND`), re-anchoring
+    /// clocks without counting suspended time.
+    pub fn on_screen_time_resume(&mut self, settings: &DockSettings) {
+        let now = Instant::now();
+        let (today, _) = opentaskbar_widgets::screen_time::local_now();
+        if let Ok(mut guard) = self.screen_time.lock()
+            && let Some(tracker) = guard.as_mut()
+        {
+            tracker.on_resume(now, today);
+        }
+        if settings.is_widget_enabled("screentime") && settings.screen_time_tracking_enabled() {
+            let fg = opentaskbar_platform::screen_time::current_foreground_hwnd();
+            if fg != 0 {
+                self.on_screen_time_foreground(fg, settings);
+            }
+        }
+    }
+
+    /// Handles system clock / timezone / DST updates (`WM_TIMECHANGE`).
+    pub fn on_screen_time_clock_change(&self) {
+        let now = Instant::now();
+        let (today, secs_since_midnight) = opentaskbar_widgets::screen_time::local_now();
+        let idle_ms = opentaskbar_platform::screen_time::idle_millis().unwrap_or(0);
+        if let Ok(mut guard) = self.screen_time.lock()
+            && let Some(tracker) = guard.as_mut()
+        {
+            tracker.on_clock_change(now, today, secs_since_midnight, idle_ms);
+        }
+    }
+
+    /// Synchronizes an out-of-process "Clear history" action triggered from Settings.
+    pub fn sync_screen_time_external_clear(&mut self) -> bool {
+        let now = Instant::now();
+        let (today, _) = opentaskbar_widgets::screen_time::local_now();
+        let cleared = self
+            .screen_time
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                guard
+                    .as_mut()
+                    .map(|tracker| tracker.sync_external_clear(now, today))
+            })
+            .unwrap_or(false);
+        if cleared {
+            self.tooltip_text = None;
+            notify_wireless_flyout(&self.screen_time_live_update);
+        }
+        cleared
+    }
+
+    /// Extracts any uncached app icons for `date`'s top `limit` apps on a single
+    /// background worker thread.
+    pub fn prefetch_screen_time_icons(
+        &self,
+        date: opentaskbar_widgets::screen_time::CivilDate,
+        limit: usize,
+    ) {
+        let Ok(guard) = self.screen_time.lock() else {
+            return;
+        };
+        let Some(tracker) = guard.as_ref() else {
+            return;
+        };
+        screen_time::prefetch_missing_icons(
+            tracker.store(),
+            date,
+            limit,
+            &self.screen_time_icon_in_flight,
+            &self.screen_time_icon_rev,
+            &self.screen_time_live_update,
+            self.notify_data_ready_cb.clone(),
+        );
     }
 
     #[cfg(test)]

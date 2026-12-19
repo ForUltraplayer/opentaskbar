@@ -2222,6 +2222,19 @@ impl DockSettings {
         );
     }
 
+    // ---- Screen Time Widget (local foreground app usage tracker) ----
+
+    pub const SCREEN_TIME_TRACKING_SETTING: &str = "ScreenTimeTrackingEnabled";
+
+    /// Whether local foreground app usage tracking is active while the widget is enabled.
+    pub fn screen_time_tracking_enabled(&self) -> bool {
+        self.extra_bool(Self::SCREEN_TIME_TRACKING_SETTING, true)
+    }
+
+    pub fn set_screen_time_tracking_enabled(&mut self, enabled: bool) {
+        self.set_extra_bool(Self::SCREEN_TIME_TRACKING_SETTING, enabled);
+    }
+
     pub fn is_widget_enabled(&self, id: &str) -> bool {
         let id = widget_comparison_id(id);
         // `WidgetCoordinator.Apply` deactivates every widget while Focus Mode is on. Clock and

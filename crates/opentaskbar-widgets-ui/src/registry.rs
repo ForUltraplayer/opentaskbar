@@ -174,6 +174,7 @@ pub const WIDGET_ALIASES: &[(&str, &str)] = &[
     ("x", "social_x"),
     ("market", "markets"),
     ("fx", "markets"),
+    ("screen_time", "screentime"),
 ];
 
 /// Every built-in descriptor in one table.
@@ -596,6 +597,17 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "WidgetAwake",
         "Productivity",
         136.0,
+        true,
+        true,
+        HardwareNeed::None,
+        ShrinkPriority::Normal,
+    ),
+    catalog_wd(
+        "screentime",
+        "Screen time",
+        "WidgetScreenTime",
+        "Productivity",
+        120.0,
         true,
         true,
         HardwareNeed::None,

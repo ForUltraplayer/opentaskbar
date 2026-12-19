@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "固定顯示在行情小工具上的標的。按一下滑鼠中鍵可在全部五個標的間切換。",
     "SettingDescKickChannels": "用逗號分隔的 Kick 頻道名稱，用於關注直播和追隨者數。無需帳號或登入。",
     "SettingDescTwitchChannels": "用逗號分隔的 Twitch 頻道名稱，用於關注直播。無需帳號或登入。",
-    "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。"
+    "SettingDescWeatherPlace": "輸入區或街區名稱，以取得大城市中更精確的天氣預報。",
+    "SettingDescScreenTime": "在本機記錄最近 7 天前景應用程式的使用時間。",
+    "SettingDescScreenTimeTracking": "將前景應用程式使用情況在本機保留 7 天。資料不會離開此裝置。",
+    "SettingDescScreenTimeClearHistory": "清除所有已儲存的本機螢幕使用時間紀錄。"
   },
   "other": {
     "AltTabScopeAllMonitors": "所有螢幕",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "總計",
     "StopwatchLapSummary": "最快單圈 {0} · {1}  /  平均 {2}",
     "QuickNotesIndex": "筆記 {0} / {1}",
-    "TodoCompletedCount": "已完成 ({0})"
+    "TodoCompletedCount": "已完成 ({0})",
+    "WidgetScreenTime": "螢幕使用時間",
+    "ScreenTimeAtPcToday": "今日使用電腦",
+    "ScreenTimeDayDateFormat": "{1}{2}日，{0}",
+    "ScreenTimeWeeklyFooter": "最近七天平均每天 {0}。選取一天即可查看當天的應用程式。",
+    "ScreenTimeNoActivity": "這一天沒有應用程式活動紀錄。",
+    "ScreenTimeTrackingPaused": "螢幕使用時間紀錄已暫停。",
+    "ScreenTimeLessThanMinute": "< 1 分鐘",
+    "ScreenTimeTrackingToggle": "記錄螢幕使用時間",
+    "ScreenTimeClearHistory": "清除歷史紀錄",
+    "ScreenTimeHistoryCleared": "螢幕使用時間紀錄已清除。",
+    "ScreenTimeSevenDays": "最近 7 天"
   },
   "common": {
     "SearchButtonColor": "搜尋圖示顏色",

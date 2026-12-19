@@ -408,6 +408,7 @@ impl SettingsView {
             stock_market_secret_buffer: String::new(),
             stock_market_secret_selection: 0..0,
             stock_market_secret_focus,
+            screen_time_last_clear: None,
             stock_market_key_status: None,
             github_activity_secret_buffer: String::new(),
             github_activity_secret_selection: 0..0,

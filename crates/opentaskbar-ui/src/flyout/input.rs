@@ -465,6 +465,91 @@ impl FlyoutState<'_> {
         }
     }
 
+    pub(crate) fn screen_time_anim_active(&self) -> bool {
+        self.screen_time_anim
+            .as_ref()
+            .is_some_and(|anim| anim.is_active())
+    }
+
+    fn arm_screen_time_timer(&mut self) {
+        if self.closing || !self.screen_time_anim_active() {
+            return;
+        }
+        self.screen_time_frame = Instant::now();
+        if !self.animating
+            && !self.hover_anim
+            && self.height_anim.is_none()
+            && unsafe { SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) } == 0
+            && let Some(anim) = self.screen_time_anim.as_mut()
+        {
+            anim.snap_all();
+        }
+    }
+
+    pub(crate) fn sync_screen_time_interaction(&mut self) {
+        if self.closing {
+            return;
+        }
+        let hovered = self.hovered_id;
+        let pressed = self.pressed_id;
+        let animate = decorative_motion_enabled();
+        let Some(anim) = self.screen_time_anim.as_mut() else {
+            return;
+        };
+        if anim.set_interaction(hovered, pressed, animate) {
+            if anim.is_active() {
+                self.arm_screen_time_timer();
+            }
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
+    fn step_screen_time_animation(&mut self, now: Instant) {
+        let dt = now
+            .saturating_duration_since(self.screen_time_frame)
+            .as_secs_f32();
+        self.screen_time_frame = now;
+        let Some(anim) = self.screen_time_anim.as_mut() else {
+            return;
+        };
+        if anim.is_active() {
+            let _ = anim.step(dt);
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+    }
+
+    fn handle_screen_time_key(&mut self, key: u16) -> bool {
+        let Some(selected_day) = self.spec.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::ScreenTimePanel(panel) => Some(panel.selected_day.min(6)),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let next_day = match key {
+            VK_LEFT => selected_day.saturating_sub(1),
+            VK_RIGHT => (selected_day + 1).min(6),
+            VK_HOME => 0,
+            VK_END => 6,
+            _ => return false,
+        };
+        let target_id = SCREEN_TIME_DAY_BASE + next_day as u32;
+        if let Some(index) = self.targets.iter().position(|t| t.id == target_id) {
+            self.focus_target(Some(index));
+        }
+        if next_day != selected_day && self.on_live.is_some() {
+            self.dispatch_live(LiveEvent::Click(target_id));
+        } else {
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
+        true
+    }
+
     /// Keeps the animation timer running while hover intensities settle. The timer interval
     /// reuses the flyout animation cadence and is stopped once everything is at rest, so an
     /// idle flyout does not render continuously.
@@ -579,6 +664,24 @@ impl FlyoutState<'_> {
         } else {
             focused.and_then(|old| matching_target_index(&targets, old))
         };
+        let next_screen_time = next.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::ScreenTimePanel(panel) => Some(panel.as_ref()),
+            _ => None,
+        });
+        if let Some(next_panel) = next_screen_time {
+            let prev_panel = self.spec.blocks.iter().find_map(|block| match block {
+                FlyoutBlock::ScreenTimePanel(panel) => Some(panel.as_ref()),
+                _ => None,
+            });
+            let animate = decorative_motion_enabled();
+            if let Some(anim) = self.screen_time_anim.as_mut() {
+                anim.sync_spec(prev_panel, next_panel, animate);
+            } else {
+                self.screen_time_anim = Some(Box::new(ScreenTimeMotion::open(next_panel, animate)));
+            }
+        } else {
+            self.screen_time_anim = None;
+        }
         self.spec = next;
         self.content_top_px = ct;
         self.content_h_px = ch;
@@ -641,6 +744,9 @@ impl FlyoutState<'_> {
                     }
                 }
             }
+        }
+        if self.screen_time_anim_active() {
+            self.arm_screen_time_timer();
         }
         unsafe {
             InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -935,6 +1041,10 @@ impl FlyoutState<'_> {
         // which a close keeps alive and the producer below clears for that reason).
         self.hover_anim = false;
         self.hover_t.clear();
+        self.pressed_id = None;
+        if let Some(anim) = self.screen_time_anim.as_mut() {
+            anim.snap_all();
+        }
         self.height_anim = None;
         self.close_from = self.opacity;
         self.closing = true;
@@ -1277,6 +1387,8 @@ impl FlyoutState<'_> {
             self.tray_click.arm(target);
         }
         if let Some(target) = self.hit_at(x, y) {
+            self.pressed_id = Some(target.id);
+            self.sync_screen_time_interaction();
             if target.is_text {
                 // C2 TextInput: clicking the field starts in-place editing.
                 if self.editing.as_ref().is_none_or(|(id, _)| *id != target.id) {
@@ -1315,7 +1427,11 @@ impl FlyoutState<'_> {
                 self.commit_editing();
             }
         } else if self.editing.is_some() {
+            self.pressed_id = None;
+            self.sync_screen_time_interaction();
             self.commit_editing();
+        } else if self.pressed_id.take().is_some() {
+            self.sync_screen_time_interaction();
         }
     }
 
@@ -1373,6 +1489,9 @@ impl FlyoutState<'_> {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
         }
+        if changed {
+            self.sync_screen_time_interaction();
+        }
         if (changed && !self.hover_t.is_empty())
             || hit.is_some_and(|t| t.is_slider && self.hover_t.get(&t.id) != Some(&1.0))
         {
@@ -1394,6 +1513,9 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, x: i32, y: i32) {
+        if self.pressed_id.take().is_some() {
+            self.sync_screen_time_interaction();
+        }
         if let Some(drag) = self.row_drag.take() {
             // SAFETY: ReleaseCapture + InvalidateRect on this thread's HWND.
             unsafe {
@@ -1632,7 +1754,7 @@ impl FlyoutState<'_> {
         let Some(index) = index else {
             return;
         };
-        if self.tag == "tray" {
+        if self.tag == "tray" || is_screen_time_panel(&self.spec) {
             // The tooltip follows the keyboard until the pointer moves again.
             self.tray_ui.keyboard_used();
             self.hovered_id = None;
@@ -1763,10 +1885,13 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 glass.clear_pointer();
             }
             let cleared_hover_pt = state.hover_pt.take().is_some() && state.uses_pointer_position();
+            let cleared_pressed = state.pressed_id.take().is_some();
             if (state.dragging_slider.is_none() && state.hovered_id.take().is_some())
                 || cleared_hover_pt
+                || cleared_pressed
             {
                 state.sync_hover_animation();
+                state.sync_screen_time_interaction();
                 unsafe {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
@@ -1873,20 +1998,25 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         WM_TIMER if wparam == TIMER_ANIM => {
+            let now = Instant::now();
             if state.animating {
                 state.step_animation();
             }
             if state.hover_anim {
-                state.step_hover_animation(Instant::now(), false);
+                state.step_hover_animation(now, false);
             }
             if state.height_anim.is_some() {
                 state.step_height_animation();
+            }
+            if state.screen_time_anim_active() {
+                state.step_screen_time_animation(now);
             }
             if animation_idle(
                 state.animating,
                 state.hover_anim,
                 state.height_anim.is_some(),
-            ) {
+            ) && !state.screen_time_anim_active()
+            {
                 unsafe {
                     KillTimer(hwnd, TIMER_ANIM);
                 }
@@ -2023,6 +2153,9 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+            if state.pressed_id.take().is_some() {
+                state.sync_screen_time_interaction();
+            }
             // Capture lost mid-drag: the rows keep their order.
             if state.row_drag.take().is_some() {
                 unsafe {
@@ -2107,6 +2240,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             match wparam as u16 {
                 VK_TAB => state.focus_next_target(unsafe { GetKeyState(VK_SHIFT as i32) } < 0),
                 key if state.move_grid_focus(key) => {}
+                key if state.handle_screen_time_key(key) => {}
                 // Ctrl+Up/Down moves a focused draggable row, as dragging it would.
                 key @ (VK_UP | VK_DOWN) if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 => {
                     state.move_focused_row(key == VK_UP);

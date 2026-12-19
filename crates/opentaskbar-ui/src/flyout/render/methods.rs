@@ -126,14 +126,18 @@ pub fn show_flyout_impl<'a>(
         CreateWindowExW(
             ex_style,
             class_name.as_ptr(),
-            wide(&if !is_tray {
-                String::new()
-            } else if spec.title.is_empty() {
-                // The icon grid has no heading; the window keeps its name.
-                loc::t("TrayApps")
-            } else {
-                spec.title.clone()
-            })
+            wide(
+                &if let Some(FlyoutBlock::ScreenTimePanel(panel)) = spec.blocks.first() {
+                    format!("{} · {}", panel.header_title, panel.today_total_text)
+                } else if !is_tray {
+                    String::new()
+                } else if spec.title.is_empty() {
+                    // The icon grid has no heading; the window keeps its name.
+                    loc::t("TrayApps")
+                } else {
+                    spec.title.clone()
+                },
+            )
             .as_ptr(),
             WS_POPUP,
             x + dx,
@@ -230,6 +234,16 @@ pub fn show_flyout_impl<'a>(
     } else {
         None
     };
+    let screen_time_anim = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ScreenTimePanel(panel) => Some(Box::new(ScreenTimeMotion::open(
+            panel,
+            decorative_motion_enabled(),
+        ))),
+        _ => None,
+    });
+    let screen_time_active = screen_time_anim
+        .as_ref()
+        .is_some_and(|anim| anim.is_active());
     let mut state = Box::new(FlyoutState {
         hwnd,
         tag: tag.to_owned(),
@@ -282,10 +296,13 @@ pub fn show_flyout_impl<'a>(
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,
+        pressed_id: None,
         hover_pt: None,
         hover_t: HashMap::new(),
         hover_anim: false,
         hover_frame: Instant::now(),
+        screen_time_anim,
+        screen_time_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
         editing: None,
@@ -318,8 +335,13 @@ pub fn show_flyout_impl<'a>(
         );
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        if animate && SetTimer(hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) == 0 {
+        if (animate || screen_time_active)
+            && SetTimer(hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) == 0
+        {
             state.animating = false;
+            if let Some(anim) = state.screen_time_anim.as_mut() {
+                anim.snap_all();
+            }
             state.apply_alpha(1.0);
             SetWindowPos(
                 hwnd,

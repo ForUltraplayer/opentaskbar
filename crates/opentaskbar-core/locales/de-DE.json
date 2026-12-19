@@ -206,7 +206,10 @@
     "SettingDescMarketsPrimarySymbol": "Angeheftetes Symbol auf dem Märkte-Chip. Mit Mittelklick durch alle fünf Symbole wechseln.",
     "SettingDescKickChannels": "Kommagetrennte Kick-Kanalnamen für Live-Streams und Follower. Kein Konto oder Login erforderlich.",
     "SettingDescTwitchChannels": "Kommagetrennte Twitch-Kanalnamen für Live-Streams. Kein Konto oder Login erforderlich.",
-    "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten."
+    "SettingDescWeatherPlace": "Geben Sie einen Bezirk oder Stadtteil ein, um in einer großen Stadt eine genauere Vorhersage zu erhalten.",
+    "SettingDescScreenTime": "Lokale Nutzungszeit von Apps im Vordergrund der letzten 7 Tage erfassen.",
+    "SettingDescScreenTimeTracking": "Nutzung von Apps im Vordergrund 7 Tage lang lokal speichern. Die Daten verlassen dieses Gerät nicht.",
+    "SettingDescScreenTimeClearHistory": "Gesamten lokal gespeicherten Bildschirmzeitverlauf löschen."
   },
   "other": {
     "AltTabScopeAllMonitors": "Alle Bildschirme",
@@ -1484,7 +1487,18 @@
     "StopwatchTotalTime": "Gesamt",
     "StopwatchLapSummary": "Schnellste Runde {0} · {1}  /  Durchschn. {2}",
     "QuickNotesIndex": "Notiz {0} / {1}",
-    "TodoCompletedCount": "Abgeschlossen ({0})"
+    "TodoCompletedCount": "Abgeschlossen ({0})",
+    "WidgetScreenTime": "Bildschirmzeit",
+    "ScreenTimeAtPcToday": "heute am PC",
+    "ScreenTimeDayDateFormat": "{0}, {2}. {1}",
+    "ScreenTimeWeeklyFooter": "Letzte sieben Tage: im Schnitt {0} pro Tag. Wählen Sie einen Tag, um die Apps zu sehen.",
+    "ScreenTimeNoActivity": "Für diesen Tag wurde keine App-Aktivität erfasst.",
+    "ScreenTimeTrackingPaused": "Die Erfassung der Bildschirmzeit ist pausiert.",
+    "ScreenTimeLessThanMinute": "< 1 Min.",
+    "ScreenTimeTrackingToggle": "Bildschirmzeit erfassen",
+    "ScreenTimeClearHistory": "Verlauf löschen",
+    "ScreenTimeHistoryCleared": "Bildschirmzeitverlauf gelöscht.",
+    "ScreenTimeSevenDays": "Letzte 7 Tage"
   },
   "common": {
     "SearchButtonColor": "Farbe des Suchsymbols",

@@ -498,6 +498,7 @@ pub fn live_tick_tag(tag: &str) -> bool {
                 | "weekprogress"
                 | "monthprogress"
                 | "yearprogress"
+                | "screentime"
         )
 }
 
@@ -574,6 +575,14 @@ pub fn live_tick_delay_now(interval: u32) -> u32 {
 #[must_use]
 pub fn live_tick_ms_for_spec(spec: &FlyoutSpec) -> Option<u32> {
     use crate::atmosphere::{SurfaceAtmosphere, TimerMood};
+    if let Some(panel) = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::ScreenTimePanel(panel) => Some(panel),
+        _ => None,
+    }) {
+        // Historical days and paused tracking are static (0 wakeups); today's
+        // minute-granular summary refreshes once per minute while open.
+        return (!panel.tracking_paused && panel.selected_day == 6).then_some(LIVE_MINUTE_TICK_MS);
+    }
     if let Some(
         SurfaceAtmosphere::DayProgress(_)
         | SurfaceAtmosphere::WeekProgress
@@ -874,6 +883,7 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
     }
     spec.blocks.iter().flat_map(move |block| {
         let mut row = [None; 4];
+        let mut screen_ids = 0..0;
         let mut cells: &[TrayIconCell] = &[];
         let mut tiles: &[AppTile] = &[];
         let mut buttons: &[FlyoutButton] = &[];
@@ -904,6 +914,9 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
                 row[0] = Some((*id, action(*id)));
                 row[1] = Some((*edit_id, action(*edit_id)));
             }
+            FlyoutBlock::ScreenTimePanel(panel) => {
+                screen_ids = 0..(7 + panel.apps.len().min(5) as u32);
+            }
             FlyoutBlock::TrayIconGrid(grid) => cells = grid,
             FlyoutBlock::AppTileGrid(grid) => tiles = grid,
             FlyoutBlock::ButtonBar(bar) => buttons = bar,
@@ -911,6 +924,14 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
         }
         row.into_iter()
             .flatten()
+            .chain(screen_ids.map(move |index| {
+                let id = if index < 7 {
+                    SCREEN_TIME_DAY_BASE + index
+                } else {
+                    SCREEN_TIME_ROW_BASE + index - 7
+                };
+                (id, action(id))
+            }))
             .chain(cells.iter().map(move |cell| {
                 (
                     cell.id,
@@ -1408,6 +1429,58 @@ pub enum PeriodVisual {
         days_in_year: u16,
         accent: Rgb,
     },
+}
+
+/// Hit-target ID base for the 7 selectable day bars in [`FlyoutBlock::ScreenTimePanel`].
+pub const SCREEN_TIME_DAY_BASE: u32 = 100;
+/// Hit-target ID base for the top-5 app rows in [`FlyoutBlock::ScreenTimePanel`].
+pub const SCREEN_TIME_ROW_BASE: u32 = 200;
+
+/// One app usage row inside [`ScreenTimePanelSpec`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenTimeAppRow {
+    pub accessible_name: String,
+    pub exe_key: String,
+    pub name: String,
+    pub duration_text: String,
+    pub seconds: u64,
+    /// Relative share `0.0..=1.0` compared against the day's top app.
+    pub ratio: f32,
+    pub icon: Option<Arc<FlyoutIcon>>,
+}
+
+/// One day column in the 7-day rolling Screen Time chart (index 0 = oldest, 6 = today).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenTimeDayBar {
+    pub accessible_name: String,
+    pub weekday_short: String,
+    pub full_date: String,
+    pub total_secs: u64,
+    pub duration_text: String,
+    /// Height ratio `0.0..=1.0` relative to the 7-day peak.
+    pub ratio: f32,
+    pub is_today: bool,
+}
+
+/// Complete declarative model for the local Screen Time flyout panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenTimePanelSpec {
+    pub header_title: String,
+    pub header_badge: String,
+    pub today_total_secs: u64,
+    pub today_total_text: String,
+    pub today_subtitle: String,
+    pub selected_day: usize,
+    pub selected_day_date: String,
+    pub selected_day_total_secs: u64,
+    pub selected_day_total_text: String,
+    pub today_tag: String,
+    pub apps: Vec<ScreenTimeAppRow>,
+    pub days: [ScreenTimeDayBar; 7],
+    pub average_ratio: f32,
+    pub footer: String,
+    pub empty_message: String,
+    pub tracking_paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2101,6 +2174,9 @@ pub enum FlyoutBlock {
         right_label: String,
         right_value: String,
     },
+    /// Local Screen Time dashboard panel with hero total, 7-day mini chart,
+    /// selectable 7-day bar chart, and animated top-5 app breakdown.
+    ScreenTimePanel(Box<ScreenTimePanelSpec>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

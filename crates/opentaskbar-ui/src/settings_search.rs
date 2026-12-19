@@ -1177,6 +1177,20 @@ pub fn catalog(
             "keep awake caffeine coffee sleep duration minutes hours indefinite timer",
         ),
         (
+            "screentime",
+            "ScreenTimeTrackingToggle",
+            "WidgetScreenTime",
+            "ScreenTimeTrackingEnabled",
+            "screen time track activity usage apps foreground local",
+        ),
+        (
+            "screentime",
+            "ScreenTimeClearHistory",
+            "WidgetScreenTime",
+            "ScreenTimeClearHistory",
+            "screen time clear delete reset history data local",
+        ),
+        (
             "focus",
             "FocusMinutesLabel",
             "WidgetFocus",
