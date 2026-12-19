@@ -1439,7 +1439,10 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
         if let Some(id) = stable_for(&key)
             && let Some(pins) = settings.monitor_dock_pins.remove(&key)
         {
-            settings.monitor_dock_pins.entry(id.to_owned()).or_insert(pins);
+            settings
+                .monitor_dock_pins
+                .entry(id.to_owned())
+                .or_insert(pins);
             changed = true;
         }
     }
