@@ -766,8 +766,7 @@ impl DockState {
                 && self.settings.start_action == StartButtonAction::Launcher);
         if is_search_press {
             start_menu_state::note_search_press(now);
-            let was_open = start_menu_state::search_is_open()
-                || start_menu_state::search_was_open_at_press(now);
+            let was_open = self.search_open_on_this_dock(now);
             self.pressed_shell_search_was_open = was_open;
             if !was_open {
                 let foreground = unsafe { GetForegroundWindow() } as usize;
@@ -976,19 +975,30 @@ impl DockState {
         self.begin_content_order_drag(layout::ContentItem::Tray, main);
     }
 
-    /// Search button toggle: a press that found Search open dismisses it and
-    /// returns focus instead of letting Windows' light-dismiss reopen Search.
+    fn search_open_on_this_dock(&self, now: Instant) -> bool {
+        use crate::platform::start_menu_state;
+        let hwnd = opentaskbar_shell::flyout_reposition::find_search_window()
+            .unwrap_or_else(start_menu_state::search_window);
+        hwnd != 0
+            && win32::is_window_on_monitor(hwnd, self.monitor.handle)
+            && (start_menu_state::search_is_open()
+                || start_menu_state::search_was_open_at_press(now))
+    }
+
+    /// Keep light-dismiss tied to the display where the press started.
     pub(crate) fn toggle_search_menu(&mut self) {
         use crate::platform::start_menu_state;
-        let now = Instant::now();
-        let was_open =
-            self.pressed_shell_search_was_open || start_menu_state::search_was_open_at_press(now);
-        self.pressed_shell_search_was_open = false;
+        let was_open = std::mem::take(&mut self.pressed_shell_search_was_open)
+            || self.search_open_on_this_dock(Instant::now());
         if was_open {
             let hwnd = opentaskbar_shell::flyout_reposition::find_search_window()
                 .unwrap_or_else(start_menu_state::search_window);
-            if hwnd != 0 {
-                let _ = opentaskbar_shell::flyout_reposition::close_search(hwnd);
+            if hwnd != 0 && !win32::is_window_on_monitor(hwnd, self.monitor.handle) {
+                return;
+            }
+            opentaskbar_shell::taskbar::cancel_search_open();
+            if hwnd != 0 && !opentaskbar_shell::flyout_reposition::close_search(hwnd) {
+                return;
             }
             start_menu_state::reset_search();
             restore_app_foreground(self.start_restore_hwnd, hwnd);

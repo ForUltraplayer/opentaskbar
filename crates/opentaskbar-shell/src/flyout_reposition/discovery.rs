@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     COMPLEXREGION, GetMonitorInfoW, GetWindowRgnBox, HMONITOR, MONITOR_DEFAULTTONEAREST,
-    MONITORINFOEXW, MonitorFromRect, SIMPLEREGION,
+    MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow, SIMPLEREGION,
 };
 use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
 use windows_sys::Win32::System::Threading::{
@@ -20,7 +20,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetSystemMetrics, GetWindowRect,
+    EnumWindows, FindWindowExW, FindWindowW, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN, SetWindowPos,
 };
 
@@ -325,10 +326,60 @@ pub(crate) fn find_search_windows() -> Vec<usize> {
     windows
 }
 
-/// Returns the largest currently live Search flyout window, if any.
+/// The active input queue can focus a child or owned popup. Always move
+/// its validated Search host, never a different panel that happens to be
+/// larger or already on the destination monitor.
+fn search_input_host(candidates: &[usize]) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut gui = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: query the foreground queue without attaching to it. Ancestor
+    // handles are only compared with process-validated Search candidates.
+    unsafe {
+        let focus = if GetGUIThreadInfo(0, &raw mut gui) != 0 && !gui.hwndFocus.is_null() {
+            gui.hwndFocus
+        } else {
+            GetForegroundWindow()
+        };
+        [
+            focus,
+            GetAncestor(focus, GA_ROOT),
+            GetAncestor(focus, GA_ROOTOWNER),
+        ]
+        .into_iter()
+        .map(|hwnd| hwnd as usize)
+        .find(|hwnd| candidates.contains(hwnd))
+    }
+}
+
+pub(crate) fn active_search_window() -> Option<usize> {
+    search_input_host(&find_search_windows())
+}
+
+pub(crate) fn find_search_window_for_anchor(anchor: Anchor) -> Option<usize> {
+    let mut candidates = find_search_windows();
+    if let Some(active) = search_input_host(&candidates) {
+        return Some(active);
+    }
+    if candidates.len() > 1 {
+        let target = monitor_work_area(anchor)?.0;
+        // SAFETY: invalidated candidates yield a null monitor.
+        candidates.retain(|&hwnd| unsafe {
+            MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONULL) == target
+        });
+    }
+    largest_window(candidates)
+}
+
+/// Prefer the host receiving keyboard input for close and state queries.
 #[must_use]
 pub fn find_search_window() -> Option<usize> {
-    largest_window(find_search_windows())
+    let candidates = find_search_windows();
+    search_input_host(&candidates).or_else(|| largest_window(candidates))
 }
 
 /// Control Center is a specific window class; the PID check keeps a spoofed

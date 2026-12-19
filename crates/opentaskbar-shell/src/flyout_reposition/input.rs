@@ -226,7 +226,8 @@ fn send_escape_to_window(hwnd: usize, label: &str) {
 }
 
 fn search_is_closed(hwnd: usize) -> bool {
-    close_is_verified(is_window_live(hwnd), find_search_window() == Some(hwnd))
+    let live = is_window_live(hwnd);
+    close_is_verified(live, !live && find_search_window() == Some(hwnd))
 }
 
 fn wait_for_search_close(hwnd: usize, timeout: Duration) -> bool {
@@ -325,19 +326,13 @@ pub fn close_start(hwnd: usize, on_verified: impl FnOnce() + Send + 'static) -> 
 /// cleanly instead of reopening it.
 pub fn close_search(hwnd: usize) -> bool {
     let _: u64 = bump_generation(FlyoutKind::Search);
-    let hwnd = if is_window_live(hwnd) {
-        hwnd
-    } else if let Some(live) = find_search_window() {
-        live
-    } else {
-        return true;
-    };
-    send_escape_to_window(hwnd, "SearchAnchor");
-    if wait_for_search_close(hwnd, Duration::from_millis(180)) {
+    if !super::discovery::is_valid_host_hwnd(hwnd, flyout_writer::SEARCH_EXES) {
         return true;
     }
+    // Escape belongs to this exact host. Other Search windows can share
+    // its process; a global key or a foreground transfer can dismiss them.
     post_escape(hwnd as HWND);
-    let verified = wait_for_search_close(hwnd, Duration::from_millis(120));
+    let verified = wait_for_search_close(hwnd, Duration::from_millis(180));
     if !verified {
         log::warn(format!(
             "SearchAnchor ESC could not verify close of hwnd {hwnd:#x}."

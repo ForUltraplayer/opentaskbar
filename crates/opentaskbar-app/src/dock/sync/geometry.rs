@@ -1875,6 +1875,9 @@ impl DockState {
     /// Non-blocking flyout trigger: open paths only post a message, leaving the
     /// anchor lookup and worker spawn to the UI thread's normal message pump.
     pub(crate) fn request_flyout_anchor(&self, kind: FlyoutKind) {
+        if kind == FlyoutKind::Search {
+            crate::platform::start_menu_state::bind_search_owner(self.hwnd);
+        }
         unsafe {
             let _ = PostMessageW(
                 self.hwnd as HWND,

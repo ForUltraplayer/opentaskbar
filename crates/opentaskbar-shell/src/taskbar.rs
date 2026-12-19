@@ -26,11 +26,10 @@ use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0, ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetShellWindow, GetSystemMetrics, HWND_BROADCAST, IsWindow, IsWindowVisible,
+    FindWindowW, GetSystemMetrics, HWND_BROADCAST, IsWindow, IsWindowVisible,
     RegisterWindowMessageW, SM_CMONITORS, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SendNotifyMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    ShowWindowAsync,
+    SWP_SHOWWINDOW, SendNotifyMessageW, SetWindowPos, ShowWindow, ShowWindowAsync,
 };
 
 use crate::{appbar, flyout_writer, journal, modifiers, native_tray, session, watchdog};
@@ -923,6 +922,11 @@ const SEARCH_CHORD: [u16; 2] = [VK_LWIN, b'S' as u16];
 const SEARCH_MODIFIER_WAIT: Duration = Duration::from_millis(250);
 const SEARCH_POLL_INTERVAL: Duration = Duration::from_millis(20);
 static SEARCH_OPEN: Mutex<()> = Mutex::new(());
+static SEARCH_REQUEST: AtomicUsize = AtomicUsize::new(0);
+
+pub fn cancel_search_open() {
+    SEARCH_REQUEST.fetch_add(1, Ordering::AcqRel);
+}
 
 fn poll_search_condition(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
@@ -953,19 +957,13 @@ fn try_search_chord(
     modifiers_released() && send() && verify()
 }
 
-fn search_is_visible() -> bool {
-    !crate::flyout_reposition::find_search_windows().is_empty()
-}
-
 fn search_is_visible_on_owner_monitor(owner_hwnd: usize) -> bool {
     // SAFETY: monitor queries tolerate a destroyed owner or Search HWND.
     let monitor = unsafe { MonitorFromWindow(owner_hwnd as HWND, MONITOR_DEFAULTTONULL) };
     !monitor.is_null()
-        && crate::flyout_reposition::find_search_windows()
-            .into_iter()
-            .any(|hwnd| unsafe {
-                MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONULL) == monitor
-            })
+        && crate::flyout_reposition::active_search_window().is_some_and(|hwnd| unsafe {
+            MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONULL) == monitor
+        })
 }
 
 fn launch_search_protocol(owner_hwnd: usize) -> bool {
@@ -1006,51 +1004,50 @@ fn launch_search_protocol(owner_hwnd: usize) -> bool {
 
 /// Opens Windows Search on a worker so input and shell hooks can keep pumping.
 pub fn open_search_with_owner(owner_hwnd: usize) {
+    let generation = SEARCH_REQUEST
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
     spawn_shortcut(move || {
-        let Ok(_request) = SEARCH_OPEN.try_lock() else {
+        let current = || {
+            SEARCH_REQUEST.load(Ordering::Acquire) == generation
+                // SAFETY: only a live originating Dock can request a shell action.
+                && unsafe { IsWindow(owner_hwnd as HWND) != 0 }
+        };
+        let Ok(_request) = SEARCH_OPEN.lock() else {
+            log::warn("Windows Search request lock was poisoned.");
             return;
         };
-        if search_is_visible() {
+        // The anchor worker transfers the active host between displays.
+        // Sending Win+S here would toggle that same keyboard host closed.
+        if !current() || crate::flyout_reposition::active_search_window().is_some() {
             return;
         }
+        let finished = || !current() || search_is_visible_on_owner_monitor(owner_hwnd);
         let mut sent = false;
         let verified = try_search_chord(
-            || poll_search_condition(SEARCH_MODIFIER_WAIT, search_modifiers_released),
             || {
-                sent = send_chord(&SEARCH_CHORD);
-                sent
-            },
-            || {
-                poll_search_condition(Duration::from_millis(500), || {
-                    search_is_visible_on_owner_monitor(owner_hwnd)
+                poll_search_condition(SEARCH_MODIFIER_WAIT, || {
+                    !current() || search_modifiers_released()
                 })
             },
+            || {
+                sent = current() && send_chord(&SEARCH_CHORD);
+                sent
+            },
+            || poll_search_condition(Duration::from_millis(500), finished),
         );
         if sent {
             if !verified {
                 log::warn("Windows Search input was sent but the target monitor was not verified.");
             }
-            return;
-        }
-        if launch_search_protocol(owner_hwnd) {
-            if !poll_search_condition(Duration::from_millis(900), || {
-                search_is_visible_on_owner_monitor(owner_hwnd)
-            }) {
+        } else if current() {
+            if !launch_search_protocol(owner_hwnd) {
+                log::warn("Windows Search launch failed.");
+            } else if !poll_search_condition(Duration::from_millis(900), finished) {
                 log::warn(
                     "Windows Search launch was accepted but the target monitor was not verified.",
                 );
             }
-            return;
-        }
-        // Retry only when neither input nor Shell activation was accepted.
-        // SAFETY: the shell HWND is borrowed from this session.
-        let focused = unsafe { SetForegroundWindow(GetShellWindow()) != 0 };
-        if !focused || !search_modifiers_released() || !send_chord(&SEARCH_CHORD) {
-            log::warn("Windows Search did not become visible.");
-        } else if !poll_search_condition(Duration::from_millis(500), || {
-            search_is_visible_on_owner_monitor(owner_hwnd)
-        }) {
-            log::warn("Windows Search input was sent but the target monitor was not verified.");
         }
     });
 }

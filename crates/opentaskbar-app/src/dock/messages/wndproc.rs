@@ -1060,6 +1060,11 @@ unsafe extern "system" fn dock_wnd_proc(
         }
         WM_APP_EXTERNAL_FOREGROUND => {
             state.note_external_foreground();
+            if let Some(host) = crate::platform::start_menu_state::search_host_for(state.hwnd)
+                && !win32::is_window_on_monitor(host, state.monitor.handle)
+            {
+                state.request_flyout_anchor(FlyoutKind::Search);
+            }
             0
         }
         WM_APP_EXTERNAL_COMMAND => {

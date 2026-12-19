@@ -24,10 +24,9 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::discovery::{
-    anchor_display, apply_position, find_control_center_window, find_search_windows,
+    anchor_display, apply_position, find_control_center_window, find_search_window_for_anchor,
     find_start_window, is_core_window, is_valid_host_hwnd, is_valid_hwnd, is_window_live,
-    largest_window, rect_area, window_belongs_to, window_pid, window_rect, window_region,
-    work_area,
+    rect_area, window_belongs_to, window_pid, window_rect, window_region, work_area,
 };
 use super::geometry::{
     anchor_fits_edge, compute_flyout_target, compute_search_target, edge_implied_by_anchor,
@@ -1417,10 +1416,9 @@ pub fn apply_cached_search_window(anchor: Anchor) -> bool {
     let Some(entry) = CACHED_SEARCH_WINDOW.lock().ok().and_then(|slot| *slot) else {
         return false;
     };
-    // The cached panel can be translated to another display with the same
-    // work-area size and DPI. Its original screen origin is not an identity.
-    if entry.work.width() != work.width()
-        || entry.work.height() != work.height()
+    // A cached host on a different monitor can still own a live input
+    // context. Only live discovery may transfer that host across displays.
+    if entry.work != work
         || window_pid(entry.hwnd) != entry.pid
         || !window_belongs_to(entry.hwnd, flyout_writer::SEARCH_EXES)
     {
@@ -1466,7 +1464,7 @@ fn search_worker(anchor: Anchor, edge: DockEdge, token: u64, writer_token: u64, 
         if cancelled(FlyoutKind::Search, token, writer_token) {
             return;
         }
-        let Some(hwnd) = largest_window(find_search_windows()) else {
+        let Some(hwnd) = find_search_window_for_anchor(anchor) else {
             continue;
         };
         let Some(rect) = window_rect(hwnd) else {

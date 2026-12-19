@@ -38,8 +38,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible,
+    EnumWindows, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible,
 };
 
 use opentaskbar_core::log;
@@ -86,6 +86,8 @@ enum HostKind {
 
 #[derive(Default)]
 struct SearchInner {
+    owner: usize,
+    input_host: usize,
     is_open: bool,
     closed_at: Option<Instant>,
     pressed_at: Option<Instant>,
@@ -93,6 +95,8 @@ struct SearchInner {
 }
 
 static SEARCH_STATE: Mutex<SearchInner> = Mutex::new(SearchInner {
+    owner: 0,
+    input_host: 0,
     is_open: false,
     closed_at: None,
     pressed_at: None,
@@ -765,13 +769,16 @@ unsafe extern "system" fn on_cloak_event(
         }
         if is_search_menu_process(hwnd) {
             if event_type == EVENT_OBJECT_UNCLOAKED {
-                if let Ok(mut state) = SEARCH_STATE.lock() {
+                if let Ok(mut state) = SEARCH_STATE.lock()
+                    && (state.input_host == 0 || state.input_host == hwnd as usize)
+                {
                     state.is_open = true;
                     state.closed_at = None;
                     state.window = hwnd as usize;
                 }
             } else if event_type == EVENT_OBJECT_CLOAKED
                 && let Ok(mut state) = SEARCH_STATE.lock()
+                && state.window == hwnd as usize
             {
                 state.is_open = false;
                 state.closed_at = Some(Instant::now());
@@ -848,20 +855,29 @@ unsafe extern "system" fn on_foreground_event(
     if event_type != EVENT_SYSTEM_FOREGROUND || object_id != OBJID_WINDOW || hwnd.is_null() {
         return;
     }
-    if let Some(notify) = ON_FOREGROUND.get() {
-        notify();
-    }
-    if is_search_menu_process(hwnd) && is_on_screen(hwnd) {
-        if let Ok(mut state) = SEARCH_STATE.lock() {
+    // WinEvent delivery is asynchronous. Do not transfer a newer keyboard
+    // session back to an old host, or release it for an owned input popup.
+    // SAFETY: read-only USER queries, outside the state lock.
+    let (foreground, root) = unsafe { (GetForegroundWindow(), GetAncestor(hwnd, GA_ROOTOWNER)) };
+    let search = foreground == hwnd && is_search_menu_process(hwnd) && is_on_screen(hwnd);
+    if foreground == hwnd
+        && let Ok(mut state) = SEARCH_STATE.lock()
+    {
+        if search {
             state.is_open = true;
             state.closed_at = None;
             state.window = hwnd as usize;
+            state.input_host = hwnd as usize;
+        } else if state.input_host != 0 && root as usize != state.input_host {
+            // End the binding on focus transfer. A later native Win+S must
+            // never inherit the last dock's requested display.
+            state.input_host = 0;
+            state.owner = 0;
+            state.is_open = false;
         }
-    } else if let Ok(mut state) = SEARCH_STATE.lock()
-        && state.is_open
-        && opentaskbar_shell::flyout_reposition::find_search_window().is_none()
-    {
-        state.is_open = false;
+    }
+    if let Some(notify) = ON_FOREGROUND.get() {
+        notify();
     }
     let is_start = is_start_menu_process(hwnd) && is_on_screen(hwnd);
     if is_start {
@@ -1113,8 +1129,23 @@ pub fn search_window() -> usize {
     SEARCH_STATE.lock().map(|state| state.window).unwrap_or(0)
 }
 
+/// The native text field and IME belong to Windows. Keep just the dock
+/// that requested this session and the host receiving keyboard input.
+pub fn bind_search_owner(owner: usize) {
+    if let Ok(mut state) = SEARCH_STATE.lock() {
+        state.owner = owner;
+    }
+}
+
+pub fn search_host_for(owner: usize) -> Option<usize> {
+    let state = SEARCH_STATE.lock().ok()?;
+    (state.owner == owner && state.is_open && state.input_host != 0).then_some(state.input_host)
+}
+
 pub fn reset_search() {
     if let Ok(mut state) = SEARCH_STATE.lock() {
+        state.owner = 0;
+        state.input_host = 0;
         state.is_open = false;
         state.closed_at = None;
         state.pressed_at = None;
