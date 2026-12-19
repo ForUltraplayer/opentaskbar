@@ -42,6 +42,7 @@ pub fn compute_no_overlap_max_scale(
         || cell_size <= 0.0
         || !visual_icon_size.is_finite()
         || visual_icon_size <= 0.0
+        || !configured_max.is_finite()
         || configured_max <= 1.0
     {
         return 1.0;
@@ -51,7 +52,10 @@ pub fn compute_no_overlap_max_scale(
     let combined_slope = 0.5 * (1.0 + neighbour_falloff);
     let margin = (cell_size - MIN_NO_OVERLAP_GAP_DIPS - visual_icon_size).max(0.0);
     let safe_delta = margin / (visual_icon_size * combined_slope);
-    (1.0 + safe_delta).clamp(1.08, configured_max)
+    // A user-sized peak below the default no-overlap floor must yield the
+    // requested scale, not invert the clamp bounds (which panics).
+    let floor = 1.08_f32.min(configured_max);
+    (1.0 + safe_delta).clamp(floor, configured_max)
 }
 
 pub fn free_expansion(maximum: f32, used: f32, scrollable_overflow: f32) -> f32 {
