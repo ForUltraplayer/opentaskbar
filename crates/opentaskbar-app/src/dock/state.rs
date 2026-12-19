@@ -702,6 +702,7 @@ impl DockSlot {
 #[derive(Clone, Copy, Debug)]
 pub struct DragState {
     pub(crate) idx: usize,
+    pub(crate) shift_at_press: bool,
     pub(crate) start_x: f32,
     pub(crate) start_cross: f32,
     pub(crate) current_x: f32,

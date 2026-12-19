@@ -1716,7 +1716,7 @@ fn owner_monitor(owner: usize) -> Option<opentaskbar_platform::monitors::Monitor
 
 fn launch_app_from_owner(owner: usize, path: String) {
     if let Some(monitor) = owner_monitor(owner) {
-        pins::launch_app_on_monitor(path, None, false, monitor);
+        pins::launch_app_on_monitor(path, None, false, owner, monitor);
     } else {
         pins::launch_app(path, None, false);
     }

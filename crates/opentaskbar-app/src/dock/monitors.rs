@@ -99,7 +99,7 @@ impl DockState {
     /// Preserve the originating display for new Shell launches. Activating an
     /// existing window continues through the normal activation path.
     pub(crate) fn launch_app_on_dock(&self, path: String, window: Option<usize>, elevated: bool) {
-        pins::launch_app_on_monitor(path, window, elevated, self.monitor.clone());
+        pins::launch_app_on_monitor(path, window, elevated, self.hwnd, self.monitor.clone());
     }
 }
 

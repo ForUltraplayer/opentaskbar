@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::w;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, GetLastError, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_CANCELLED, GetLastError, HWND as RawHwnd, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
@@ -73,14 +73,39 @@ pub fn launch_app_on_monitor(
     source: String,
     window: Option<usize>,
     elevated: bool,
+    dock: usize,
     monitor: crate::monitors::MonitorInfo,
 ) {
     launch_impl(
         move || resolve_app_target(source, window),
         elevated,
         None,
-        Some(monitor),
+        Some(LaunchOrigin { dock, monitor }),
     );
+}
+
+struct LaunchOrigin {
+    dock: usize,
+    monitor: crate::monitors::MonitorInfo,
+}
+
+impl LaunchOrigin {
+    fn owner_on(&self, target: HMONITOR) -> RawHwnd {
+        let owner = self.dock as RawHwnd;
+        let mut pid = 0;
+        // SAFETY: the dock can be rebuilt during target resolution. Only
+        // supply a live window of this process on the requested display.
+        unsafe {
+            if !target.is_null()
+                && GetWindowThreadProcessId(owner, &raw mut pid) != 0
+                && pid == std::process::id()
+                && MonitorFromWindow(owner, MONITOR_DEFAULTTONULL) == target
+            {
+                return owner;
+            }
+        }
+        std::ptr::null_mut()
+    }
 }
 
 /// Windows Settings URI used when `cleanmgr.exe` is absent (e.g. Server/LTSC SKUs).
@@ -456,7 +481,7 @@ fn launch_impl(
     target: impl FnOnce() -> String + Send + 'static,
     elevated: bool,
     args: Option<String>,
-    monitor: Option<crate::monitors::MonitorInfo>,
+    origin: Option<LaunchOrigin>,
 ) {
     let worker = std::thread::Builder::new()
         .name("opentaskbar-launch".into())
@@ -475,7 +500,7 @@ fn launch_impl(
                 return;
             }
             if let Err(error) =
-                execute_shell_target(&target, elevated, args.as_deref(), monitor.as_ref())
+                execute_shell_target(&target, elevated, args.as_deref(), origin.as_ref())
                 && error != ERROR_CANCELLED
             {
                 log::warn(format!(
@@ -495,8 +520,9 @@ fn execute_shell_target(
     target: &str,
     elevated: bool,
     args: Option<&str>,
-    monitor: Option<&crate::monitors::MonitorInfo>,
+    origin: Option<&LaunchOrigin>,
 ) -> Result<(), u32> {
+    let monitor = origin.map(|origin| &origin.monitor);
     let monitor_handle = monitor
         .and_then(resolve_launch_monitor)
         .unwrap_or(std::ptr::null_mut());
@@ -534,6 +560,9 @@ fn execute_shell_target(
         });
     // Resolve at launch time because display handles can change after a topology event.
     let mut info = SHELLEXECUTEINFOW {
+        hwnd: origin.map_or(std::ptr::null_mut(), |origin| {
+            origin.owner_on(monitor_handle)
+        }),
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The worker has no message loop and exits as soon as the shell hands off the launch.
         fMask: SEE_MASK_NOASYNC
@@ -624,7 +653,7 @@ fn execute_shell_target(
                 let foreground = watch.last_foreground;
                 let hwnd = watch.candidate.map_or(0, |(hwnd, _)| hwnd);
                 let mut watch = watch;
-                if result == "position-requested" {
+                if matches!(result, "position-requested" | "already-on-target") {
                     let candidate = watch.candidate;
                     watch.phase = LaunchWatchPhase::Placing;
                     LAUNCH_WINDOW_WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
@@ -673,8 +702,9 @@ fn execute_shell_target(
 /// Re-resolve the display after topology changes. A disconnected stable ID must
 /// never be replaced with whichever display now occupies the old coordinates.
 fn resolve_launch_monitor(monitor: &crate::monitors::MonitorInfo) -> Option<HMONITOR> {
-    crate::monitors::enumerate_display_monitors()
-        .into_iter()
+    let current = crate::monitors::enumerate_display_monitors();
+    let stable_match = current
+        .iter()
         .find(|current| match monitor.stable_id.as_deref() {
             Some(id) => current
                 .stable_id
@@ -683,6 +713,17 @@ fn resolve_launch_monitor(monitor: &crate::monitors::MonitorInfo) -> Option<HMON
             None => current
                 .device_name
                 .eq_ignore_ascii_case(&monitor.device_name),
+        });
+    // A transient CCD miss must not redirect a launch to a different display.
+    stable_match
+        .or_else(|| {
+            current.iter().find(|display| {
+                display.stable_id.is_none()
+                    && display.handle == monitor.handle
+                    && display
+                        .device_name
+                        .eq_ignore_ascii_case(&monitor.device_name)
+            })
         })
         .map(|current| current.handle as HMONITOR)
         .filter(|handle| !handle.is_null())
@@ -1001,7 +1042,7 @@ fn place_warm_window_during_shell_call(hwnd: usize, pid: u32) {
         .map_or("target-unavailable", |monitor| {
             place_new_process_window(monitor, &snapshot)
         });
-    if result == "position-requested" {
+    if matches!(result, "position-requested" | "already-on-target") {
         log::info(format!(
             "Launch monitor: warm-placement-during-shell hwnd={hwnd:#x}"
         ));

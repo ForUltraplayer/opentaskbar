@@ -949,6 +949,7 @@ impl DockState {
                 current_x: main,
                 grab_offset_x: main - center,
                 active: false,
+                shift_at_press: win32::is_shift_down(),
                 merge_candidate: None,
                 merge_target: None,
             });
@@ -1472,6 +1473,11 @@ impl DockState {
             }
             return;
         }
+        // The hook can deliver the release after Shift has already gone up.
+        // Only the originating dock's matching app press can carry that intent.
+        let shift_pressed = self.drag.is_some_and(|drag| {
+            !drag.active && drag.shift_at_press && self.pressed_idx == Some(drag.idx)
+        });
         let was_drag = self.finish_drag();
         // Re-hit-test on release like every other target: a modal, a slot list
         // refresh or an auto-hide slide can invalidate the press snapshot, while
@@ -1490,8 +1496,9 @@ impl DockState {
             && let Some(slot) = self.slots.get_mut(idx)
         {
             let group_index = slot.group_index;
-            let shift = win32::is_shift_down();
-            let ctrl = win32::is_ctrl_down();
+            let shift_down = win32::is_shift_down();
+            let shift = shift_pressed || shift_down;
+            let ctrl = shift_down && win32::is_ctrl_down();
             let hwnds = slot.hwnds();
             let launch_path = slot.launch_path.clone();
             let identities: Vec<(usize, u32)> =
@@ -1529,7 +1536,7 @@ impl DockState {
             // Multi-window clicks activate/cycle the app's windows directly.
             // Shift+click keeps the classic "launch a new instance" behaviour.
             if shift || !self.activate_dock_windows(idx, &identities) {
-                self.launch_app_on_dock(launch_path, hwnds.first().copied(), ctrl && shift);
+                self.launch_app_on_dock(launch_path, hwnds.first().copied(), ctrl);
             }
         } else {
             self.update_visuals();
