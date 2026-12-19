@@ -12,10 +12,101 @@ use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWLP_USERDATA, GetForegroundWindow, GetWindowLongPtrW, WM_APP, WindowFromPoint,
+    GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowLongPtrW, GetWindowThreadProcessId, WM_APP, WindowFromPoint,
 };
+
+#[derive(Clone, Copy)]
+struct GuiSnapshot {
+    thread: u32,
+    active: usize,
+    focus: usize,
+    capture: usize,
+    flags: u32,
+}
+
+// Read-only, one-shot query. Windows may return transient handles during activation.
+fn gui_snapshot(thread: u32) -> Option<GuiSnapshot> {
+    if thread == 0 {
+        return None;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the structure is initialized with the required size.
+    (unsafe { GetGUIThreadInfo(thread, &raw mut info) } != 0).then_some(GuiSnapshot {
+        thread,
+        active: info.hwndActive as usize,
+        focus: info.hwndFocus as usize,
+        capture: info.hwndCapture as usize,
+        flags: info.flags,
+    })
+}
+
+fn foreground_snapshot() -> (usize, Option<GuiSnapshot>) {
+    // SAFETY: these read-only queries accept a window that may have been destroyed.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+        };
+        (foreground as usize, gui_snapshot(thread))
+    }
+}
+
+fn describe_gui(snapshot: Option<GuiSnapshot>) -> String {
+    snapshot.map_or_else(
+        || "unavailable".to_owned(),
+        |s| {
+            format!(
+                "thread={},active={:#x},focus={:#x},capture={:#x},flags={:#x}",
+                s.thread, s.active, s.focus, s.capture, s.flags
+            )
+        },
+    )
+}
+
+fn describe_style(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return "unavailable".to_owned();
+    }
+    // SAFETY: style queries do not modify the window.
+    unsafe {
+        format!(
+            "style={:#x},exstyle={:#x}",
+            GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+        )
+    }
+}
+
+/// Record the overlay at visibility transitions without tracing animation frames.
+pub(crate) fn window_lifecycle(surface: &str, action: &str, hwnd: HWND) {
+    if !enabled() {
+        return;
+    }
+    let (fg, gui) = foreground_snapshot();
+    event(
+        action,
+        &[
+            ("surface", surface.to_owned()),
+            ("hwnd", fmt_hwnd(hwnd)),
+            ("style", describe_style(hwnd)),
+            ("fg", format!("{fg:#x}")),
+            ("foreground_gui", describe_gui(gui)),
+            (
+                "ui_thread",
+                describe_gui(gui_snapshot(unsafe { GetCurrentThreadId() })),
+            ),
+        ],
+    );
+}
 
 pub(crate) const WM_INPUT_TRACE_HOOK: u32 = WM_APP + 0x7C;
 
@@ -25,6 +116,7 @@ enum HookEvent {
         x: i32,
         y: i32,
         foreground: usize,
+        gui: Option<GuiSnapshot>,
     },
     RoutedUp {
         hwnd: usize,
@@ -87,14 +179,27 @@ pub(crate) fn drain_hook_events() {
                 x,
                 y,
                 foreground,
-            } => event(
-                "hook-click",
-                &[
-                    ("phase", if down { "down" } else { "up" }.to_owned()),
-                    ("point", format!("{x},{y}")),
-                    ("fg", format!("{foreground:#x}")),
-                ],
-            ),
+                gui,
+            } => {
+                // WindowFromPoint is deliberately deferred off the low-level hook.
+                // The result describes the drain time and can differ from the click.
+                let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+                event(
+                    "hook-click",
+                    &[
+                        ("phase", if down { "down" } else { "up" }.to_owned()),
+                        ("point", format!("{x},{y}")),
+                        ("fg", format!("{foreground:#x}")),
+                        ("gui_at_hook", describe_gui(gui)),
+                        ("hit_at_drain", fmt_hwnd(hit)),
+                        ("hit_style_at_drain", describe_style(hit)),
+                        (
+                            "dock_thread_at_drain",
+                            describe_gui(gui_snapshot(unsafe { GetCurrentThreadId() })),
+                        ),
+                    ],
+                );
+            }
             HookEvent::RoutedUp { hwnd, generation } => hook("hook-route-up", hwnd, generation),
         }
     }
@@ -217,13 +322,13 @@ pub(crate) fn activation(target: usize) {
 /// from one OpenTaskbar consumed.
 pub(crate) fn hook_click(down: bool, point: POINT) {
     if HOOK_QUEUE.get().is_some() {
-        // SAFETY: read-only foreground query at the time of the hook event.
-        let foreground = unsafe { GetForegroundWindow() } as usize;
+        let (foreground, gui) = foreground_snapshot();
         queue_hook_event(HookEvent::Click {
             down,
             x: point.x,
             y: point.y,
             foreground,
+            gui,
         });
     }
 }

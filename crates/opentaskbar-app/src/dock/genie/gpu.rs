@@ -1269,6 +1269,7 @@ impl Overlay {
         unsafe {
             ShowWindow(self.window.0.0, SW_SHOWNOACTIVATE);
         }
+        crate::dock::input_trace::window_lifecycle("genie", "overlay-show", self.window.0.0);
     }
 
     /// Shows the overlay positioned immediately behind `dock_hwnd` in the topmost
@@ -1293,6 +1294,7 @@ impl Overlay {
         unsafe {
             ShowWindow(self.window.0.0, SW_HIDE);
         }
+        crate::dock::input_trace::window_lifecycle("genie", "overlay-hide", self.window.0.0);
     }
 }
 
