@@ -34,28 +34,27 @@ fn dock_layout_changed(
     let old = resolve_dock_monitors(previous, settings);
     let new = resolve_dock_monitors(current, settings);
     old.len() != new.len()
-        || old
-            .iter()
-            .zip(&new)
-            .any(|((old, old_main), (new, new_main))| {
-                old_main != new_main
-                    || old.handle != new.handle
-                    || (old.left, old.top, old.right, old.bottom)
-                        != (new.left, new.top, new.right, new.bottom)
-                    || old.dpi_scale.to_bits() != new.dpi_scale.to_bits()
-                    || old.is_primary != new.is_primary
-                    // A recovered CCD identity rebinds saved per-display
-                    // settings, and a renamed GDI device changes their keys:
-                    // keep the rebuild `same_display_topology` requested for
-                    // those. A temporary loss of identity alone changes
-                    // nothing.
-                    || match (old.stable_id.as_deref(), new.stable_id.as_deref()) {
-                        (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
-                        (None, Some(_)) => true,
-                        _ => false,
-                    }
-                    || !old.device_name.eq_ignore_ascii_case(&new.device_name)
-            })
+        || old.iter().any(|(old, old_main)| {
+            let Some((new, new_main)) = new.iter().find(|(new, _)| new.handle == old.handle) else {
+                return true;
+            };
+            old_main != new_main
+                || (old.left, old.top, old.right, old.bottom)
+                    != (new.left, new.top, new.right, new.bottom)
+                || old.dpi_scale.to_bits() != new.dpi_scale.to_bits()
+                || old.is_primary != new.is_primary
+                // A recovered CCD identity rebinds saved per-display
+                // settings, and a renamed GDI device changes their keys:
+                // keep the rebuild `same_display_topology` requested for
+                // those. A temporary loss of identity alone changes
+                // nothing.
+                || match (old.stable_id.as_deref(), new.stable_id.as_deref()) {
+                    (Some(old), Some(new)) => !old.eq_ignore_ascii_case(new),
+                    (None, Some(_)) => true,
+                    _ => false,
+                }
+                || !old.device_name.eq_ignore_ascii_case(&new.device_name)
+        })
 }
 
 /// Bounded field-level summary of two monitor snapshots for the log, so a
