@@ -911,16 +911,12 @@ pub fn start_background_watcher() {
             // Let the dock settle on startup before hitting the network.
             std::thread::sleep(Duration::from_secs(15));
             let mut last_notified_tag: Option<String> = None;
-            // A launched updater is not a completed install: retry with bounded
-            // exponential backoff instead of sleeping four hours.
-            let mut update_retry = Duration::from_secs(120);
             loop {
                 let settings = opentaskbar_core::settings::try_load_from(
                     &opentaskbar_core::paths::settings_path(),
                 )
                 .ok();
                 let check_updates = settings.as_ref().is_none_or(|s| s.check_updates);
-                let mut retry_update = false;
                 if check_updates && let Ok(Some(release)) = find_newer() {
                     if settings.is_some_and(|settings| settings.auto_update) {
                         opentaskbar_core::log::info(format!(
@@ -930,21 +926,16 @@ pub fn start_background_watcher() {
                         let outcome = apply_update(&DetailedRelease::from(&release), false, true);
                         if outcome.success {
                             opentaskbar_core::log::info(format!(
-                                "Native updater launched for {}; re-checking in {} s if the dock stays alive.",
-                                release.version,
-                                update_retry.as_secs()
+                                "Native updater launched for {}; waiting for clean shutdown.",
+                                release.version
                             ));
-                            std::thread::sleep(update_retry);
-                            update_retry = (update_retry * 2).min(Duration::from_secs(4 * 60 * 60));
+                            std::thread::sleep(Duration::from_secs(4 * 60 * 60));
                             continue;
                         }
                         opentaskbar_core::log::warn(format!(
-                            "Auto-update for {} failed ({:?}); retrying in {} s.",
-                            release.version,
-                            outcome.error_key,
-                            update_retry.as_secs()
+                            "Auto-update for {} failed ({:?}); will notify user.",
+                            release.version, outcome.error_key
                         ));
-                        retry_update = true;
                     }
                     if last_notified_tag.as_deref() != Some(release.tag.as_str()) {
                         let title = opentaskbar_core::i18n::t("UpdateAvailableTitle");
@@ -955,14 +946,7 @@ pub fn start_background_watcher() {
                         crate::toast::show_update_toast(&title, &body, &action, &release.url);
                         last_notified_tag = Some(release.tag);
                     }
-                    if retry_update {
-                        std::thread::sleep(update_retry);
-                        update_retry = (update_retry * 2).min(Duration::from_secs(4 * 60 * 60));
-                        continue;
-                    }
                 }
-                // No pending update: reset the backoff for the next one.
-                update_retry = Duration::from_secs(120);
                 std::thread::sleep(Duration::from_secs(4 * 60 * 60));
             }
         });

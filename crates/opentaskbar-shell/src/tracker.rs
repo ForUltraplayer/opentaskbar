@@ -951,39 +951,15 @@ pub enum Activation {
 }
 
 fn request_activation(hwnd: HWND) -> Activation {
-    let trace = opentaskbar_core::input_trace::enabled();
-    let started = std::time::Instant::now();
-    let step = |name: &str, value: String| {
-        if trace {
-            opentaskbar_core::input_trace::event(
-                "activate-step",
-                &[
-                    ("hwnd", format!("{:#x}", hwnd as usize)),
-                    ("step", name.to_owned()),
-                    ("value", value),
-                    ("ms", started.elapsed().as_millis().to_string()),
-                ],
-            );
-        }
-    };
     // SAFETY: HWNDs are opaque. Never join foreign input queues or replace
     // the focused child selected by the target application's message loop.
     unsafe {
         if hwnd.is_null() || IsWindow(hwnd) == 0 {
-            step("begin", "invalid-window".to_owned());
             return Activation::Stale;
         }
-        step("begin", format!("fg={:#x}", GetForegroundWindow() as usize));
         let restoring = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
         let accepted = SetForegroundWindow(hwnd) != 0;
         let foreground = GetForegroundWindow();
-        step(
-            "set-foreground",
-            format!(
-                "accepted={accepted} restoring={restoring} fg={:#x}",
-                foreground as usize
-            ),
-        );
         if foreground == hwnd
             || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) == hwnd)
         {

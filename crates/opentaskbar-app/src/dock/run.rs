@@ -98,9 +98,6 @@ pub(crate) fn prepare_shutdown(reason: &str) {
     if !SHUTDOWN_REQUESTED.swap(true, Ordering::SeqCst) {
         opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
     }
-    // Shutdown legitimately blocks the UI thread on AppBar/restore waits; the
-    // hang guard must not mistake that for a crash.
-    crate::dock::crash_guard::stop();
     if SHUTDOWN_DEADLINE_ARMED.swap(true, Ordering::SeqCst) {
         return;
     }
