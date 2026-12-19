@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 use crate::dock::*;
+use windows_sys::Win32::Foundation::POINT;
 
 impl DockState {
     pub(crate) fn step_animations(&mut self, now: Instant) -> (bool, Option<sync::FrameGeometry>) {
@@ -699,9 +700,15 @@ impl DockState {
             .collect();
         self.scroll_target = self.scroll_offset;
         self.arm_edit_hold(source);
-        // A new grab ends any landing at once; the item starts where it shows.
+        // Carry an interrupted landing into the next lift instead of
+        // briefly resetting the same icon or widget to its resting size.
+        let landing = self.landing_pose(source);
         self.landing = None;
         let shown_center = cells[from].center() + self.content_item_slide_x(source);
+        let mut physics = DragPhysics::new(shown_center);
+        if let Some(pose) = landing {
+            physics.resume_lift(pose);
+        }
         self.content_order_drag = Some(ContentOrderDrag {
             source,
             pointer_x,
@@ -712,7 +719,7 @@ impl DockState {
             from,
             target: from,
             preview: None,
-            physics: DragPhysics::new(shown_center),
+            physics,
             centers: Vec::new(),
         });
     }
@@ -893,6 +900,7 @@ impl DockState {
     }
 
     pub(crate) fn cancel_content_order_drag(&mut self) {
+        self.end_app_drag_ghost();
         // With motion on, every item glides from its previewed place back to
         // its original cell instead of snapping there.
         let flip = self.animations_effective()
@@ -977,6 +985,36 @@ impl DockState {
         self.drag = Some(drag);
     }
 
+    pub(crate) fn update_app_drag_ghost(&mut self, point: POINT) {
+        let Some(mut drag) = self.drag.filter(|d| d.active) else {
+            return;
+        };
+        let external =
+            crate::dock::widget_drag_ghost::track_app(self.hwnd, point, &self.dcomp, || {
+                self.app_ghost_frame(drag.idx, drag.grab_offset_x)
+            });
+        if external != drag.ghost_external {
+            drag.ghost_external = external;
+            if drag.merge_candidate.is_some() {
+                // SAFETY: the merge timer belongs to this source dock.
+                unsafe { KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE) };
+            }
+            drag.merge_candidate = None;
+            drag.merge_target = None;
+            if !external && let Some(order) = self.content_order_drag.as_mut() {
+                // Adopt the pointer on re-entry, never spring across two screens.
+                order
+                    .physics
+                    .track(drag.current_x - drag.grab_offset_x, false);
+            }
+            self.drag = Some(drag);
+        }
+    }
+
+    pub(crate) fn end_app_drag_ghost(&self) {
+        crate::dock::widget_drag_ghost::end_app(self.hwnd);
+    }
+
     /// A direct reorder supplies a pointer. An app drag first checks the merge zone.
     pub(crate) fn apply_drag_target(
         &mut self,
@@ -998,7 +1036,7 @@ impl DockState {
         let Some(mut drag) = self.drag else {
             return;
         };
-        if drag.active && !self.slots.is_empty() {
+        if drag.active && !drag.ghost_external && !self.slots.is_empty() {
             let mx = drag.current_x;
             let center_x = mx - drag.grab_offset_x;
             let spans = &mut scratch.merge_spans;
@@ -1215,10 +1253,18 @@ impl DockState {
         let Some(drag) = self.drag else {
             return false;
         };
+        self.end_app_drag_ghost();
         unsafe {
             let _ = KillTimer(self.hwnd as HWND, TIMER_DRAG_MERGE);
         }
         if drag.active && !self.edit.active() && self.move_dragged_window_to_dock(drag.idx) {
+            self.drag = None;
+            self.cancel_content_order_drag();
+            return true;
+        }
+        if drag.ghost_external {
+            // Neither a destination dock nor a local reorder. Restore the
+            // original order without persisting an edge slot or a stale merge.
             self.drag = None;
             self.cancel_content_order_drag();
             return true;

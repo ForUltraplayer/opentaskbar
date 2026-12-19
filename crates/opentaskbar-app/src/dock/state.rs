@@ -708,6 +708,10 @@ pub struct DragState {
     pub(crate) current_x: f32,
     pub(crate) grab_offset_x: f32,
     pub(crate) active: bool,
+    /// True while the global popup owns the visible app ghost outside the
+    /// source Dock HWND. The source composition ghost is hidden in that state
+    /// to keep exactly one visible app ghost during cross-monitor drags.
+    pub(crate) ghost_external: bool,
     /// Pinned slot whose center 40% merge zone the pointer is currently inside.
     pub(crate) merge_candidate: Option<usize>,
     /// Confirmed merge target after holding inside the center 40% zone for ~220ms.

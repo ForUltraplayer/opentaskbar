@@ -79,6 +79,27 @@ impl DragPhysics {
         lift.aim(1.0, enabled);
     }
 
+    pub(crate) fn resume_lift(&mut self, pose: DragPose) {
+        let lift = &mut self.motion.channels[1];
+        lift.jump(pose.lift);
+        lift.vel = pose.lift_vel;
+    }
+
+    /// Keep a fast pointer inside the lifted cell. Preserve the spring's
+    /// velocity for small reversals, but do not let it coast past the grab.
+    fn constrain_follow(&mut self, radius: f32) {
+        let follow = &mut self.motion.channels[0];
+        if !follow.active || radius <= 0.0 {
+            return;
+        }
+        let delta = follow.value - follow.target;
+        if delta.abs() > radius {
+            follow.value = follow.target + delta.signum() * radius;
+            let speed = radius * follow.params.omega;
+            follow.vel = follow.vel.clamp(-speed, speed);
+        }
+    }
+
     /// Lowers the item after a drop or a cancel. Its position is handed to the
     /// slide spring of its cell, so the follow channel freezes where it is.
     pub(crate) fn land(&mut self, enabled: bool) {
@@ -129,7 +150,7 @@ impl DockState {
     /// Raw pointer (main axis) and grab offset of the active, reordering item drag.
     fn active_drag_grab(&self) -> Option<(f32, f32)> {
         self.drag
-            .filter(|drag| drag.active)
+            .filter(|drag| drag.active && !drag.ghost_external)
             .map(|drag| (drag.current_x, drag.grab_offset_x))
             .or_else(|| {
                 self.widget_drag
@@ -209,19 +230,28 @@ impl DockState {
         }
         let mut frame = None;
         if std::mem::take(&mut self.drag_pointer_dirty) {
-            if self.drag.is_some_and(|drag| drag.active) {
+            if self
+                .drag
+                .is_some_and(|drag| drag.active && !drag.ghost_external)
+            {
                 frame = Some(self.apply_drag_target(now, None));
             } else if let Some((pointer, _)) = self.active_drag_grab() {
                 frame = Some(self.apply_drag_target(now, Some(pointer)));
             }
         }
         let grab = self.active_drag_grab();
+        let cell = self.size_profile().cell;
         let mut moving = false;
         if let Some(drag) = self.content_order_drag.as_mut() {
             if let Some((pointer, grab_offset_x)) = grab {
                 drag.physics.track(pointer - grab_offset_x, enabled);
             }
             moving |= drag.physics.step(dt);
+            if let Some((_, offset)) = grab {
+                let width = drag.spans[drag.from].1.min(cell);
+                drag.physics
+                    .constrain_follow((width * 0.5 - offset.abs()).max(DRAG_THRESHOLD_PX));
+            }
         }
         let landing = self
             .landing
@@ -251,8 +281,13 @@ impl DockState {
             && let Some((offset, velocity)) = self.content_slide_mut(source)
         {
             // Replace, rather than accumulate, any residual offset.
-            *offset = (pose.center - cell.center()).clamp(-600.0, 600.0);
-            *velocity = pose.center_vel;
+            *offset =
+                (pose.center - cell.center()).clamp(SPRING_SLIDE.min_bound, SPRING_SLIDE.max_bound);
+            // Release into the same spring as the neighbouring slots. A
+            // high-speed flick must not carry the icon beyond the next cell.
+            let spill = cell.axis.main_span(cell.rect);
+            let speed = (spill.1 - spill.0).max(0.0) * SPRING_SLIDE.omega;
+            *velocity = pose.center_vel.clamp(-speed, speed);
         }
         physics.land(enabled);
         self.landing = physics.in_motion().then_some(Landing {

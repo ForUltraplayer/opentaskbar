@@ -468,6 +468,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 return 0;
             }
             if msg != drag_input::DRAG_MOVE && state.consume_escaped_release() {
+                state.end_app_drag_ghost();
                 drag_input::cancel(hwnd as usize);
                 state.finish_widget_pointer_capture();
                 state.reconcile_pointer_after_interaction();
@@ -505,6 +506,7 @@ unsafe extern "system" fn dock_wnd_proc(
                         state.reconcile_pointer_after_interaction();
                     }
                 } else if msg != drag_input::DRAG_MOVE {
+                    state.end_app_drag_ghost();
                     let _ = state.cancel_active_drag();
                     let _ = state.consume_escaped_release();
                     state.finish_widget_pointer_capture();
@@ -1629,6 +1631,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // The accessible children outlive the paint loop that owns their
             // geometry; tear them down while the dock still exists.
             state.accessible.borrow_mut().clear(hwnd);
+            state.end_app_drag_ghost();
             drag_input::cancel(hwnd as usize);
             widget_transfer::unregister_surface(hwnd as usize);
             external_drop::unregister(hwnd as usize);

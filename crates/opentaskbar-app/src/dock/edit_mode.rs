@@ -848,6 +848,7 @@ impl DockState {
                     current_x: main,
                     grab_offset_x,
                     active: false,
+                    ghost_external: false,
                     shift_at_press: false,
                     merge_target: None,
                     merge_candidate: None,

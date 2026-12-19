@@ -16,16 +16,16 @@ use opentaskbar_core::wide;
 use opentaskbar_design as design;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint,
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos, ShowWindow,
-    ULW_ALPHA, UpdateLayeredWindow, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SETCURSOR, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, HTTRANSPARENT, HWND_TOPMOST,
+    IsWindowVisible, MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WM_SETCURSOR, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::dcomp::{ChipChrome, DcompEngine, WidgetChipSpec};
@@ -56,6 +56,7 @@ pub(crate) enum WidgetGhostContent {
 #[derive(Clone)]
 pub(crate) struct WidgetGhostFrame {
     pub(crate) widget_id: String,
+    pub(crate) grab_offset_dips: (f32, f32),
     pub(crate) content: WidgetGhostContent,
     /// Surface box in DIPs, before the horizontal Dock fit scale.
     pub(crate) size_dips: (f32, f32),
@@ -74,34 +75,95 @@ pub(crate) struct WidgetGhostFrame {
     pub(crate) settings: DockSettings,
 }
 
-/// Starts the pointer ghost for a widget drag from `frame`'s snapshot.
-///
-/// The first call on a UI thread creates the popup lazily and paints the
-/// snapshot. The popup is never activated; the caller decides when it becomes
-/// visible ([`set_visible`]) and it is clamped to the monitor containing `point`.
+/// Snapshot of a cached app icon for the global cross-monitor drag popup.
+/// `grab_offset_dips` is the pointer-to-icon-center offset in screen axes,
+/// expressed in the source surface's effective DIPs. Keeping it with the
+/// snapshot lets the popup apply the same offset after a monitor/DPI change.
+#[derive(Clone)]
+pub(crate) struct AppGhostFrame {
+    pub(crate) icon: opentaskbar_platform::icon_cache::RawIcon,
+    pub(crate) size_dips: f32,
+    pub(crate) dpi: f32,
+    pub(crate) raw_dpi: f32,
+    pub(crate) grab_offset_dips: (f32, f32),
+    pub(crate) source_hwnd: usize,
+}
+
+enum GhostFrame {
+    Widget(Box<WidgetGhostFrame>),
+    App(AppGhostFrame),
+}
+
 pub(crate) fn begin(point: POINT, engine: &DcompEngine, frame: WidgetGhostFrame) -> bool {
+    begin_frame(point, engine, GhostFrame::Widget(Box::new(frame)))
+}
+
+fn begin_frame(point: POINT, engine: &DcompEngine, frame: GhostFrame) -> bool {
     GHOST.with(|slot| {
         let Ok(mut slot) = slot.try_borrow_mut() else {
             return false;
         };
-        if slot.is_none() {
-            *slot = WidgetDragGhost::create();
+        if slot.is_some() {
+            return false;
         }
-        let Some(ghost) = slot.as_mut() else {
+        let Some(mut ghost) = WidgetDragGhost::create() else {
             return false;
         };
-        let dpi = frame.dpi;
-        let raw_dpi = frame.raw_dpi;
         ghost.frame = Some(frame);
-        ghost.monitor_dpi = raw_dpi;
-        if !ghost.render(engine, dpi) {
-            ghost.frame = None;
+        let Some((dpi, raw)) = ghost.frame_dpi() else {
+            return false;
+        };
+        ghost.monitor_dpi = raw;
+        if !ghost.render(engine, dpi) || !ghost.position(point, Some(engine)) {
             return false;
         }
-        // Place before showing so the popup never flashes at a stale origin.
-        // The caller decides initial visibility from the pointer's surface.
-        ghost.position(point, Some(engine))
+        *slot = Some(ghost);
+        true
     })
+}
+
+/// Only the source Dock may transfer an app preview out of its viewport.
+/// Do not build a bitmap until the pointer actually leaves that viewport.
+pub(crate) fn track_app(
+    source: usize,
+    point: POINT,
+    engine: &DcompEngine,
+    snapshot: impl FnOnce() -> Option<AppGhostFrame>,
+) -> bool {
+    let outside = !source_window_contains(source as HWND, point);
+    let existing = GHOST.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return Some(false);
+        };
+        let ghost = slot.as_mut()?;
+        if ghost.app_source_hwnd() != Some(source as HWND) {
+            return Some(false);
+        }
+        let show = outside && ghost.position(point, Some(engine));
+        ghost.set_visible(show);
+        Some(show)
+    });
+    if let Some(visible) = existing {
+        return visible;
+    }
+    if outside
+        && let Some(frame) = snapshot()
+        && begin_frame(point, engine, GhostFrame::App(frame))
+    {
+        set_visible(true);
+        return true;
+    }
+    false
+}
+
+pub(crate) fn end_app(source: usize) {
+    GHOST.with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut()
+            && slot.as_ref().and_then(WidgetDragGhost::app_source_hwnd) == Some(source as HWND)
+        {
+            slot.take();
+        }
+    });
 }
 
 /// Moves the existing ghost to a physical screen point without rebuilding its
@@ -147,7 +209,7 @@ struct WidgetDragGhost {
     failed_dpi: Option<f32>,
     origin: POINT,
     monitor: usize,
-    frame: Option<WidgetGhostFrame>,
+    frame: Option<GhostFrame>,
     visible: bool,
 }
 
@@ -201,7 +263,16 @@ impl WidgetDragGhost {
         let Some(frame) = self.frame.as_ref() else {
             return false;
         };
-        let Ok(image) = engine.render_widget_drag_bitmap(frame, surface_dpi) else {
+        let image = match frame {
+            GhostFrame::Widget(frame) => engine.render_widget_drag_bitmap(frame, surface_dpi).ok(),
+            GhostFrame::App(frame) => {
+                let size = (frame.size_dips.max(1.0) * surface_dpi.max(0.5))
+                    .ceil()
+                    .max(1.0) as u32;
+                engine.render_app_drag_bitmap(&frame.icon, size).ok()
+            }
+        };
+        let Some(image) = image else {
             return false;
         };
         let (width, height) = image.size();
@@ -259,10 +330,9 @@ impl WidgetDragGhost {
     }
 
     fn position(&mut self, point: POINT, engine: Option<&DcompEngine>) -> bool {
-        let bounds = monitor_bounds(point);
-        if let Some((monitor, _)) = bounds
-            && monitor != self.monitor
-        {
+        // SAFETY: physical desktop coordinates, no retained monitor reference.
+        let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) } as usize;
+        if monitor != 0 && monitor != self.monitor {
             let (mut x, mut y) = (0, 0);
             // SAFETY: the monitor is live and both DPI outputs are local.
             if unsafe { GetDpiForMonitor(monitor as _, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y) }
@@ -279,10 +349,10 @@ impl WidgetDragGhost {
                         // Already failed for this monitor: keep the last good
                         // bitmap instead of repainting on every pointer move.
                         self.monitor = monitor;
-                    } else if let Some(frame) = self.frame.as_ref() {
+                    } else if let Some((frame_dpi, frame_raw_dpi)) = self.frame_dpi() {
                         // Keep the user's Dock/Island scale: effective DPI is
                         // the raw monitor scale times the source multiplier.
-                        let user_scale = frame.dpi / frame.raw_dpi.max(0.01);
+                        let user_scale = frame_dpi / frame_raw_dpi.max(0.01);
                         if self.render(engine, raw * user_scale) {
                             self.monitor_dpi = raw;
                             self.failed_dpi = None;
@@ -299,18 +369,20 @@ impl WidgetDragGhost {
                 self.monitor = monitor;
             }
         }
-        // The pointer stays at the widget's center, matching the lifted item it
-        // replaces, and the popup never leaves the monitor under the pointer.
-        let mut origin = POINT {
-            x: point.x.saturating_sub(self.size.cx / 2),
-            y: point.y.saturating_sub(self.size.cy / 2),
+
+        // A layered popup can span two displays. Clamping its rectangle to
+        // either monitor would jump by a full icon at the shared edge.
+        let (offset_x, offset_y) = self.frame_offset_px();
+        let origin = POINT {
+            x: point
+                .x
+                .saturating_sub(self.size.cx / 2)
+                .saturating_sub(offset_x),
+            y: point
+                .y
+                .saturating_sub(self.size.cy / 2)
+                .saturating_sub(offset_y),
         };
-        if let Some((_, monitor)) = bounds {
-            let right = monitor.right.saturating_sub(self.size.cx);
-            let bottom = monitor.bottom.saturating_sub(self.size.cy);
-            origin.x = origin.x.clamp(monitor.left, right.max(monitor.left));
-            origin.y = origin.y.clamp(monitor.top, bottom.max(monitor.top));
-        }
         if origin.x == self.origin.x && origin.y == self.origin.y {
             return true;
         }
@@ -331,6 +403,38 @@ impl WidgetDragGhost {
         }
         moved
     }
+
+    fn frame_dpi(&self) -> Option<(f32, f32)> {
+        self.frame.as_ref().map(|frame| match frame {
+            GhostFrame::Widget(frame) => (frame.dpi, frame.raw_dpi),
+            GhostFrame::App(frame) => (frame.dpi, frame.raw_dpi),
+        })
+    }
+
+    fn frame_offset_px(&self) -> (i32, i32) {
+        let offset = match self.frame.as_ref() {
+            Some(GhostFrame::Widget(frame)) => frame.grab_offset_dips,
+            Some(GhostFrame::App(frame)) => frame.grab_offset_dips,
+            None => return (0, 0),
+        };
+        let Some((dpi, raw)) = self.frame_dpi() else {
+            return (0, 0);
+        };
+        let effective_dpi = self.monitor_dpi * dpi / raw.max(0.01);
+        (
+            (offset.0 * effective_dpi).round() as i32,
+            (offset.1 * effective_dpi).round() as i32,
+        )
+    }
+
+    fn app_source_hwnd(&self) -> Option<HWND> {
+        match self.frame.as_ref() {
+            Some(GhostFrame::App(frame)) if frame.source_hwnd != 0 => {
+                Some(frame.source_hwnd as HWND)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Drop for WidgetDragGhost {
@@ -345,17 +449,16 @@ impl Drop for WidgetDragGhost {
     }
 }
 
-fn monitor_bounds(point: POINT) -> Option<(usize, RECT)> {
-    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
-    if monitor.is_null() {
-        return None;
+fn source_window_contains(hwnd: HWND, point: POINT) -> bool {
+    if hwnd.is_null() || unsafe { IsWindowVisible(hwnd) == 0 } {
+        return false;
     }
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    (unsafe { GetMonitorInfoW(monitor, &raw mut info) } != 0)
-        .then_some((monitor as usize, info.rcMonitor))
+    let mut rect = RECT::default();
+    (unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0)
+        && point.x >= rect.left
+        && point.x < rect.right
+        && point.y >= rect.top
+        && point.y < rect.bottom
 }
 
 unsafe extern "system" fn widget_drag_ghost_wnd_proc(

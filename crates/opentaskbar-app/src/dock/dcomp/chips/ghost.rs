@@ -22,6 +22,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 use crate::dock::dcomp::*;
 use crate::dock::widget_drag_ghost::{WidgetGhostContent, WidgetGhostFrame};
+use opentaskbar_platform::icon_cache::RawIcon;
 
 /// A 32-bit top-down DIB with its memory DC, kept for the layered popup. The
 /// Direct2D target writes into it directly; `UpdateLayeredWindow` presents it.
@@ -115,6 +116,63 @@ impl Drop for ChipDragBitmap {
 }
 
 impl DcompEngine {
+    /// Reuse the chip popup's DC and the cached icon. Only a change of
+    /// monitor scale needs a fresh bitmap during a drag.
+    pub(crate) fn render_app_drag_bitmap(
+        &self,
+        raw: &RawIcon,
+        size: u32,
+    ) -> Result<ChipDragBitmap> {
+        use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES;
+        let pitch = bgra_upload_pitch(raw.width, raw.height, raw.pixels.len())
+            .ok_or(windows::Win32::Foundation::E_INVALIDARG)?;
+        let bitmap =
+            ChipDragBitmap::new(size, size).ok_or(windows::Win32::Foundation::E_OUTOFMEMORY)?;
+        let target = self.dib_render_target(bitmap.hdc(), size, size)?;
+        let mut pixels = raw.pixels.to_vec();
+        opentaskbar_platform::icon_cache::straight_to_premultiplied(&mut pixels);
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let scale = size as f32 / raw.width.max(raw.height) as f32;
+        let x = (size as f32 - raw.width as f32 * scale) * 0.5;
+        let y = (size as f32 - raw.height as f32 * scale) * 0.5;
+        let bounds = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: size as f32 - x,
+            bottom: size as f32 - y,
+        };
+        // SAFETY: validated pitch and extent, live pixel slice and bound DC.
+        unsafe {
+            let icon = target.CreateBitmap(
+                D2D_SIZE_U {
+                    width: raw.width,
+                    height: raw.height,
+                },
+                Some(pixels.as_ptr().cast()),
+                pitch,
+                &props,
+            )?;
+            target.BeginDraw();
+            target.Clear(None);
+            target.DrawBitmap(
+                &icon,
+                Some(&bounds),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+            target.EndDraw(None, None)?;
+        }
+        Ok(bitmap)
+    }
+
     /// Paints `frame` into a fresh DIB at `surface_dpi` using the same chip
     /// renderers as the live Dock and Dynamic Island. The horizontal Dock fit
     /// scale is applied exactly like [`ChipPaint::repaint`].

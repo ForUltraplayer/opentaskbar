@@ -1163,6 +1163,7 @@ impl DynamicIslandWindow {
                 },
             );
         Some(WidgetGhostFrame {
+            grab_offset_dips: (0.0, 0.0),
             widget_id: crate::widgets::registry::canonical_widget_id(id).to_owned(),
             content,
             size_dips,

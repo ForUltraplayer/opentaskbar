@@ -237,6 +237,9 @@ impl DockState {
                 my
             };
             self.track_drag_pointer(main, cross);
+            if self.drag.is_some_and(|drag| drag.active) {
+                self.update_app_drag_ghost(self.click_screen_point(mx, my));
+            }
             self.cancel_widget_hover();
             self.request_drag_frame();
             return;
@@ -949,6 +952,7 @@ impl DockState {
                 current_x: main,
                 grab_offset_x: main - center,
                 active: false,
+                ghost_external: false,
                 shift_at_press: win32::is_shift_down(),
                 merge_candidate: None,
                 merge_target: None,
@@ -1800,6 +1804,7 @@ impl DockState {
     /// Cancels an active or armed widget/folder-stack drag (`WM_CAPTURECHANGED` / `Esc`),
     /// restoring the dragged visual opacity and landing highlight without modifying order.
     pub(crate) fn cancel_widget_or_stack_drag(&mut self) -> bool {
+        self.end_app_drag_ghost();
         self.cancel_edit_press();
         let mut cancelled = false;
         if widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd) {

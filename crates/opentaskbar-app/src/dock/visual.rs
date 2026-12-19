@@ -1245,7 +1245,9 @@ impl DockState {
         // `monitor.dpi_scale` already includes the per-display Dock scale.
         let dock_scale =
             (self.settings.display_dock_scale(self.monitor.settings_id()) as f32).max(0.1);
+        let grab = self.widget_drag.map_or(0.0, |drag| drag.grab_offset_x);
         Some(WidgetGhostFrame {
+            grab_offset_dips: if vertical { (0.0, grab) } else { (grab, 0.0) },
             widget_id: crate::widgets::registry::canonical_widget_id(widget.id).to_owned(),
             content: WidgetGhostContent::Chip {
                 spec: self
@@ -1270,6 +1272,36 @@ impl DockState {
                 .and_then(design::parse_hex_rgb),
             border_width_dips: self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32,
             settings: self.settings.clone(),
+        })
+    }
+
+    /// Snapshot of the loaded app icon for the global cross-monitor drag
+    /// popup. The source icon bytes are already retained by the icon surface,
+    /// so starting the popup never performs extraction or disk I/O.
+    pub(crate) fn app_ghost_frame(
+        &self,
+        index: usize,
+        grab_offset_x: f32,
+    ) -> Option<crate::dock::widget_drag_ghost::AppGhostFrame> {
+        use crate::dock::widget_drag_ghost::AppGhostFrame;
+
+        let slot = self.slots.get(index)?;
+        let key = slot_icon_key(slot)?;
+        let icon = self.icon_surfaces.get(key.as_ref())?.raw.clone()?;
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
+        let dock_scale =
+            (self.settings.display_dock_scale(self.monitor.settings_id()) as f32).max(0.1);
+        Some(AppGhostFrame {
+            icon,
+            size_dips: (self.size_profile().cell * 1.14).max(1.0),
+            dpi: self.dpi,
+            raw_dpi: (self.monitor.dpi_scale / dock_scale).max(0.1),
+            grab_offset_dips: if vertical {
+                (0.0, grab_offset_x)
+            } else {
+                (grab_offset_x, 0.0)
+            },
+            source_hwnd: self.hwnd,
         })
     }
 

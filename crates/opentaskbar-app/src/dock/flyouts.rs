@@ -1622,15 +1622,17 @@ impl DockState {
         // lift spring grows it from the resting icon to the raised size.
         let mut ghost_rect = None;
         let app_ghost = if let Some(drag) = active_drag {
-            Some((
-                drag.idx,
-                self.drag_pose(
-                    layout::ContentItem::App(drag.idx),
-                    drag.current_x,
-                    drag.grab_offset_x,
-                ),
-                ghost_anchor.filter(|(idx, ..)| *idx == drag.idx),
-            ))
+            (!drag.ghost_external).then(|| {
+                (
+                    drag.idx,
+                    self.drag_pose(
+                        layout::ContentItem::App(drag.idx),
+                        drag.current_x,
+                        drag.grab_offset_x,
+                    ),
+                    ghost_anchor.filter(|(idx, ..)| *idx == drag.idx),
+                )
+            })
         } else if let Some((idx, main, ..)) = ghost_anchor
             && let Some(pose) = self.landing_pose(layout::ContentItem::App(idx))
         {
