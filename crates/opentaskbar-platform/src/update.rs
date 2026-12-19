@@ -19,6 +19,227 @@ use std::path::PathBuf;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+#[path = "update_transaction.rs"]
+mod transaction;
+
+/// Inspect the native updater's durable record without modifying the installation.
+pub fn inspect_update_transaction() {
+    if cfg!(feature = "store") {
+        return;
+    }
+    let Some(target) = get_executable_path() else {
+        return;
+    };
+    match transaction::read(&target) {
+        Ok(Some(record)) if !record.phase.terminal() => {
+            opentaskbar_core::log::warn(format!(
+                "Update transaction {} is at {:?} ({} to {}, result {}, reason {}, backup {}, digest {}).",
+                record.id,
+                record.phase,
+                record.current,
+                record.target,
+                record.result,
+                record.error,
+                record.backup_pid,
+                record.sha256
+            ));
+        }
+        Err(error) => {
+            opentaskbar_core::log::warn(format!("Cannot read update transaction: {error}"));
+        }
+        _ => {}
+    }
+}
+
+/// Called after the main dock and its taskbar safety checks have succeeded.
+/// An active native updater keeps ownership of its record through the lock.
+pub fn recover_update_transaction_after_startup() -> bool {
+    use transaction::Phase;
+    if cfg!(feature = "store") {
+        return true;
+    }
+    let Some(target) = get_executable_path() else {
+        return true;
+    };
+    let Ok(Some(record)) = transaction::read(&target) else {
+        return true;
+    };
+    if record.phase.terminal()
+        && ![
+            transaction::backup_path(&target, record.backup_pid),
+            transaction::recovery_path(&target, "update-restore", &record.id),
+            transaction::recovery_path(&target, "update-displaced", &record.id),
+            transaction::recovery_path(&target, "update-helper-staging", &record.id),
+            transaction::recovery_path(&target, "update-recovery", &record.id),
+        ]
+        .iter()
+        .any(|path| std::fs::symlink_metadata(path).is_ok())
+    {
+        return true;
+    }
+    let _lock = match transaction::lock(&target) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return false,
+        Err(error) => {
+            opentaskbar_core::log::warn(format!("Cannot lock update recovery: {error}"));
+            return true;
+        }
+    };
+    let Ok(Some(record)) = transaction::read(&target) else {
+        return true;
+    };
+    let Ok(digest) = transaction::executable_digest(&target) else {
+        return true;
+    };
+    let current = Version::parse(CURRENT_VERSION);
+    let original = current.is_some()
+        && current == Version::parse(&record.current)
+        && digest.eq_ignore_ascii_case(&record.previous_sha256);
+    let installed = current.is_some()
+        && current == Version::parse(&record.target)
+        && digest.eq_ignore_ascii_case(&record.sha256);
+    let resolution = transaction::resolve_started_image(record.phase, original, installed);
+    let final_phase = if let Some((phase, result, error)) = resolution {
+        if let Err(error) = transaction::finish(&target, &record, phase, result, error) {
+            opentaskbar_core::log::warn(format!("Could not resolve interrupted update: {error}"));
+            return true;
+        }
+        phase
+    } else {
+        record.phase
+    };
+    let verified_outcome = match final_phase {
+        Phase::Completed => installed,
+        Phase::RolledBack | Phase::Failed => original,
+        _ => false,
+    };
+    if verified_outcome {
+        if final_phase != Phase::Failed {
+            let _ = transaction::remove_verified(
+                &transaction::backup_path(&target, record.backup_pid),
+                &record.previous_sha256,
+            );
+            let _ = transaction::remove_verified(
+                &transaction::recovery_path(&target, "update-displaced", &record.id),
+                &record.sha256,
+            );
+            let _ = transaction::remove_verified(
+                &transaction::recovery_path(&target, "update-restore", &record.id),
+                &record.previous_sha256,
+            );
+        }
+        let _ = transaction::remove_verified(
+            &transaction::recovery_path(&target, "update-recovery", &record.id),
+            &record.helper_sha256,
+        );
+        let _ = transaction::remove_verified(
+            &transaction::recovery_path(&target, "update-helper-staging", &record.id),
+            &record.helper_sha256,
+        );
+    }
+    true
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+type UpdateLock = std::os::windows::io::OwnedHandle;
+
+#[cfg(all(not(windows), not(feature = "store")))]
+type UpdateLock = ();
+
+/// The named object stays open through download and helper handoff. The native
+/// destination lock separately serializes the executable replacement.
+#[cfg(all(windows, not(feature = "store")))]
+fn acquire_update_lock(target: &Path) -> Option<UpdateLock> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, SetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let identity = target.to_string_lossy().to_lowercase();
+    let digest = transaction::hex_digest(&Sha256::digest(identity.as_bytes()));
+    let name: Vec<u16> = format!("Global\\OpenTaskbar.Update.{digest}")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // SAFETY: the name is NUL-terminated and remains live for the call. The
+    // thread-local error is read immediately after creating the object.
+    let (handle, error) = unsafe {
+        SetLastError(0);
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        (handle, GetLastError())
+    };
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: CreateMutexW returned a new owned handle, even if the object existed.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle.cast()) };
+    (error != ERROR_ALREADY_EXISTS).then_some(handle)
+}
+
+#[cfg(all(not(windows), not(feature = "store")))]
+fn acquire_update_lock(_: &Path) -> Option<UpdateLock> {
+    None
+}
+
+#[cfg(not(feature = "store"))]
+pub fn authorize_update_shutdown(pid: u32) -> bool {
+    use std::io::Read;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let Some(target) = get_executable_path() else {
+        return false;
+    };
+    let Ok(Some(record)) = transaction::read(&target) else {
+        return false;
+    };
+    if pid == 0 || record.backup_pid != pid || record.phase != transaction::Phase::AwaitingShutdown
+    {
+        return false;
+    }
+    // SAFETY: OpenProcess returns an owned handle on success.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    // SAFETY: ownership of the newly opened handle is transferred exactly once.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    use std::os::windows::io::AsRawHandle;
+    let mut path = [0u16; 32768];
+    let mut length = path.len() as u32;
+    // SAFETY: the buffer and length are valid for the duration of the query.
+    if unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
+    } == 0
+    {
+        return false;
+    }
+    use std::os::windows::ffi::OsStringExt;
+    let Some(path) = path.get(..length as usize) else {
+        return false;
+    };
+    let path = PathBuf::from(OsString::from_wide(path));
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut bytes = Vec::with_capacity(UPDATER_BYTES.len());
+    file.take(UPDATER_BYTES.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == UPDATER_BYTES
+}
+
+#[cfg(feature = "store")]
+pub fn authorize_update_shutdown(_pid: u32) -> bool {
+    false
+}
+
 #[cfg(not(feature = "store"))]
 use crate::http::{self, Proxy};
 
@@ -762,27 +983,31 @@ fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
 
 /// Removes staging directories left behind by an aborted updater hand-off.
 ///
-/// A live updater keeps its directory for the duration of the swap only, so a
-/// directory older than an hour is stale (a hung helper is protected by the
-/// open files it still holds). Only this app's own `OpenTaskbar-update-*`
-/// namespace is touched, and every failure is ignored.
+/// The staging lease is held by the downloader and then the native updater.
+/// Retain abandoned records for diagnostics before reclaiming known files.
 pub fn cleanup_stale_update_dirs() {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::time::{Duration, SystemTime};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
-    const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+    const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     let now = SystemTime::now();
     for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("OpenTaskbar-update-")
-        {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("OpenTaskbar-update-"))
+        else {
+            continue;
+        };
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        let Ok(metadata) = entry.metadata() else {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
         // A junction or symlink in the temp folder must never be followed:
@@ -798,14 +1023,38 @@ pub fn cleanup_stale_update_dirs() {
                 .duration_since(modified)
                 .is_ok_and(|age| age >= STALE_AFTER)
         {
-            let path = entry.path();
-            // Only the two files this app creates are removed, and the
+            let lease_path = path.join(".active");
+            let Ok(lease) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&lease_path)
+            else {
+                continue;
+            };
+            if lease
+                .metadata()
+                .is_ok_and(|metadata| is_reparse_point(&metadata))
+                || !transaction::read(&path.join("payload.exe")).is_ok_and(|record| {
+                    record.is_some_and(|record| record.id.eq_ignore_ascii_case(id))
+                })
+            {
+                continue;
+            }
+            // Only the files this app creates are removed, and the
             // directory is removed only when that leaves it empty. Anything
             // else (a locked helper, an unexpected file, a reparse point) is
             // left untouched rather than deleted blindly.
-            for file in ["payload.exe", "OpenTaskbarUpdater.exe"] {
+            for file in [
+                "payload.exe",
+                "OpenTaskbarUpdater.exe",
+                "payload.exe.update-state",
+            ] {
                 let _ = std::fs::remove_file(path.join(file));
             }
+            drop(lease);
+            let _ = std::fs::remove_file(lease_path);
             let _ = std::fs::remove_dir(&path);
         }
     }
@@ -926,7 +1175,8 @@ mod stray_artifact_tests {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateOutcome {
-    pub success: bool,
+    /// The native updater was launched. Installation is verified separately.
+    pub handoff_started: bool,
     pub error_key: Option<&'static str>,
     pub http_status: Option<i32>,
 }
@@ -934,7 +1184,7 @@ pub struct UpdateOutcome {
 impl UpdateOutcome {
     fn failure(error_key: &'static str, http_status: Option<i32>) -> Self {
         Self {
-            success: false,
+            handoff_started: false,
             error_key: Some(error_key),
             http_status,
         }
@@ -993,7 +1243,7 @@ pub fn start_background_watcher() {
                             release.version
                         ));
                         let outcome = apply_update(&DetailedRelease::from(&release), false, true);
-                        if outcome.success {
+                        if outcome.handoff_started {
                             opentaskbar_core::log::info(format!(
                                 "Native updater launched for {}; waiting for clean shutdown.",
                                 release.version
@@ -1021,6 +1271,61 @@ pub fn start_background_watcher() {
         });
 }
 
+#[cfg(not(feature = "store"))]
+fn startup_failed_for_digest(target: &Path, digest: &str) -> bool {
+    use std::io::Read;
+
+    let mut marker = target.as_os_str().to_os_string();
+    marker.push(".update-failed");
+    let file = match fs::File::open(PathBuf::from(marker)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let mut recorded = Vec::new();
+    if file.take(65).read_to_end(&mut recorded).is_err() {
+        return true;
+    }
+    recorded.eq_ignore_ascii_case(digest.as_bytes())
+}
+
+#[cfg(all(test, not(feature = "store")))]
+mod startup_failure_tests {
+    use super::{acquire_update_lock, startup_failed_for_digest};
+
+    #[cfg(windows)]
+    #[test]
+    fn download_lock_is_exclusive_until_released() {
+        let target =
+            std::env::temp_dir().join(format!("opentaskbar-lock-test-{}", std::process::id()));
+        let held = acquire_update_lock(&target).expect("first acquisition");
+        assert!(acquire_update_lock(&target).is_none());
+        drop(held);
+        assert!(acquire_update_lock(&target).is_some());
+    }
+
+    #[test]
+    fn only_the_recorded_payload_is_paused() -> std::io::Result<()> {
+        let directory = std::env::temp_dir().join(format!(
+            "opentaskbar-startup-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory)?;
+        let target = directory.join("OpenTaskbar.exe");
+        let marker = directory.join("OpenTaskbar.exe.update-failed");
+        assert!(!startup_failed_for_digest(&target, "abc"));
+        std::fs::write(&marker, b"ABC")?;
+        assert!(startup_failed_for_digest(&target, "abc"));
+        assert!(!startup_failed_for_digest(&target, "def"));
+        std::fs::remove_file(marker)?;
+        std::fs::remove_dir(directory)
+    }
+}
+
 #[cfg(feature = "store")]
 fn apply_update(
     _release: &DetailedRelease,
@@ -1042,6 +1347,18 @@ fn apply_update(
     let Some(target) = get_executable_path() else {
         return UpdateOutcome::failure("ErrorUpdatePath", None);
     };
+    let Some(update_lock) = acquire_update_lock(&target) else {
+        return UpdateOutcome::failure("UpdateFailed", None);
+    };
+    let unresolved = match transaction::read(&target) {
+        Ok(Some(record)) => !record.phase.terminal(),
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    if unresolved {
+        opentaskbar_core::log::warn("Update paused because an earlier transaction is unresolved.");
+        return UpdateOutcome::failure("UpdateFailed", None);
+    }
     let Some(url) = release.download_url.as_deref() else {
         #[cfg(windows)]
         if !automatic {
@@ -1063,6 +1380,90 @@ fn apply_update(
     if !is_valid_sha256_digest(release.sha256.as_deref()) {
         return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
     }
+    if automatic
+        && let Some(digest) = release.sha256.as_deref()
+        && digest
+            .get(7..)
+            .is_some_and(|hex| startup_failed_for_digest(&target, hex))
+    {
+        opentaskbar_core::log::warn("Automatic update paused after a failed startup verification.");
+        return UpdateOutcome::failure("UpdateFailed", None);
+    }
+
+    struct Staging {
+        directory: PathBuf,
+        record: transaction::Transaction,
+        handed_off: bool,
+        _lease: std::fs::File,
+    }
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            if self.handed_off {
+                return;
+            }
+            self.record.error = match self.record.phase {
+                transaction::Phase::Downloading => "download_failed",
+                transaction::Phase::Verifying => "verification_failed",
+                _ => "installation_failed",
+            }
+            .into();
+            self.record.phase = transaction::Phase::Failed;
+            self.record.result = "failure".into();
+            if let Err(error) =
+                transaction::persist(&self.directory.join("payload.exe"), &self.record)
+            {
+                opentaskbar_core::log::warn(format!("Could not record failed update: {error}"));
+            }
+            let _ = fs::remove_file(self.directory.join("payload.exe"));
+            let _ = fs::remove_file(self.directory.join("OpenTaskbarUpdater.exe"));
+        }
+    }
+    let Ok(previous_sha256) = transaction::executable_digest(&target) else {
+        return UpdateOutcome::failure("ErrorUpdatePath", None);
+    };
+    let Some(helper_sha256) = embedded_updater_digest() else {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    };
+    cleanup_stale_update_dirs();
+    let Ok(directory) = create_update_dir() else {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    };
+    let Ok(lease) = staging_lease(&directory) else {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    };
+    let Some(id) = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("OpenTaskbar-update-"))
+    else {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    };
+    let mut staging = Staging {
+        record: transaction::Transaction {
+            phase: transaction::Phase::Downloading,
+            id: id.into(),
+            current: CURRENT_VERSION.into(),
+            target: release.version.to_string(),
+            result: "pending".into(),
+            error: "none".into(),
+            backup_pid: std::process::id(),
+            sha256: release
+                .sha256
+                .as_deref()
+                .and_then(|value| value.get(7..))
+                .unwrap_or_default()
+                .into(),
+            previous_sha256,
+            helper_sha256,
+        },
+        directory,
+        handed_off: false,
+        _lease: lease,
+    };
+    let staging_target = staging.directory.join("payload.exe");
+    if transaction::persist(&staging_target, &staging.record).is_err() {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    }
 
     let (status, bytes) = match http_get_detailed(url, release.size) {
         Ok(result) => result,
@@ -1070,6 +1471,10 @@ fn apply_update(
     };
     if !(200..300).contains(&status) {
         return UpdateOutcome::failure("ErrorUpdateHttp", Some(i32::from(status)));
+    }
+    staging.record.phase = transaction::Phase::Verifying;
+    if transaction::persist(&staging_target, &staging.record).is_err() {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
     }
     if bytes.len() < 1_000_000 {
         return UpdateOutcome::failure("ErrorUpdateSizeInvalid", None);
@@ -1104,11 +1509,23 @@ fn apply_update(
     {
         return UpdateOutcome::failure("ErrorUpdateFailed", None);
     }
-    if !stage_and_launch_updater(&bytes, expected, &target, force_elevation) {
+    staging.record.phase = transaction::Phase::AwaitingShutdown;
+    if transaction::persist(&staging_target, &staging.record).is_err() {
         return UpdateOutcome::failure("ErrorUpdateFailed", None);
     }
+    if !stage_and_launch_updater(
+        &bytes,
+        &target,
+        &staging.directory,
+        &staging.record,
+        force_elevation,
+        update_lock,
+    ) {
+        return UpdateOutcome::failure("ErrorUpdateFailed", None);
+    }
+    staging.handed_off = true;
     UpdateOutcome {
-        success: true,
+        handoff_started: true,
         error_key: None,
         http_status: None,
     }
@@ -1228,11 +1645,42 @@ fn is_directory_writable(dir: &Path, nonce: &str) -> bool {
 const UPDATER_BYTES: &[u8] = include_bytes!(env!("OT_UPDATER_EXE"));
 
 #[cfg(all(windows, not(feature = "store")))]
+fn staging_lease(directory: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(directory.join(".active"))
+}
+
+#[cfg(all(not(windows), not(feature = "store")))]
+fn staging_lease(_: &Path) -> std::io::Result<std::fs::File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Windows update staging required",
+    ))
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn embedded_updater_digest() -> Option<String> {
+    Some(transaction::hex_digest(&Sha256::digest(UPDATER_BYTES)))
+}
+
+#[cfg(all(not(windows), not(feature = "store")))]
+fn embedded_updater_digest() -> Option<String> {
+    None
+}
+
+#[cfg(all(windows, not(feature = "store")))]
 fn create_update_dir() -> std::io::Result<PathBuf> {
     // SAFETY: CoCreateGuid has no preconditions and does not require a COM apartment.
     let nonce =
         unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(std::io::Error::other)?;
-    let dir = std::env::temp_dir().join(format!("OpenTaskbar-update-{nonce:?}"));
+    let dir = std::env::temp_dir().join(format!("OpenTaskbar-update-{:032x}", nonce.to_u128()));
     fs::create_dir(&dir)?;
     Ok(dir)
 }
@@ -1254,29 +1702,35 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(all(windows, not(feature = "store")))]
 fn stage_and_launch_updater(
     bytes: &[u8],
-    digest: &str,
     target: &Path,
+    directory: &Path,
+    record: &transaction::Transaction,
     force_elevation: bool,
+    update_lock: UpdateLock,
 ) -> bool {
-    cleanup_stale_update_dirs();
-    let Ok(dir) = create_update_dir() else {
-        return false;
-    };
-    let updater_exe = dir.join("OpenTaskbarUpdater.exe");
-    let payload = dir.join("payload.exe");
-    let spawned = write_new_file(&payload, bytes).is_ok()
+    let updater_exe = directory.join("OpenTaskbarUpdater.exe");
+    let payload = directory.join("payload.exe");
+    write_new_file(&payload, bytes).is_ok()
         && write_new_file(&updater_exe, UPDATER_BYTES).is_ok()
-        && launch_updater(&updater_exe, &payload, target, digest, force_elevation);
-    if !spawned {
-        let _ = fs::remove_file(updater_exe);
-        let _ = fs::remove_file(payload);
-        let _ = fs::remove_dir(dir);
-    }
-    spawned
+        && launch_updater(
+            &updater_exe,
+            &payload,
+            target,
+            record,
+            force_elevation,
+            update_lock,
+        )
 }
 
 #[cfg(all(not(windows), not(feature = "store")))]
-fn stage_and_launch_updater(_: &[u8], _: &str, _: &Path, _: bool) -> bool {
+fn stage_and_launch_updater(
+    _: &[u8],
+    _: &Path,
+    _: &Path,
+    _: &transaction::Transaction,
+    _: bool,
+    _: UpdateLock,
+) -> bool {
     false
 }
 
@@ -1289,14 +1743,14 @@ fn find_dock_pid() -> u32 {
     // SAFETY: null-terminated UTF-16 class name; null window title matches any title.
     let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
     if hwnd.is_null() {
-        return std::process::id();
+        return 0;
     }
     let mut pid: u32 = 0;
     // SAFETY: valid HWND returned by FindWindowW.
     unsafe {
         GetWindowThreadProcessId(hwnd, &mut pid);
     }
-    if pid != 0 { pid } else { std::process::id() }
+    pid
 }
 
 /// Builds the command-line arguments consumed by `tools/updater/updater.c`.
@@ -1353,8 +1807,9 @@ fn launch_updater(
     updater_exe: &Path,
     temp_exe: &Path,
     target: &Path,
-    digest: &str,
+    record: &transaction::Transaction,
     force_elevation: bool,
+    update_lock: UpdateLock,
 ) -> bool {
     use std::io::Read;
     use std::os::windows::ffi::OsStrExt;
@@ -1393,7 +1848,10 @@ fn launch_updater(
     let self_pid = std::process::id();
     let dock_pid = find_dock_pid();
     let settings_pid = (self_pid != dock_pid).then_some(self_pid);
-    let args = build_updater_args(dock_pid, settings_pid, temp_exe, target, digest);
+    let mut args = build_updater_args(dock_pid, settings_pid, temp_exe, target, &record.sha256);
+    args.push(format!("--current-version={CURRENT_VERSION}").into());
+    args.push(format!("--target-version={}", record.target).into());
+    args.push(format!("--transaction-id={}", record.id).into());
     if force_elevation || !is_directory_writable(parent, nonce) {
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::System::Threading::{
@@ -1434,6 +1892,7 @@ fn launch_updater(
         let observing = std::thread::Builder::new()
             .name("opentaskbar-updater-wait".into())
             .spawn(move || {
+                let _update_lock = update_lock;
                 let handle = process.as_raw_handle().cast();
                 let mut code = 0;
                 // SAFETY: the owned process handle remains live throughout both calls.
@@ -1467,14 +1926,17 @@ fn launch_updater(
                 // of blocking the update worker.
                 let observing = std::thread::Builder::new()
                     .name("opentaskbar-updater-wait".into())
-                    .spawn(move || match child.wait() {
-                        Ok(status) if !status.success() => opentaskbar_core::log::warn(format!(
-                            "Native updater exited with {status}; the update was not installed."
-                        )),
-                        Ok(_) => {}
-                        Err(err) => opentaskbar_core::log::warn(format!(
-                            "Could not observe the native updater: {err}"
-                        )),
+                    .spawn(move || {
+                        let _update_lock = update_lock;
+                        match child.wait() {
+                            Ok(status) if !status.success() => opentaskbar_core::log::warn(format!(
+                                "Native updater exited with {status}; the update was not installed."
+                            )),
+                            Ok(_) => {}
+                            Err(err) => opentaskbar_core::log::warn(format!(
+                                "Could not observe the native updater: {err}"
+                            )),
+                        }
                     })
                     .is_ok();
                 if !observing {

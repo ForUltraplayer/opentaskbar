@@ -17,6 +17,9 @@ type HotkeySignature = (
 );
 
 thread_local! {
+    static UPDATE_DOCK_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATE_RECOVERY_CHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATE_RECOVERY_RETRIES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Cached hotkey bindings last applied on the primary dock HWND so unrelated
     /// settings edits never churn `UnregisterHotKey`/`RegisterHotKey`.
     static LAST_HOTKEY_SIGNATURE: std::cell::RefCell<Option<HotkeySignature>> =
@@ -83,51 +86,83 @@ pub(crate) fn post_attention_relay(source: usize, event: usize, target_hwnd: usi
 /// must not keep the process (and the single-instance lock) alive past it.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
 
-/// Sticky shutdown intent. It is deliberately separate from `REBUILD_DOCKS`:
-/// a display or settings reload processed after `WM_CLOSE` must not turn the
-/// pending exit back into a rebuild after the taskbar was already restored.
-static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+pub(crate) use super::lifecycle::{RebuildReason, ShutdownReason};
+static LIFECYCLE: super::lifecycle::Lifecycle = super::lifecycle::Lifecycle::new();
 static SHUTDOWN_DEADLINE_ARMED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// First shutdown reason, kept for the deadline backstop's log line.
-static SHUTDOWN_REASON: std::sync::OnceLock<ShutdownReason> = std::sync::OnceLock::new();
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ShutdownReason {
-    SystemShutdown,
-    WindowClose,
-    ExternalQuit,
-    RestoreTaskbar,
-    UserExit,
-    UnexpectedMessageLoopExit,
-    MessageLoopFailure,
+pub(crate) fn shutdown_requested() -> bool {
+    LIFECYCLE.shutdown_requested()
 }
 
-impl ShutdownReason {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::SystemShutdown => "WM_ENDSESSION",
-            Self::WindowClose => "WM_CLOSE",
-            Self::ExternalQuit => "external quit command",
-            Self::RestoreTaskbar => "restore taskbar action",
-            Self::UserExit => "exit action",
-            Self::UnexpectedMessageLoopExit => "unattributed WM_QUIT",
-            Self::MessageLoopFailure => "GetMessageW failure",
+pub(crate) fn request_rebuild(reason: RebuildReason) -> bool {
+    LIFECYCLE.request_rebuild(reason)
+}
+
+pub(crate) fn rebuild_pending() -> bool {
+    LIFECYCLE.rebuilding()
+}
+
+fn stop_shutdown_monitors() {
+    #[cfg(not(feature = "store"))]
+    crate::platform::live_tray::stop();
+    crate::platform::radio::stop_state_monitor();
+}
+
+/// The updater passes an inherited event to the installed executable. Signal
+/// it only after a dock exists and native taskbar replacement is verified.
+pub(crate) fn acknowledge_update_startup() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::SetEvent;
+
+    static EVENT: OnceLock<Option<usize>> = OnceLock::new();
+    static FINISHED: AtomicBool = AtomicBool::new(false);
+    if shutdown_requested() || rebuild_pending() || !UPDATE_DOCK_READY.get() {
+        return;
+    }
+    if crate::taskbar_consent::replacement_enabled()
+        && !opentaskbar_shell::taskbar::replacement_is_verified()
+    {
+        return;
+    }
+    if !UPDATE_RECOVERY_CHECKED.get() {
+        let checked = opentaskbar_platform::update::recover_update_transaction_after_startup();
+        let retries = UPDATE_RECOVERY_RETRIES.get().saturating_add(1);
+        UPDATE_RECOVERY_RETRIES.set(retries);
+        UPDATE_RECOVERY_CHECKED.set(checked || retries >= 90);
+    }
+    if FINISHED.load(Ordering::Acquire) {
+        return;
+    }
+    let event = EVENT.get_or_init(|| {
+        std::env::args_os().skip(1).find_map(|arg| {
+            arg.to_str()?
+                .strip_prefix("--update-ack=")?
+                .parse::<usize>()
+                .ok()
+                .filter(|&value| value != 0)
+        })
+    });
+    let Some(event) = *event else {
+        FINISHED.store(true, Ordering::Release);
+        return;
+    };
+    if FINISHED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: The updater explicitly inherits this event into the new process.
+    // A malformed handle fails without acknowledging the transaction.
+    unsafe {
+        let handle = event as windows_sys::Win32::Foundation::HANDLE;
+        let signalled = SetEvent(handle) != 0;
+        if signalled {
+            CloseHandle(handle);
+        } else {
+            opentaskbar_core::log::warn("Could not acknowledge update startup.");
         }
     }
-}
-
-impl std::fmt::Display for ShutdownReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Whether a real exit has been requested. Rebuild handlers must be no-ops
-/// after this point, and the message loop must take the shutdown branch.
-pub(crate) fn shutdown_requested() -> bool {
-    SHUTDOWN_REQUESTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Records why the dock is shutting down and arms a bounded exit deadline in
@@ -136,10 +171,7 @@ pub(crate) fn shutdown_requested() -> bool {
 /// so it keeps exit code 0 for the updater.
 pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
     use std::sync::atomic::Ordering;
-    if !SHUTDOWN_REQUESTED.swap(true, Ordering::SeqCst) {
-        let _ = SHUTDOWN_REASON.set(reason);
-        opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
-    }
+    let first_request = LIFECYCLE.request_shutdown(reason);
     if SHUTDOWN_DEADLINE_ARMED.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -147,12 +179,7 @@ pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
         .name("opentaskbar-exit-deadline".into())
         .spawn(|| {
             std::thread::sleep(SHUTDOWN_DEADLINE);
-            opentaskbar_core::log::error(format!(
-                "Dock teardown exceeded the shutdown deadline after {}; forcing process exit.",
-                SHUTDOWN_REASON
-                    .get()
-                    .map_or("an unknown reason", |reason| reason.as_str())
-            ));
+            // Never acquire the logger or another application lock on this path.
             // `TerminateProcess` skips CRT/DLL detach, which can itself block
             // on a loader lock held by the hung UI thread; `std::process::exit`
             // would run that machinery first. Exit code 0 keeps the updater
@@ -170,6 +197,9 @@ pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
         opentaskbar_core::log::warn(format!(
             "Could not start the shutdown deadline thread: {err}"
         ));
+    }
+    if first_request {
+        opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
     }
 }
 
@@ -2322,6 +2352,9 @@ pub fn run(mut settings: DockSettings) {
 
     let reload_msg = unsafe { RegisterWindowMessageW(wide(settings_ui::RELOAD_MSG_NAME).as_ptr()) };
     RELOAD_MSG.store(reload_msg, Ordering::Relaxed);
+    let update_shutdown_msg =
+        unsafe { RegisterWindowMessageW(wide("OpenTaskbar.UpdateShutdown.v1").as_ptr()) };
+    UPDATE_SHUTDOWN_MSG.store(update_shutdown_msg, Ordering::Release);
     let hotkey_capture_msg = unsafe {
         RegisterWindowMessageW(wide(crate::ui::hotkey_capture::HOTKEY_CAPTURE_MSG_NAME).as_ptr())
     };
@@ -2329,7 +2362,6 @@ pub fn run(mut settings: DockSettings) {
     let shellhook_msg = unsafe { RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()) };
     SHELLHOOK_MSG.store(shellhook_msg, Ordering::Relaxed);
 
-    REBUILD_DOCKS.store(false, Ordering::SeqCst);
     // The snapshot `run` was started with is the dock's merge baseline until the first
     // write; reconcile it with the file once so startup writes never clobber a newer edit.
     // A rejected file keeps the dock on its defaults and flags writes as blocked, so the
@@ -2356,6 +2388,8 @@ pub fn run(mut settings: DockSettings) {
             .ok();
 
     loop {
+        super::widget_overflow::clear();
+        UPDATE_DOCK_READY.set(false);
         let startup_t0 = Instant::now();
         super::autohide::reset_hidden_dock_count();
         crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
@@ -2394,7 +2428,6 @@ pub fn run(mut settings: DockSettings) {
         #[cfg(not(feature = "store"))]
         crate::platform::live_tray::start();
 
-        let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
         let initial_pins = load_effective_pins(&settings);
         let initial_inventory = tracker::enumerate_windows();
         let mut initial_running = initial_inventory.clone();
@@ -2407,9 +2440,14 @@ pub fn run(mut settings: DockSettings) {
         let target_monitors = resolve_dock_monitors(&all_monitors, &settings);
 
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
+        let mut main_created = false;
 
         for (mut monitor, is_main) in target_monitors {
-            let settings = scoped_dock_settings(settings.clone(), monitor.settings_id());
+            if shutdown_requested() {
+                break;
+            }
+            let settings = scoped_dock_settings(settings.clone(), &monitor, !is_main);
+            let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
             let initial_pins = if !settings.mirror_main_dock
                 && settings
                     .monitor_dock_pins
@@ -2441,7 +2479,8 @@ pub fn run(mut settings: DockSettings) {
                     &running,
                     None,
                     &settings,
-                    light_strip && settings.mirror_main_dock,
+                    light_strip_running_only(&settings, monitor.stable_id.as_deref(), light_strip),
+                    monitor_widgets_only(&settings, monitor.stable_id.as_deref(), !is_main),
                 );
                 (running, slots)
             } else {
@@ -2519,6 +2558,14 @@ pub fn run(mut settings: DockSettings) {
                         std::ptr::null_mut(),
                     );
                 }
+                if update_shutdown_msg != 0 {
+                    ChangeWindowMessageFilterEx(
+                        hwnd,
+                        update_shutdown_msg,
+                        MSGFLT_ALLOW,
+                        std::ptr::null_mut(),
+                    );
+                }
                 RegisterPowerSettingNotification(
                     hwnd as HANDLE,
                     &GUID_SESSION_DISPLAY_STATUS,
@@ -2543,6 +2590,7 @@ pub fn run(mut settings: DockSettings) {
                 light_strip,
             ) {
                 Ok(mut state) => {
+                    main_created |= is_main;
                     // Modern Explorer desktop drags use OLE IDataObject instead of
                     // WM_DROPFILES. Keep legacy DragAcceptFiles only as fallback.
                     if external_drop::register(hwnd_val) {
@@ -2670,6 +2718,9 @@ pub fn run(mut settings: DockSettings) {
                         hwnd_val,
                         state.visible_pill_screen_rect(),
                     );
+                    if !is_main {
+                        super::widget_overflow::register_target(&state.monitor);
+                    }
                     let ptr = Box::into_raw(Box::new(state));
                     // Retain the original allocation pointer for panic recovery.
                     // DockState::drop unregisters it before the box is released.
@@ -2725,8 +2776,15 @@ pub fn run(mut settings: DockSettings) {
         ));
 
         if created.is_empty() {
+            prepare_shutdown(ShutdownReason::DockInitializationFailed);
             opentaskbar_core::log::error("No dock windows could be created.");
             break;
+        }
+        if !main_created {
+            prepare_shutdown(ShutdownReason::DockInitializationFailed);
+            opentaskbar_core::log::error(
+                "The main dock could not be created; closing secondary docks.",
+            );
         }
 
         win32::trim_working_set();
@@ -2745,7 +2803,7 @@ pub fn run(mut settings: DockSettings) {
             active.clear();
             active.extend(created.iter().map(|(hwnd, _)| *hwnd as usize));
         }
-        if let Some((main_hwnd, _)) = created.first() {
+        if main_created && let Some((main_hwnd, _)) = created.first() {
             register_global_hotkeys(*main_hwnd as HWND, &settings);
         }
         DOCK_UI_THREAD_ID.store(
@@ -2761,6 +2819,14 @@ pub fn run(mut settings: DockSettings) {
         let minimize_hook = install_minimize_watch_hook();
         let move_hook = install_window_move_hook();
 
+        LIFECYCLE.running();
+        UPDATE_DOCK_READY.set(main_created);
+        acknowledge_update_startup();
+        if rebuild_pending() || shutdown_requested() {
+            // A synchronous creation callback can request a transition before
+            // the message loop starts receiving messages.
+            unsafe { PostQuitMessage(0) };
+        }
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         let (loop_end_reason, allows_rebuild) = loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
@@ -2788,8 +2854,12 @@ pub fn run(mut settings: DockSettings) {
         // A sticky shutdown wins over any rebuild request that was queued
         // after it; otherwise a late display/settings message could turn the
         // pending exit into a rebuild after the taskbar was already restored.
-        let rebuild_requested = REBUILD_DOCKS.swap(false, Ordering::SeqCst);
-        let rebuilding = allows_rebuild && rebuild_requested && !shutdown_requested();
+        let rebuild_reason = if allows_rebuild {
+            LIFECYCLE.take_rebuild()
+        } else {
+            None
+        };
+        let rebuilding = rebuild_reason.is_some();
         let teardown_t0 = Instant::now();
         if !rebuilding {
             // Arm the deadline before the key drain below: the drain waits on
@@ -2840,9 +2910,7 @@ pub fn run(mut settings: DockSettings) {
         }
         if !rebuilding {
             opentaskbar_core::log::info("Dock shutdown: stopping tray and radio monitors.");
-            #[cfg(not(feature = "store"))]
-            crate::platform::live_tray::stop();
-            crate::platform::radio::stop_state_monitor();
+            stop_shutdown_monitors();
         }
         DOCK_HWNDS.with(|list| list.borrow_mut().clear());
         PENDING_GENIE_ACTIONS
@@ -2868,7 +2936,7 @@ pub fn run(mut settings: DockSettings) {
         }
         for (hwnd, ptr) in created {
             unsafe {
-                if !rebuilding {
+                if !rebuilding || shutdown_requested() {
                     (*ptr).finish_show_desktop_for_shutdown();
                 }
                 if (*ptr).appbar_registered {
@@ -2894,7 +2962,8 @@ pub fn run(mut settings: DockSettings) {
                 DestroyWindow(hwnd);
             }
         }
-        if !rebuilding {
+        let restored_desktop = !rebuilding || shutdown_requested();
+        if restored_desktop {
             super::genie::restore_show_desktop_on_exit();
         }
 
@@ -2903,9 +2972,27 @@ pub fn run(mut settings: DockSettings) {
                 "Dock shutdown: teardown complete in {} ms.",
                 teardown_t0.elapsed().as_millis()
             ));
+            LIFECYCLE.terminate();
             break;
         }
-        opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");
+        if shutdown_requested() {
+            // Shutdown can arrive after take_rebuild and during teardown.
+            // Complete the shutdown-only work that the rebuild path skipped.
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            settings_ui::close_spawned_settings_windows();
+            stop_shutdown_monitors();
+            if !restored_desktop {
+                super::genie::restore_show_desktop_on_exit();
+            }
+            LIFECYCLE.terminate();
+            break;
+        }
+        if let Some(reason) = rebuild_reason {
+            opentaskbar_core::log::info(format!(
+                "Rebuilding dock windows after {} change.",
+                reason.as_str()
+            ));
+        }
         if let Some(current) = monitors::refresh_monitors() {
             all_monitors = current;
         } else {
@@ -3042,10 +3129,9 @@ mod run_fix_tests {
     fn startup_never_installs_a_permanent_escape_hook() {
         // Production part only: the full source contains this test's own
         // needle literals, which would seal the assertions.
-        let source = include_str!("run.rs")
-            .split("#[cfg(test)]\nmod run_fix_tests")
-            .next()
-            .unwrap();
+        let (source, _) = include_str!("run.rs")
+            .split_once("mod run_fix_tests {")
+            .expect("test module must remain present");
         assert!(!source.contains("sync_escape_hook(true);"));
         assert!(source.contains("sync_keyboard_hook(keyboard_hook_required_for(&settings));"));
     }

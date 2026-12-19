@@ -520,6 +520,11 @@ pub fn catalog(
                     "main dock display monitor screen 2 secondary ekran ikinci coklu ekran",
                 ),
                 (
+                    "DisplayDockMode",
+                    "",
+                    "selected display dock mode profile light strip widgets mirror monitor ekran",
+                ),
+                (
                     "DisplayDockScale",
                     "",
                     "selected display dock size scale percent monitor ekran",

@@ -174,6 +174,13 @@ etrafında toplanmıştır.
 - Task View / Alt-Tab / flyout açıkken dock görünür kalır; ikincil dock yalnızca kendi monitöründeki
   fullscreen uygulama için gizlenir.
 
+### Özel Alt+Tab ve foreground sahipliği
+
+- Özel seçici klavye hareketini low-level hook üzerinden sahiplenir. Giriş penceresinin foreground talebi reddedilse de özel seçici ve klavye gezinmesi açık kalır.
+- Giriş penceresi klavye odağına sahipse, aynı zaman damgasını ve Alt tarafını taşıyan bırakma mesajının teslimini bekler. Sahiplik alınamadığında hook gerçek son Alt-up olayının tek karşılığını `SendInput` ile iletir. Yerine konan olayın hook zincirinde doğrulanması ve asenkron Alt durumunun bırakılmış olması üzerine, güncel seçim için tek bir hedef aktivasyon isteği yapılır. İletim doğrulanamazsa fiziksel bırakma olayı Windows'a geçirilir. Foreground değişikliği, UIPI engeli veya doğrulanamayan bırakma, güvensiz bir aktivasyon isteğine yol açmaz.
+- Enter ve Space, foreground sahipliği alınamadığında Alt bırakılıncaya kadar klavye gezinmesini durdurur. Esc açık iptaldir. İptal yalnızca ilgili oturum halen güncelse ve giriş penceresi foreground ise önceki pencereyi aktive eder. Seçim reddedildiğinde oturum kapanışı ek bir aktivasyon isteği oluşturmaz.
+- Tanılama için `OpenTaskbar.exe --alt-tab-trace` ile uygulamayı başlat. `%LOCALAPPDATA%\OpenTaskbar\log.txt` içindeki `EVENT AltTabTrace` kayıtlarında `keyboard-claim`, `alt-up`, `alt-up-relay`, `alt-up-relayed`, `alt-up-delivered`, `activation-handoff`, `activation-outcome` ve `overlay-restore` olaylarını aynı `g` kimliğiyle karşılaştır. Kayıtlar pencere içeriği veya başlığı içermez.
+
 ### Doğruluk ve sınırlar (P2)
 
 - Yazılar `Local\OpenTaskbar.Settings.Lock` ile serileştirilir; GUID temp dosya + rename kullanılır.
@@ -259,3 +266,19 @@ atılan adımlar, beklenen/gerçek sonuç, ekran görüntüsü/video yolu,
 Statik inceleme veya simülasyon tek başına **geçerli kanıt değildir**; yapılamayan test **not run** olarak işaretlenir.
 Kaynak seviyesindeki bir testin geçmesi canlı Windows uyumluluğunu kanıtlamaz; her Windows sürüm
 yükseltmesinde §1'deki belgelenmemiş davranışlar yeniden doğrulanmalıdır.
+
+## Lifecycle ve güncelleme işlemleri
+
+Dock yaşam döngüsü başlangıç, çalışma, yeniden oluşturma ve kapanış geçişlerini tek atomik durum üzerinden yönetir. Kapanış bekleyen yeniden oluşturmayı geçersiz kılar ve ilk kapanış nedeni korunur. Mesaj döngüsü hataları ile kaynağı belirlenemeyen `WM_QUIT` ayrı nedenlerle kaydedilir. Kapanış süresi aşılırsa mevcut zorunlu çıkış koruması devreye girer.
+
+Explorer kurtarma işçileri oturum neslini taşır. Yeniden deneme bütçesi ve bekleyen kurtarma isteği aynı oturum kilidi altında tutulur. Explorer yanıtsızken bütçe tükenirse mevcut dock zamanlayıcısı yanıt verme durumunu gözler. Sağlıklı Explorer üzerinde kalıcı AppBar hatası yeni bir sonsuz deneme döngüsü başlatmaz.
+
+Güncelleyici hedefin yanındaki `.update-state` kaydını atomik olarak yayımlar. İşlem indirme, doğrulama, kapanışı bekleme, kurma ve başlangıcı doğrulama aşamalarından geçer. Yeni süreç dock hazır olduğunda ve etkin native taskbar değişimi doğrulandığında, yalnızca başlatıcının miras verdiği olayı işaretler. Başarısız başlangıçta doğrulanmış yedek geri yüklenir. Belirsiz durumlarda yedek korunur. Başlangıçta çözülemeyen kayıt yeni güncellemeyi engeller. Kurulum dizinine yazma izni yoksa kaydın başlangıçta düzeltilmesi mümkün olmayabilir.
+
+## Ekran bazlı dock ayarları
+
+Ekranlar sayfasında ana ekran dışındaki her ekran için genel ayarları devralma, kapalı, ince şerit, tam dock, yalnızca bileşenler ve ana dock'u yansıtma seçenekleri bulunur. Açık profiller kalıcı ekran kimliğiyle eşleştirilir. Bağlı ve tekil bir ekranın eski GDI anahtarı, kalıcı kimlik elde edildiğinde taşınır. Kimlik bulunamazsa yeni profil eşleştirmesi yapılmaz ve kayıtlı profiller korunur. Eski ayarlarda profil bulunmadığında önceki genel davranış sürer.
+
+Tam dock ve yalnızca bileşenler için arka plan, opaklık, kabuk biçimi, otomatik gizleme, genişlik, yükseklik ve bileşen seçimi ekrana göre değiştirilebilir. Uygulama filtresi tam dock ve ince şeritte ayrı seçilebilir. Ekrana özgü boyut ve konum ayarları mevcut ayarlarla saklanır. Bağlantısı kesilen ekranın profili korunur.
+
+Ana dock için bir taşma ekranı seçildiğinde sığmayan son bileşenler, sıraları korunarak o ekranın dock'una yönlendirilir. Hedef ekran kapalı, ince şerit veya bağlantısızsa mevcut sıkıştırma ve kaydırma davranışı sürer. Yönlendirme kayıtlı bileşen yerleşimlerini değiştirmez. Hedefte de alan yetersizse mevcut kaydırma denetimleri kullanılabilir. Bileşenlerin dock veya Dynamic Island üzerinde gösterimi mevcut bileşen yerleşimi ayarlarına bağlıdır.

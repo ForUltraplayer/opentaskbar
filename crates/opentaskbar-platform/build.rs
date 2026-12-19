@@ -59,7 +59,7 @@ mod updater {
             source: &source,
             out_dir: &out_dir,
             target: &target,
-            libs: &["user32", "shell32", "bcrypt"],
+            libs: &["user32", "shell32", "bcrypt", "advapi32", "userenv"],
         })
         .unwrap_or_else(|err| panic!("{err}"));
 

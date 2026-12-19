@@ -825,7 +825,7 @@ impl SettingsView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if result.success {
+                if result.handoff_started {
                     let title = loc::t("UpdateAvailableTitle");
                     let body = loc::t_fmt("UpdateToastBody", &[&release.version]);
                     let action = loc::t_fmt("UpdateDownload", &[&release.version]);

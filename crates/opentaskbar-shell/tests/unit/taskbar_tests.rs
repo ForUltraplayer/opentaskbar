@@ -303,8 +303,8 @@ fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
         .find("ClearRegistration/REMOVE")
         .expect("clear path must ABM_REMOVE");
     let restore = clear_body[remove..]
-        .find("REGISTERED_APPBAR.store(hwnd")
-        .expect("failed ABM_REMOVE must restore local tracking");
+        .find("REGISTERED_APPBAR.compare_exchange(0, hwnd")
+        .expect("failed ABM_REMOVE must restore tracking without overwriting a newer registration");
     assert!(restore > 0);
 }
 

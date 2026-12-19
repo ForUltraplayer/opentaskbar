@@ -28,8 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
     GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-    SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, WM_CLOSE,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -986,54 +986,6 @@ pub fn activate_window_verified(hwnd: usize, pid: u32) -> Activation {
         request_activation(hwnd as HWND)
     } else {
         Activation::Stale
-    }
-}
-
-/// True when `hwnd` (or a popup it owns) is the live foreground window.
-fn foreground_is(hwnd: HWND) -> bool {
-    if hwnd.is_null() {
-        return false;
-    }
-    // SAFETY: read-only foreground and ancestor queries for a live window.
-    unsafe {
-        let foreground = GetForegroundWindow();
-        foreground == hwnd
-            || (!foreground.is_null() && GetAncestor(foreground, GA_ROOTOWNER) == hwnd)
-    }
-}
-
-/// Activation for a keyboard switcher (Alt+Tab) that cannot own the foreground
-/// under Windows' foreground lock. It performs one verified
-/// `SetForegroundWindow` request and, only when that did not apply, the
-/// documented Alt/Ctrl+Tab switch path (`SwitchToThisWindow` with
-/// `fUnknown = TRUE`). The result is the verified foreground state, never the
-/// mere request: `Requested` remains pending; only a denied request uses the fallback.
-pub fn activate_window_for_switcher(hwnd: usize, pid: u32) -> Activation {
-    if !identity_matches(hwnd, pid) {
-        return Activation::Stale;
-    }
-    let target = hwnd as HWND;
-    let requested = request_activation(target);
-    match requested {
-        Activation::Stale | Activation::Foreground | Activation::Requested => return requested,
-        Activation::Denied => {}
-    }
-    if foreground_is(target) {
-        return Activation::Foreground;
-    }
-    if !identity_matches(hwnd, pid) {
-        return Activation::Stale;
-    }
-    // SAFETY: the HWND identity was rechecked above; TRUE marks the
-    // Alt/Ctrl+Tab key sequence as documented for SwitchToThisWindow.
-    unsafe { SwitchToThisWindow(target, 1) };
-    if foreground_is(target) {
-        Activation::Foreground
-    } else {
-        // Keep the earlier classification: an accepted request (or a pending
-        // restore) may still complete asynchronously, while a refused one
-        // stays refused after the documented switch path.
-        requested
     }
 }
 

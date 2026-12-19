@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "Día del año",
     "PeriodWeekdaysLeft": "Días laborables restantes",
     "PeriodWeekendsLeft": "Fines de semana restantes",
-    "TimedWidgetResume": "Reanudar"
+    "TimedWidgetResume": "Reanudar",
+    "DisplayDockOverflow": "Mostrar los widgets sobrantes en",
+    "DisplayDockOverflowDescription": "Muestra los widgets que no caben en el dock principal en el dock de la pantalla seleccionada.",
+    "DisplayDockMode": "Modo del dock en esta pantalla",
+    "DisplayDockInherit": "Usar ajustes globales",
+    "DisplayDockLightStrip": "Barra ligera",
+    "DisplayDockFull": "Dock completo",
+    "DisplayDockWidgetsOnly": "Solo widgets"
   },
   "widgets": {
     "AwakeOptionHours": "{0} horas",

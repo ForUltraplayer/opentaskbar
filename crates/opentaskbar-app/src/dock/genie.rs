@@ -509,9 +509,7 @@ impl ActivationVisual {
         Self::request(hwnd, pid, 0, false)
     }
 
-    /// Alt+Tab commit: the switcher cannot own the foreground, so the
-    /// activation uses the switcher-specific Win32 path (see
-    /// `tracker::activate_window_for_switcher`) instead of the click path.
+    /// Alt+Tab commits share the verified activation path with pointer actions.
     pub(super) fn submit_switcher(
         hwnd: usize,
         pid: u32,
@@ -549,11 +547,7 @@ impl ActivationVisual {
             fields.push(("switcher", switcher.to_string()));
             trace::event(trace_id, "activation-submit", &fields);
         }
-        let result = if switcher {
-            super::tracker::activate_window_for_switcher(hwnd, pid)
-        } else {
-            super::tracker::activate_window_verified(hwnd, pid)
-        };
+        let result = super::tracker::activate_window_verified(hwnd, pid);
         if trace_id != 0 || trace::relevant() {
             let mut fields = trace::foreground_fields();
             fields.extend(trace::window_fields(hwnd));

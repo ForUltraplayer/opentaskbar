@@ -290,7 +290,7 @@ fn relative_slash(root: &Path, path: &Path) -> String {
 const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/build.rs", 3),
     ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
-    ("crates/opentaskbar-platform/src/update.rs", 23),
+    ("crates/opentaskbar-platform/src/update.rs", 26),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
         1,

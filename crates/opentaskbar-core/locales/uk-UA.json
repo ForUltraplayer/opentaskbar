@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "День року",
     "PeriodWeekdaysLeft": "Залишилось робочих днів",
     "PeriodWeekendsLeft": "Залишилось вихідних",
-    "TimedWidgetResume": "Продовжити"
+    "TimedWidgetResume": "Продовжити",
+    "DisplayDockOverflow": "Показувати зайві віджети на",
+    "DisplayDockOverflowDescription": "Показувати віджети, які не вмістилися на основній панелі, на панелі вибраного екрана.",
+    "DisplayDockMode": "Режим дока на цьому екрані",
+    "DisplayDockInherit": "Використати загальні налаштування",
+    "DisplayDockLightStrip": "Компактна панель",
+    "DisplayDockFull": "Повний док",
+    "DisplayDockWidgetsOnly": "Лише віджети"
   },
   "widgets": {
     "AwakeOptionHours": "{0} год",

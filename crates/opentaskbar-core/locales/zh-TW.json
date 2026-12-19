@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "一年中的第幾天",
     "PeriodWeekdaysLeft": "剩餘工作日",
     "PeriodWeekendsLeft": "剩餘週末",
-    "TimedWidgetResume": "繼續"
+    "TimedWidgetResume": "繼續",
+    "DisplayDockOverflow": "溢出小工具顯示位置",
+    "DisplayDockOverflowDescription": "將主 Dock 放不下的小工具顯示在所選顯示器的 Dock 上。",
+    "DisplayDockMode": "此顯示器的 Dock 模式",
+    "DisplayDockInherit": "使用全域設定",
+    "DisplayDockLightStrip": "輕量列",
+    "DisplayDockFull": "完整 Dock",
+    "DisplayDockWidgetsOnly": "僅小工具"
   },
   "widgets": {
     "AwakeOptionHours": "{0} 小時",

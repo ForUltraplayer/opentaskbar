@@ -3063,3 +3063,107 @@ fn period_progress_chip_mode_keys_round_trip_and_sanitize() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn monitor_profiles_override_only_the_selected_snapshot() {
+    let mut settings = DockSettings::default();
+    let original = settings.clone();
+    settings.monitor_dock_profiles.insert(
+        "monitor-b".into(),
+        MonitorDockProfile {
+            mode: MonitorDockMode::WidgetsOnly,
+            opacity: Some(4.0),
+            apps: Some(SecondaryAppScope::CurrentMonitorOnly),
+            widgets: Some(vec!["Clock".into()]),
+            ..MonitorDockProfile::default()
+        },
+    );
+    let mut scoped = settings.clone();
+    scoped.apply_monitor_dock_profile("MONITOR-B");
+    assert!(!scoped.mirror_main_dock);
+    assert!(!scoped.show_start_button);
+    assert_eq!(scoped.dock_opacity, 1.0);
+    assert_eq!(scoped.secondary_apps, SecondaryAppScope::CurrentMonitorOnly);
+    assert!(scoped.is_widget_enabled("Clock"));
+    assert_eq!(settings.dock_opacity, original.dock_opacity);
+    let mut unrelated = settings.clone();
+    unrelated.apply_monitor_dock_profile("monitor-c");
+    assert_eq!(unrelated, settings);
+}
+
+#[test]
+fn unknown_monitor_mode_and_missing_profiles_keep_legacy_settings() {
+    let settings: DockSettings = serde_json::from_str(
+        r#"{"ShowOnAllMonitors":false,"MonitorDockProfiles":{"screen":{"Mode":"FutureMode"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        settings.monitor_dock_profile("screen").unwrap().mode,
+        MonitorDockMode::Inherit
+    );
+    let mut scoped = settings.clone();
+    scoped.apply_monitor_dock_profile("screen");
+    assert_eq!(scoped, settings);
+}
+
+#[test]
+fn monitor_layout_overrides_are_scoped_and_invalid_sizes_inherit() {
+    let mut settings = DockSettings::default();
+    let original = settings.clone();
+    let profile = settings.monitor_dock_profile_mut("screen-b");
+    profile.mode = MonitorDockMode::FullDock;
+    profile.shell_style = Some(DockShellStyle::Bare);
+    profile.auto_hide = Some(AutoHideMode::Always);
+    profile.width_mode = Some(DockWidthMode::Pixels);
+    profile.width_pixels = Some(900);
+    profile.width_percent = Some(101);
+    profile.height_mode = Some(DockHeightMode::Percent);
+    profile.height_pixels = Some(-1);
+    profile.height_percent = Some(12);
+    let restored: DockSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    let mut scoped = restored.clone();
+    scoped.apply_monitor_dock_profile("SCREEN-B");
+    assert_eq!(scoped.dock_shell_style, DockShellStyle::Bare);
+    assert_eq!(scoped.auto_hide, AutoHideMode::Always);
+    assert_eq!(scoped.dock_width_mode, DockWidthMode::Pixels);
+    assert_eq!(scoped.dock_width_pixels, 900);
+    assert_eq!(scoped.dock_width_percent, original.dock_width_percent);
+    assert_eq!(scoped.dock_height_pixels, original.dock_height_pixels);
+    assert_eq!(scoped.dock_height_mode, DockHeightMode::Percent);
+    assert_eq!(scoped.dock_height_percent, 12);
+    assert_eq!(restored, settings);
+}
+
+#[test]
+fn overflow_targets_respect_explicit_modes_and_legacy_settings() {
+    let mut settings = DockSettings {
+        show_on_all_monitors: false,
+        ..DockSettings::default()
+    };
+    assert!(!settings.monitor_accepts_widget_overflow("screen"));
+    for (mode, accepts) in [
+        (MonitorDockMode::Disabled, false),
+        (MonitorDockMode::LightStrip, false),
+        (MonitorDockMode::FullDock, true),
+        (MonitorDockMode::WidgetsOnly, true),
+        (MonitorDockMode::MirrorMain, true),
+        (MonitorDockMode::Inherit, false),
+    ] {
+        settings.monitor_dock_profile_mut("screen").mode = mode;
+        assert_eq!(settings.monitor_accepts_widget_overflow("SCREEN"), accepts);
+    }
+    settings.show_on_all_monitors = true;
+    settings.mirror_main_dock = false;
+    settings
+        .extra
+        .insert("secondary_light_strip".into(), serde_json::json!(true));
+    assert!(!settings.monitor_accepts_widget_overflow("screen"));
+    settings.mirror_main_dock = true;
+    assert!(settings.monitor_accepts_widget_overflow("screen"));
+    settings.mirror_main_dock = false;
+    settings
+        .extra
+        .insert("secondary_light_strip".into(), serde_json::json!(false));
+    assert!(settings.monitor_accepts_widget_overflow("screen"));
+}

@@ -1,6 +1,6 @@
 //! Opt-in, bounded Alt+Tab tracing for the ALT-TAB-01 foreground investigation.
 //!
-//! Disabled unless `OPENTASKBAR_ALT_TAB_TRACE` is set to a non-zero value.
+//! Enabled by `--alt-tab-trace` or a non-zero `OPENTASKBAR_ALT_TAB_TRACE`.
 //! Every record carries the gesture (`g`) and switcher session (`s`) that
 //! produced it plus a monotonic millisecond stamp (`t_ms`), so a successful and
 //! a failed switch can be lined up in the same `log.txt`. Only handles, ids,
@@ -61,10 +61,13 @@ fn now_ms() -> u64 {
 pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("OPENTASKBAR_ALT_TAB_TRACE").is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0"
-        })
+        std::env::args_os()
+            .skip(1)
+            .any(|arg| arg == "--alt-tab-trace")
+            || std::env::var("OPENTASKBAR_ALT_TAB_TRACE").is_ok_and(|value| {
+                let value = value.trim();
+                !value.is_empty() && value != "0"
+            })
     })
 }
 

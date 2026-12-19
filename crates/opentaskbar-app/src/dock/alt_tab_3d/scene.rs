@@ -745,14 +745,20 @@ impl Card {
         }
     }
 
-    fn paint_desktop(&mut self, engine: &DcompEngine, l: Layout, crossfade: bool) -> Result<()> {
+    fn paint_desktop(
+        &mut self,
+        engine: &DcompEngine,
+        l: Layout,
+        crossfade: bool,
+        monitor: Option<capture::DesktopBounds>,
+    ) -> Result<()> {
         let (sw, sh) = preview_surface_dims(l);
         self.ensure_surfaces(engine, l)?;
         let Some(surface) = self.surface.as_ref() else {
             return Ok(());
         };
         let mirror = self.reflection.as_ref().and_then(|r| r.surface.as_ref());
-        if capture::paint_desktop(surface, mirror, sw, sh)? {
+        if capture::paint_desktop(surface, mirror, sw, sh, monitor)? {
             self.show_preview_surface(engine, crossfade)?;
         }
         self.sampled = true;
@@ -819,6 +825,7 @@ pub(super) struct Scene {
     accent: (u8, u8, u8),
     palette: design::Palette,
     stream: Option<Capture>,
+    desktop_monitor: Option<capture::DesktopBounds>,
     stream_failed_for: Option<usize>,
     snapshots: Vec<(usize, Capture, Instant)>,
 }
@@ -1110,6 +1117,17 @@ impl Scene {
         let title = child(&engine, &engine.root, None)?;
         let title_icon = child(&engine, &engine.root, None)?;
 
+        let desktop_monitor = style
+            .uses_live_capture()
+            .then(|| capture::DesktopBounds::from_overlay(hwnd))
+            .flatten();
+        if super::trace::enabled() {
+            super::trace::event(
+                super::trace::correlation(),
+                "desktop-bounds",
+                &[("monitor", format!("{desktop_monitor:?}"))],
+            );
+        }
         Ok(Self {
             engine,
             group,
@@ -1133,6 +1151,7 @@ impl Scene {
             accent,
             palette,
             stream: None,
+            desktop_monitor,
             stream_failed_for: None,
             snapshots: Vec::new(),
         })
@@ -1764,15 +1783,21 @@ impl Scene {
                     .is_err()
                 {
                     self.stream = None;
-                    drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                    drop(card.paint_desktop(
+                        &self.engine,
+                        self.layout,
+                        crossfade,
+                        self.desktop_monitor,
+                    ));
                 }
-            } else if !animating {
-                if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
-                    && let Ok(stream) = Capture::start_hwnd(wp_hwnd, 2)
+            } else if !animating && !card.sampled {
+                if let Some(monitor) = self.desktop_monitor
+                    && let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
+                    && let Ok(stream) = Capture::start_desktop(wp_hwnd, monitor)
                 {
                     self.stream = Some(stream);
                 } else if !card.sampled {
-                    card.paint_desktop(&self.engine, self.layout, crossfade)?;
+                    card.paint_desktop(&self.engine, self.layout, crossfade, self.desktop_monitor)?;
                 }
             }
         } else if !capture::available(window) {
@@ -1813,7 +1838,12 @@ impl Scene {
                 card.fallback()?;
             } else if started.elapsed() > SNAPSHOT_TIMEOUT {
                 if is_desktop {
-                    drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                    drop(card.paint_desktop(
+                        &self.engine,
+                        self.layout,
+                        crossfade,
+                        self.desktop_monitor,
+                    ));
                 } else if card.has_preview {
                     // Keep the valid warm cached preview rather than reverting to an icon.
                     card.sampled = true;
@@ -1836,7 +1866,12 @@ impl Scene {
                     }
                     Err(_) => {
                         if is_desktop {
-                            drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                            drop(card.paint_desktop(
+                                &self.engine,
+                                self.layout,
+                                crossfade,
+                                self.desktop_monitor,
+                            ));
                         } else {
                             super::evict_cached_preview(key);
                             card.fallback()?;
@@ -1859,12 +1894,18 @@ impl Scene {
                 });
                 let Some(i) = next else { break };
                 if windows[i].hwnd == 0 {
-                    if let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
-                        && let Ok(stream) = Capture::start_hwnd(wp_hwnd, 1)
+                    if let Some(monitor) = self.desktop_monitor
+                        && let Some(wp_hwnd) = capture::find_live_wallpaper_hwnd()
+                        && let Ok(stream) = Capture::start_desktop(wp_hwnd, monitor)
                     {
                         self.snapshots.push((i, stream, Instant::now()));
                     } else if let Some(card) = self.cards.get_mut(&i) {
-                        drop(card.paint_desktop(&self.engine, self.layout, crossfade));
+                        drop(card.paint_desktop(
+                            &self.engine,
+                            self.layout,
+                            crossfade,
+                            self.desktop_monitor,
+                        ));
                     }
                 } else if capture::available(&windows[i])
                     && let Ok(stream) = Capture::start_snapshot(&windows[i])

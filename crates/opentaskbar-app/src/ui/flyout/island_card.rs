@@ -536,6 +536,10 @@ pub fn show_island_card_popup(request: IslandCardRequest<'_>) -> IslandCardResul
         if ret <= 0 {
             if ret == 0 {
                 quit_code = Some(msg.wParam as i32);
+            } else {
+                opentaskbar_core::log::error("Island card GetMessageW failed.");
+                crate::dock::prepare_shutdown(crate::dock::ShutdownReason::MessageLoopFailure);
+                quit_code = Some(1);
             }
             break;
         }

@@ -19,10 +19,12 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectComposition::IDCompositionSurface;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::WinRT::{
     Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
     Graphics::Capture::IGraphicsCaptureItemInterop,
 };
+use windows::Win32::UI::Shell::{DWPOS_SPAN, DesktopWallpaper, IDesktopWallpaper};
 use windows::core::{IInspectable, Interface, Result, factory};
 use windows_numerics::{Matrix3x2, Vector2};
 use windows_sys::Win32::{
@@ -32,16 +34,121 @@ use windows_sys::Win32::{
         DWMWA_CLOAKED, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
         DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
     },
-    Graphics::Gdi::{COLOR_DESKTOP, GetSysColor},
+    Graphics::Gdi::{
+        COLOR_DESKTOP, GetMonitorInfoW, GetSysColor, MONITOR_DEFAULTTONULL, MONITORINFO,
+        MonitorFromWindow,
+    },
     System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, FindWindowExW, FindWindowW, GetClassNameW,
         GetSystemMetrics, GetWindowDisplayAffinity, GetWindowRect, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETDESKWALLPAPER,
-        SW_SHOWNOACTIVATE, ShowWindow, SystemParametersInfoW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        IsIconic, IsWindowVisible, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETDESKWALLPAPER, SW_SHOWNOACTIVATE, ShowWindow,
+        SystemParametersInfoW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
+
+/// Physical virtual-desktop coordinates. Negative origins are valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DesktopBounds {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl From<RawRect> for DesktopBounds {
+    fn from(r: RawRect) -> Self {
+        Self {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }
+    }
+}
+
+impl DesktopBounds {
+    fn size(self) -> Option<(i32, i32)> {
+        let w = self.right.checked_sub(self.left)?;
+        let h = self.bottom.checked_sub(self.top)?;
+        (w > 0 && h > 0).then_some((w, h))
+    }
+
+    /// Translate a monitor into a capture host's pixel space only if it fits.
+    fn relative_to(self, host: Self) -> Option<RawRect> {
+        self.size()?;
+        host.size()?;
+        if self.left < host.left
+            || self.top < host.top
+            || self.right > host.right
+            || self.bottom > host.bottom
+        {
+            return None;
+        }
+        Some(RawRect {
+            left: self.left.checked_sub(host.left)?,
+            top: self.top.checked_sub(host.top)?,
+            right: self.right.checked_sub(host.left)?,
+            bottom: self.bottom.checked_sub(host.top)?,
+        })
+    }
+
+    pub(super) fn from_overlay(hwnd: usize) -> Option<Self> {
+        // SAFETY: the overlay is positioned on its selected monitor before scene creation.
+        unsafe {
+            let monitor = MonitorFromWindow(hwnd as RawHwnd, MONITOR_DEFAULTTONULL);
+            if monitor.is_null() {
+                return None;
+            }
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &raw mut info) == 0 {
+                return None;
+            }
+            let bounds = Self::from(info.rcMonitor);
+            bounds.size().map(|_| bounds)
+        }
+    }
+
+    fn virtual_screen() -> Option<Self> {
+        // SAFETY: read-only virtual desktop metrics in physical pixels.
+        unsafe {
+            let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let bounds = Self {
+                left,
+                top,
+                right: left.checked_add(GetSystemMetrics(SM_CXVIRTUALSCREEN))?,
+                bottom: top.checked_add(GetSystemMetrics(SM_CYVIRTUALSCREEN))?,
+            };
+            bounds.size().map(|_| bounds)
+        }
+    }
+}
+
+fn window_bounds(hwnd: RawHwnd) -> Option<DesktopBounds> {
+    let mut rect = RawRect::default();
+    // SAFETY: GetWindowRect writes only to this initialized local rectangle.
+    (unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0).then_some(rect.into())
+}
+
+#[derive(Clone, Copy)]
+struct DesktopCrop {
+    host: DesktopBounds,
+    monitor: DesktopBounds,
+}
+
+impl DesktopCrop {
+    fn source(self, frame_size: (i32, i32), current_host: DesktopBounds) -> Option<RawRect> {
+        if self.host != current_host || self.host.size()? != frame_size {
+            return None;
+        }
+        self.monitor.relative_to(self.host)
+    }
+}
 
 fn live_key(hwnd: usize, expected_pid: u32) -> bool {
     if hwnd == 0 {
@@ -339,6 +446,7 @@ pub(super) struct Capture {
     /// UI thread immediately during initial capture without spamming live video frames.
     notify_armed: Arc<AtomicBool>,
     source_hwnd: RawHwnd,
+    desktop_crop: Option<DesktopCrop>,
     /// Kept alive for minimized windows so DWM continues compositing into it
     /// while WGC captures the offscreen thumbnail host.
     _host: Option<ThumbnailHost>,
@@ -365,6 +473,21 @@ impl Capture {
 
     pub fn start_snapshot(window: &RunningWindow) -> Result<Self> {
         Self::start_hwnd(window.hwnd as RawHwnd, 1)
+    }
+
+    pub fn start_desktop(host: RawHwnd, monitor: DesktopBounds) -> Result<Self> {
+        let bounds = window_bounds(host).ok_or_else(windows::core::Error::from_thread)?;
+        if monitor.relative_to(bounds).is_none() {
+            return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                0x8000_4005_u32 as i32,
+            )));
+        }
+        let mut capture = Self::start_hwnd(host, 2)?;
+        capture.desktop_crop = Some(DesktopCrop {
+            host: bounds,
+            monitor,
+        });
+        Ok(capture)
     }
 
     pub fn start_hwnd(raw_hwnd: RawHwnd, buffer_count: i32) -> Result<Self> {
@@ -413,6 +536,7 @@ impl Capture {
             frame_token,
             notify_armed,
             source_hwnd: raw_hwnd,
+            desktop_crop: None,
             _host: host,
             verified: false,
         };
@@ -464,6 +588,7 @@ impl Capture {
             needs_probe,
             want_snapshot,
             self.source_hwnd,
+            self.desktop_crop,
         );
         frame.Close()?;
         match result {
@@ -540,6 +665,7 @@ fn paint(
     needs_probe: bool,
     want_snapshot: bool,
     source_hwnd: RawHwnd,
+    desktop_crop: Option<DesktopCrop>,
 ) -> Result<PaintOutcome> {
     let size = frame.ContentSize()?;
     let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
@@ -552,7 +678,25 @@ fn paint(
         if w <= 0.0 || h <= 0.0 || w > desc.Width as f32 || h > desc.Height as f32 {
             return Ok(PaintOutcome::Blank);
         }
-        let full_src = rect(0.0, 0.0, w, h);
+        // WGC can capture a desktop host spanning multiple monitors. Its frame
+        // must match the host's physical bounds before translating the monitor.
+        let full_src = if let Some(crop) = desktop_crop {
+            let source = window_bounds(source_hwnd)
+                .and_then(|host| crop.source((size.Width, size.Height), host))
+                .ok_or_else(|| {
+                    windows::core::Error::from_hresult(windows::core::HRESULT(
+                        0x8000_4005_u32 as i32,
+                    ))
+                })?;
+            rect(
+                source.left as f32,
+                source.top as f32,
+                source.right as f32,
+                source.bottom as f32,
+            )
+        } else {
+            rect(0.0, 0.0, w, h)
+        };
         let draw = |dc: &ID2D1DeviceContext,
                     src_rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F,
                     dest,
@@ -601,12 +745,7 @@ fn paint(
         }
         // Center-crop (`cover`) via `src` so the preview fills the entire card edge-to-edge
         // without stretching and without drawing outside the DComp surface atlas bounds.
-        let scale = (surface_w / w).max(surface_h / h);
-        let src_w = (surface_w / scale).min(w);
-        let src_h = (surface_h / scale).min(h);
-        let src_x = (w - src_w) * 0.5;
-        let src_y = (h - src_h) * 0.5;
-        let cover_src = rect(src_x, src_y, src_x + src_w, src_y + src_h);
+        let cover_src = cover_rect(full_src, surface_w, surface_h);
         let dest = rect(0.0, 0.0, surface_w, surface_h);
         let dc = begin(surface)?;
         let result = draw(
@@ -719,6 +858,12 @@ struct CachedWallpaper {
 
 static WALLPAPER_CACHE: Mutex<Option<CachedWallpaper>> = Mutex::new(None);
 
+pub(super) fn clear_wallpaper_cache() {
+    if let Ok(mut cache) = WALLPAPER_CACHE.lock() {
+        *cache = None;
+    }
+}
+
 fn current_wallpaper_path() -> Option<String> {
     let mut buf = [0u16; 520];
     // SAFETY: `buf` is a caller-owned UTF-16 buffer for `SPI_GETDESKWALLPAPER`.
@@ -773,6 +918,95 @@ fn load_wallpaper_bgra(path: &str) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, bgra))
 }
 
+type FloatRect = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+
+fn cover_rect(source: FloatRect, width: f32, height: f32) -> FloatRect {
+    let w = source.right - source.left;
+    let h = source.bottom - source.top;
+    let scale = (width / w).max(height / h);
+    let sw = (width / scale).min(w);
+    let sh = (height / scale).min(h);
+    let x = source.left + (w - sw) * 0.5;
+    let y = source.top + (h - sh) * 0.5;
+    rect(x, y, x + sw, y + sh)
+}
+
+/// Map a monitor into a wallpaper spanning the virtual desktop.
+fn span_source(
+    image: (u32, u32),
+    desktop: DesktopBounds,
+    monitor: DesktopBounds,
+) -> Option<FloatRect> {
+    let (dw, dh) = desktop.size()?;
+    let relative = monitor.relative_to(desktop)?;
+    if image.0 == 0 || image.1 == 0 {
+        return None;
+    }
+    let full = cover_rect(
+        rect(0.0, 0.0, image.0 as f32, image.1 as f32),
+        dw as f32,
+        dh as f32,
+    );
+    let sx = (full.right - full.left) / dw as f32;
+    let sy = (full.bottom - full.top) / dh as f32;
+    Some(rect(
+        full.left + relative.left as f32 * sx,
+        full.top + relative.top as f32 * sy,
+        full.left + relative.right as f32 * sx,
+        full.top + relative.bottom as f32 * sy,
+    ))
+}
+
+/// Resolve the wallpaper by the monitor rectangle reported by the shell. The
+/// COM strings are task-allocated and must be freed even when conversion fails.
+fn monitor_wallpaper(monitor: DesktopBounds) -> Option<(String, bool)> {
+    let _apartment = opentaskbar_platform::com::ComApartment::sta()?;
+    // SAFETY: COM is initialized for this scope and all returned strings are freed.
+    unsafe {
+        let wallpaper: IDesktopWallpaper =
+            CoCreateInstance(&DesktopWallpaper, None, CLSCTX_INPROC_SERVER).ok()?;
+        let count = wallpaper.GetMonitorDevicePathCount().ok()?.min(64);
+        for index in 0..count {
+            let Ok(id) = wallpaper.GetMonitorDevicePathAt(index) else {
+                continue;
+            };
+            if id.is_null() {
+                continue;
+            }
+            let bounds = wallpaper
+                .GetMonitorRECT(windows::core::PCWSTR(id.0))
+                .ok()
+                .map(|r| DesktopBounds {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                });
+            let path = if bounds == Some(monitor) {
+                wallpaper
+                    .GetWallpaper(windows::core::PCWSTR(id.0))
+                    .ok()
+                    .and_then(|path| {
+                        if path.is_null() {
+                            return None;
+                        }
+                        let text = path.to_string().ok();
+                        CoTaskMemFree(Some(path.0.cast()));
+                        text.filter(|text| !text.is_empty())
+                    })
+            } else {
+                None
+            };
+            CoTaskMemFree(Some(id.0.cast()));
+            if bounds == Some(monitor) {
+                let position = wallpaper.GetPosition().ok()?;
+                return path.map(|path| (path, position == DWPOS_SPAN));
+            }
+        }
+    }
+    None
+}
+
 /// Paints a premultiplied BGRA8 buffer edge-to-edge (`cover` crop) into a card surface
 /// and optional reflection mirror.
 pub(super) fn paint_bgra(
@@ -784,17 +1018,29 @@ pub(super) fn paint_bgra(
     ih: u32,
     bgra: &[u8],
 ) -> Result<bool> {
+    paint_bgra_region(surface, mirror, surface_w, surface_h, iw, ih, bgra, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_bgra_region(
+    surface: &IDCompositionSurface,
+    mirror: Option<&IDCompositionSurface>,
+    surface_w: f32,
+    surface_h: f32,
+    iw: u32,
+    ih: u32,
+    bgra: &[u8],
+    source: Option<FloatRect>,
+) -> Result<bool> {
     let Some(pitch) = bgra_upload_pitch(iw, ih, bgra.len()) else {
         return Ok(false);
     };
     let dest = rect(0.0, 0.0, surface_w, surface_h);
-    let (w, h) = (iw as f32, ih as f32);
-    let scale = (surface_w / w).max(surface_h / h);
-    let src_w = (surface_w / scale).min(w);
-    let src_h = (surface_h / scale).min(h);
-    let src_x = (w - src_w) * 0.5;
-    let src_y = (h - src_h) * 0.5;
-    let cover_src = rect(src_x, src_y, src_x + src_w, src_y + src_h);
+    let cover_src = cover_rect(
+        source.unwrap_or_else(|| rect(0.0, 0.0, iw as f32, ih as f32)),
+        surface_w,
+        surface_h,
+    );
     let props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT {
             format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -851,10 +1097,33 @@ pub(super) fn paint_desktop(
     mirror: Option<&IDCompositionSurface>,
     surface_w: f32,
     surface_h: f32,
+    monitor: Option<DesktopBounds>,
 ) -> Result<bool> {
-    let wallpaper = current_wallpaper_path().and_then(|p| load_wallpaper_bgra(&p));
-    if let Some((iw, ih, bgra)) = wallpaper {
-        return paint_bgra(surface, mirror, surface_w, surface_h, iw, ih, &bgra);
+    let Some(monitor) = monitor else {
+        return Ok(false);
+    };
+    let wallpaper = monitor_wallpaper(monitor).or_else(|| {
+        // The legacy SPI value has no monitor identity. Only use it when
+        // there is exactly one display.
+        (unsafe { GetSystemMetrics(SM_CMONITORS) } == 1)
+            .then(current_wallpaper_path)
+            .flatten()
+            .map(|path| (path, false))
+    });
+    if let Some((path, span)) = wallpaper
+        && let Some((iw, ih, bgra)) = load_wallpaper_bgra(&path)
+    {
+        let source = if span {
+            let Some(source) = DesktopBounds::virtual_screen()
+                .and_then(|desktop| span_source((iw, ih), desktop, monitor))
+            else {
+                return Ok(false);
+            };
+            Some(source)
+        } else {
+            None
+        };
+        return paint_bgra_region(surface, mirror, surface_w, surface_h, iw, ih, &bgra, source);
     }
     let dest = rect(0.0, 0.0, surface_w, surface_h);
     // SAFETY: `surface` and `mirror` are valid DComp surfaces drawn within BeginDraw/EndDraw.
@@ -882,4 +1151,47 @@ pub(super) fn paint_desktop(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    fn bounds(left: i32, top: i32, right: i32, bottom: i32) -> DesktopBounds {
+        DesktopBounds {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn desktop_capture_translates_negative_origins_and_rejects_changed_hosts() {
+        let host = bounds(-1920, -200, 2560, 1440);
+        let monitor = bounds(-1920, -200, 0, 880);
+        let crop = DesktopCrop { host, monitor };
+        let source = crop.source((4480, 1640), host).unwrap();
+        assert_eq!(
+            (source.left, source.top, source.right, source.bottom),
+            (0, 0, 1920, 1080)
+        );
+        assert!(crop.source((1920, 1080), host).is_none());
+        assert!(
+            crop.source((4480, 1640), bounds(-1919, -200, 2561, 1440))
+                .is_none()
+        );
+        assert!(bounds(-1921, 0, 0, 100).relative_to(host).is_none());
+    }
+
+    #[test]
+    fn span_wallpaper_maps_each_monitor_to_its_own_source() {
+        let desktop = bounds(-1920, 0, 1920, 1080);
+        let left = span_source((3840, 1080), desktop, bounds(-1920, 0, 0, 1080)).unwrap();
+        let right = span_source((3840, 1080), desktop, bounds(0, 0, 1920, 1080)).unwrap();
+        assert_eq!((left.left, left.right), (0.0, 1920.0));
+        assert_eq!((right.left, right.right), (1920.0, 3840.0));
+        assert!(span_source((0, 1080), desktop, desktop).is_none());
+        assert!(span_source((3840, 1080), desktop, bounds(0, 0, 1921, 1080)).is_none());
+    }
 }

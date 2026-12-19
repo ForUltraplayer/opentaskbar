@@ -278,3 +278,61 @@ fn merge_ai_snapshot_never_carries_readings_across_credentials() {
     assert!(merged.windows.is_empty());
     assert!(merged.data_at.is_none());
 }
+
+#[test]
+fn opencode_go_credentials_prefer_the_provider_entry_and_skip_expired_oauth() {
+    let credentials = serde_json::json!({
+        "opencode-go": {"type": "api", "key": "fixture-go"},
+        "opencode-zen": {"type": "api", "key": "fixture-zen"},
+        "token": "fixture-legacy"
+    });
+    assert_eq!(
+        opencode_auth_token(&credentials).as_deref(),
+        Some("fixture-go")
+    );
+    let exported = serde_json::json!([
+        {"integrationID": "opencode-go", "value": {"type": "oauth", "access": "fixture-expired", "expires": 1}},
+        {"integrationId": "opencode-go", "value": {"type": "api", "key": "fixture-active"}}
+    ]);
+    assert_eq!(
+        opencode_auth_token(&exported).as_deref(),
+        Some("fixture-active")
+    );
+    assert_eq!(
+        opencode_auth_token(&serde_json::json!({"unrelated": {"key": "fixture-other"}})),
+        None
+    );
+    assert_eq!(
+        opencode_auth_token(&serde_json::json!({"opencode-go": {"type": "api", "key": " "}})),
+        None
+    );
+}
+
+#[test]
+fn opencode_go_nested_percent_windows_agree_with_full_detail() {
+    let root = serde_json::json!({"usage": {
+        "rolling": {"status": "ok", "percent": 1, "resetsAt": "2030-01-01T00:00:00Z"},
+        "weekly": {"status": "ok", "percent": 89, "resetsAt": "2030-01-02T00:00:00Z"},
+        "monthly": {"status": "ok", "percent": 100, "resetsAt": "2030-01-03T00:00:00Z"}
+    }});
+    let windows: Vec<_> = opencode_windows(&root).collect();
+    assert_eq!(windows.len(), 3);
+    for (window, (label, expected)) in
+        windows
+            .iter()
+            .zip([("5h", 0.01), ("7d", 0.89), ("30d", 1.0)])
+    {
+        assert_eq!(window.label, label);
+        assert!((window.used - expected).abs() < 1e-6);
+        assert!(window.reset_unix_ms.is_some());
+    }
+    let detail = parse_full_detail(&root.to_string(), "aiusage_opencode").unwrap();
+    assert_eq!(detail.label, "30d");
+    assert_eq!(detail.used, windows[2].used);
+    assert_eq!(detail.reset_unix_ms, windows[2].reset_unix_ms);
+    assert!(
+        opencode_windows(&serde_json::json!({"usage": {"rolling": {"status": "error"}}}))
+            .next()
+            .is_none()
+    );
+}

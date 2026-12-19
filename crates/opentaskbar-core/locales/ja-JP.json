@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "年間通算日",
     "PeriodWeekdaysLeft": "残りの平日",
     "PeriodWeekendsLeft": "残りの週末",
-    "TimedWidgetResume": "再開"
+    "TimedWidgetResume": "再開",
+    "DisplayDockOverflow": "収まらないウィジェットの表示先",
+    "DisplayDockOverflowDescription": "メインドックに収まらないウィジェットを、選択したディスプレイのドックに表示します。",
+    "DisplayDockMode": "このディスプレイのドックモード",
+    "DisplayDockInherit": "全体設定を使用",
+    "DisplayDockLightStrip": "ライトバー",
+    "DisplayDockFull": "フルドック",
+    "DisplayDockWidgetsOnly": "ウィジェットのみ"
   },
   "widgets": {
     "AwakeOptionHours": "{0}時間",

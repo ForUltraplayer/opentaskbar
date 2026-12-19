@@ -155,6 +155,25 @@ fn native_taskbar_is_visible() -> bool {
         .all(|lease| !lease.is_valid() || unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0)
 }
 
+/// Startup may be acknowledged only while recovery is armed and every
+/// observed native tray is hidden. A missing primary tray is unverified.
+pub fn replacement_is_verified() -> bool {
+    if !session::replacement_active() || journal::read_state_valid().is_none() {
+        return false;
+    }
+    let Some(primary) = native_tray::try_acquire() else {
+        return false;
+    };
+    if !primary.is_valid_primary() {
+        return false;
+    }
+    // SAFETY: The primary and secondary HWNDs are checked against their leases.
+    (unsafe { IsWindowVisible(primary.hwnd as HWND) == 0 })
+        && native_tray::find_secondary_leases()
+            .iter()
+            .all(|tray| tray.is_valid() && unsafe { IsWindowVisible(tray.hwnd as HWND) == 0 })
+}
+
 /// Journal + live shell state, applying stale-journal detection. This replaces
 /// the old `unwrap_or(2)` guess: default state is 0 (visible taskbar).
 pub fn active_state() -> u32 {
@@ -387,9 +406,9 @@ fn unregister_appbar() {
 pub fn ensure_hidden() -> bool {
     // Once shutdown has torn the session down, no caller (dock poll timer,
     // hide-retry worker, reconcile) may hide Explorer's taskbar again.
-    if !session::replacement_active() {
+    let Some(_operation) = session::begin_shell_operation(session::replacement_generation()) else {
         return false;
-    }
+    };
     let mut hid = false;
     let tray = find_primary_tray();
     if !tray.is_null() {
@@ -425,14 +444,27 @@ pub fn begin_replacement(dock_hwnd: usize, auto_hide: bool, desired_total_px: i3
     // rewrite whenever the file does not hold exactly that resolved state —
     // otherwise this session's crash would restore the superseded bits.
     let journal_valid = journal_state == Some(prev & journal::SUPPORTED_STATE_MASK);
+    let configured = std::cell::Cell::new(false);
     if let Err(err) = run_after_recovery_journal(
         journal_valid,
         || journal::write_state(prev),
-        || session::configure_replacement(dock_hwnd, auto_hide, desired_total_px),
+        || {
+            configured.set(session::configure_replacement(
+                dock_hwnd,
+                auto_hide,
+                desired_total_px,
+            ));
+        },
     ) {
         opentaskbar_core::log::warn(format!(
             "Could not write taskbar-state recovery journal; refusing to replace the native taskbar: {err}"
         ));
+        return;
+    }
+    if !configured.get() {
+        opentaskbar_core::log::warn(
+            "Previous shell operations are still completing; leaving the native taskbar available.",
+        );
         return;
     }
     if session_baseline().is_none() {
@@ -687,6 +719,21 @@ fn log_work_area_after_restore(restored_state: u32) {
 /// longer exists. Called by `TaskbarCreated` before the fresh registration.
 pub fn clear_appbar_registration() {
     let hwnd = REGISTERED_APPBAR.swap(0, Ordering::SeqCst);
+    clear_detached_appbar(hwnd);
+}
+
+/// A stale recovery pass must never remove a newer dock's registration.
+pub(crate) fn clear_appbar_registration_for(hwnd: usize) {
+    if hwnd != 0
+        && REGISTERED_APPBAR
+            .compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        clear_detached_appbar(hwnd);
+    }
+}
+
+fn clear_detached_appbar(hwnd: usize) {
     if hwnd == 0 {
         return;
     }
@@ -710,7 +757,7 @@ pub fn clear_appbar_registration() {
         // registration. Keep the HWND tracked so the next commit skips
         // ABM_NEW and reasserts the strip via QUERYPOS/SETPOS instead of
         // stranding the work area at zero thickness until restart.
-        REGISTERED_APPBAR.store(hwnd, Ordering::SeqCst);
+        let _ = REGISTERED_APPBAR.compare_exchange(0, hwnd, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 

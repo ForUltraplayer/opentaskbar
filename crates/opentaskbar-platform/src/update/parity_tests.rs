@@ -64,8 +64,10 @@ fn version_parsing_and_comparison() {
     );
     assert_eq!(Version::parse("nope"), None);
     // Both comparators must agree that a five-component tag is invalid.
+    #[cfg(not(feature = "store"))]
     assert_eq!(version_parts("1.2.3.4.5"), None);
     assert_eq!(Version::parse("1.2.3.4.5"), None);
+    #[cfg(not(feature = "store"))]
     assert_eq!(version_parts("v1.3"), Some([1, 3, 0, 0]));
     assert!(Version::parse("1.3.0").unwrap() > Version::parse("1.2.9").unwrap());
 }
@@ -264,9 +266,9 @@ fn store_build_disables_self_updater_and_returns_safe_noops() {
         ),
     };
     let in_place = apply_in_place(&release);
-    assert!(!in_place.success);
+    assert!(!in_place.handoff_started);
     assert_eq!(in_place.error_key, Some("UpdateFailed"));
     let elevated = apply_with_elevation(&release);
-    assert!(!elevated.success);
+    assert!(!elevated.handoff_started);
     assert_eq!(elevated.error_key, Some("UpdateFailed"));
 }

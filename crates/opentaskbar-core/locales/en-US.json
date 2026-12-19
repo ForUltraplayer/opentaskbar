@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "Day of year",
     "PeriodWeekdaysLeft": "Weekdays left",
     "PeriodWeekendsLeft": "Weekends left",
-    "TimedWidgetResume": "Resume"
+    "TimedWidgetResume": "Resume",
+    "DisplayDockOverflow": "Continue overflowing widgets on",
+    "DisplayDockOverflowDescription": "Move widgets that do not fit on the main dock to the selected display’s dock.",
+    "DisplayDockMode": "Dock mode on this display",
+    "DisplayDockInherit": "Use global settings",
+    "DisplayDockLightStrip": "Light strip",
+    "DisplayDockFull": "Full dock",
+    "DisplayDockWidgetsOnly": "Widgets only"
   },
   "widgets": {
     "AwakeOptionHours": "{0} hours",

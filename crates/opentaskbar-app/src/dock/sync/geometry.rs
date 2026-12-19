@@ -378,7 +378,16 @@ impl DockState {
             &self.running_windows,
             Some(&self.slots),
             &self.settings,
-            self.light_strip && self.settings.mirror_main_dock,
+            light_strip_running_only(
+                &self.settings,
+                self.monitor.stable_id.as_deref(),
+                self.light_strip,
+            ),
+            monitor_widgets_only(
+                &self.settings,
+                self.monitor.stable_id.as_deref(),
+                self.is_secondary,
+            ),
         );
         restore_recently_closed(&self.slots, &mut next, &self.recently_closed_keys, now);
         // DComp close motion does not use the reference UI's client-area animation APIs, so the

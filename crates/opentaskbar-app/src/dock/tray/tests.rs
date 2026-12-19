@@ -800,6 +800,7 @@ fn external_menu_placement_coalesces_pending_requests_to_the_latest_click() {
 }
 
 #[test]
+#[cfg(not(feature = "store"))]
 #[ignore = "live interactive Windows desktop diagnostic"]
 fn live_background_apps_and_resource_benchmark() {
     use windows_sys::Win32::Foundation::FILETIME;

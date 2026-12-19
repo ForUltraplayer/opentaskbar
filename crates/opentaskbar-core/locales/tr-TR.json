@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "Yılın günü",
     "PeriodWeekdaysLeft": "Kalan hafta içi",
     "PeriodWeekendsLeft": "Kalan hafta sonu",
-    "TimedWidgetResume": "Sürdür"
+    "TimedWidgetResume": "Sürdür",
+    "DisplayDockOverflow": "Sığmayan bileşenleri şurada göster",
+    "DisplayDockOverflowDescription": "Ana dock’a sığmayan bileşenleri seçilen ekranın dock’unda göster.",
+    "DisplayDockMode": "Bu ekrandaki dock modu",
+    "DisplayDockInherit": "Genel ayarları kullan",
+    "DisplayDockLightStrip": "İnce şerit",
+    "DisplayDockFull": "Tam dock",
+    "DisplayDockWidgetsOnly": "Yalnızca bileşenler"
   },
   "widgets": {
     "AwakeOptionHours": "{0} saat",

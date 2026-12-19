@@ -427,6 +427,7 @@ pub fn run() {
     // Remove zero-byte release/updater leftovers beside the exe on every
     // entry path (issue #405), not just the main dock launch below.
     platform::update::cleanup_stray_empty_release_artifacts();
+    platform::update::inspect_update_transaction();
 
     #[cfg(windows)]
     if let Some(code) = run_net_monitor_mode(&args) {

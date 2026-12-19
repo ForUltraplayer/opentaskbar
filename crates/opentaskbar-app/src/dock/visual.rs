@@ -1069,7 +1069,7 @@ impl DockState {
 
     /// Visible dock widgets in `settings.widget_order` (canonical, case-insensitive),
     /// unlisted widgets keeping their catalog order.
-    pub(crate) fn ordered_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
+    pub(crate) fn configured_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
         let active: Vec<&'static widgets::WidgetDescriptor> = self
             .effective
             .active_widgets
@@ -1122,6 +1122,11 @@ impl DockState {
             expanded,
             widgets::email_display_account_count(&self.widget_runtime.email_activity),
         )
+    }
+
+    pub(crate) fn ordered_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
+        let configured = self.configured_dock_widgets();
+        super::widget_overflow::route_widgets(self, configured)
     }
 
     /// Chip width when fully expanded.
@@ -1749,10 +1754,17 @@ impl DockState {
         // must follow, or the pill stays clamped to the old window (bogus
         // overflow + scroll chevrons) until some unrelated resize happens.
         let ordering = self.content_order_drag.is_some();
+        if !ordering {
+            self.update_widget_overflow();
+        }
         let structure_changed = !ordering && self.sync_widget_visuals();
         // A dock without widgets leaves telemetry polling to the main dock.
-        if !self.renders_no_widgets() {
-            self.widget_runtime.tick(&self.settings);
+        if !self.renders_no_widgets() || self.overflow_runtime_settings.is_some() {
+            let settings = self
+                .overflow_runtime_settings
+                .as_ref()
+                .map_or(&self.settings, |(_, settings)| settings);
+            self.widget_runtime.tick(settings);
         }
         // The islands share this runtime: they only re-render what changed.
         if let Some(island) = &mut self.dynamic_island {
@@ -1810,7 +1822,7 @@ impl DockState {
         if self.settings.show_recycle_bin && self.sync_recycle_bin_state() {
             changed = true;
         }
-        changed
+        changed || structure_changed
     }
 
     /// Mouse / hover paths run at up to 1000 Hz. Rebuilding widget chips is

@@ -1169,6 +1169,8 @@ pub struct DockState {
     /// The single widget runtime shared with every Dynamic Island. Boxed so its
     /// address stays stable while `DockState` moves.
     pub(crate) widget_runtime: Box<WidgetRuntime>,
+    pub(crate) overflow_runtime_settings: Option<(Vec<&'static str>, DockSettings)>,
+    pub(crate) overflow_last_check: Option<Instant>,
     /// Main dock only: Core Audio push notifications for the default output volume.
     pub(crate) volume_watcher: Option<crate::platform::volume_watch::VolumeWatcher>,
     /// ShrinkPriority compaction factor per widget while the dock overflows.
@@ -1878,6 +1880,8 @@ impl DockState {
             stack_hover_x: None,
             dynamic_island,
             widget_runtime,
+            overflow_runtime_settings: None,
+            overflow_last_check: None,
             widget_shrink: HashMap::new(),
             ambient_opacity: 1.0,
             oled_low_battery: false,

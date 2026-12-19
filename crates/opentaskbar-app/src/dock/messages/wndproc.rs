@@ -212,11 +212,23 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_QUERYENDSESSION {
         return 1;
     }
+    let update_message = UPDATE_SHUTDOWN_MSG.load(Ordering::Acquire);
+    if update_message != 0 && msg == update_message {
+        if u32::try_from(wparam).is_ok_and(opentaskbar_platform::update::authorize_update_shutdown)
+        {
+            crate::ui::flyout::dismiss_active_flyout();
+            crate::ui::menu::dismiss_active_menu();
+            crate::dock::run::prepare_shutdown(ShutdownReason::Update);
+            opentaskbar_shell::taskbar::end_replacement();
+            unsafe { PostQuitMessage(0) };
+            return 1;
+        }
+        return 0;
+    }
     if msg == WM_ENDSESSION && wparam != 0 {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::SystemShutdown);
-        REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
         return 0;
@@ -227,7 +239,6 @@ unsafe extern "system" fn dock_wnd_proc(
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::WindowClose);
-        REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
         return 0;
@@ -246,7 +257,6 @@ unsafe extern "system" fn dock_wnd_proc(
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();
             crate::dock::run::prepare_shutdown(ShutdownReason::ExternalQuit);
-            REBUILD_DOCKS.store(false, Ordering::SeqCst);
             opentaskbar_shell::taskbar::end_replacement();
             unsafe { PostQuitMessage(0) };
             return 1;
@@ -1594,6 +1604,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if !state.is_secondary {
                 state.retry_display_change();
                 opentaskbar_shell::session::rearm_degraded_if_pending();
+                crate::dock::run::acknowledge_update_startup();
                 crate::recover_pending_shell_identity();
                 let _ = opentaskbar_shell::taskbar::ensure_hidden();
             }
@@ -2481,7 +2492,6 @@ impl DockState {
             ContextAction::RestoreTaskbar => {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::dock::run::prepare_shutdown(ShutdownReason::RestoreTaskbar);
-                REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 opentaskbar_shell::taskbar::restore_from_journal();
                 unsafe { PostQuitMessage(0) };
@@ -2490,7 +2500,6 @@ impl DockState {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::ui::menu::dismiss_active_menu();
                 crate::dock::run::prepare_shutdown(ShutdownReason::UserExit);
-                REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 unsafe { PostQuitMessage(0) };
             }

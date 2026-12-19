@@ -527,7 +527,7 @@ impl DockState {
         // Pinning edits the on-disk file; a rejected file must not be rebuilt from
         // defaults, so the pin is refused instead of saving over it.
         let mut next = match settings::try_load_from(&settings_path) {
-            Ok(next) => scoped_dock_settings(next, self.monitor.settings_id()),
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(err) => {
                 opentaskbar_core::log::error(format!("Could not read settings for pin: {err}"));
                 tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
@@ -599,7 +599,7 @@ impl DockState {
             return;
         }
         let mut next = match settings::try_load_from(&settings::settings_path()) {
-            Ok(next) => scoped_dock_settings(next, self.monitor.settings_id()),
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(err) => {
                 opentaskbar_core::log::error(format!(
                     "Could not read settings for background pin: {err}"
@@ -617,7 +617,7 @@ impl DockState {
             return;
         }
         let mut next = match settings::try_load_from(&settings::settings_path()) {
-            Ok(next) => scoped_dock_settings(next, self.monitor.settings_id()),
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(error) => {
                 opentaskbar_core::log::error(format!(
                     "Could not read settings for tray reorder: {error}"

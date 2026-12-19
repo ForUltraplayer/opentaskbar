@@ -432,6 +432,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("dynamic_island/tooltip.rs"),
         include_str!("clipboard_history.rs"),
         include_str!("layout.rs"),
+        include_str!("lifecycle.rs"),
         include_str!("layout/geometry.rs"),
         include_str!("layout/helpers.rs"),
         include_str!("layout/policy.rs"),
@@ -2102,6 +2103,7 @@ fn profile_widget_ids_match_canonically() {
 /// must not truncate every file that follows it in the concatenation.
 fn dock_production_sources() -> String {
     [
+        include_str!("widget_overflow.rs"),
         include_str!("alt_tab_3d/cache.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
@@ -5244,9 +5246,10 @@ fn settings_reload_resets_session_max_scale_to_uncapped() {
 #[test]
 fn widget_less_docks_gate_telemetry_ticks_and_quota_alerts() {
     let src = dock_production_sources();
-    assert!(src.contains(
-        "if !self.renders_no_widgets() {\n            self.widget_runtime.tick(&self.settings);"
-    ));
+    assert!(
+        src.contains("if !self.renders_no_widgets() || self.overflow_runtime_settings.is_some() {")
+    );
+    assert!(src.contains("self.widget_runtime.tick(settings);"));
     assert!(src.contains("!state.renders_no_widgets() && state.check_ai_quota_resets()"));
     assert!(src.contains("state.evict_expired_genie_snapshots(Instant::now());"));
     assert!(src.contains("self.release_genie_snapshots_if_disabled();"));

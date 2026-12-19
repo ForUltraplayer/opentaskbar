@@ -24,7 +24,7 @@ use opentaskbar_core::dynamic_island::{
     INDEPENDENT_PLACEMENT_PREFIX, WidgetPlacementTarget, encode_widget_placement_targets,
     widget_placement_targets,
 };
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{DockSettings, MonitorDockMode};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -1350,7 +1350,12 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
             .iter()
             .filter(|monitor| monitor_matches_target(monitor, target));
         let monitor = matches.next()?;
-        if matches.next().is_some() {
+        if matches.next().is_some()
+            || monitor
+                .stable_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(target))
+        {
             return None;
         }
         monitor.stable_id.as_deref()
@@ -1443,6 +1448,25 @@ pub fn migrate_monitor_bindings(settings: &mut DockSettings, monitors: &[Monitor
                 .monitor_dock_pins
                 .entry(id.to_owned())
                 .or_insert(pins);
+            changed = true;
+        }
+    }
+    let profile_keys: Vec<_> = settings
+        .monitor_dock_profiles
+        .keys()
+        .filter(|key| stable_for(key).is_some())
+        .cloned()
+        .collect();
+    for key in profile_keys {
+        if let Some(id) = stable_for(&key)
+            && let Some(profile) = settings.monitor_dock_profiles.remove(&key)
+        {
+            // A saved stable profile takes precedence over a legacy GDI binding.
+            if settings.monitor_dock_profile(id).is_none() {
+                settings
+                    .monitor_dock_profiles
+                    .insert(id.to_owned(), profile);
+            }
             changed = true;
         }
     }
@@ -1660,18 +1684,26 @@ pub fn resolve_dock_monitors(
         return Vec::new();
     };
 
-    if settings.show_on_all_monitors {
-        let mut resolved = Vec::with_capacity(all_monitors.len());
-        resolved.push((all_monitors[main_idx].clone(), true));
-        for (idx, monitor) in all_monitors.iter().enumerate() {
-            if idx != main_idx {
-                resolved.push((monitor.clone(), false));
-            }
+    let mut resolved = vec![(all_monitors[main_idx].clone(), true)];
+    for (idx, monitor) in all_monitors.iter().enumerate() {
+        if idx == main_idx {
+            continue;
         }
-        resolved
-    } else {
-        vec![(all_monitors[main_idx].clone(), true)]
+        let enabled = match monitor
+            .stable_id
+            .as_deref()
+            .and_then(|id| settings.monitor_dock_profile(id))
+            .map(|profile| profile.mode)
+        {
+            Some(MonitorDockMode::Disabled) => false,
+            None | Some(MonitorDockMode::Inherit) => settings.show_on_all_monitors,
+            Some(_) => true,
+        };
+        if enabled {
+            resolved.push((monitor.clone(), false));
+        }
     }
+    resolved
 }
 
 /// `true` when two widget IDs name the same widget (`stats` / `SystemStats`, ...).

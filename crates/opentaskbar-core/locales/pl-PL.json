@@ -738,7 +738,14 @@
     "PeriodDayOfYear": "Dzień roku",
     "PeriodWeekdaysLeft": "Pozostałe dni robocze",
     "PeriodWeekendsLeft": "Pozostałe weekendy",
-    "TimedWidgetResume": "Wznów"
+    "TimedWidgetResume": "Wznów",
+    "DisplayDockOverflow": "Pokaż nadmiarowe widżety na",
+    "DisplayDockOverflowDescription": "Pokaż widżety, które nie mieszczą się na głównym doku, na doku wybranego ekranu.",
+    "DisplayDockMode": "Tryb doku na tym ekranie",
+    "DisplayDockInherit": "Użyj ustawień globalnych",
+    "DisplayDockLightStrip": "Lekki pasek",
+    "DisplayDockFull": "Pełny dok",
+    "DisplayDockWidgetsOnly": "Tylko widżety"
   },
   "widgets": {
     "AwakeOptionHours": "{0} godz.",

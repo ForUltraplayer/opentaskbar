@@ -3,7 +3,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use opentaskbar_core::settings::{DISPLAY_DOCK_SCALE_RANGE, DockEdge};
+use opentaskbar_core::settings::{
+    AutoHideMode, DISPLAY_DOCK_SCALE_RANGE, DockEdge, DockHeightMode, DockShellStyle,
+    DockWidthMode, MonitorDockMode, SurfaceBackground,
+};
 use plainui::components::{
     Button, ButtonSize, ButtonVariant as PlainButtonVariant, Card, Orientation, SegmentedControl,
     Separator,
@@ -238,7 +241,19 @@ impl DisplaysSnapshot {
                     .find(|(candidate, _)| monitor_matches_target(candidate, mon.settings_id()))
                 {
                     Some((_, true)) => MonitorDockRole::Main,
-                    Some((_, false)) if settings.mirror_main_dock => MonitorDockRole::Mirrored,
+                    Some((_, false))
+                        if match mon
+                            .stable_id
+                            .as_deref()
+                            .and_then(|id| settings.monitor_dock_profile(id))
+                            .map(|profile| profile.mode)
+                        {
+                            None | Some(MonitorDockMode::Inherit) => settings.mirror_main_dock,
+                            Some(mode) => mode == MonitorDockMode::MirrorMain,
+                        } =>
+                    {
+                        MonitorDockRole::Mirrored
+                    }
                     Some((_, false)) => MonitorDockRole::Secondary,
                     None => MonitorDockRole::None,
                 }
@@ -594,6 +609,256 @@ fn preview_capsule_width(tile_w: f32) -> f32 {
 }
 
 impl SettingsView {
+    fn display_layout_controls(
+        &self,
+        device: &str,
+        t: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let profile = self
+            .settings
+            .monitor_dock_profile(device)
+            .cloned()
+            .unwrap_or_default();
+        let mut rows = Vec::new();
+        let style_device = device.to_owned();
+        let style = self.enum_dropdown_with_state(
+            "display-shell-style",
+            t,
+            true,
+            vec![
+                (loc::t("DisplayDockInherit"), None),
+                (
+                    loc::t("ShellStyleFloatingPill"),
+                    Some(DockShellStyle::FloatingPill),
+                ),
+                (
+                    loc::t("ShellStyleSplitIslands"),
+                    Some(DockShellStyle::SplitIslands),
+                ),
+                (
+                    loc::t("ShellStyleFullWidthBar"),
+                    Some(DockShellStyle::FullWidthBar),
+                ),
+                (loc::t("ShellStyleBare"), Some(DockShellStyle::Bare)),
+            ],
+            profile.shell_style,
+            move |this, value, cx| {
+                this.settings
+                    .monitor_dock_profile_mut(&style_device)
+                    .shell_style = value;
+                this.auto_save(cx);
+            },
+            cx,
+        );
+        rows.push(self.setting_row(
+            None,
+            t,
+            None,
+            loc::t("ShellStyleLabel"),
+            None,
+            style,
+            SettingRowLayout::Inline,
+        ));
+        let hide_device = device.to_owned();
+        let hide = self.enum_dropdown_with_state(
+            "display-auto-hide",
+            t,
+            true,
+            vec![
+                (loc::t("DisplayDockInherit"), None),
+                (loc::t("HotkeyDisabled"), Some(AutoHideMode::Disabled)),
+                (loc::t("AutoHideSmart"), Some(AutoHideMode::Smart)),
+                (loc::t("AutoHideAlways"), Some(AutoHideMode::Always)),
+            ],
+            profile.auto_hide,
+            move |this, value, cx| {
+                this.settings
+                    .monitor_dock_profile_mut(&hide_device)
+                    .auto_hide = value;
+                this.auto_save(cx);
+            },
+            cx,
+        );
+        rows.push(self.setting_row(
+            None,
+            t,
+            None,
+            loc::t("AutoHide"),
+            None,
+            hide,
+            SettingRowLayout::Inline,
+        ));
+        let width_device = device.to_owned();
+        let width = self.enum_dropdown_with_state(
+            "display-width-mode",
+            t,
+            true,
+            vec![
+                (loc::t("DisplayDockInherit"), None),
+                (loc::t("UnitAuto"), Some(DockWidthMode::Auto)),
+                (loc::t("UnitPixels"), Some(DockWidthMode::Pixels)),
+                (loc::t("UnitPercent"), Some(DockWidthMode::Percent)),
+                (loc::t("DockWidthFill"), Some(DockWidthMode::Fill)),
+            ],
+            profile.width_mode,
+            move |this, value, cx| {
+                this.settings
+                    .monitor_dock_profile_mut(&width_device)
+                    .width_mode = value;
+                this.auto_save(cx);
+            },
+            cx,
+        );
+        rows.push(self.setting_row(
+            None,
+            t,
+            None,
+            loc::t("DockWidthMode"),
+            None,
+            width,
+            SettingRowLayout::Inline,
+        ));
+        let width_mode = profile.width_mode.unwrap_or(self.settings.dock_width_mode);
+        if matches!(width_mode, DockWidthMode::Pixels | DockWidthMode::Percent) {
+            let percent = width_mode == DockWidthMode::Percent;
+            let (min, max, step) = crate::dock_width_stepper_bounds(width_mode);
+            let read_device = device.to_owned();
+            let write_device = device.to_owned();
+            let read = move |s: &DockSettings| {
+                let p = s.monitor_dock_profile(&read_device);
+                if percent {
+                    p.and_then(|p| p.width_percent)
+                        .unwrap_or(s.dock_width_percent)
+                } else {
+                    p.and_then(|p| p.width_pixels)
+                        .unwrap_or(s.dock_width_pixels)
+                }
+            };
+            let value = read(&self.settings);
+            let control = self.number_stepper_with_suffix_with_state(
+                "display-width-value",
+                t,
+                true,
+                value,
+                if percent { "%" } else { "" },
+                min,
+                max,
+                step,
+                read,
+                move |s, value| {
+                    let p = s.monitor_dock_profile_mut(&write_device);
+                    if percent {
+                        p.width_percent = Some(value);
+                    } else {
+                        p.width_pixels = Some(value);
+                    }
+                },
+                cx,
+            );
+            rows.push(self.setting_row(
+                None,
+                t,
+                None,
+                loc::t(if percent {
+                    "DockWidthPercent"
+                } else {
+                    "DockWidthPixels"
+                }),
+                None,
+                control,
+                SettingRowLayout::Inline,
+            ));
+        }
+        let height_device = device.to_owned();
+        let height = self.enum_dropdown_with_state(
+            "display-height-mode",
+            t,
+            true,
+            vec![
+                (loc::t("DisplayDockInherit"), None),
+                (loc::t("UnitAuto"), Some(DockHeightMode::Auto)),
+                (loc::t("UnitPixels"), Some(DockHeightMode::Pixels)),
+                (loc::t("UnitPercent"), Some(DockHeightMode::Percent)),
+                (loc::t("DockHeightFill"), Some(DockHeightMode::Fill)),
+            ],
+            profile.height_mode,
+            move |this, value, cx| {
+                this.settings
+                    .monitor_dock_profile_mut(&height_device)
+                    .height_mode = value;
+                this.auto_save(cx);
+            },
+            cx,
+        );
+        rows.push(self.setting_row(
+            None,
+            t,
+            None,
+            loc::t("DockHeightMode"),
+            None,
+            height,
+            SettingRowLayout::Inline,
+        ));
+        let height_mode = profile
+            .height_mode
+            .unwrap_or(self.settings.dock_height_mode);
+        if matches!(
+            height_mode,
+            DockHeightMode::Pixels | DockHeightMode::Percent
+        ) {
+            let percent = height_mode == DockHeightMode::Percent;
+            let (min, max, step) = crate::dock_height_stepper_bounds(height_mode);
+            let read_device = device.to_owned();
+            let write_device = device.to_owned();
+            let read = move |s: &DockSettings| {
+                let p = s.monitor_dock_profile(&read_device);
+                if percent {
+                    p.and_then(|p| p.height_percent)
+                        .unwrap_or(s.dock_height_percent)
+                } else {
+                    p.and_then(|p| p.height_pixels)
+                        .unwrap_or(s.dock_height_pixels)
+                }
+            };
+            let value = read(&self.settings);
+            let control = self.number_stepper_with_suffix_with_state(
+                "display-height-value",
+                t,
+                true,
+                value,
+                if percent { "%" } else { "" },
+                min,
+                max,
+                step,
+                read,
+                move |s, value| {
+                    let p = s.monitor_dock_profile_mut(&write_device);
+                    if percent {
+                        p.height_percent = Some(value);
+                    } else {
+                        p.height_pixels = Some(value);
+                    }
+                },
+                cx,
+            );
+            rows.push(self.setting_row(
+                None,
+                t,
+                None,
+                loc::t(if percent {
+                    "DockHeightPercent"
+                } else {
+                    "DockHeightPixels"
+                }),
+                None,
+                control,
+                SettingRowLayout::Inline,
+            ));
+        }
+        rows
+    }
+
     pub(crate) fn render_displays(
         &self,
         t: &UiTheme,
@@ -1501,6 +1766,270 @@ impl SettingsView {
 
             // Per-display dock size on top of the display's own scaling, with Reset to native.
             let has_dock = sel_dock_role != MonitorDockRole::None;
+            if sel_dock_role == MonitorDockRole::Main {
+                let mut targets = vec![(loc::t("HotkeyDisabled"), None)];
+                for (index, monitor) in monitors.iter().enumerate() {
+                    if matches!(
+                        snapshot.dock_roles[index],
+                        MonitorDockRole::Secondary | MonitorDockRole::Mirrored
+                    ) && let Some(id) = monitor.stable_id.as_ref()
+                        && self.settings.monitor_accepts_widget_overflow(id)
+                    {
+                        targets.push((monitor.display_label(), Some(id.clone())));
+                    }
+                }
+                if let Some(saved) = self.settings.dock_widget_overflow_display.as_ref()
+                    && !targets.iter().any(|(_, id)| id.as_ref() == Some(saved))
+                {
+                    targets.push((saved.clone(), Some(saved.clone())));
+                }
+                let current = targets
+                    .iter()
+                    .position(|(_, id)| *id == self.settings.dock_widget_overflow_display)
+                    .unwrap_or(0);
+                let options = targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, _))| (label.clone(), i))
+                    .collect();
+                let control = self.enum_dropdown_with_state(
+                    "display-widget-overflow",
+                    t,
+                    true,
+                    options,
+                    current,
+                    move |this, index, cx| {
+                        if let Some((_, id)) = targets.get(index) {
+                            this.settings.dock_widget_overflow_display.clone_from(id);
+                            this.auto_save(cx);
+                        }
+                    },
+                    cx,
+                );
+                selected_rows.push(self.setting_row(
+                    None,
+                    t,
+                    None,
+                    loc::t("DisplayDockOverflow"),
+                    Some(loc::t("DisplayDockOverflowDescription").into()),
+                    control,
+                    SettingRowLayout::Inline,
+                ));
+            }
+            if sel_dock_role != MonitorDockRole::Main && sel.stable_id.is_some() {
+                let mode = self
+                    .settings
+                    .monitor_dock_profile(&sel_device)
+                    .map_or(MonitorDockMode::Inherit, |profile| profile.mode);
+                let mode_device = sel_device.clone();
+                let mode_control = self.enum_dropdown_with_state(
+                    "display-dock-mode",
+                    t,
+                    true,
+                    vec![
+                        (loc::t("DisplayDockInherit"), MonitorDockMode::Inherit),
+                        (loc::t("HotkeyDisabled"), MonitorDockMode::Disabled),
+                        (loc::t("DisplayDockLightStrip"), MonitorDockMode::LightStrip),
+                        (loc::t("DisplayDockFull"), MonitorDockMode::FullDock),
+                        (
+                            loc::t("DisplayDockWidgetsOnly"),
+                            MonitorDockMode::WidgetsOnly,
+                        ),
+                        (loc::t("MirrorMainDock"), MonitorDockMode::MirrorMain),
+                    ],
+                    mode,
+                    move |this, mode, cx| {
+                        if mode == MonitorDockMode::Inherit {
+                            this.settings.remove_monitor_dock_profile(&mode_device);
+                        } else {
+                            this.settings.monitor_dock_profile_mut(&mode_device).mode = mode;
+                        }
+                        this.auto_save(cx);
+                    },
+                    cx,
+                );
+                selected_rows.push(self.setting_row(
+                    Some("DisplayDockMode"),
+                    t,
+                    Some("\u{E7F4}"),
+                    loc::t("DisplayDockMode"),
+                    None,
+                    mode_control,
+                    SettingRowLayout::Inline,
+                ));
+                if matches!(
+                    mode,
+                    MonitorDockMode::FullDock
+                        | MonitorDockMode::WidgetsOnly
+                        | MonitorDockMode::LightStrip
+                ) {
+                    let scope = self
+                        .settings
+                        .monitor_dock_profile(&sel_device)
+                        .and_then(|profile| profile.apps)
+                        .unwrap_or(self.settings.secondary_apps);
+                    let apps_device = sel_device.clone();
+                    let apps_control = self.enum_dropdown_with_state(
+                        "display-dock-apps",
+                        t,
+                        mode != MonitorDockMode::WidgetsOnly,
+                        vec![
+                            (
+                                loc::t("SecondaryAppsCurrent"),
+                                SecondaryAppScope::CurrentMonitorOnly,
+                            ),
+                            (loc::t("SecondaryAppsAll"), SecondaryAppScope::AllMonitors),
+                        ],
+                        scope,
+                        move |this, scope, cx| {
+                            this.settings.monitor_dock_profile_mut(&apps_device).apps = Some(scope);
+                            this.auto_save(cx);
+                        },
+                        cx,
+                    );
+                    selected_rows.push(self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E7C4}"),
+                        loc::t("SecondaryApps"),
+                        Some(loc::t("SecondaryAppsDescription").into()),
+                        apps_control,
+                        SettingRowLayout::Inline,
+                    ));
+                }
+                if matches!(
+                    mode,
+                    MonitorDockMode::FullDock | MonitorDockMode::WidgetsOnly
+                ) {
+                    selected_rows.extend(self.display_layout_controls(&sel_device, t, cx));
+                    let background = self
+                        .settings
+                        .monitor_dock_profile(&sel_device)
+                        .and_then(|p| p.background);
+                    let background_device = sel_device.clone();
+                    let background_control = self.enum_dropdown_with_state(
+                        "display-dock-background",
+                        t,
+                        true,
+                        vec![
+                            (loc::t("DisplayDockInherit"), None),
+                            (loc::t("SurfaceGlass"), Some(SurfaceBackground::Glass)),
+                            (loc::t("SurfaceSolid"), Some(SurfaceBackground::Solid)),
+                            (loc::t("SurfaceNone"), Some(SurfaceBackground::None)),
+                            (
+                                loc::t("SurfaceTrueBlack"),
+                                Some(SurfaceBackground::TrueBlack),
+                            ),
+                        ],
+                        background,
+                        move |this, value, cx| {
+                            this.settings
+                                .monitor_dock_profile_mut(&background_device)
+                                .background = value;
+                            this.auto_save(cx);
+                        },
+                        cx,
+                    );
+                    selected_rows.push(self.setting_row(
+                        None,
+                        t,
+                        None,
+                        loc::t("DockBackground"),
+                        None,
+                        background_control,
+                        SettingRowLayout::Inline,
+                    ));
+                    let opacity = self
+                        .settings
+                        .monitor_dock_profile(&sel_device)
+                        .and_then(|p| p.opacity)
+                        .unwrap_or(self.settings.dock_opacity)
+                        .clamp(0.0, 1.0);
+                    let opacity_device = sel_device.clone();
+                    let opacity_control = self.setting_slider_with_state(
+                        "display-dock-opacity",
+                        t,
+                        true,
+                        opacity as f32,
+                        101,
+                        loc::t_fmt(
+                            "OpacityPercent",
+                            &[&((opacity * 100.0).round() as i32).to_string()],
+                        ),
+                        move |this, index, _, cx| {
+                            this.settings
+                                .monitor_dock_profile_mut(&opacity_device)
+                                .opacity = Some(index as f64 / 100.0);
+                            this.auto_save(cx);
+                        },
+                        cx,
+                    );
+                    selected_rows.push(self.setting_row(
+                        None,
+                        t,
+                        None,
+                        loc::t("SurfaceOpacityLabel"),
+                        None,
+                        opacity_control,
+                        SettingRowLayout::Inline,
+                    ));
+                    let mut effective = self.settings.clone();
+                    effective.focus_mode = false;
+                    let global_active: Vec<_> = widgets::active_widgets(&effective)
+                        .into_iter()
+                        .map(|widget| widget.id)
+                        .collect();
+                    effective.apply_monitor_dock_profile(&sel_device);
+                    let active = widgets::active_widgets(&effective);
+                    for widget in widgets::catalog_widgets().filter(|widget| {
+                        active.iter().any(|item| item.id == widget.id)
+                            || global_active.contains(&widget.id)
+                            || self.settings.installed_widgets.iter().any(|id| {
+                                opentaskbar_core::dynamic_island::same_widget_id(id, widget.id)
+                            })
+                    }) {
+                        let id = widget.id;
+                        let checked = active.iter().any(|item| item.id == id);
+                        let device = sel_device.clone();
+                        let control = self.bool_switch_with_state(
+                            format!("display-widget-{id}"),
+                            t,
+                            true,
+                            BoolSwitchBinding::Custom {
+                                checked,
+                                on_toggle: Rc::new(move |this, _win, cx| {
+                                    let mut scoped = this.settings.clone();
+                                    scoped.apply_monitor_dock_profile(&device);
+                                    scoped.focus_mode = false;
+                                    let mut selected: Vec<String> =
+                                        widgets::active_widgets(&scoped)
+                                            .into_iter()
+                                            .map(|item| item.id.to_owned())
+                                            .collect();
+                                    if checked {
+                                        selected.retain(|item| item != id);
+                                    } else {
+                                        selected.push(id.to_owned());
+                                    }
+                                    this.settings.monitor_dock_profile_mut(&device).widgets =
+                                        Some(selected);
+                                    this.auto_save(cx);
+                                }),
+                            },
+                            cx,
+                        );
+                        selected_rows.push(self.setting_row(
+                            None,
+                            t,
+                            None,
+                            widgets::widget_name(id),
+                            None,
+                            control,
+                            SettingRowLayout::Inline,
+                        ));
+                    }
+                }
+            }
             let scale_pct = (self.settings.display_dock_scale(&sel_device) * 100.0).round() as i32;
             let (scale_min, scale_steps) = super::dock::percent_slider_range(
                 DISPLAY_DOCK_SCALE_RANGE.0,

@@ -5,6 +5,101 @@ use super::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME};
 
 #[test]
+fn migrate_display_profiles_preserves_stable_and_disconnected_bindings() {
+    use opentaskbar_core::settings::{MonitorDockMode, MonitorDockProfile};
+
+    let mut connected = monitor_from_raw(1, r"\\.\DISPLAY1".into(), (0, 0, 1920, 1080), 96, true);
+    connected.stable_id = Some("monitor-connected".into());
+    let profile = |mode| MonitorDockProfile {
+        mode,
+        ..MonitorDockProfile::default()
+    };
+    let mut settings = DockSettings::default();
+    settings
+        .monitor_dock_profiles
+        .insert("DISPLAY1".into(), profile(MonitorDockMode::FullDock));
+    let mut without_stable = settings.clone();
+    assert!(migrate_monitor_bindings(
+        &mut without_stable,
+        std::slice::from_ref(&connected)
+    ));
+    assert_eq!(
+        without_stable.monitor_dock_profiles["monitor-connected"].mode,
+        MonitorDockMode::FullDock
+    );
+    settings.monitor_dock_profiles.insert(
+        "MONITOR-CONNECTED".into(),
+        profile(MonitorDockMode::WidgetsOnly),
+    );
+    settings
+        .monitor_dock_profiles
+        .insert("DISPLAY2".into(), profile(MonitorDockMode::Disabled));
+    assert!(migrate_monitor_bindings(
+        &mut settings,
+        std::slice::from_ref(&connected)
+    ));
+    assert!(!settings.monitor_dock_profiles.contains_key("DISPLAY1"));
+    assert_eq!(
+        settings.monitor_dock_profiles["MONITOR-CONNECTED"].mode,
+        MonitorDockMode::WidgetsOnly
+    );
+    assert_eq!(
+        settings.monitor_dock_profiles["DISPLAY2"].mode,
+        MonitorDockMode::Disabled
+    );
+    assert!(!migrate_monitor_bindings(&mut settings, &[connected]));
+}
+
+#[test]
+fn explicit_display_modes_override_global_policy_without_reordering_main() {
+    use opentaskbar_core::settings::{MonitorDockMode, MonitorDockProfile};
+
+    let primary = monitor_from_raw(1, "DISPLAY1".into(), (0, 0, 1920, 1080), 96, true);
+    let mut left = monitor_from_raw(2, "DISPLAY2".into(), (-1080, 0, 0, 1920), 144, false);
+    let mut right = monitor_from_raw(3, "DISPLAY3".into(), (1920, 0, 3840, 1080), 96, false);
+    left.stable_id = Some("display2".into());
+    right.stable_id = Some("display3".into());
+    let mut settings = DockSettings {
+        show_on_all_monitors: false,
+        ..DockSettings::default()
+    };
+    settings.monitor_dock_profiles.insert(
+        "display2".into(),
+        MonitorDockProfile {
+            mode: MonitorDockMode::WidgetsOnly,
+            ..MonitorDockProfile::default()
+        },
+    );
+    settings.monitor_dock_profiles.insert(
+        "display3".into(),
+        MonitorDockProfile {
+            mode: MonitorDockMode::Disabled,
+            ..MonitorDockProfile::default()
+        },
+    );
+    let resolved =
+        resolve_dock_monitors(&[right.clone(), left.clone(), primary.clone()], &settings);
+    assert_eq!(resolved, vec![(primary, true), (left, false)]);
+    settings.show_on_all_monitors = true;
+    assert_eq!(
+        resolve_dock_monitors(
+            &[right, resolved[1].0.clone(), resolved[0].0.clone()],
+            &settings
+        )
+        .len(),
+        2
+    );
+    // A transient CCD failure must not attach a saved profile to a reused GDI name.
+    let mut unidentified = resolved[1].0.clone();
+    unidentified.stable_id = None;
+    settings.show_on_all_monitors = false;
+    assert_eq!(
+        resolve_dock_monitors(&[resolved[0].0.clone(), unidentified], &settings).len(),
+        1
+    );
+}
+
+#[test]
 fn enumerate_monitors_seam_handles_negative_origins_and_dpi() {
     // Left-of-primary monitor: the virtual desktop origin is negative.
     let secondary = monitor_from_raw(
