@@ -492,7 +492,7 @@ pub(super) struct ActivationVisual {
 }
 
 impl ActivationVisual {
-    pub(super) fn request(hwnd: usize, pid: u32) -> Option<Self> {
+    pub(super) fn submit(hwnd: usize, pid: u32) -> (Self, super::tracker::Activation) {
         let window = Window { hwnd, pid };
         let visual = Self {
             window,
@@ -500,11 +500,26 @@ impl ActivationVisual {
             previous: foreground_for_target(hwnd),
             requested: Instant::now(),
         };
+        (visual, super::tracker::activate_window_verified(hwnd, pid))
+    }
+
+    pub(super) fn foreground_status(self) -> super::tracker::Activation {
         use super::tracker::Activation;
-        match super::tracker::activate_window_verified(hwnd, pid) {
-            Activation::Stale | Activation::Denied => None,
-            Activation::Requested | Activation::Foreground => Some(visual),
+        if self.requested.elapsed() >= RESTORE_CAPTURE_LIMIT || !self.window.live() {
+            return Activation::Stale;
         }
+        let current = foreground_for_target(self.window.hwnd);
+        if current == self.window.hwnd {
+            Activation::Foreground
+        } else if current == 0 || current == self.previous || is_own_process_window(current) {
+            Activation::Requested
+        } else {
+            Activation::Stale
+        }
+    }
+
+    pub(super) fn hwnd(self) -> usize {
+        self.window.hwnd
     }
 }
 
@@ -2985,7 +3000,11 @@ impl DockState {
             self.cancel_genie(different_window);
         }
         if action != GenieAction::Minimize {
-            if let Some(visual) = ActivationVisual::request(window.hwnd, window.pid) {
+            let (visual, result) = ActivationVisual::submit(window.hwnd, window.pid);
+            if matches!(
+                result,
+                tracker::Activation::Requested | tracker::Activation::Foreground
+            ) {
                 self.await_activation(visual, dock_point, edge, ignored_foreground);
             }
             // Never turn denial or a disappearing target into a second native request.

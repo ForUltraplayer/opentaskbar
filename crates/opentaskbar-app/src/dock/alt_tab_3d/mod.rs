@@ -41,6 +41,8 @@ const FINISH: u32 = WM_APP + 2;
 const CLOSE_SELECTED: u32 = WM_APP + 3;
 const FRAME_READY: u32 = WM_APP + 4;
 const FRAME: usize = 1;
+const FORWARD: i32 = 1;
+const REVERSE: i32 = 2;
 /// 10ms (`USER_TIMER_MINIMUM`) avoids 15.625ms tick rounding 16ms up to 31.25ms (~32 FPS).
 const FRAME_MS: u32 = 10;
 const LIVE_CAPTURE_MS: u64 = 40;
@@ -86,10 +88,31 @@ impl HookThread {
                     let mut msg = std::mem::zeroed::<MSG>();
                     // Force message queue creation before publishing the thread ID.
                     PeekMessageW(&raw mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+                    // A swallowed LL event isn't keyboard input delivered to us.
+                    // Prefer a real WM_HOTKEY on desktops that grant the binding.
+                    // Explorer or another switcher can own either direction.
+                    FORWARD_REGISTERED
+                        .set(RegisterHotKey(null_mut(), FORWARD, MOD_ALT, VK_TAB.into()) != 0);
+                    REVERSE_REGISTERED.set(
+                        RegisterHotKey(null_mut(), REVERSE, MOD_ALT | MOD_SHIFT, VK_TAB.into())
+                            != 0,
+                    );
                     let _ = tx.send(Ok(GetCurrentThreadId()));
                     while GetMessageW(&raw mut msg, null_mut(), 0, 0) > 0 {
+                        if msg.message == WM_HOTKEY && msg.hwnd.is_null() {
+                            start_hotkey(msg.wParam as i32);
+                            continue;
+                        }
                         TranslateMessage(&raw const msg);
                         DispatchMessageW(&raw const msg);
+                    }
+                    for (id, registered) in [
+                        (FORWARD, FORWARD_REGISTERED.get()),
+                        (REVERSE, REVERSE_REGISTERED.get()),
+                    ] {
+                        if registered && UnregisterHotKey(null_mut(), id) == 0 {
+                            log::warn(format!("Alt+Tab unregister: {}", Error::from_thread()));
+                        }
                     }
                     unhook(hook);
                 }
@@ -116,6 +139,8 @@ impl Drop for HookThread {
 }
 
 thread_local! {
+    static FORWARD_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static REVERSE_REGISTERED: Cell<bool> = const { Cell::new(false) };
     static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
     static HOOK_THREAD: RefCell<Option<HookThread>> = const { RefCell::new(None) };
     static MOTION: Cell<bool> = const { Cell::new(false) };
@@ -123,6 +148,7 @@ thread_local! {
     static WINDOW_SCOPE: Cell<AltTabWindowScope> =
         const { Cell::new(AltTabWindowScope::AllMonitors) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static PENDING: Cell<Option<super::genie::ActivationVisual>> = const { Cell::new(None) };
     static DISPATCHING: Cell<bool> = const { Cell::new(false) };
     static DEFERRED: RefCell<VecDeque<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(VecDeque::new()) };
     static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
@@ -248,7 +274,7 @@ pub(super) fn apply_settings(settings: &DockSettings) {
         let instance = GetModuleHandleW(null());
         crate::ui::register_popup_class(CLASS, wndproc, instance, 0);
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             wide(CLASS).as_ptr(),
             null(),
             WS_POPUP,
@@ -290,6 +316,7 @@ fn unhook(handle: HHOOK) {
 fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
     ACTIVE.store(0, Ordering::Release);
+    PENDING.set(None);
     FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
     clear_preview_cache();
     HOOK_THREAD.with(|slot| drop(slot.borrow_mut().take()));
@@ -343,6 +370,36 @@ fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) ->
     }
 }
 
+fn begin_gesture() -> usize {
+    let id = NEXT_GESTURE.fetch_add(1, Ordering::Relaxed).max(1);
+    ACTIVE.store(id, Ordering::Release);
+    id
+}
+
+fn start_hotkey(id: i32) {
+    let direction = match id {
+        FORWARD => VK_RIGHT,
+        REVERSE => VK_LEFT,
+        _ => return,
+    };
+    if TARGET_HWND.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if ACTIVE.load(Ordering::Acquire) != 0 {
+        if !post(NAVIGATE, usize::from(direction)) {
+            log::warn("Alt+Tab navigation could not be queued.");
+        }
+        return;
+    }
+    let gesture = begin_gesture();
+    if !post(NAVIGATE, usize::from(direction)) {
+        retire(gesture);
+    } else if !down(VK_MENU) && post(FINISH, 1) {
+        // Alt-up can reach the hook before GetMessage returns WM_HOTKEY.
+        retire(gesture);
+    }
+}
+
 unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && data != 0 {
         // SAFETY: WH_KEYBOARD_LL supplies this struct for HC_ACTION only.
@@ -365,6 +422,17 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             return 1;
         } else if event.flags & LLKHF_INJECTED == 0 && alt && (active || key == VK_TAB) {
             let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
+            let registered = if down(VK_SHIFT) {
+                REVERSE_REGISTERED.get()
+            } else {
+                FORWARD_REGISTERED.get()
+            };
+            if !active && !blocked && registered && key == VK_TAB {
+                // Only the first Tab goes to the registered shortcut. Repeats
+                // and Alt-up stay on the same FIFO as hook-owned gestures.
+                // SAFETY: forward the original hook arguments unchanged.
+                return unsafe { CallNextHookEx(null_mut(), code, msg, data) };
+            }
             let action = if active && key == VK_F4 && !blocked {
                 Some(VK_F4)
             } else {
@@ -377,13 +445,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     VK_DELETE | VK_F4 => (CLOSE_SELECTED, 0),
                     _ => (NAVIGATE, usize::from(action)),
                 };
-                let owner = if active {
-                    gesture
-                } else {
-                    let id = NEXT_GESTURE.fetch_add(1, Ordering::Relaxed).max(1);
-                    ACTIVE.store(id, Ordering::Release);
-                    id
-                };
+                let owner = if active { gesture } else { begin_gesture() };
                 if post(cmd, param) {
                     if cmd == FINISH {
                         retire(owner);
@@ -409,7 +471,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
 }
 
 unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT {
-    // A NOACTIVATE window cannot rely on foreground wheel routing.
+    // Wheel routing must also work before the popup acquires foreground.
     if code == HC_ACTION as i32
         && msg as u32 == WM_MOUSEWHEEL
         && data != 0
@@ -630,6 +692,16 @@ impl Session {
                 log::warn(format!("Alt+Tab wheel hook: {}", Error::from_thread()));
             }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            // Become the keyboard destination while Alt is still physically
+            // held. Otherwise the old app can treat Alt-up as a bare menu key.
+            if ACTIVE.load(Ordering::Acquire) == self.gesture
+                && down(VK_MENU)
+                && GetForegroundWindow() != self.hwnd
+                && SetForegroundWindow(self.hwnd) == 0
+                && GetForegroundWindow() != self.hwnd
+            {
+                log::warn("Alt+Tab keyboard foreground was declined.");
+            }
         }
         Ok(())
     }
@@ -1005,6 +1077,7 @@ fn handle(
         if let Some(session) = slot {
             session.navigate(step)?;
         } else {
+            PENDING.set(None);
             crate::dock::run::dismiss_active_popups();
             *slot = Session::start(hwnd, step, l as usize);
             if slot.is_none() {
@@ -1095,13 +1168,21 @@ fn handle(
                 None
             }
         });
-    drop(slot.take());
+    // A keyboard-active overlay must hand off foreground before SW_HIDE
+    // can select the previous application. Release the session borrow first.
+    if !matches!(action, Some(CommitAction::Activate { .. })) {
+        drop(slot.take());
+    }
     Ok(action)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if hwnd == TARGET.get() && msg == WM_SYSCOMMAND && w & 0xfff0 == SC_KEYMENU as usize {
+        // Alt-up completes the switch, it must not enter the popup's menu loop.
+        return 0;
+    }
     if hwnd == TARGET.get() && msg == WM_MOUSEACTIVATE {
-        // Clicking a card must not activate the overlay or change foreground.
+        // A pointer click must not change keyboard ownership.
         return MA_NOACTIVATE as LRESULT;
     }
     if hwnd == TARGET.get()
@@ -1143,6 +1224,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+// A successful request is not a completed switch. Both Genie modes use
+// the dock's existing foreground WinEvent, without polling or reactivation.
+pub(super) fn on_foreground() {
+    if let Some(visual) = PENDING.take() {
+        match visual.foreground_status() {
+            tracker::Activation::Requested => PENDING.set(Some(visual)),
+            tracker::Activation::Foreground => show_visual(visual),
+            tracker::Activation::Stale | tracker::Activation::Denied => {}
+        }
+    }
+}
+
+fn show_visual(visual: super::genie::ActivationVisual) {
+    if super::genie::is_genie_globally_enabled()
+        && !super::run::queue_genie_action(
+            None,
+            visual.hwnd(),
+            super::run::QueuedGenieAction::Visual(visual),
+        )
+    {
+        log::warn("Alt+Tab visual has no available dock.");
+    }
+}
+
 fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
     let result = SESSION.with(|state| {
         let mut slot = state.borrow_mut();
@@ -1180,17 +1285,16 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
     });
     match result {
         Ok(Some(CommitAction::Activate { hwnd, pid })) => {
-            // Commit on this UI dispatch. Only the visual work may wait
-            // behind a modal dock guard or a GPU frame.
-            if let Some(visual) = super::genie::ActivationVisual::request(hwnd, pid)
-                && super::genie::is_genie_globally_enabled()
-                && !super::run::queue_genie_action(
-                    None,
-                    hwnd,
-                    super::run::QueuedGenieAction::Visual(visual),
-                )
-            {
-                log::warn("Alt+Tab visual has no available dock.");
+            let session = SESSION.with_borrow_mut(Option::take);
+            let (visual, result) = super::genie::ActivationVisual::submit(hwnd, pid);
+            drop(session);
+            match result {
+                tracker::Activation::Stale => {}
+                tracker::Activation::Denied => log::warn("Alt+Tab target foreground was declined."),
+                tracker::Activation::Requested | tracker::Activation::Foreground => {
+                    PENDING.set(Some(visual));
+                    on_foreground();
+                }
             }
         }
         Ok(Some(CommitAction::ShowDesktop { monitor })) => {
