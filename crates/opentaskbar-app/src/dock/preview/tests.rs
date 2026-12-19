@@ -72,10 +72,10 @@ fn side_preview_sits_beside_the_icon_on_the_main_axis() {
 fn preview_anchor_follows_the_dock_axis() {
     let flyouts = include_str!("../flyouts.rs");
     let show = flyouts
-        .split("pub(crate) fn show_preview_for_slot")
+        .split("fn preview_anchor_for_slot")
         .nth(1)
-        .expect("preview show")
-        .split("preview.show_anchored")
+        .expect("preview anchor")
+        .split("pub(crate) fn update_preview_anchor")
         .next()
         .unwrap_or_default();
     assert!(
@@ -87,8 +87,8 @@ fn preview_anchor_follows_the_dock_axis() {
         "vertical preview must anchor beside the icon"
     );
     assert!(
-        show.contains("center_y_px: win_y + rest_center_px"),
-        "the resting center is the Y coordinate on a vertical dock"
+        show.contains("center_y_px: win_y + center_px"),
+        "the live center is the Y coordinate on a vertical dock"
     );
     assert!(
         show.contains("preview::PreviewAnchor::AboveCenter {"),

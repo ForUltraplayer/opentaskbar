@@ -364,6 +364,13 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     // the anchor lookup and worker spawn belong to the UI-thread handler.
     let dock_src = concat!(
         include_str!("atmosphere_motif_test.rs"),
+        include_str!("alt_tab_3d/trace.rs"),
+        include_str!("dcomp/chips/ghost.rs"),
+        include_str!("drag_input.rs"),
+        include_str!("input_trace.rs"),
+        include_str!("widget_drag_ghost.rs"),
+        include_str!("widget_transfer.rs"),
+        include_str!("window_move.rs"),
         include_str!("alt_tab_3d/cache.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
@@ -459,7 +466,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
     ] {
         assert!(dock_src.contains(needle), "dock must contain {needle:?}");
     }
-    assert!(main_src.contains("dock::shell_button_anchor_for(hwnd, kind)"));
+    assert!(main_src.contains("dock::shell_button_anchor_for(owner_hwnd, kind)"));
     assert!(main_src.contains("reposition_flyout(kind, anchor, hwnd)"));
     // Start's opened hook must resolve from the dock that was clicked, not
     // solely from the Start window's monitor.
@@ -1571,8 +1578,8 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("mod.rs"),
     );
     for needle in [
-        "layout::size_profile(&settings).secondary_shelf",
-        "layout::needs_own_shelf(existing_px, dpi_scale, shelf_dips)",
+        "state.light_strip_requested_rect().is_none_or(|rc|",
+        "rc.bottom - rc.top > existing",
         "win32::is_any_fullscreen_on_monitor_cached(&self.monitor, force_rescan)",
         "!self.settings.mirror_main_dock",
         "self.fullscreen_on_own_monitor",
@@ -1668,10 +1675,10 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("mod.rs"),
     );
     for needle in [
-        "} else if !is_main && settings.mirror_main_dock && !auto_hide {",
+        "} else if !is_main && !light_strip && !auto_hide {",
         "opentaskbar_shell::appbar::register(hwnd_val, 0, reason)",
         "opentaskbar_shell::appbar::set_position_pinned(",
-        "\"secondary-mirror-dock\"",
+        "let reason = SECONDARY_DOCK_APPBAR;",
         "opentaskbar_shell::appbar::unregister(hwnd as usize, (*ptr).appbar_reason)",
     ] {
         assert!(src.contains(needle), "mirror dock must contain {needle:?}");
@@ -4351,7 +4358,7 @@ fn native_visibility_sync_is_single_authoritative_and_never_inverted() {
 
     let wndproc = include_str!("messages/wndproc.rs");
     let cap_start = wndproc
-        .find("WM_CAPTURECHANGED =>")
+        .find("WM_CAPTURECHANGED |")
         .expect("WM_CAPTURECHANGED arm");
     let cap_end = wndproc[cap_start..]
         .find("WM_RBUTTONUP =>")
@@ -4359,7 +4366,14 @@ fn native_visibility_sync_is_single_authoritative_and_never_inverted() {
         .expect("WM_RBUTTONUP arm");
     let cap_body = &wndproc[cap_start..cap_end];
     assert!(
-        cap_body.contains("resize_drag.take()") && cap_body.contains("scroll_pan.take()"),
+        cap_body.contains("state.clear_pointer_press()")
+            && include_str!("messages/input.rs")
+                .split("fn clear_pointer_press")
+                .nth(1)
+                .and_then(|body| body.split("pub(crate) fn toggle_pin_for_slot").next())
+                .is_some_and(|body| {
+                    body.contains("resize_drag.take()") && body.contains("scroll_pan.take()")
+                }),
         "unintentional capture loss must clear resize/scroll interaction locks"
     );
 

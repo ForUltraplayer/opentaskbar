@@ -203,14 +203,19 @@ fn start_press_avoids_sync_process_scan_and_capture_loss_clears_pressed_shell() 
 
     let wndproc = include_str!("../wndproc.rs");
     let capture = wndproc
-        .split("WM_CAPTURECHANGED =>")
+        .split("WM_CAPTURECHANGED |")
         .nth(1)
         .expect("WM_CAPTURECHANGED")
         .split("WM_RBUTTONUP =>")
         .next()
         .unwrap_or_default();
     assert!(
-        capture.contains("state.pressed_shell.take()"),
+        capture.contains("state.clear_pointer_press()")
+            && input
+                .split("fn clear_pointer_press")
+                .nth(1)
+                .and_then(|body| body.split("pub(crate) fn toggle_pin_for_slot").next())
+                .is_some_and(|body| body.contains("self.pressed_shell.take()")),
         "WM_CAPTURECHANGED must clear pressed_shell so shell press animations cannot spin forever"
     );
 

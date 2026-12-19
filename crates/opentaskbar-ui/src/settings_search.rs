@@ -604,7 +604,7 @@ pub fn catalog(
             ("RecycleBin", "", "trash delete files"),
             ("WidgetShowDesktop", "", "show desktop button"),
             (
-                "ShowDesktopAllMonitors",
+                "SettingShowDesktopAllMonitors",
                 "",
                 "show desktop all screens monitors this screen only",
             ),

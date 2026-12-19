@@ -493,10 +493,13 @@ fn production_import_cleans_staging_directory() {
         &[
             "pub fn prepare(",
             "fn commit_themes(",
-            "fn staging_dir(",
-            "THEME_STAGING_PREFIX",
-            "remove_dir_all",
-            "std::fs::create_dir_all(&staging)",
+            "fn create_unique_dir(",
+            "create_unique_dir(root, THEME_STAGING_PREFIX)",
+            "impl Drop for PreparedBackupImport",
+            "impl Drop for ThemeCommit",
+            "remove_temp_dir(&staging,",
+            "remove_temp_dir(&self.staging,",
+            "std::fs::remove_dir_all(path)",
         ],
     );
     common::assert_source_has(

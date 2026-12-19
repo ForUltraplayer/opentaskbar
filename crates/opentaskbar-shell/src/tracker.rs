@@ -1007,7 +1007,7 @@ fn foreground_is(hwnd: HWND) -> bool {
 /// `SetForegroundWindow` request and, only when that did not apply, the
 /// documented Alt/Ctrl+Tab switch path (`SwitchToThisWindow` with
 /// `fUnknown = TRUE`). The result is the verified foreground state, never the
-/// mere request: `Denied` means the window still is not foreground.
+/// mere request: `Requested` remains pending; only a denied request uses the fallback.
 pub fn activate_window_for_switcher(hwnd: usize, pid: u32) -> Activation {
     if !identity_matches(hwnd, pid) {
         return Activation::Stale;
@@ -1015,14 +1015,16 @@ pub fn activate_window_for_switcher(hwnd: usize, pid: u32) -> Activation {
     let target = hwnd as HWND;
     let requested = request_activation(target);
     match requested {
-        Activation::Stale => return Activation::Stale,
-        Activation::Foreground => return Activation::Foreground,
-        Activation::Denied | Activation::Requested => {}
+        Activation::Stale | Activation::Foreground | Activation::Requested => return requested,
+        Activation::Denied => {}
     }
     if foreground_is(target) {
         return Activation::Foreground;
     }
-    // SAFETY: the HWND identity was verified above; TRUE marks the
+    if !identity_matches(hwnd, pid) {
+        return Activation::Stale;
+    }
+    // SAFETY: the HWND identity was rechecked above; TRUE marks the
     // Alt/Ctrl+Tab key sequence as documented for SwitchToThisWindow.
     unsafe { SwitchToThisWindow(target, 1) };
     if foreground_is(target) {
@@ -1139,56 +1141,85 @@ pub const fn toggle_foreground(live: usize, last_known: usize) -> usize {
     if live == 0 { last_known } else { live }
 }
 
-/// Cycles or toggles activation for a group of windows belonging to one app, dropping windows
-/// whose HWND was recycled into a different process since the snapshot was captured.
-/// Returns `true` if a live window was activated/toggled, or `false` if all HWNDs were stale
-/// (so the caller can launch a fresh instance instead of doing nothing, fixing issue #173).
-/// `last_foreground` stands in for a NULL foreground (see [`toggle_foreground`]);
-/// pass 0 when no such history exists.
-pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: usize) -> bool {
-    let live: Vec<usize> = windows
-        .iter()
-        .filter(|(hwnd, pid)| {
-            let handle = *hwnd as HWND;
-            identity_matches(*hwnd, *pid)
-                && unsafe { IsWindow(handle) != 0 && IsWindowVisible(handle) != 0 }
-        })
-        .map(|(hwnd, _)| *hwnd)
-        .collect();
-    if live.is_empty() {
-        return false;
-    }
+/// A resolved user intent, independent of the animation preference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowIntent {
+    Activate { hwnd: usize, pid: u32 },
+    Minimize { hwnd: usize, pid: u32 },
+}
+
+/// Resolve a live target once, using the same ordering for native and animated
+/// dock clicks. No allocation is needed for the filtered window group.
+pub fn resolve_window_intent(
+    windows: &[(usize, u32)],
+    last_foreground: usize,
+) -> Option<WindowIntent> {
+    let live = windows.iter().copied().filter(|&(hwnd, pid)| {
+        identity_matches(hwnd, pid) && unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+    });
+    let mut candidates = live.clone();
+    let first = candidates.next()?;
     let live_fg = unsafe { GetForegroundWindow() as usize };
-    let external_live_fg = if live_fg != 0 {
-        let mut fg_pid = 0u32;
-        // SAFETY: Win32 validates the handle and writes into a local PID.
-        let thread = unsafe { GetWindowThreadProcessId(live_fg as HWND, &raw mut fg_pid) };
-        if thread != 0 && fg_pid == std::process::id() {
-            0
-        } else {
-            live_fg
-        }
-    } else {
-        0
-    };
-    let fg = toggle_foreground(external_live_fg, last_foreground);
-    if live.len() == 1 {
-        let hwnd = live[0] as HWND;
-        let fg_root_owner = if fg != 0 {
-            // SAFETY: Win32 validates the handle and returns a window handle or null.
-            unsafe { GetAncestor(fg as HWND, GA_ROOTOWNER) as usize }
-        } else {
-            0
-        };
-        if (fg == live[0] || fg_root_owner == live[0]) && unsafe { IsIconic(hwnd) } == 0 {
-            unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) };
-        } else {
-            activate_window(live[0]);
-        }
-        return true;
+    let mut fg_pid = 0u32;
+    if live_fg != 0 {
+        // SAFETY: the PID output is local and Win32 validates the handle.
+        unsafe { GetWindowThreadProcessId(live_fg as HWND, &raw mut fg_pid) };
     }
-    cycle_windows(&live, true);
-    true
+    let external = if fg_pid == std::process::id() {
+        0
+    } else {
+        live_fg
+    };
+    let fg = toggle_foreground(external, last_foreground);
+    let root = if fg == 0 {
+        0
+    } else {
+        // SAFETY: Win32 validates the foreground handle.
+        unsafe { GetAncestor(fg as HWND, GA_ROOTOWNER) as usize }
+    };
+    let matches_fg = |hwnd| hwnd == fg || hwnd == root;
+    if candidates.next().is_none() {
+        let (hwnd, pid) = first;
+        return Some(
+            if matches_fg(hwnd) && unsafe { IsIconic(hwnd as HWND) == 0 } {
+                WindowIntent::Minimize { hwnd, pid }
+            } else {
+                WindowIntent::Activate { hwnd, pid }
+            },
+        );
+    }
+    let mut candidates = live;
+    let target = candidates
+        .find(|&(hwnd, _)| matches_fg(hwnd))
+        .map(|_| candidates.next().unwrap_or(first))
+        .unwrap_or(first);
+    Some(WindowIntent::Activate {
+        hwnd: target.0,
+        pid: target.1,
+    })
+}
+
+/// Execute an already resolved intent without selecting another window.
+/// The boolean describes a handled live target, not confirmed foreground.
+pub fn execute_window_intent(intent: WindowIntent) -> bool {
+    match intent {
+        WindowIntent::Activate { hwnd, pid } => {
+            activate_window_verified(hwnd, pid) != Activation::Stale
+        }
+        WindowIntent::Minimize { hwnd, pid } => {
+            if !identity_matches(hwnd, pid) {
+                return false;
+            }
+            // SAFETY: the HWND/PID identity was checked immediately above.
+            unsafe { ShowWindowAsync(hwnd as HWND, SW_MINIMIZE) };
+            true
+        }
+    }
+}
+
+/// Resolve and execute a dock click; false means no live target remains.
+pub fn activate_or_toggle_verified(windows: &[(usize, u32)], last_foreground: usize) -> bool {
+    resolve_window_intent(windows, last_foreground).is_some_and(execute_window_intent)
 }
 
 #[cfg(test)]

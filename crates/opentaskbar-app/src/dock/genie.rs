@@ -9,7 +9,7 @@ use gpu::{Capture, Gpu, Overlay, PixelProbe, Snapshot};
 use opentaskbar_shell::tracker;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     mpsc::{Receiver, TryRecvError, channel},
 };
 use std::time::{Duration, Instant};
@@ -94,6 +94,15 @@ const RENDERER_RESET_DEBOUNCE: Duration = Duration::from_millis(500);
 /// to reuse it across a burst of window actions, short enough to give the GPU
 /// memory back on an idle session; the next action just allocates a new one.
 const OVERLAY_IDLE_LIMIT: Duration = Duration::from_secs(30);
+
+// One process-wide generation for activation visuals, including queued cross-monitor work.
+static ACTIVATION_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+fn supersede_activation() -> usize {
+    ACTIVATION_GENERATION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+}
 
 static CAPTURE_SLOTS: Mutex<CaptureSlots> = Mutex::new(CaptureSlots::new());
 static RENDERER: Mutex<Renderer> = Mutex::new(Renderer::Disabled);
@@ -486,6 +495,7 @@ struct Window {
 /// reactivate the window or run after another foreground choice.
 #[derive(Clone, Copy)]
 pub(super) struct ActivationVisual {
+    generation: usize,
     window: Window,
     was_minimized: bool,
     previous: usize,
@@ -518,6 +528,7 @@ impl ActivationVisual {
     ) -> (Self, super::tracker::Activation) {
         let window = Window { hwnd, pid };
         let visual = Self {
+            generation: supersede_activation(),
             window,
             was_minimized: window.minimized(),
             previous: foreground_for_target(hwnd),
@@ -556,7 +567,10 @@ impl ActivationVisual {
 
     pub(super) fn foreground_status(self) -> super::tracker::Activation {
         use super::tracker::Activation;
-        if self.requested.elapsed() >= RESTORE_CAPTURE_LIMIT || !self.window.live() {
+        if self.generation != ACTIVATION_GENERATION.load(Ordering::Acquire)
+            || self.requested.elapsed() >= RESTORE_CAPTURE_LIMIT
+            || !self.window.live()
+        {
             return Activation::Stale;
         }
         let current = foreground_for_target(self.window.hwnd);
@@ -2765,6 +2779,8 @@ impl DockState {
         pid: u32,
         slot_index: Option<usize>,
     ) -> bool {
+        supersede_activation();
+        super::alt_tab_3d::cancel_pending_visual();
         let window = Window { hwnd, pid };
         if !window.live() {
             return false;
@@ -2777,8 +2793,10 @@ impl DockState {
             return true;
         }
         self.cancel_genie(true);
-        super::tracker::activate_window(hwnd);
-        self.record_restored_foreground(hwnd);
+        let result = super::tracker::activate_window_verified(hwnd, pid);
+        if result == tracker::Activation::Foreground {
+            self.record_restored_foreground(hwnd);
+        }
         self.note_external_foreground();
         true
     }
@@ -2791,6 +2809,8 @@ impl DockState {
         pid: u32,
         slot_index: Option<usize>,
     ) -> bool {
+        supersede_activation();
+        super::alt_tab_3d::cancel_pending_visual();
         let idx = slot_index.or_else(|| self.find_slot_index_for_hwnd(hwnd));
         if let Some(idx) = idx {
             return self.activate_dock_windows(idx, &[(hwnd, pid)]);
@@ -2810,6 +2830,8 @@ impl DockState {
         pid: u32,
         slot_index: Option<usize>,
     ) -> bool {
+        supersede_activation();
+        super::alt_tab_3d::cancel_pending_visual();
         let window = Window { hwnd, pid };
         if !window.live() {
             return false;
@@ -2855,56 +2877,37 @@ impl DockState {
     }
 
     pub(super) fn activate_dock_windows(&mut self, index: usize, windows: &[(usize, u32)]) -> bool {
+        supersede_activation();
+        super::alt_tab_3d::cancel_pending_visual();
+        use super::tracker::WindowIntent;
         if windows.is_empty() && self.activate_existing_on_other_monitor(index) {
             return true;
         }
-        if let [(hwnd, pid)] = windows
-            && self.genie_enabled()
+        let Some(intent) =
+            super::tracker::resolve_window_intent(windows, self.keyboard_target_hwnd)
+        else {
+            return false;
+        };
+        let (hwnd, pid, minimize) = match intent {
+            WindowIntent::Activate { hwnd, pid } => (hwnd, pid, false),
+            WindowIntent::Minimize { hwnd, pid } => (hwnd, pid, true),
+        };
+        if self.genie_enabled()
             && let Some((point, edge)) = self.genie_target(index)
+            && self.try_genie_intent(
+                Window { hwnd, pid },
+                point,
+                edge,
+                true,
+                true,
+                Some(minimize),
+            )
         {
-            let window = Window {
-                hwnd: *hwnd,
-                pid: *pid,
-            };
-            if window.live() && self.try_genie(window, point, edge, true, true) {
-                return true;
-            }
-        } else if windows.len() > 1 && self.genie_enabled() {
-            // Multi-window group: resolve the exact next target in cycle order
-            // and animate activation without toggling the current window.
-            let live: Vec<(usize, u32)> = windows
-                .iter()
-                .copied()
-                .filter(|&(hwnd, pid)| {
-                    let w = Window { hwnd, pid };
-                    w.live() && w.visible()
-                })
-                .collect();
-            if let Some(&(target_hwnd, target_pid)) = {
-                let fg = foreground_hwnd();
-                match live.iter().position(|&(h, _)| h == fg) {
-                    Some(pos) => live.get((pos + 1) % live.len()),
-                    None => live.first(),
-                }
-            } {
-                let target = Window {
-                    hwnd: target_hwnd,
-                    pid: target_pid,
-                };
-                if let Some((point, edge)) = self.genie_target(index)
-                    && self.try_genie(target, point, edge, false, true)
-                {
-                    return true;
-                }
-            }
+            return true;
         }
-        // Finish any pending minimize/restore cleanly before native activation
-        // so switching to a non-Genie item never abandons an in-flight action.
+        // Do not resolve the group again after cancelling an animation.
         self.cancel_genie(true);
-        let handled =
-            super::tracker::activate_or_toggle_verified(windows, self.keyboard_target_hwnd);
-        // Remember the app this click activated: the next click must see it as
-        // active even while `GetForegroundWindow` briefly reports no window.
+        let handled = super::tracker::execute_window_intent(intent);
         self.note_external_foreground();
         handled
     }
@@ -3017,26 +3020,70 @@ impl DockState {
         allow_minimize: bool,
         require_foreground_for_minimize: bool,
     ) -> bool {
+        self.try_genie_intent(
+            window,
+            dock_point,
+            edge,
+            allow_minimize,
+            require_foreground_for_minimize,
+            None,
+        )
+    }
+
+    fn try_genie_intent(
+        &mut self,
+        window: Window,
+        dock_point: (i32, i32),
+        edge: DockEdge,
+        allow_minimize: bool,
+        require_foreground_for_minimize: bool,
+        resolved_minimize: Option<bool>,
+    ) -> bool {
         let now = Instant::now();
         let minimized = window.minimized();
-        // Coalesce the same intent only. A restore during minimize or a new
-        // toggle after the target became foreground supersedes the flight.
+        let dock_hwnd = self.hwnd;
+        let last_foreground = self.keyboard_target_hwnd;
+        let action = match resolved_minimize {
+            Some(true) => GenieAction::Minimize,
+            Some(false) => {
+                if minimized {
+                    GenieAction::Restore
+                } else {
+                    GenieAction::Switch
+                }
+            }
+            None => GenieAction::toggle(
+                minimized,
+                !require_foreground_for_minimize
+                    || (!minimized && window.foreground_for_toggle(dock_hwnd, last_foreground)),
+            ),
+        };
+        if action == GenieAction::Minimize && !allow_minimize {
+            return false;
+        }
+        // Compare the new resolved action with the *existing* animation before
+        // coalescing it. A background Activate after an in-flight Minimize must
+        // supersede that Minimize, even if the target is not yet IsIconic.
         if let Some(transition) = &self.genie
             && transition.window == window
             && now.duration_since(transition.started) < TRANSITION_TIMEOUT
         {
             match transition.stage {
-                Stage::AwaitingActivation { .. } if minimized => return true,
+                Stage::AwaitingActivation { .. }
+                    if action != GenieAction::Minimize && minimized =>
+                {
+                    return true;
+                }
                 Stage::Capturing {
                     close_after: false, ..
                 }
                 | Stage::Minimizing { .. }
-                    if !minimized && allow_minimize =>
+                    if action == GenieAction::Minimize && !minimized =>
                 {
                     return true;
                 }
                 Stage::CapturingRestore { .. } | Stage::Restoring { .. }
-                    if !allow_minimize
+                    if action != GenieAction::Minimize
                         && !minimized
                         && foreground_for_target(window.hwnd) == window.hwnd =>
                 {
@@ -3044,16 +3091,6 @@ impl DockState {
                 }
                 _ => {}
             }
-        }
-        let dock_hwnd = self.hwnd;
-        let last_foreground = self.keyboard_target_hwnd;
-        let action = GenieAction::toggle(
-            minimized,
-            !require_foreground_for_minimize
-                || (!minimized && window.foreground_for_toggle(dock_hwnd, last_foreground)),
-        );
-        if action == GenieAction::Minimize && !allow_minimize {
-            return false;
         }
         // Track any previously-minimizing window we are about to finish via
         // `cancel_genie(true)` so its async `SW_MINIMIZE` focus transfer is
@@ -3101,6 +3138,8 @@ impl DockState {
         let window = visual.window;
         let reason = if !self.genie_enabled() {
             Some("disabled")
+        } else if visual.generation != ACTIVATION_GENERATION.load(Ordering::Acquire) {
+            Some("superseded")
         } else if !window.live() {
             Some("stale")
         } else if visual.requested.elapsed() >= RESTORE_CAPTURE_LIMIT {

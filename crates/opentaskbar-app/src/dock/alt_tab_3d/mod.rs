@@ -142,6 +142,9 @@ thread_local! {
         const { Cell::new(AltTabWindowScope::AllMonitors) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     static PENDING: Cell<Option<super::genie::ActivationVisual>> = const { Cell::new(None) };
+    /// Track swallowed Tab DOWN by physical/injected source so only its
+    /// matching UP is swallowed. Alt DOWN/UP are always passed to Windows.
+    static CONSUMED_TAB_DOWN: Cell<u8> = const { Cell::new(0) };
     static DISPATCHING: Cell<bool> = const { Cell::new(false) };
     static DEFERRED: RefCell<VecDeque<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(VecDeque::new()) };
     static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
@@ -382,6 +385,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         let alt = event.flags & LLKHF_ALTDOWN != 0;
         let up = event.flags & LLKHF_UP != 0;
         let is_menu = matches!(key, VK_LMENU | VK_RMENU | VK_MENU);
+        let tab_source = if event.flags & LLKHF_INJECTED != 0 {
+            2
+        } else {
+            1
+        };
         let tab_count = if trace::enabled() && !up && key == VK_TAB {
             trace::tab_event()
         } else {
@@ -408,6 +416,12 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             trace::event(gesture, "tab", &fields);
         }
         if up {
+            if key == VK_TAB && CONSUMED_TAB_DOWN.with(|slot| slot.get() & tab_source != 0) {
+                CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() & !tab_source));
+                // Our switcher consumed this source's Tab DOWN; Windows must
+                // not see an unmatched Tab UP after the gesture finishes.
+                return 1;
+            }
             if is_menu {
                 let finished = active && post(FINISH, 1);
                 if trace::enabled() {
@@ -419,9 +433,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 }
                 if finished {
                     retire(gesture);
-                    // The gesture owns its terminating key: keep Alt-up from
-                    // reaching the background app as a bare menu key.
-                    return 1;
+                    // We forwarded the physical Alt-down. Forward its matching
+                    // Alt-up too: swallowing only the release can strand the
+                    // foreground thread's keyboard/menu state and interfere
+                    // with subsequent input and foreground handoffs.
+                    // FINISH is already queued with the gesture ID.
                 }
             }
         } else if active && alt && key == VK_TAB {
@@ -442,6 +458,7 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
             if !posted {
                 log::warn("Alt+Tab navigation could not be queued.");
             }
+            CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() | tab_source));
             return 1;
         } else if event.flags & LLKHF_INJECTED == 0 && alt && (active || key == VK_TAB) {
             let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
@@ -465,6 +482,9 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                     trace::event(owner, "gesture-begin", &fields);
                 }
                 if post(cmd, param) {
+                    if key == VK_TAB {
+                        CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() | tab_source));
+                    }
                     if cmd == FINISH {
                         trace::event(
                             owner,
@@ -488,6 +508,19 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 trace::event(gesture, "finish-posted", &[("commit", "0".to_owned())]);
                 retire(gesture);
             }
+        }
+    }
+    // A new Tab DOWN passed through is not owned by us; an earlier lost UP
+    // must not cause this new gesture's release to be swallowed.
+    if code == HC_ACTION as i32 && data != 0 {
+        let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
+        if event.vkCode as u16 == VK_TAB && event.flags & LLKHF_UP == 0 {
+            let bit = if event.flags & LLKHF_INJECTED != 0 {
+                2
+            } else {
+                1
+            };
+            CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() & !bit));
         }
     }
     // SAFETY: Alt (including its release) and unrelated shortcuts always pass through.
@@ -1406,6 +1439,12 @@ pub(super) fn on_foreground(dock: usize) {
         tracker::Activation::Foreground => show_visual(visual),
         tracker::Activation::Stale | tracker::Activation::Denied => {}
     }
+}
+
+/// A newer explicit dock action supersedes a pending switcher visual.
+/// This never cancels or retries a native foreground request.
+pub(super) fn cancel_pending_visual() {
+    PENDING.set(None);
 }
 
 pub(crate) fn pending_activation() -> bool {
