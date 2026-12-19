@@ -1283,6 +1283,7 @@ pub struct DockState {
     pub(crate) media_scrub: Option<MediaScrubState>,
     pub(crate) stack_drag: Option<StackDragState>,
     pub(crate) content_order_drag: Option<ContentOrderDrag>,
+    pub(crate) incoming_widget_gap: Option<usize>,
     /// A dropped or cancelled item lowering into its cell.
     pub(crate) landing: Option<Landing>,
     /// An item drag moved since the last frame applied its pointer.
@@ -1956,6 +1957,7 @@ impl DockState {
             media_scrub: None,
             stack_drag: None,
             content_order_drag: None,
+            incoming_widget_gap: None,
             landing: None,
             drag_pointer_dirty: false,
             resize_drag: None,

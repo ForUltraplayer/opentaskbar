@@ -870,7 +870,7 @@ impl DynamicIslandWindow {
             crate::dock::drag_input::cancel(self.hwnd);
             let previous_settings = self.settings.clone();
             if let Some(drop) = dropped
-                && widget_transfer::apply_drop(&mut self.settings, &drop)
+                && widget_transfer::apply_drop(&mut self.settings, &self.settings_baseline, &drop)
             {
                 if !self.save_and_broadcast() {
                     self.settings = previous_settings;

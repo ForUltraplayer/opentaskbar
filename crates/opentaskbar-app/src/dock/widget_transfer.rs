@@ -16,6 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::dock::dcomp::DcompEngine;
 use crate::dock::widget_drag_ghost::WidgetGhostFrame;
+use crate::dock::{DockState, layout, layout::ContentItem, layout::PlacedCell};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WidgetTransferSurface {
@@ -210,6 +211,7 @@ pub(crate) fn update_point(
     SESSION.with(|session| {
         let mut session = session.borrow_mut();
         let active = session.as_mut()?;
+        let old_point = active.point;
         active.point = (point.x, point.y);
         crate::dock::widget_drag_ghost::set_visible(!dock_source_covers(&active.source, point));
         let previous = active.target.as_ref().map(|target| target.hwnd);
@@ -230,7 +232,9 @@ pub(crate) fn update_point(
                 .display_key
                 .eq_ignore_ascii_case(&target.display_key)
         {
-            target.insertion_index = previous.insertion_index;
+            if target.surface == WidgetTransferSurface::Island || active.point == old_point {
+                target.insertion_index = previous.insertion_index;
+            }
             target.display_order.clone_from(&previous.display_order);
         }
         let changed = active.target.as_ref().is_none_or(|previous| {
@@ -251,16 +255,112 @@ pub(crate) fn update_point(
     })
 }
 
-pub(crate) fn set_insertion_index(index: Option<usize>) {
-    SESSION.with(|session| {
-        if let Some(target) = session
-            .borrow_mut()
-            .as_mut()
-            .and_then(|active| active.target.as_mut())
-        {
-            target.insertion_index = index;
+impl DockState {
+    fn transfer_token(&self, item: ContentItem, moved: &str) -> Option<&str> {
+        match item {
+            ContentItem::App(i) if !self.slots[i].is_exiting() => Some(&self.slots[i].key),
+            ContentItem::Stack(i) => Some(&self.stack_visuals[i].order_token),
+            ContentItem::Widget(i)
+                if !placement::same_widget_id(self.widget_visuals[i].id, moved) =>
+            {
+                Some(&self.widget_visuals[i].order_token)
+            }
+            _ => None,
         }
-    });
+    }
+
+    fn incoming_gap(&self, cells: &[PlacedCell], empty: f32) -> Option<(usize, f32)> {
+        let mut point = SESSION.with_borrow(|session| {
+            let active = session.as_ref()?;
+            (active.source.hwnd != self.hwnd && active.target.as_ref()?.hwnd == self.hwnd)
+                .then_some(POINT {
+                    x: active.point.0,
+                    y: active.point.1,
+                })
+        })?;
+        // SAFETY: the destination owns this live HWND. Convert the physical
+        // point once using its client origin and scale, including side docks.
+        if unsafe {
+            windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd as HWND, &raw mut point)
+        } == 0
+        {
+            return None;
+        }
+        let axis = layout::axis_for_edge(super::effective_edge(&self.settings));
+        let main = axis.main_coordinate(point.x as f32 / self.dpi, point.y as f32 / self.dpi);
+        SESSION.with_borrow_mut(|session| {
+            let active = session.as_mut()?;
+            let target = active.target.as_mut()?;
+            if target.hwnd != self.hwnd || target.surface != WidgetTransferSurface::Dock {
+                return None;
+            }
+            let tokens = cells.iter().enumerate().filter_map(|(i, cell)| {
+                self.transfer_token(cell.item, &active.source.widget_id)
+                    .map(|token| (i, cell, token))
+            });
+            // The index is relative to visible movable cells only. Keep the
+            // identities too: hidden widgets and other monitors change ordinals.
+            let visible = tokens.clone().map(|(_, _, token)| token);
+            if target
+                .display_order
+                .as_ref()
+                .is_none_or(|old| !old.iter().map(String::as_str).eq(visible.clone()))
+            {
+                target.display_order = Some(visible.map(str::to_owned).collect());
+            }
+            let mut gap = 0;
+            let mut marker = empty;
+            let mut index = 0;
+            for (i, cell, _) in tokens {
+                let (start, end) = axis.main_span(cell.rect);
+                if main < cell.center() {
+                    gap = i;
+                    marker = start - self.widget_gap() * 0.5;
+                    break;
+                }
+                index += 1;
+                gap = i + 1;
+                marker = end + self.widget_gap() * 0.5;
+            }
+            target.insertion_index = Some(index);
+            Some((gap, marker))
+        })
+    }
+
+    pub(super) fn preview_widget_transfer(
+        &mut self,
+        cells: &mut [PlacedCell],
+        empty: f32,
+    ) -> Option<f32> {
+        let preview = self.incoming_gap(cells, empty);
+        let next = preview.map(|(gap, _)| gap);
+        let old = std::mem::replace(&mut self.incoming_widget_gap, next);
+        if old.is_none() && next.is_none() {
+            return None;
+        }
+        let animate = old != next && self.animations_effective();
+        let half = layout::cell_inset_dips(self.size_profile().cell);
+        for (i, cell) in cells.iter_mut().enumerate() {
+            if matches!(cell.item, ContentItem::Start | ContentItem::Tray) {
+                continue;
+            }
+            let offset =
+                |gap: Option<usize>| gap.map_or(0.0, |at| if i < at { -half } else { half });
+            let shift = offset(next);
+            // Match the local reorder's FLIP: preserve the displayed position
+            // and spring velocity, then settle into the new slot.
+            if animate && let Some((slide, _)) = self.content_slide_mut(cell.item) {
+                *slide += offset(old) - shift;
+            }
+            let (a, b) = cell.axis.main_span(cell.rect);
+            let (c, d) = cell.axis.cross_span(cell.rect);
+            cell.rect = cell.axis.rect(a + shift, c, b + shift, d);
+        }
+        if animate {
+            self.ensure_animation();
+        }
+        preview.map(|(_, marker)| marker)
+    }
 }
 
 pub(crate) fn set_island_insertion_index(index: usize, order: &[String]) {
@@ -366,6 +466,8 @@ pub(crate) fn finish(point: POINT) -> Option<WidgetTransferDrop> {
         // useful for its insertion index, never for validity.
         let mut target = target_at(point)?;
         if let Some(previous) = active.target
+            && (target.surface == WidgetTransferSurface::Island
+                || active.point == (point.x, point.y))
             && previous.surface == target.surface
             && previous.hwnd == target.hwnd
             && previous
@@ -455,32 +557,63 @@ fn update_island_order(
     order.insert(index, widget_id.to_owned());
 }
 
-fn update_dock_order(settings: &mut DockSettings, widget_id: &str, insertion_index: Option<usize>) {
+fn update_dock_order(
+    settings: &mut DockSettings,
+    baseline: &DockSettings,
+    drop: &WidgetTransferDrop,
+) -> bool {
+    let (Some(index), Some(visible)) = (
+        drop.target.insertion_index,
+        drop.target.display_order.as_deref(),
+    ) else {
+        // A missing target frame is not permission to append.
+        return false;
+    };
+    if index > visible.len() {
+        return false;
+    }
+    let moved = format!(
+        "widget:{}",
+        settings::canonical_widget_order_id(&drop.source.widget_id)
+    );
+    let mut items = visible.to_vec();
+    items.push(moved.clone());
+    // Independent docks save their own unified order. The source's live
+    // snapshot is scoped to the wrong monitor, so inherit shared pins only
+    // from the unscoped baseline when the destination has no profile yet.
+    let saved = if settings.mirror_main_dock {
+        &mut settings.dock_item_order
+    } else {
+        &mut settings
+            .monitor_dock_pins
+            .entry(drop.target.display_key.clone())
+            .or_insert_with(|| super::monitor_pin_snapshot(baseline))
+            .dock_item_order
+    };
+    let order = layout::move_content_token_before_trailing_tray(saved, &items, &moved, index);
     if settings.widget_order.is_empty() {
-        // An empty persisted order means the catalog's default order, not an
-        // empty Dock. Materialize that default before applying a cross-surface
-        // insertion so a move cannot discard the other enabled widgets.
-        let default_order: Vec<String> = crate::widgets::active_widgets(settings)
+        settings.widget_order = crate::widgets::active_widgets(settings)
             .into_iter()
             .map(|widget| widget.id.to_owned())
             .collect();
-        settings.widget_order = default_order;
     }
-    settings
-        .widget_order
-        .retain(|id| !placement::same_widget_id(id, widget_id));
-    let index = insertion_index
-        .unwrap_or(settings.widget_order.len())
-        .min(settings.widget_order.len());
-    settings
-        .widget_order
-        .insert(index, settings::canonical_widget_order_id(widget_id));
+    super::edit_mode::save_widget_order(settings, &order);
+    if settings.mirror_main_dock {
+        settings.dock_item_order = order;
+    } else if let Some(pins) = settings.monitor_dock_pins.get_mut(&drop.target.display_key) {
+        pins.dock_item_order = order;
+    }
+    true
 }
 
 /// Commits a valid surface drop while preserving the independent placement
 /// component that the drag did not move. The caller remains responsible for
 /// persistence and live broadcast after this returns `true`.
-pub(crate) fn apply_drop(settings: &mut DockSettings, drop: &WidgetTransferDrop) -> bool {
+pub(crate) fn apply_drop(
+    settings: &mut DockSettings,
+    baseline: &DockSettings,
+    drop: &WidgetTransferDrop,
+) -> bool {
     if drop.source.widget_id.trim().is_empty() || drop.target.display_key.trim().is_empty() {
         return false;
     }
@@ -500,6 +633,11 @@ pub(crate) fn apply_drop(settings: &mut DockSettings, drop: &WidgetTransferDrop)
     if drop.source.surface == WidgetTransferSurface::Dock
         && drop.target.surface == WidgetTransferSurface::Dock
         && drop.source.hwnd == drop.target.hwnd
+    {
+        return false;
+    }
+    if drop.target.surface == WidgetTransferSurface::Dock
+        && !update_dock_order(settings, baseline, drop)
     {
         return false;
     }
@@ -532,11 +670,6 @@ pub(crate) fn apply_drop(settings: &mut DockSettings, drop: &WidgetTransferDrop)
                 None,
                 None,
             );
-            update_dock_order(
-                settings,
-                &drop.source.widget_id,
-                drop.target.insertion_index,
-            );
         }
         (WidgetTransferSurface::Island, WidgetTransferSurface::Island) => {
             next.island = placement::move_display_target(
@@ -558,11 +691,6 @@ pub(crate) fn apply_drop(settings: &mut DockSettings, drop: &WidgetTransferDrop)
                 &next.dock,
                 &drop.source.display_key,
                 &drop.target.display_key,
-            );
-            update_dock_order(
-                settings,
-                &drop.source.widget_id,
-                drop.target.insertion_index,
             );
         }
     }

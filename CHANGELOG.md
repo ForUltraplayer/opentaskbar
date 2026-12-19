@@ -8,6 +8,8 @@ gated against it by `cargo xtask gate version`.
 
 ### Multi-monitor behavior
 
+- Hand off keyboard control from the custom Alt+Tab switcher before hiding it and check the foreground window before starting Genie.
+- Preview incoming widgets in the destination Dock and save the selected position in its combined item order.
 - Keep running-window indicators and previews on their owning monitor when the Dock is mirrored.
 - Support moving windows between Docks and dragging widgets between Docks and Dynamic Islands, while preserving independent widget placements.
 - Preserve per-monitor fullscreen suppression while using the custom Alt+Tab switcher, and keep the switcher open when a window closes.

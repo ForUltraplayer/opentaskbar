@@ -499,6 +499,8 @@ impl DockState {
 
         // 3. Unified main strip (apps, folder stacks, widgets) computed once per frame.
         let active_drag = self.drag.filter(|d| d.active);
+        let transfer_marker =
+            self.preview_widget_transfer(content, self.widget_start_x(&sm, frame.apps_w));
         for cell in content.iter() {
             match cell.item {
                 layout::ContentItem::App(index) if index < slot_count => {
@@ -1227,20 +1229,6 @@ impl DockState {
             None
         };
         let mut lifted_widget = None;
-        let transfer_target = crate::dock::widget_transfer::target().filter(|target| {
-            target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Dock
-                && target.hwnd == self.hwnd
-        });
-        let transfer_marker = transfer_target.as_ref().and_then(|target| {
-            let index = target.insertion_index?;
-            Some(if let Some((_, rect)) = widget_rects.get(index) {
-                axis.main_span(*rect).0 - self.widget_gap() * 0.5
-            } else if let Some((_, rect)) = widget_rects.last() {
-                axis.main_span(*rect).1 + self.widget_gap() * 0.5
-            } else {
-                self.widget_start_x(&sm, frame.apps_w)
-            })
-        });
         for (orig_idx, rect) in widget_rects.drain(..) {
             let wv = &mut self.widget_visuals[orig_idx];
             let (main_start, main_end) = axis.main_span(rect);

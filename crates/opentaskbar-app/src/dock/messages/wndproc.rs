@@ -432,30 +432,11 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         drag_input::DRAG_TARGET => {
-            let Some(point) = widget_transfer::target_point(hwnd as usize, wparam) else {
-                return 0;
-            };
-            if widget_transfer::target().is_some_and(|target| {
-                target.surface == widget_transfer::WidgetTransferSurface::Dock
-                    && target.hwnd == hwnd as usize
-            }) {
-                let mut local = point;
-                if unsafe { ScreenToClient(hwnd, &raw mut local) } != 0 {
-                    let axis = layout::axis_for_edge(effective_edge(&state.settings));
-                    let main = axis
-                        .main_coordinate(local.x as f32 / state.dpi, local.y as f32 / state.dpi);
-                    let (_, _, widgets) = state.right_widget_rects_dips();
-                    let index = widgets
-                        .iter()
-                        .position(|(_, rect)| {
-                            let (start, end) = axis.main_span(*rect);
-                            main < (start + end) * 0.5
-                        })
-                        .unwrap_or(widgets.len());
-                    widget_transfer::set_insertion_index(Some(index));
-                }
+            if widget_transfer::target_point(hwnd as usize, wparam).is_some() {
+                // The target resolves the gap and transfer payload together
+                // from this frame's unshifted, ordered cells.
+                state.update_visuals();
             }
-            state.update_visuals();
             0
         }
         drag_input::DRAG_MOVE | drag_input::DRAG_UP | drag_input::DRAG_COMMIT => {

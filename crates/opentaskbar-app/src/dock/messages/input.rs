@@ -1142,9 +1142,9 @@ impl DockState {
 
         let drop = widget_transfer::finish(point);
         let previous_settings = self.settings.clone();
-        let changed = drop
-            .as_ref()
-            .is_some_and(|drop| widget_transfer::apply_drop(&mut self.settings, drop));
+        let changed = drop.as_ref().is_some_and(|drop| {
+            widget_transfer::apply_drop(&mut self.settings, &self.settings_baseline, drop)
+        });
         self.widget_drag.take();
         self.pressed_widget = None;
         self.cancel_content_order_drag();
