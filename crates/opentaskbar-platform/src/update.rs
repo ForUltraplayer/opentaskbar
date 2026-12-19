@@ -745,6 +745,21 @@ pub fn is_stray_empty_release_artifact(file_name: &str, len: u64, current_exe_na
         || lower == format!("{current_lower}.update-lock")
 }
 
+/// A directory entry that points somewhere else (symlink, Windows junction or
+/// any other reparse point) must not be descended into by cleanup code.
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
 /// Removes staging directories left behind by an aborted updater hand-off.
 ///
 /// A live updater keeps its directory for the duration of the swap only, so a
@@ -770,12 +785,15 @@ pub fn cleanup_stale_update_dirs() {
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        if metadata.is_dir()
-            && now
-                .duration_since(modified)
-                .is_ok_and(|age| age >= STALE_AFTER)
-        {
+        // A junction or symlink in the temp folder must never be followed:
+        // deleting "payload.exe" through it would reach another directory.
+        if is_reparse_point(&metadata) {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if metadata.is_dir() && now.duration_since(modified).is_ok_and(|age| age >= STALE_AFTER) {
             let path = entry.path();
             // Only the two files this app creates are removed, and the
             // directory is removed only when that leaves it empty. Anything
