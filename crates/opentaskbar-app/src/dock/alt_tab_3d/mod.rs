@@ -1450,9 +1450,12 @@ fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
                 && matches!(msg, WM_TIMER | FRAME_READY | NAVIGATE)
             {
                 // A DComp failure must not consume the user's selection.
-                // Keep the keyboard session until its matching FINISH.
+                // Keep the keyboard session until its matching FINISH. The
+                // cached engine (and its HWND target) stays alive: releasing
+                // the target while its window lives would let the next session
+                // race a second CreateTargetForHwnd against it. The next
+                // session rebinds to the same target.
                 session.scene = None;
-                scene::forget_overlay_engine(session.hwnd as usize);
                 session.revealed = false;
                 unhook(std::mem::replace(&mut session.wheel, null_mut()));
                 // SAFETY: this popup belongs to the current UI thread.
