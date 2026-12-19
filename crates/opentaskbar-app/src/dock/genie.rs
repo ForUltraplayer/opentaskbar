@@ -3115,9 +3115,10 @@ impl DockState {
             None
         };
         if let Some(reason) = reason {
-            // A rejected visual must not leave a pending activation stage that
-            // delays or blocks the next one.
-            self.cancel_awaiting_activation();
+            // A rejected visual must not leave its own pending activation stage
+            // behind - but a newer visual's stage must survive: rejecting an
+            // older one is exactly the "superseded" case.
+            self.cancel_awaiting_activation_for(visual.requested);
             if visual.trace != 0 {
                 let mut fields = trace::foreground_fields();
                 fields.push(("dock", trace::hex(self.hwnd)));
@@ -3170,14 +3171,14 @@ impl DockState {
         self.set_animating(true);
     }
 
-    /// Drops a stale `AwaitingActivation` (and its show-desktop bookkeeping) so
-    /// a rejected visual can never leave a pending stage behind.
-    fn cancel_awaiting_activation(&mut self) {
-        if self
-            .genie
-            .as_ref()
-            .is_some_and(|transition| matches!(transition.stage, Stage::AwaitingActivation { .. }))
-        {
+    /// Drops the `AwaitingActivation` (and its show-desktop bookkeeping) only
+    /// when it belongs to the rejected visual `requested`; a newer pending
+    /// activation must not be cancelled by an older visual's rejection.
+    fn cancel_awaiting_activation_for(&mut self, requested: Instant) {
+        if self.genie.as_ref().is_some_and(|transition| {
+            transition.started == requested
+                && matches!(transition.stage, Stage::AwaitingActivation { .. })
+        }) {
             self.cancel_genie(false);
         }
     }
