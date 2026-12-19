@@ -305,7 +305,7 @@ pub fn speed_pair(down_bps: u64, up_bps: u64) -> (String, String, &'static str) 
     } else {
         (1.0, "B/s", 0)
     };
-    let text = |bps: u64| telemetry::culture_number(bps as f64 / scale, decimals);
+    let text = |bps: u64| format!("{:.decimals$}", bps as f64 / scale);
     (text(down_bps), text(up_bps), unit)
 }
 

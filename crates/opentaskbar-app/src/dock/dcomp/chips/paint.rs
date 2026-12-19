@@ -273,7 +273,11 @@ fn vertical_widget_summary(
         WidgetChipSpec::Weather {
             icon_color, kind, ..
         } => (
-            WidgetIcon::Glyph(crate::widgets::weather_icon_glyph(*kind)),
+            WidgetIcon::Glyph(crate::widgets::weather_icon_glyph_at(
+                *kind,
+                spec.atmosphere()
+                    .is_some_and(SurfaceAtmosphere::is_clear_night),
+            )),
             *icon_color,
         ),
         WidgetChipSpec::Awake { mood, .. } => (
@@ -2619,17 +2623,13 @@ impl DcompEngine {
                         );
                     } else {
                         // 5-state semantic tinted icon well + crisp temp + Place/Condition + optional Hi/Lo.
-                        let night = chrome != ChipChrome::Bare
-                            && sky.is_some_and(SurfaceAtmosphere::is_clear_night);
-                        let glyph = match kind {
-                            crate::widgets::WeatherKind::Storm => "\u{E945}",
-                            // E9CA is "Frigid" (a thermometer), not a snow icon.
-                            crate::widgets::WeatherKind::Snow => "\u{E9C8}",
-                            crate::widgets::WeatherKind::Rain => "\u{EB42}",
-                            crate::widgets::WeatherKind::Cloudy => "\u{E753}",
-                            crate::widgets::WeatherKind::Clear if night => "\u{E708}",
-                            crate::widgets::WeatherKind::Clear => "\u{E706}",
-                        };
+                        let night = sky.is_some_and(SurfaceAtmosphere::is_clear_night);
+                        let glyph = char::from_u32(u32::from(
+                            crate::widgets::weather_icon_glyph_at(*kind, night),
+                        ))
+                        .unwrap_or('\u{E753}');
+                        let mut glyph_buf = [0; 4];
+                        let glyph: &str = glyph.encode_utf8(&mut glyph_buf);
                         if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {
                             // Minimized Dynamic Island single-row layout: colored icon + bold temp
                             // + single-line city/condition on the left, Hi/Lo range right-aligned.

@@ -172,7 +172,7 @@ pub fn read_total_net_bytes() -> Option<(u64, u64, String)> {
 
 pub fn format_speed(bps: u64) -> String {
     if bps >= 1_048_576 {
-        format!("{} MB/s", culture_number(bps as f64 / 1_048_576.0, 1))
+        format!("{:.1} MB/s", bps as f64 / 1_048_576.0)
     } else if bps >= 1024 {
         format!("{} KB/s", bps / 1024)
     } else {
