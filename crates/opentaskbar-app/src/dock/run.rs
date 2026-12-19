@@ -86,6 +86,8 @@ static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static SHUTDOWN_DEADLINE_ARMED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// First shutdown reason, kept for the deadline backstop's log line.
+static SHUTDOWN_REASON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Whether a real exit has been requested. Rebuild handlers must be no-ops
 /// after this point, and the message loop must take the shutdown branch.
@@ -100,6 +102,7 @@ pub(crate) fn shutdown_requested() -> bool {
 pub(crate) fn prepare_shutdown(reason: &str) {
     use std::sync::atomic::Ordering;
     if !SHUTDOWN_REQUESTED.swap(true, Ordering::SeqCst) {
+        let _ = SHUTDOWN_REASON.set(reason.to_owned());
         opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
     }
     if SHUTDOWN_DEADLINE_ARMED.swap(true, Ordering::SeqCst) {
@@ -109,10 +112,21 @@ pub(crate) fn prepare_shutdown(reason: &str) {
         .name("opentaskbar-exit-deadline".into())
         .spawn(|| {
             std::thread::sleep(SHUTDOWN_DEADLINE);
-            opentaskbar_core::log::error(
-                "Dock teardown exceeded the shutdown deadline; forcing process exit.",
-            );
-            std::process::exit(0);
+            opentaskbar_core::log::error(format!(
+                "Dock teardown exceeded the shutdown deadline after {}; forcing process exit.",
+                SHUTDOWN_REASON.get().map_or("an unknown reason", String::as_str)
+            ));
+            // `TerminateProcess` skips CRT/DLL detach, which can itself block
+            // on a loader lock held by the hung UI thread; `std::process::exit`
+            // would run that machinery first. Exit code 0 keeps the updater
+            // treating this as the intended shutdown.
+            // SAFETY: this is the final statement of the deadline backstop.
+            unsafe {
+                windows_sys::Win32::System::Threading::TerminateProcess(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    0,
+                );
+            }
         });
     if let Err(err) = spawned {
         SHUTDOWN_DEADLINE_ARMED.store(false, Ordering::SeqCst);
@@ -2641,7 +2655,10 @@ pub fn run(mut settings: DockSettings) {
         loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
             if ret == 0 {
-                opentaskbar_core::log::info("Dock message loop received WM_QUIT.");
+                opentaskbar_core::log::info(format!(
+                    "Dock message loop received WM_QUIT (exit code {}).",
+                    msg.wParam
+                ));
                 break;
             }
             if ret == -1 {
