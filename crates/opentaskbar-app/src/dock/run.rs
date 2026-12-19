@@ -2731,14 +2731,14 @@ pub fn run(mut settings: DockSettings) {
         let move_hook = install_window_move_hook();
 
         let mut msg: MSG = unsafe { std::mem::zeroed() };
-        loop {
+        let loop_end_reason = loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
             if ret == 0 {
                 opentaskbar_core::log::info(format!(
                     "Dock message loop received WM_QUIT (exit code {}).",
                     msg.wParam
                 ));
-                break;
+                break "unattributed WM_QUIT";
             }
             if ret == -1 {
                 // Attribute an unexpected loop end instead of treating it as a
@@ -2746,13 +2746,13 @@ pub fn run(mut settings: DockSettings) {
                 opentaskbar_core::log::error(
                     "Dock message loop GetMessageW failed; ending the loop.",
                 );
-                break;
+                break "GetMessageW failure";
             }
             unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-        }
+        };
 
         // A sticky shutdown wins over any rebuild request that was queued
         // after it; otherwise a late display/settings message could turn the
@@ -2764,7 +2764,12 @@ pub fn run(mut settings: DockSettings) {
             // Arm the deadline before the key drain below: the drain waits on
             // an in-flight chord and `SendInput`, which the backstop must still
             // bound.
-            prepare_shutdown("message loop ended");
+            if !shutdown_requested() {
+                opentaskbar_core::log::error(format!(
+                    "Unexpected dock loop termination: {loop_end_reason}; no shutdown request recorded."
+                ));
+            }
+            prepare_shutdown(loop_end_reason);
             // Final owner of synthetic modifier keydowns: stop new shell
             // chords, wait for an in-flight one and release whatever it still
             // holds before the process can exit with Win/Ctrl/Alt down.
