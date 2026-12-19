@@ -2684,11 +2684,14 @@ pub fn run(mut settings: DockSettings) {
         let rebuilding = rebuild_requested && !shutdown_requested();
         let teardown_t0 = Instant::now();
         if !rebuilding {
+            // Arm the deadline before the key drain below: the drain waits on
+            // an in-flight chord and `SendInput`, which the backstop must still
+            // bound.
+            prepare_shutdown("message loop ended");
             // Final owner of synthetic modifier keydowns: stop new shell
             // chords, wait for an in-flight one and release whatever it still
             // holds before the process can exit with Win/Ctrl/Alt down.
             opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
-            prepare_shutdown("message loop ended");
             // The Settings UI is a separate `--settings` process; quitting the dock from the Exit
             // menu must close it as reference MainWindow.Window_Closed does with
             // SettingsWindow.CloseForShutdown(), otherwise its window stays on screen.
