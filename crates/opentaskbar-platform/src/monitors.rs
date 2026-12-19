@@ -139,24 +139,20 @@ pub fn same_display_topology(a: &[MonitorInfo], b: &[MonitorInfo]) -> bool {
             && x.is_primary == y.is_primary
             && match (x.stable_id.as_deref(), y.stable_id.as_deref()) {
                 (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
-                // A transient CCD failure on either side is not a topology
-                // change; handle/bounds/DPI still guard.
+                // Bind saved per-display settings once CCD recovers. A
+                // temporary loss of identity alone must not rebuild the dock.
+                (None, Some(_)) => false,
                 _ => true,
             }
     };
-    // One-to-one matching: two entries must never pair with the same monitor.
-    let mut matched = vec![false; b.len()];
-    for x in a {
-        let Some(index) = b
+    // A handle identifies exactly one display on each side, independent of
+    // enumeration order. Reject duplicate handles without a scratch vector.
+    a.iter().enumerate().all(|(index, x)| {
+        !a[..index]
             .iter()
-            .enumerate()
-            .position(|(index, y)| !matched[index] && compatible(x, y))
-        else {
-            return false;
-        };
-        matched[index] = true;
-    }
-    true
+            .any(|previous| previous.handle == x.handle)
+            && b.iter().any(|y| compatible(x, y))
+    })
 }
 
 #[derive(Default)]

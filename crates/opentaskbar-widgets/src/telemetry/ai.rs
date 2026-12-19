@@ -1190,6 +1190,7 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
         // XDG_DATA_HOME is authoritative when the CLI is configured with it.
         std::env::var_os("XDG_DATA_HOME")
             .map(std::path::PathBuf::from)
+            .filter(|root| root.is_absolute())
             .map(|root| root.join("opencode").join("auth.json")),
         home.map(|h| h.join(".opencode").join("auth.json")),
         home.map(|h| {
@@ -1207,22 +1208,13 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
     })
 }
 
-/// Epoch milliseconds from an OpenCode `expires` value, which has appeared as
-/// both seconds and milliseconds. Values before 2001 are treated as seconds.
-fn opencode_expiry_ms(value: u64) -> u64 {
-    if value < 1_000_000_000 {
-        value.saturating_mul(1000)
-    } else {
-        value
-    }
-}
-
 /// One OpenCode credential entry. OAuth access tokens are skipped once expired;
 /// an expired entry must not shadow a valid sibling or an API key.
 fn opencode_entry_token(entry: &serde_json::Value) -> Option<String> {
     let kind = entry.get("type").and_then(|value| value.as_str());
-    if let Some(expires) = entry.get("expires").and_then(|value| value.as_u64())
-        && i64::try_from(opencode_expiry_ms(expires)).unwrap_or(i64::MAX) <= unix_now_ms()
+    if kind == Some("oauth")
+        && entry.get("expires").is_some()
+        && full_unix_ms(entry, &["expires"]).is_none_or(|expiry| expiry <= unix_now_ms())
     {
         return None;
     }
@@ -1246,6 +1238,7 @@ fn opencode_entry_token(entry: &serde_json::Value) -> Option<String> {
 /// top-level `token` / `access_token` shape. The array form exported by newer
 /// tooling is accepted without changing the object-form precedence.
 fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
+    const PROVIDERS: [&str; 3] = ["opencode-go", "opencode", "opencode-zen"];
     if let Some(items) = v.as_array() {
         fn provider_name(item: &serde_json::Value) -> &str {
             item.get("integrationID")
@@ -1253,18 +1246,15 @@ fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
         }
-        return items
-            .iter()
-            .filter(|item| provider_name(item).starts_with("opencode"))
-            .find_map(|item| opencode_entry_token(item.get("value").unwrap_or(item)))
-            .or_else(|| {
-                items
-                    .iter()
-                    .find_map(|item| opencode_entry_token(item.get("value").unwrap_or(item)))
-            });
+        return PROVIDERS.iter().find_map(|provider| {
+            items
+                .iter()
+                .filter(|item| provider_name(item) == *provider)
+                .find_map(|item| opencode_entry_token(item.get("value").unwrap_or(item)))
+        });
     }
     let entries = v.as_object()?;
-    ["opencode-go", "opencode", "opencode-zen"]
+    PROVIDERS
         .iter()
         .find_map(|provider| entries.get(*provider).and_then(opencode_entry_token))
         // Legacy files kept a single token at the top level.
@@ -2118,20 +2108,8 @@ pub(super) fn opencode_windows(root: &serde_json::Value) -> impl Iterator<Item =
     .filter_map(move |(keys, label)| {
         keys.iter().find_map(|key| {
             let window = full_obj(usage, key)?;
-            let rate_limited = window
-                .get("status")
-                .and_then(|value| value.as_str())
-                .is_some_and(|status| {
-                    status.eq_ignore_ascii_case("rate-limited")
-                        || status.eq_ignore_ascii_case("rate_limited")
-                });
-            let used = if rate_limited {
-                1.0
-            } else {
-                full_pct_100(window, &["percent"]).or_else(|| {
-                    full_pct(window, &["usagePercent", "used_percent", "utilization"])
-                })?
-            };
+            let used = full_pct_100(window, &["percent"])
+                .or_else(|| full_pct(window, &["usagePercent", "used_percent", "utilization"]))?;
             let keys = &["resetsAt", "reset_at", "resetTime"];
             let reset_unix_ms = full_unix_ms(window, keys)
                 .or_else(|| {

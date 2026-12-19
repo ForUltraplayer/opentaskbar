@@ -923,11 +923,6 @@ fn start_hide_retry_with_delay(require_stable_settle: bool, initial_override: Op
     if !replacement_active() || HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
-    if HIDE_RETRY_ACTIVE.swap(true, Ordering::SeqCst) {
-        // A running worker owns the counters; resetting them here could erase
-        // its progress and be overwritten by its next step anyway.
-        return;
-    }
     {
         let mut state = runtime();
         state.hide_attempts = 0;
@@ -1035,9 +1030,8 @@ fn explorer_trays_responding() -> bool {
         return false;
     }
     native_tray::find_secondary_leases().iter().all(|tray| {
-        !tray.is_valid() ||
-        // SAFETY: lease-validated Explorer-owned secondary taskbar.
-        unsafe { IsHungAppWindow(tray.hwnd as HWND) } == 0
+        // SAFETY: a stale lease cannot confirm the availability of this tray.
+        tray.is_valid() && unsafe { IsHungAppWindow(tray.hwnd as HWND) } == 0
     })
 }
 
