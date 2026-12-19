@@ -10,6 +10,28 @@ use opentaskbar_core::settings::{
     widget_density_for,
 };
 
+/// Destroys a partially constructed island window unless construction finished.
+///
+/// Declared before the composition engine so Rust's reverse drop order releases
+/// the DirectComposition target before the HWND it is bound to.
+struct IslandWindowCleanup(HWND);
+
+impl IslandWindowCleanup {
+    fn disarm(&mut self) {
+        self.0 = std::ptr::null_mut();
+    }
+}
+
+impl Drop for IslandWindowCleanup {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the guarded window was created on this thread and is not
+            // owned by a `DynamicIslandWindow` yet.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+}
+
 impl DynamicIslandWindow {
     #[allow(clippy::too_many_arguments)] // explicit construction inputs keep the Win32 setup readable
     pub(crate) fn create(
@@ -52,6 +74,7 @@ impl DynamicIslandWindow {
         if hwnd.is_null() {
             return None;
         }
+        let mut cleanup = IslandWindowCleanup(hwnd);
         let hwnd_val = hwnd as usize;
         win32::configure_native_dock_hwnd(hwnd_val);
         // Own touch input: WM_TOUCH replaces the OS touch->mouse emulation and
@@ -71,9 +94,7 @@ impl DynamicIslandWindow {
                     "DynamicIsland DcompEngine init failed on {}: {err}",
                     monitor.device_name
                 ));
-                unsafe {
-                    DestroyWindow(hwnd);
-                }
+                // `cleanup` owns the HWND and destroys it after this return.
                 return None;
             }
         };
@@ -269,6 +290,7 @@ impl DynamicIslandWindow {
         );
 
         boxed.apply_internal(widget_ids, settings, is_dark);
+        cleanup.disarm();
         Some(boxed)
     }
 

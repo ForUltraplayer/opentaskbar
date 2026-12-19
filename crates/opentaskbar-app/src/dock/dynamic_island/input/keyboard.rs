@@ -260,6 +260,12 @@ impl DynamicIslandWindow {
         // With USERDATA cleared, child teardown notifications can no longer
         // re-enter the island window procedure with a borrowed state.
         self.accessible.clear();
+        // Release the glass host and the DirectComposition target before the
+        // HWND they are bound to. DWM can keep a destroyed window's target
+        // association long enough that the next island on a recycled handle
+        // fails `CreateTargetForHwnd` with WINDOW_ALREADY_COMPOSED.
+        self.spatial_glass = None;
+        self.dcomp.detach_target();
         unsafe {
             DestroyWindow(self.hwnd as HWND);
         }
