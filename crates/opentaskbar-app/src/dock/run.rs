@@ -2731,14 +2731,14 @@ pub fn run(mut settings: DockSettings) {
         let move_hook = install_window_move_hook();
 
         let mut msg: MSG = unsafe { std::mem::zeroed() };
-        let loop_end_reason = loop {
+        let (loop_end_reason, allows_rebuild) = loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
             if ret == 0 {
                 opentaskbar_core::log::info(format!(
                     "Dock message loop received WM_QUIT (exit code {}).",
                     msg.wParam
                 ));
-                break "unattributed WM_QUIT";
+                break ("unattributed WM_QUIT", true);
             }
             if ret == -1 {
                 // Attribute an unexpected loop end instead of treating it as a
@@ -2746,7 +2746,7 @@ pub fn run(mut settings: DockSettings) {
                 opentaskbar_core::log::error(
                     "Dock message loop GetMessageW failed; ending the loop.",
                 );
-                break "GetMessageW failure";
+                break ("GetMessageW failure", false);
             }
             unsafe {
                 TranslateMessage(&msg);
@@ -2758,7 +2758,7 @@ pub fn run(mut settings: DockSettings) {
         // after it; otherwise a late display/settings message could turn the
         // pending exit into a rebuild after the taskbar was already restored.
         let rebuild_requested = REBUILD_DOCKS.swap(false, Ordering::SeqCst);
-        let rebuilding = rebuild_requested && !shutdown_requested();
+        let rebuilding = allows_rebuild && rebuild_requested && !shutdown_requested();
         let teardown_t0 = Instant::now();
         if !rebuilding {
             // Arm the deadline before the key drain below: the drain waits on

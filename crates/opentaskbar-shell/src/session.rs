@@ -1050,18 +1050,39 @@ fn start_degraded_reconcile(reason: &str) {
         .name("opentaskbar-degraded-reconcile".into())
         .spawn(|| {
             let _active = DegradedActiveGuard;
+            let mut observed_generation = replacement_generation();
+            let mut explorer_unavailable = false;
             while replacement_active() {
+                let generation = replacement_generation();
+                if generation != observed_generation {
+                    observed_generation = generation;
+                    explorer_unavailable = false;
+                }
                 if DEGRADED_RESTART.swap(false, Ordering::SeqCst) {
                     DEGRADED_PENDING.store(false, Ordering::SeqCst);
                     runtime().degraded_attempts = 0;
+                    explorer_unavailable = false;
                     continue;
                 }
+                explorer_unavailable |= !explorer_trays_responding();
                 let decision = run_degraded_reconcile_step();
                 if !decision.should_retry {
                     if decision.exhausted && replacement_active() {
                         // Only wait for a recovery edge when Explorer was actually unavailable.
                         // A persistent AppBar failure on a healthy shell must stay bounded.
-                        DEGRADED_PENDING.store(!explorer_trays_responding(), Ordering::SeqCst);
+                        let unavailable = !explorer_trays_responding();
+                        // Publish only for the generation that exhausted its budget.
+                        // Remember earlier unresponsiveness even if Explorer recovered
+                        // between the final failed pass and this observation.
+                        let state = runtime();
+                        if session_token_is_current(
+                            generation,
+                            state.generation,
+                            replacement_active(),
+                        ) {
+                            DEGRADED_PENDING
+                                .store(explorer_unavailable || unavailable, Ordering::SeqCst);
+                        }
                     }
                     break;
                 }

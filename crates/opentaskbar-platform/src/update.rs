@@ -1395,7 +1395,13 @@ fn launch_updater(
     let settings_pid = (self_pid != dock_pid).then_some(self_pid);
     let args = build_updater_args(dock_pid, settings_pid, temp_exe, target, digest);
     if force_elevation || !is_directory_writable(parent, nonce) {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, INFINITE, WaitForSingleObject,
+        };
+        use windows_sys::Win32::UI::Shell::{
+            SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        };
         let verb = super::win32_helpers::wide("runas");
         let file: Vec<u16> = updater_exe
             .as_os_str()
@@ -1405,18 +1411,47 @@ fn launch_updater(
         let Some(params) = updater_parameters(&args) else {
             return false;
         };
-        // SAFETY: all UTF-16 buffers are null-terminated and live for the duration of the call.
-        unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                file.as_ptr(),
-                params.as_ptr(),
-                std::ptr::null(),
-                0, // SW_HIDE
-            ) as isize
-                > 32
+        // SAFETY: the structure is zero-initialized and all strings live through the call.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            opentaskbar_core::log::warn(format!(
+                "Could not launch elevated updater: {}",
+                std::io::Error::last_os_error()
+            ));
+            return false;
         }
+        if info.hProcess.is_null() {
+            opentaskbar_core::log::warn("Elevated updater launched without a process handle.");
+            return true;
+        }
+        // SAFETY: ShellExecuteExW transfers ownership of this process handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess.cast()) };
+        let observing = std::thread::Builder::new()
+            .name("opentaskbar-updater-wait".into())
+            .spawn(move || {
+                let handle = process.as_raw_handle().cast();
+                let mut code = 0;
+                // SAFETY: the owned process handle remains live throughout both calls.
+                if unsafe { WaitForSingleObject(handle, INFINITE) } != 0
+                    || unsafe { GetExitCodeProcess(handle, &mut code) } == 0
+                {
+                    opentaskbar_core::log::warn("Could not observe the elevated updater.");
+                } else if code != 0 {
+                    opentaskbar_core::log::warn(format!(
+                        "Elevated updater exited with code {code}; the update was not installed."
+                    ));
+                }
+            })
+            .is_ok();
+        if !observing {
+            opentaskbar_core::log::warn("Could not start the elevated updater observation thread.");
+        }
+        true
     } else {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         match std::process::Command::new(updater_exe)
