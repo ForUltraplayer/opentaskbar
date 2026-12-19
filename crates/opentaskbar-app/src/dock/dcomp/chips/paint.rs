@@ -270,7 +270,12 @@ fn vertical_widget_summary(
             };
             (icon.clone(), color)
         }
-        WidgetChipSpec::Weather { icon_color, .. } => (default_icon.clone(), *icon_color),
+        WidgetChipSpec::Weather {
+            icon_color, kind, ..
+        } => (
+            WidgetIcon::Glyph(crate::widgets::weather_icon_glyph(*kind)),
+            *icon_color,
+        ),
         WidgetChipSpec::Awake { mood, .. } => (
             default_icon.clone(),
             crate::widgets::awake::chip_icon_color(*mood, is_dark),
@@ -2614,12 +2619,15 @@ impl DcompEngine {
                         );
                     } else {
                         // 5-state semantic tinted icon well + crisp temp + Place/Condition + optional Hi/Lo.
+                        let night = chrome != ChipChrome::Bare
+                            && sky.is_some_and(SurfaceAtmosphere::is_clear_night);
                         let glyph = match kind {
                             crate::widgets::WeatherKind::Storm => "\u{E945}",
-                            crate::widgets::WeatherKind::Snow => "\u{E9CA}",
+                            // E9CA is "Frigid" (a thermometer), not a snow icon.
+                            crate::widgets::WeatherKind::Snow => "\u{E9C8}",
                             crate::widgets::WeatherKind::Rain => "\u{EB42}",
                             crate::widgets::WeatherKind::Cloudy => "\u{E753}",
-                            crate::widgets::WeatherKind::Clear if sky.is_some_and(SurfaceAtmosphere::is_clear_night) && chrome != ChipChrome::Bare => "\u{E708}",
+                            crate::widgets::WeatherKind::Clear if night => "\u{E708}",
                             crate::widgets::WeatherKind::Clear => "\u{E706}",
                         };
                         if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {

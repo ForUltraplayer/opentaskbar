@@ -669,11 +669,10 @@ impl WidgetRuntime {
         ));
         spec.blocks.push(gallery(
             GalleryItem::WeatherNow {
-                glyph: if atmosphere.is_some_and(SurfaceAtmosphere::is_clear_night) {
-                    0xe708
-                } else {
-                    weather_icon_glyph(snap.kind)
-                },
+                glyph: weather_icon_glyph_at(
+                    snap.kind,
+                    atmosphere.is_some_and(SurfaceAtmosphere::is_clear_night),
+                ),
                 temp: if snap.temp_c.is_empty() {
                     "—".to_owned()
                 } else {

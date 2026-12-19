@@ -311,10 +311,18 @@ pub fn weather_display(
 pub const fn weather_icon_glyph(kind: WeatherKind) -> u16 {
     match kind {
         WeatherKind::Storm => 0xE945,  // LightningBolt
-        WeatherKind::Snow => 0xE9CA,   // Frigid / Snowflake
+        WeatherKind::Snow => 0xE9C8,   // Snow (E9CA is Frigid, a thermometer)
         WeatherKind::Rain => 0xEB42,   // Drop / Rain
         WeatherKind::Cloudy => 0xE753, // Cloud
         WeatherKind::Clear => 0xE706,  // Brightness / Sun
+    }
+}
+
+/// Weather glyph honoring a clear night, which reads better as a moon.
+pub const fn weather_icon_glyph_at(kind: WeatherKind, night: bool) -> u16 {
+    match kind {
+        WeatherKind::Clear if night => 0xE708, // QuietHours / Moon
+        _ => weather_icon_glyph(kind),
     }
 }
 
