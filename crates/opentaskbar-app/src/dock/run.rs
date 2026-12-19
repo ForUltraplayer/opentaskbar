@@ -91,7 +91,38 @@ static SHUTDOWN_REQUESTED: std::sync::atomic::AtomicBool =
 static SHUTDOWN_DEADLINE_ARMED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// First shutdown reason, kept for the deadline backstop's log line.
-static SHUTDOWN_REASON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static SHUTDOWN_REASON: std::sync::OnceLock<ShutdownReason> = std::sync::OnceLock::new();
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ShutdownReason {
+    SystemShutdown,
+    WindowClose,
+    ExternalQuit,
+    RestoreTaskbar,
+    UserExit,
+    UnexpectedMessageLoopExit,
+    MessageLoopFailure,
+}
+
+impl ShutdownReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SystemShutdown => "WM_ENDSESSION",
+            Self::WindowClose => "WM_CLOSE",
+            Self::ExternalQuit => "external quit command",
+            Self::RestoreTaskbar => "restore taskbar action",
+            Self::UserExit => "exit action",
+            Self::UnexpectedMessageLoopExit => "unattributed WM_QUIT",
+            Self::MessageLoopFailure => "GetMessageW failure",
+        }
+    }
+}
+
+impl std::fmt::Display for ShutdownReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Whether a real exit has been requested. Rebuild handlers must be no-ops
 /// after this point, and the message loop must take the shutdown branch.
@@ -103,10 +134,10 @@ pub(crate) fn shutdown_requested() -> bool {
 /// case a teardown step blocks. Call before posting `WM_QUIT` on every real
 /// shutdown path. The forced exit is a shutdown backstop, not a crash report,
 /// so it keeps exit code 0 for the updater.
-pub(crate) fn prepare_shutdown(reason: &str) {
+pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
     use std::sync::atomic::Ordering;
     if !SHUTDOWN_REQUESTED.swap(true, Ordering::SeqCst) {
-        let _ = SHUTDOWN_REASON.set(reason.to_owned());
+        let _ = SHUTDOWN_REASON.set(reason);
         opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
     }
     if SHUTDOWN_DEADLINE_ARMED.swap(true, Ordering::SeqCst) {
@@ -120,7 +151,7 @@ pub(crate) fn prepare_shutdown(reason: &str) {
                 "Dock teardown exceeded the shutdown deadline after {}; forcing process exit.",
                 SHUTDOWN_REASON
                     .get()
-                    .map_or("an unknown reason", String::as_str)
+                    .map_or("an unknown reason", |reason| reason.as_str())
             ));
             // `TerminateProcess` skips CRT/DLL detach, which can itself block
             // on a loader lock held by the hung UI thread; `std::process::exit`
@@ -2738,7 +2769,7 @@ pub fn run(mut settings: DockSettings) {
                     "Dock message loop received WM_QUIT (exit code {}).",
                     msg.wParam
                 ));
-                break ("unattributed WM_QUIT", true);
+                break (ShutdownReason::UnexpectedMessageLoopExit, true);
             }
             if ret == -1 {
                 // Attribute an unexpected loop end instead of treating it as a
@@ -2746,7 +2777,7 @@ pub fn run(mut settings: DockSettings) {
                 opentaskbar_core::log::error(
                     "Dock message loop GetMessageW failed; ending the loop.",
                 );
-                break ("GetMessageW failure", false);
+                break (ShutdownReason::MessageLoopFailure, false);
             }
             unsafe {
                 TranslateMessage(&msg);

@@ -3,6 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
 use crate::dock::flyouts::hide_dock_tooltip;
+use crate::dock::run::ShutdownReason;
 use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -214,7 +215,7 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_ENDSESSION && wparam != 0 {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
-        crate::dock::run::prepare_shutdown("WM_ENDSESSION");
+        crate::dock::run::prepare_shutdown(ShutdownReason::SystemShutdown);
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
@@ -225,7 +226,7 @@ unsafe extern "system" fn dock_wnd_proc(
     if msg == WM_CLOSE {
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
-        crate::dock::run::prepare_shutdown("WM_CLOSE");
+        crate::dock::run::prepare_shutdown(ShutdownReason::WindowClose);
         REBUILD_DOCKS.store(false, Ordering::SeqCst);
         opentaskbar_shell::taskbar::end_replacement();
         unsafe { PostQuitMessage(0) };
@@ -244,7 +245,7 @@ unsafe extern "system" fn dock_wnd_proc(
         ) {
             crate::ui::flyout::dismiss_active_flyout();
             crate::ui::menu::dismiss_active_menu();
-            crate::dock::run::prepare_shutdown("external quit command");
+            crate::dock::run::prepare_shutdown(ShutdownReason::ExternalQuit);
             REBUILD_DOCKS.store(false, Ordering::SeqCst);
             opentaskbar_shell::taskbar::end_replacement();
             unsafe { PostQuitMessage(0) };
@@ -2479,7 +2480,7 @@ impl DockState {
             ContextAction::ShowDesktop => self.toggle_show_desktop(),
             ContextAction::RestoreTaskbar => {
                 crate::ui::flyout::dismiss_active_flyout();
-                crate::dock::run::prepare_shutdown("restore taskbar action");
+                crate::dock::run::prepare_shutdown(ShutdownReason::RestoreTaskbar);
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 opentaskbar_shell::taskbar::restore_from_journal();
@@ -2488,7 +2489,7 @@ impl DockState {
             ContextAction::Exit => {
                 crate::ui::flyout::dismiss_active_flyout();
                 crate::ui::menu::dismiss_active_menu();
-                crate::dock::run::prepare_shutdown("exit action");
+                crate::dock::run::prepare_shutdown(ShutdownReason::UserExit);
                 REBUILD_DOCKS.store(false, Ordering::SeqCst);
                 opentaskbar_shell::taskbar::end_replacement();
                 unsafe { PostQuitMessage(0) };
