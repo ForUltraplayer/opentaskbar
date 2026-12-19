@@ -111,23 +111,11 @@ pub(crate) fn hook_routed_up(hwnd: usize, generation: usize) {
 /// Whether tracing was requested for this process. Read once; an unset or
 /// zero value keeps every call site at one atomic load.
 pub(crate) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("OPENTASKBAR_INPUT_TRACE").is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0"
-        })
-    })
+    opentaskbar_core::input_trace::enabled()
 }
 
 pub(crate) fn event(action: &str, fields: &[(&str, String)]) {
-    if !enabled() {
-        return;
-    }
-    let mut all: Vec<(&str, String)> = Vec::with_capacity(fields.len() + 1);
-    all.push(("action", action.to_owned()));
-    all.extend(fields.iter().cloned());
-    opentaskbar_core::log::event("InputTrace", &all);
+    opentaskbar_core::input_trace::event(action, fields);
 }
 
 pub(crate) fn fmt_hwnd(hwnd: HWND) -> String {
