@@ -140,6 +140,17 @@ enum GenieAction {
     Activated,
 }
 
+#[derive(Clone, Copy)]
+enum VisualIntent {
+    Minimize {
+        require_foreground: bool,
+    },
+    Activated {
+        was_minimized: bool,
+        ignored_foreground: usize,
+    },
+}
+
 impl GenieAction {
     fn toggle(minimized: bool, foreground: bool) -> Self {
         if minimized {
@@ -468,6 +479,33 @@ pub(super) struct PooledOverlay {
 struct Window {
     hwnd: usize,
     pid: u32,
+}
+
+/// A native request has already been issued. A delayed visual must never
+/// reactivate the window or run after another foreground choice.
+#[derive(Clone, Copy)]
+pub(super) struct ActivationVisual {
+    window: Window,
+    was_minimized: bool,
+    previous: usize,
+    requested: Instant,
+}
+
+impl ActivationVisual {
+    pub(super) fn request(hwnd: usize, pid: u32) -> Option<Self> {
+        let window = Window { hwnd, pid };
+        let visual = Self {
+            window,
+            was_minimized: window.minimized(),
+            previous: foreground_for_target(hwnd),
+            requested: Instant::now(),
+        };
+        use super::tracker::Activation;
+        match super::tracker::activate_window_verified(hwnd, pid) {
+            Activation::Stale | Activation::Denied => None,
+            Activation::Requested | Activation::Foreground => Some(visual),
+        }
+    }
 }
 
 /// Show Desktop restore ownership that survives a dock window rebuild. The
@@ -894,6 +932,7 @@ impl Drop for CancelGuard {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StageKind {
+    AwaitingActivation,
     Capturing,
     CapturingRestore,
     AwaitingClose,
@@ -912,6 +951,12 @@ fn should_preserve_genie_on_window_destroyed(kind: StageKind) -> bool {
 }
 
 enum Stage {
+    AwaitingActivation {
+        visual: ActivationVisual,
+        point: (i32, i32),
+        edge: DockEdge,
+        ignored_foreground: usize,
+    },
     Capturing {
         result: Receiver<windows::core::Result<Option<Image>>>,
         _cancel: CancelGuard,
@@ -1006,6 +1051,7 @@ enum Stage {
 impl Stage {
     fn kind(&self) -> StageKind {
         match self {
+            Self::AwaitingActivation { .. } => StageKind::AwaitingActivation,
             Self::Capturing { .. } => StageKind::Capturing,
             Self::CapturingRestore { .. } => StageKind::CapturingRestore,
             Self::AwaitingClose { .. } => StageKind::AwaitingClose,
@@ -1064,6 +1110,12 @@ fn note_present_backpressure(presented: bool, stage: &str) {
 }
 
 enum StepOutcome {
+    ActivationReady {
+        was_minimized: bool,
+        point: (i32, i32),
+        edge: DockEdge,
+        ignored_foreground: usize,
+    },
     Continue(Stage),
     MinimizeComplete {
         image: Image,
@@ -2023,7 +2075,13 @@ impl DockState {
                 self.genie_enabled() && self.try_genie(window, point, edge, true, false)
             };
             if started {
-                return;
+                if self.genie.is_some() {
+                    return;
+                }
+                // The native action was handled without an animation. There
+                // will be no completion frame to advance this batch.
+                self.show_desktop_current = None;
+                continue;
             }
 
             if self.show_desktop_restoring {
@@ -2345,7 +2403,7 @@ impl DockState {
                     }
                     // Restore activation belongs to the click. Cancelling an old
                     // animation must never activate its target over a newer choice.
-                    Stage::CapturingRestore { .. } => {}
+                    Stage::AwaitingActivation { .. } | Stage::CapturingRestore { .. } => {}
                     Stage::AwaitingClose {
                         image,
                         overlay,
@@ -2427,7 +2485,9 @@ impl DockState {
                         self.genie_overlay = recycle_overlay(gpu, overlay);
                         drop(_suppression);
                     }
-                    Stage::Capturing { .. } | Stage::CapturingRestore { .. } => {}
+                    Stage::AwaitingActivation { .. }
+                    | Stage::Capturing { .. }
+                    | Stage::CapturingRestore { .. } => {}
                 }
             }
             if self.show_desktop_current == Some((transition_window.hwnd, transition_window.pid)) {
@@ -2865,24 +2925,36 @@ impl DockState {
         allow_minimize: bool,
         require_foreground_for_minimize: bool,
     ) -> bool {
-        let dock_monitor = self.genie_monitor();
         let now = Instant::now();
-        // While this window already has a healthy transition in flight, swallow
-        // further clicks instead of tearing the overlay down and starting a new
-        // capture. A stalled transition (VSync stopped, capture hung) must not
-        // swallow clicks forever: past the timeout it is abandoned below. A
-        // completing restore is not swallowed, because a fresh click there is a
-        // new user action that must take priority over the old handoff.
+        let minimized = window.minimized();
+        // Coalesce the same intent only. A restore during minimize or a new
+        // toggle after the target became foreground supersedes the flight.
         if let Some(transition) = &self.genie
             && transition.window == window
-            && !matches!(transition.stage, Stage::CompletingRestore { .. })
             && now.duration_since(transition.started) < TRANSITION_TIMEOUT
         {
-            return true;
+            match transition.stage {
+                Stage::AwaitingActivation { .. } if minimized => return true,
+                Stage::Capturing {
+                    close_after: false, ..
+                }
+                | Stage::Minimizing { .. }
+                    if !minimized && allow_minimize =>
+                {
+                    return true;
+                }
+                Stage::CapturingRestore { .. } | Stage::Restoring { .. }
+                    if !allow_minimize
+                        && !minimized
+                        && foreground_for_target(window.hwnd) == window.hwnd =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
         }
         let dock_hwnd = self.hwnd;
         let last_foreground = self.keyboard_target_hwnd;
-        let minimized = window.minimized();
         let action = GenieAction::toggle(
             minimized,
             !require_foreground_for_minimize
@@ -2912,44 +2984,114 @@ impl DockState {
             let different_window = transition.window != window;
             self.cancel_genie(different_window);
         }
-        // Foreground permission can expire while capture and animation run. Activate
-        // during the click and let Genie present the remaining visual transition.
-        let action = if action != GenieAction::Minimize {
-            match super::tracker::activate_window_verified(window.hwnd, window.pid) {
-                super::tracker::Activation::Stale => return false,
-                // Shell/WinEvent notifications update history when the foreground
-                // actually changes. A pending or denied click must not launch again.
-                super::tracker::Activation::Requested | super::tracker::Activation::Denied => {
-                    return true;
-                }
-                super::tracker::Activation::Foreground => self.note_external_foreground(),
+        if action != GenieAction::Minimize {
+            if let Some(visual) = ActivationVisual::request(window.hwnd, window.pid) {
+                self.await_activation(visual, dock_point, edge, ignored_foreground);
             }
-            // A restore may still be pending in the target thread. Let Windows finish
-            // without drawing an overlay over a still-minimized window.
-            if window.minimized() {
-                return true;
-            }
-            GenieAction::Activated
-        } else {
-            action
-        };
+            // Never turn denial or a disappearing target into a second native request.
+            return true;
+        }
+        self.begin_genie_visual(
+            window,
+            dock_point,
+            edge,
+            VisualIntent::Minimize {
+                require_foreground: require_foreground_for_minimize,
+            },
+        )
+    }
+
+    pub(super) fn animate_activated_window(&mut self, visual: ActivationVisual) {
+        let window = visual.window;
+        if !self.genie_enabled()
+            || !window.live()
+            || visual.requested.elapsed() >= RESTORE_CAPTURE_LIMIT
+            || self
+                .genie
+                .as_ref()
+                .is_some_and(|current| current.started > visual.requested)
+        {
+            return;
+        }
+        self.cancel_genie(false);
+        if let Some((point, edge)) = self
+            .find_slot_index_for_hwnd(window.hwnd)
+            .and_then(|index| self.genie_target(index))
+        {
+            self.await_activation(visual, point, edge, 0);
+        }
+    }
+
+    fn await_activation(
+        &mut self,
+        visual: ActivationVisual,
+        point: (i32, i32),
+        edge: DockEdge,
+        ignored_foreground: usize,
+    ) {
+        let dock_monitor = self.genie_monitor();
+        self.genie = Some(Transition {
+            window: visual.window,
+            monitor: dock_monitor,
+            dock_monitor,
+            started: visual.requested,
+            stage: Stage::AwaitingActivation {
+                visual,
+                point,
+                edge,
+                ignored_foreground,
+            },
+        });
+        self.last_frame.get_or_insert(visual.requested);
+        self.set_animating(true);
+    }
+
+    pub(super) fn on_genie_activation_event(&mut self) {
+        if self
+            .genie
+            .as_ref()
+            .is_some_and(|transition| matches!(transition.stage, Stage::AwaitingActivation { .. }))
+        {
+            self.tick_genie();
+        }
+    }
+
+    fn begin_genie_visual(
+        &mut self,
+        window: Window,
+        dock_point: (i32, i32),
+        edge: DockEdge,
+        intent: VisualIntent,
+    ) -> bool {
+        let now = Instant::now();
+        let dock_monitor = self.genie_monitor();
+        let dock_hwnd = self.hwnd;
         // Retry a failed GPU init without delaying the foreground request.
         update_renderer(&self.settings);
-        let (monitor, stage) = if action != GenieAction::Minimize {
-            if window.capture_excluded() || (!minimized && window.cloaked()) {
+        let (monitor, stage) = if let VisualIntent::Activated {
+            was_minimized: minimized,
+            ignored_foreground,
+        } = intent
+        {
+            let action = GenieAction::Activated;
+            if window.capture_excluded() || window.cloaked() {
                 genie_abort_log("restore", "capture-excluded", window);
-                return action == GenieAction::Activated;
+                return false;
             }
             let Some(current_placement) = window.placement() else {
                 genie_abort_log("restore", "placement-unavailable", window);
-                return action == GenieAction::Activated;
+                return false;
             };
             let (est_rect, target_monitor) = if minimized {
-                estimated_restore_rect_and_monitor(current_placement, dock_monitor)
-                    .unwrap_or((dock_monitor, dock_monitor))
+                let Some(bounds) = self.resolve_window_bounds_and_monitor(window).or_else(|| {
+                    estimated_restore_rect_and_monitor(current_placement, dock_monitor)
+                }) else {
+                    return false;
+                };
+                bounds
             } else {
                 let Some(bounds) = self.resolve_window_bounds_and_monitor(window) else {
-                    return action == GenieAction::Activated;
+                    return false;
                 };
                 bounds
             };
@@ -2982,7 +3124,7 @@ impl DockState {
                 let suppression = TransitionSuppression::disable(window);
                 if !suppression.safe() {
                     genie_abort_log("restore", "suppression-unsafe", window);
-                    return action == GenieAction::Activated;
+                    return false;
                 }
                 let overlay =
                     match acquire_overlay(&mut self.genie_overlay, &image.gpu, geometry.surface())
@@ -3002,14 +3144,14 @@ impl DockState {
                         Ok(Some(overlay)) => overlay,
                         Ok(None) => {
                             genie_abort_log("restore", "first-frame-not-presented", window);
-                            return action == GenieAction::Activated;
+                            return false;
                         }
                         Err(error) => {
                             log_error("preparing restore", &error);
                             if is_device_lost_error(&error) {
                                 self.handle_device_lost();
                             }
-                            return action == GenieAction::Activated;
+                            return false;
                         }
                     };
                 overlay.show_below(dock_anchor);
@@ -3045,7 +3187,7 @@ impl DockState {
                 ) else {
                     opentaskbar_core::log::info("Genie: no cached snapshot for restore");
                     genie_abort_log("restore", "no-snapshot", window);
-                    return action == GenieAction::Activated;
+                    return false;
                 };
                 (
                     target_monitor,
@@ -3063,6 +3205,12 @@ impl DockState {
                 )
             }
         } else {
+            let require_foreground_for_minimize = matches!(
+                intent,
+                VisualIntent::Minimize {
+                    require_foreground: true
+                }
+            );
             if window.cloaked() || window.capture_excluded() {
                 genie_abort_log("minimize", "cloaked-or-excluded", window);
                 return false;
@@ -3119,11 +3267,9 @@ impl DockState {
             &[
                 (
                     "direction",
-                    match action {
-                        GenieAction::Restore => "restore",
-                        GenieAction::Switch => "switch",
-                        GenieAction::Activated => "activated",
-                        GenieAction::Minimize => "minimize",
+                    match intent {
+                        VisualIntent::Activated { .. } => "activated",
+                        VisualIntent::Minimize { .. } => "minimize",
                     }
                     .to_owned(),
                 ),
@@ -3198,6 +3344,26 @@ impl DockState {
         );
         let show_desktop_current = self.show_desktop_current == Some((window.hwnd, window.pid));
         match step(window, monitor, stage, now, &mut self.genie_overlay) {
+            Ok(StepOutcome::ActivationReady {
+                was_minimized,
+                point,
+                edge,
+                ignored_foreground,
+            }) => {
+                self.note_external_foreground();
+                self.begin_genie_visual(
+                    window,
+                    point,
+                    edge,
+                    VisualIntent::Activated {
+                        was_minimized,
+                        ignored_foreground,
+                    },
+                );
+                if show_desktop_current && self.genie.is_none() {
+                    self.finish_show_desktop_current(window, false);
+                }
+            }
             Ok(StepOutcome::MinimizeComplete {
                 image,
                 expires,
@@ -3302,6 +3468,44 @@ fn step(
     overlay_pool: &mut Option<PooledOverlay>,
 ) -> windows::core::Result<StepOutcome> {
     match stage {
+        Stage::AwaitingActivation {
+            mut visual,
+            point,
+            edge,
+            ignored_foreground,
+        } => {
+            let current = foreground_for_target(window.hwnd);
+            if now.duration_since(visual.requested) >= RESTORE_CAPTURE_LIMIT
+                || restore_interrupted_by_foreground(
+                    &mut visual.previous,
+                    current,
+                    is_own_process_window(current),
+                    0,
+                    window.hwnd,
+                    ignored_foreground,
+                )
+            {
+                return Ok(StepOutcome::RestoreAbandoned);
+            }
+            if current == window.hwnd
+                && !window.minimized()
+                && window.visible()
+                && !window.cloaked()
+            {
+                return Ok(StepOutcome::ActivationReady {
+                    was_minimized: visual.was_minimized,
+                    point,
+                    edge,
+                    ignored_foreground,
+                });
+            }
+            Ok(StepOutcome::Continue(Stage::AwaitingActivation {
+                visual,
+                point,
+                edge,
+                ignored_foreground,
+            }))
+        }
         Stage::Capturing {
             result,
             _cancel,

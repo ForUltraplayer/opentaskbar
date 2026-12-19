@@ -1065,6 +1065,7 @@ unsafe extern "system" fn dock_wnd_proc(
             {
                 state.request_flyout_anchor(FlyoutKind::Search);
             }
+            state.on_genie_activation_event();
             0
         }
         WM_APP_EXTERNAL_COMMAND => {
@@ -1079,7 +1080,15 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_GENIE_WINDOW_ACTION => {
-            for action in crate::dock::run::drain_genie_window_actions() {
+            use crate::dock::run::QueuedGenieAction;
+            while let Some(command) = crate::dock::run::take_genie_action(hwnd as usize) {
+                let action = match command {
+                    QueuedGenieAction::Native(action) => action,
+                    QueuedGenieAction::Visual(visual) => {
+                        state.animate_activated_window(visual);
+                        continue;
+                    }
+                };
                 match action {
                     crate::dock::run::GenieWindowAction::Activate { hwnd, pid } => {
                         let _ = state.activate_window_with_genie(hwnd, pid, None);
@@ -1119,6 +1128,7 @@ unsafe extern "system" fn dock_wnd_proc(
                 state.capture_external_minimize_snapshot(wparam);
             } else {
                 state.note_external_foreground();
+                state.on_genie_activation_event();
             }
             0
         }

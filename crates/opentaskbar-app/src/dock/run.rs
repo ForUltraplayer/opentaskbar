@@ -236,7 +236,12 @@ fn install_window_move_hook() -> HANDLE {
 
 const MAX_PENDING_GENIE_ACTIONS: usize = 16;
 
-static PENDING_GENIE_ACTIONS: Mutex<std::collections::VecDeque<GenieWindowAction>> =
+pub(super) enum QueuedGenieAction {
+    Native(GenieWindowAction),
+    Visual(super::genie::ActivationVisual),
+}
+
+static PENDING_GENIE_ACTIONS: Mutex<std::collections::VecDeque<(usize, QueuedGenieAction)>> =
     Mutex::new(std::collections::VecDeque::new());
 
 /// Routes a window activate/toggle/close request to a live dock HWND so Genie
@@ -251,6 +256,18 @@ pub(crate) fn post_genie_window_action(
         | GenieWindowAction::ActivateOrToggle { hwnd, .. }
         | GenieWindowAction::Close { hwnd, .. } => hwnd,
     };
+    queue_genie_action(
+        target_dock_hwnd,
+        action_hwnd,
+        QueuedGenieAction::Native(action),
+    )
+}
+
+pub(super) fn queue_genie_action(
+    target_dock_hwnd: Option<usize>,
+    action_hwnd: usize,
+    action: QueuedGenieAction,
+) -> bool {
     let dock_hwnd = target_dock_hwnd.filter(|&h| h != 0).or_else(|| {
         let guard = ACTIVE_DOCK_HWNDS
             .lock()
@@ -284,25 +301,27 @@ pub(crate) fn post_genie_window_action(
     let Some(dock_hwnd) = dock_hwnd else {
         return false;
     };
-    {
-        let mut queue = PENDING_GENIE_ACTIONS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if queue.len() >= MAX_PENDING_GENIE_ACTIONS {
-            queue.pop_front();
-        }
-        queue.push_back(action);
-    }
-    // SAFETY: posting a private notification message to a live dock HWND.
-    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0) != 0 }
-}
-
-/// Drains queued Genie window actions on the dock UI thread in FIFO order.
-pub(crate) fn drain_genie_window_actions() -> Vec<GenieWindowAction> {
     let mut queue = PENDING_GENIE_ACTIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    queue.drain(..).collect()
+    // PostMessage does not dispatch synchronously. Keep the lock until the
+    // command is visible, and never leave a failed post for a later click.
+    if queue.len() >= MAX_PENDING_GENIE_ACTIONS
+        || unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0) } == 0
+    {
+        return false;
+    }
+    queue.push_back((dock_hwnd, action));
+    true
+}
+
+/// A different monitor may process its wake-up first.
+pub(super) fn take_genie_action(hwnd: usize) -> Option<QueuedGenieAction> {
+    let mut queue = PENDING_GENIE_ACTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let index = queue.iter().position(|(owner, _)| *owner == hwnd)?;
+    queue.remove(index).map(|(_, action)| action)
 }
 
 /// Redirects an all-monitor Show Desktop click from a secondary dock to the
@@ -2545,6 +2564,10 @@ pub fn run(mut settings: DockSettings) {
             crate::platform::radio::stop_state_monitor();
         }
         DOCK_HWNDS.with(|list| list.borrow_mut().clear());
+        PENDING_GENIE_ACTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         ACTIVE_DOCK_HWNDS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -6,7 +6,7 @@ mod layout;
 mod scene;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -52,10 +52,14 @@ const LIVENESS_MS: u64 = 200;
 
 /// Shared across the dedicated keyboard hook thread, WGC callbacks, and the dock UI thread.
 static TARGET_HWND: AtomicUsize = AtomicUsize::new(0);
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// True while a [`Session`] exists. The hook consults it to keep Windows'
-/// own Alt+Tab switcher from opening on top of the custom overlay.
-static SESSION_OPEN: AtomicBool = AtomicBool::new(false);
+// Releasing Alt can queue FINISH and a new NAVIGATE before the UI thread
+// drops the old scene. Only the matching gesture may retire the hook owner.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static NEXT_GESTURE: AtomicUsize = AtomicUsize::new(1);
+
+fn retire(gesture: usize) {
+    let _ = ACTIVE.compare_exchange(gesture, 0, Ordering::AcqRel, Ordering::Acquire);
+}
 static FRAME_NOTIFY_PENDING: AtomicBool = AtomicBool::new(false);
 
 struct HookThread {
@@ -119,12 +123,14 @@ thread_local! {
     static WINDOW_SCOPE: Cell<AltTabWindowScope> =
         const { Cell::new(AltTabWindowScope::AllMonitors) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static DISPATCHING: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED: RefCell<VecDeque<(HWND, u32, WPARAM, LPARAM)>> = const { RefCell::new(VecDeque::new()) };
     static PREVIEW_CACHE: RefCell<PreviewCache> = RefCell::new(PreviewCache::new());
     static LOW_MEMORY: Cell<bool> = const { Cell::new(false) };
 }
 
 fn notify_frame_ready() {
-    if ACTIVE.load(Ordering::Acquire)
+    if ACTIVE.load(Ordering::Acquire) != 0
         && !FRAME_NOTIFY_PENDING.swap(true, Ordering::AcqRel)
         && !post(FRAME_READY, 0)
     {
@@ -283,7 +289,7 @@ fn unhook(handle: HHOOK) {
 
 fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
-    ACTIVE.store(false, Ordering::Release);
+    ACTIVE.store(0, Ordering::Release);
     FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
     clear_preview_cache();
     HOOK_THREAD.with(|slot| drop(slot.borrow_mut().take()));
@@ -314,8 +320,11 @@ fn down(key: u16) -> bool {
 
 fn post(message: u32, value: usize) -> bool {
     let hwnd = TARGET_HWND.load(Ordering::Acquire) as HWND;
+    let gesture = ACTIVE.load(Ordering::Acquire);
     // SAFETY: only scalar commands go to our own UI thread.
-    !hwnd.is_null() && unsafe { PostMessageW(hwnd, message, value, 0) } != 0
+    gesture != 0
+        && !hwnd.is_null()
+        && unsafe { PostMessageW(hwnd, message, value, gesture as LPARAM) } != 0
 }
 
 fn navigation(key: u16, active: bool, flags: u32, shift: bool, blocked: bool) -> Option<u16> {
@@ -339,60 +348,59 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
         // SAFETY: WH_KEYBOARD_LL supplies this struct for HC_ACTION only.
         let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
         let key = event.vkCode as u16;
-        let active = ACTIVE.load(Ordering::Acquire);
+        let gesture = ACTIVE.load(Ordering::Acquire);
+        let active = gesture != 0;
+        let alt = event.flags & LLKHF_ALTDOWN != 0;
         if event.flags & LLKHF_UP != 0 {
             if active && matches!(key, VK_LMENU | VK_RMENU | VK_MENU) && post(FINISH, 1) {
-                ACTIVE.store(false, Ordering::Release);
+                retire(gesture);
             }
-        } else {
-            let injected = event.flags & LLKHF_INJECTED != 0;
-            let alt = event.flags & LLKHF_ALTDOWN != 0;
-            if alt && key == VK_TAB && SESSION_OPEN.load(Ordering::Acquire) {
-                // The custom overlay already owns Alt+Tab: consume every
-                // variant (auto-repeat, Ctrl/Win-modified, injected) so the
-                // Windows switcher can never open on top of it.
-                let direction = if down(VK_SHIFT) { VK_LEFT } else { VK_RIGHT };
-                if post(NAVIGATE, usize::from(direction)) {
-                    ACTIVE.store(true, Ordering::Release);
+        } else if active && alt && key == VK_TAB {
+            // Ownership starts at the first accepted Tab, before scene creation.
+            // Never let a modified repeat open the native switcher on top.
+            let direction = if down(VK_SHIFT) { VK_LEFT } else { VK_RIGHT };
+            if !post(NAVIGATE, usize::from(direction)) {
+                log::warn("Alt+Tab navigation could not be queued.");
+            }
+            return 1;
+        } else if event.flags & LLKHF_INJECTED == 0 && alt && (active || key == VK_TAB) {
+            let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
+            let action = if active && key == VK_F4 && !blocked {
+                Some(VK_F4)
+            } else {
+                navigation(key, active, event.flags, down(VK_SHIFT), blocked)
+            };
+            if let Some(action) = action {
+                let (cmd, param) = match action {
+                    VK_ESCAPE => (FINISH, 0),
+                    VK_RETURN | VK_SPACE => (FINISH, 1),
+                    VK_DELETE | VK_F4 => (CLOSE_SELECTED, 0),
+                    _ => (NAVIGATE, usize::from(action)),
+                };
+                let owner = if active {
+                    gesture
+                } else {
+                    let id = NEXT_GESTURE.fetch_add(1, Ordering::Relaxed).max(1);
+                    ACTIVE.store(id, Ordering::Release);
+                    id
+                };
+                if post(cmd, param) {
+                    if cmd == FINISH {
+                        retire(owner);
+                    }
                     return 1;
                 }
-            } else if !injected
-                && alt
-                && (active || key == VK_TAB)
-                && (active || super::foreground_monitor_or_cursor_fallback() != 0)
-            {
-                let blocked = down(VK_CONTROL) || down(VK_LWIN) || down(VK_RWIN);
-                let action = if active && key == VK_F4 && !blocked {
-                    Some(VK_F4)
-                } else {
-                    navigation(key, active, event.flags, down(VK_SHIFT), blocked)
-                };
-                if let Some(action) = action {
-                    let cancel = action == VK_ESCAPE;
-                    let confirm = matches!(action, VK_RETURN | VK_SPACE);
-                    let close_win = matches!(action, VK_DELETE | VK_F4);
-                    let (cmd, param, stay_active) = if cancel {
-                        (FINISH, 0, false)
-                    } else if confirm {
-                        (FINISH, 1, false)
-                    } else if close_win {
-                        (CLOSE_SELECTED, 0, true)
-                    } else {
-                        (NAVIGATE, usize::from(action), true)
-                    };
-                    if post(cmd, param) {
-                        ACTIVE.store(stay_active, Ordering::Release);
-                        return 1;
-                    }
-                } else if active
-                    && !matches!(
-                        key,
-                        VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_MENU | VK_LMENU | VK_RMENU
-                    )
-                    && post(FINISH, 0)
-                {
-                    ACTIVE.store(false, Ordering::Release);
+                if !active {
+                    retire(owner);
                 }
+            } else if active
+                && !matches!(
+                    key,
+                    VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_MENU | VK_LMENU | VK_RMENU
+                )
+                && post(FINISH, 0)
+            {
+                retire(gesture);
             }
         }
     }
@@ -405,7 +413,7 @@ unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
     if code == HC_ACTION as i32
         && msg as u32 == WM_MOUSEWHEEL
         && data != 0
-        && ACTIVE.load(Ordering::Acquire)
+        && ACTIVE.load(Ordering::Acquire) != 0
     {
         // SAFETY: WH_MOUSE_LL provides MSLLHOOKSTRUCT for the callback duration.
         let delta = unsafe { (*(data as *const MSLLHOOKSTRUCT)).mouseData >> 16 } as i16;
@@ -423,6 +431,7 @@ unsafe extern "system" fn wheel(code: i32, msg: WPARAM, data: LPARAM) -> LRESULT
 }
 
 struct Session {
+    gesture: usize,
     hwnd: HWND,
     monitor: usize,
     style: AltTabStyle,
@@ -445,8 +454,7 @@ struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Release);
-        SESSION_OPEN.store(false, Ordering::Release);
+        retire(self.gesture);
         FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
         unhook(self.wheel);
         // SAFETY: the owning popup is destroyed only after the session ends.
@@ -458,7 +466,7 @@ impl Drop for Session {
 }
 
 impl Session {
-    fn start(hwnd: HWND, step: Move) -> Result<Option<Self>> {
+    fn start(hwnd: HWND, step: Move, gesture: usize) -> Option<Self> {
         let style = STYLE.get();
         let monitor = super::foreground_monitor_or_cursor_fallback();
         let mut windows = tracker::enumerate_windows();
@@ -483,14 +491,18 @@ impl Session {
             aumid: String::new(),
             is_foreground: false,
         });
-        let current = windows.iter().position(|w| w.is_foreground);
-        let Some(selected) = select_for_style(style, windows.len(), current, step, 1) else {
-            return Ok(None);
-        };
+        let current = windows.iter().position(|w| w.is_foreground).or_else(|| {
+            // A modal popup can be foreground while only its owner is listed.
+            // SAFETY: read-only HWND queries, no input queue attachment.
+            let owner = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) } as usize;
+            windows.iter().position(|w| owner != 0 && w.hwnd == owner)
+        });
+        let selected = select_for_style(style, windows.len(), current, step, 1)?;
         let now = Instant::now();
         let is_dark = opentaskbar_design::theme::ThemeManager::effective_theme()
             == opentaskbar_core::settings::AppTheme::Dark;
         let session = Self {
+            gesture,
             hwnd,
             monitor,
             style,
@@ -511,9 +523,13 @@ impl Session {
             wheel: null_mut(),
         };
         // A fast tap can commit straight from the snapshot, before allocating surfaces.
-        session.timer(10)?;
-        SESSION_OPEN.store(true, Ordering::Release);
-        Ok(Some(session))
+        if let Err(error) = session.timer(10) {
+            // Alt-up can still commit the selection without an overlay.
+            log::warn(format!(
+                "Alt+Tab could not schedule its first frame: {error}"
+            ));
+        }
+        Some(session)
     }
 
     fn timer(&self, ms: u32) -> Result<()> {
@@ -950,16 +966,26 @@ fn handle(
     l: LPARAM,
     slot: &mut Option<Session>,
 ) -> Result<Option<CommitAction>> {
+    if matches!(msg, NAVIGATE | FINISH | CLOSE_SELECTED)
+        && slot
+            .as_ref()
+            .is_some_and(|session| session.gesture != l as usize)
+    {
+        // A nested COM pump may defer an old command until after a new session.
+        if msg != NAVIGATE || l as usize != ACTIVE.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        drop(slot.take());
+    }
     if msg == WM_DISPLAYCHANGE {
         clear_preview_cache();
     }
     if msg == FRAME_READY {
         FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
-        if ACTIVE.load(Ordering::Acquire)
-            && let Some(session) = slot
+        if let Some(session) = slot
+            && ACTIVE.load(Ordering::Acquire) == session.gesture
         {
             if session.prune_closed()? {
-                ACTIVE.store(false, Ordering::Release);
                 drop(slot.take());
             } else {
                 session.on_frame_ready()?;
@@ -980,9 +1006,9 @@ fn handle(
             session.navigate(step)?;
         } else {
             crate::dock::run::dismiss_active_popups();
-            *slot = Session::start(hwnd, step)?;
+            *slot = Session::start(hwnd, step, l as usize);
             if slot.is_none() {
-                ACTIVE.store(false, Ordering::Release);
+                retire(l as usize);
             }
         }
         return Ok(None);
@@ -990,7 +1016,6 @@ fn handle(
     let Some(session) = slot else { return Ok(None) };
     if msg == CLOSE_SELECTED {
         if session.close_window(session.selected)? {
-            ACTIVE.store(false, Ordering::Release);
             drop(slot.take());
         }
         return Ok(None);
@@ -999,7 +1024,6 @@ fn handle(
         if let Some(idx) = session.hit(f32::from(l as i16), f32::from((l >> 16) as i16))
             && session.close_window(idx)?
         {
-            ACTIVE.store(false, Ordering::Release);
             drop(slot.take());
         }
         return Ok(None);
@@ -1023,14 +1047,12 @@ fn handle(
                     .is_some_and(|window| (window.hwnd, window.pid) == key)
                 && session.close_window(idx)?
             {
-                ACTIVE.store(false, Ordering::Release);
                 drop(slot.take());
             }
             return Ok(None);
         }
         if let Some(idx) = session.hit_close(x, y) {
             if session.close_window(idx)? {
-                ACTIVE.store(false, Ordering::Release);
                 drop(slot.take());
             }
             return Ok(None);
@@ -1038,32 +1060,22 @@ fn handle(
     }
     let target = match msg {
         FINISH => (w == 1).then_some(session.selected),
-        WM_LBUTTONUP => {
-            ACTIVE.store(false, Ordering::Release);
-            session.hit(f32::from(l as i16), f32::from((l >> 16) as i16))
-        }
+        WM_LBUTTONUP => session.hit(f32::from(l as i16), f32::from((l >> 16) as i16)),
         // A release may arrive between PeekMessage and dispatch. Let the
         // queued FINISH choose commit vs. cancel before tearing down the session.
-        WM_TIMER if !ACTIVE.load(Ordering::Acquire) => return Ok(None),
+        WM_TIMER if ACTIVE.load(Ordering::Acquire) != session.gesture => return Ok(None),
         WM_TIMER if down(VK_MENU) => {
             // An app may close while the switcher is open: drop only its entry
             // and end the session safely once nothing real is left.
             if session.prune_closed()? {
-                ACTIVE.store(false, Ordering::Release);
                 drop(slot.take());
                 return Ok(None);
             }
             session.tick()?;
             return Ok(None);
         }
-        WM_TIMER => {
-            ACTIVE.store(false, Ordering::Release);
-            Some(session.selected)
-        }
-        _ => {
-            ACTIVE.store(false, Ordering::Release);
-            None
-        }
+        WM_TIMER => Some(session.selected),
+        _ => None,
     };
     let action = target
         .and_then(|i| session.windows.get(i))
@@ -1110,53 +1122,85 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         if msg == FRAME_READY {
             FRAME_NOTIFY_PENDING.store(false, Ordering::Release);
         }
-        let result = SESSION.with(|state| {
-            // COM calls may pump messages. Never borrow or destroy a scene reentrantly.
-            let Ok(mut slot) = state.try_borrow_mut() else {
-                if msg != WM_TIMER && msg != FRAME_READY {
-                    // SAFETY: these private commands contain only scalar values.
-                    unsafe {
-                        PostMessageW(hwnd, msg, w, l);
-                    }
-                }
-                return Ok(None);
-            };
-            let result = handle(hwnd, msg, w, l, &mut slot);
-            if TARGET.get() != hwnd {
-                drop(slot.take());
-                // SAFETY: disable deferred destruction while the session was borrowed.
-                unsafe {
-                    DestroyWindow(hwnd);
-                }
-                return Ok(None);
+        // COM can pump our queue during capture and teardown. Reposting one
+        // command lets Alt-up overtake Tab or endlessly feeds the nested pump.
+        if DISPATCHING.replace(true) {
+            if !matches!(msg, WM_TIMER | FRAME_READY) {
+                DEFERRED.with_borrow_mut(|queue| queue.push_back((hwnd, msg, w, l)));
             }
-            if result.is_err() {
-                ACTIVE.store(false, Ordering::Release);
-                drop(slot.take());
-            }
-            result
-        });
-        match result {
-            Ok(Some(CommitAction::Activate { hwnd, pid })) => {
-                if !crate::dock::run::post_genie_window_action(
-                    None,
-                    crate::dock::run::GenieWindowAction::Activate { hwnd, pid },
-                ) {
-                    tracker::activate_window(hwnd);
-                }
-            }
-            Ok(Some(CommitAction::ShowDesktop { monitor })) => {
-                if !crate::dock::run::post_show_desktop_to_monitor(monitor) {
-                    log::warn("Show Desktop has no live dock on the selected display.");
-                }
-            }
-            Err(error) => log::warn(format!("Alt+Tab overlay: {error}")),
-            Ok(None) => {}
+            return 0;
         }
+        dispatch_command(hwnd, msg, w, l);
+        while let Some((owner, msg, w, l)) = DEFERRED.with_borrow_mut(VecDeque::pop_front) {
+            if owner == TARGET.get() {
+                dispatch_command(owner, msg, w, l);
+            }
+        }
+        DISPATCHING.set(false);
         return 0;
     }
     // SAFETY: unhandled messages use the default procedure for this HWND.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+fn dispatch_command(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) {
+    let result = SESSION.with(|state| {
+        let mut slot = state.borrow_mut();
+        let result = handle(hwnd, msg, w, l, &mut slot);
+        if TARGET.get() != hwnd {
+            drop(slot.take());
+            // SAFETY: disable deferred destruction while the session was borrowed.
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            return Ok(None);
+        }
+        if result.is_err() {
+            if let Some(session) = slot.as_mut()
+                && matches!(msg, WM_TIMER | FRAME_READY | NAVIGATE)
+            {
+                // A DComp failure must not consume the user's selection.
+                // Keep the keyboard session until its matching FINISH.
+                session.scene = None;
+                session.revealed = false;
+                unhook(std::mem::replace(&mut session.wheel, null_mut()));
+                // SAFETY: this popup belongs to the current UI thread.
+                unsafe {
+                    KillTimer(hwnd, FRAME);
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+            } else {
+                if msg == NAVIGATE {
+                    retire(l as usize);
+                }
+                drop(slot.take());
+            }
+        }
+        result
+    });
+    match result {
+        Ok(Some(CommitAction::Activate { hwnd, pid })) => {
+            // Commit on this UI dispatch. Only the visual work may wait
+            // behind a modal dock guard or a GPU frame.
+            if let Some(visual) = super::genie::ActivationVisual::request(hwnd, pid)
+                && super::genie::is_genie_globally_enabled()
+                && !super::run::queue_genie_action(
+                    None,
+                    hwnd,
+                    super::run::QueuedGenieAction::Visual(visual),
+                )
+            {
+                log::warn("Alt+Tab visual has no available dock.");
+            }
+        }
+        Ok(Some(CommitAction::ShowDesktop { monitor })) => {
+            if !crate::dock::run::post_show_desktop_to_monitor(monitor) {
+                log::warn("Show Desktop has no live dock on the selected display.");
+            }
+        }
+        Err(error) => log::warn(format!("Alt+Tab overlay: {error}")),
+        Ok(None) => {}
+    }
 }
 
 #[cfg(test)]
