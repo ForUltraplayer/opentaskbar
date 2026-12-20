@@ -142,6 +142,7 @@ use opentaskbar_core::wide;
 
 mod autohide;
 pub(crate) mod clipboard_history;
+mod drag_hover;
 pub(crate) mod drag_input;
 mod drag_physics;
 mod edit_mode;
@@ -249,6 +250,7 @@ const FULLSCREEN_RECHECK_MS: u32 = 300;
 /// One-shot settle of a native auto-hide flight: finalizes the slide at its
 /// target, re-applies the native HWND state and leaves 0 timers behind.
 const TIMER_MOTION_SETTLE: usize = 19;
+const TIMER_DRAG_HOVER: usize = 20;
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =

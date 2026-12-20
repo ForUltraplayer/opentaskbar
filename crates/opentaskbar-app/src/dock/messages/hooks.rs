@@ -14,7 +14,7 @@ const ATTENTION_FLASH_PHASE_MAX: Duration = Duration::from_millis(1500);
 
 /// Whether a dropped path is an executable/shortcut launcher that can be pinned.
 /// Launchers are pinned instead of being passed to the hovered app for execution.
-fn is_pinnable_launcher(path: &str) -> bool {
+pub(in crate::dock) fn is_pinnable_launcher(path: &str) -> bool {
     let is_launcher = Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -798,6 +798,7 @@ impl DockState {
         let launched_documents = if let Some(idx) = self.hovered_idx
             && !document_files.is_empty()
             && let Some(slot) = self.slots.get(idx)
+            && slot.windows.is_empty()
         {
             let target = drop_launch_target(slot, &self.pins, &self.running_windows);
             let args = layout::build_quoted_arguments(&document_files);

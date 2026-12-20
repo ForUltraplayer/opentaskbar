@@ -72,7 +72,7 @@ impl Drop for DockWndProcGuard {
 }
 
 mod helpers;
-mod hooks;
+pub(in crate::dock) mod hooks;
 mod input;
 mod session;
 mod wndproc;

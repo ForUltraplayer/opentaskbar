@@ -944,6 +944,20 @@ unsafe extern "system" fn dock_wnd_proc(
             state.handle_drop_files(wparam);
             0
         }
+        external_drop::WM_APP_DRAG_HOVER_DOCK | external_drop::WM_APP_DRAG_HOVER_PREVIEW => {
+            state.update_drag_hover(
+                POINT {
+                    x: wparam as i32,
+                    y: lparam as i32,
+                },
+                msg == external_drop::WM_APP_DRAG_HOVER_PREVIEW,
+            );
+            0
+        }
+        external_drop::WM_APP_DRAG_HOVER_LEAVE => {
+            state.cancel_drag_hover();
+            0
+        }
         external_drop::WM_APP_EXTERNAL_FILE_DROP => {
             for dropped in external_drop::take_pending(hwnd as usize) {
                 state.handle_external_file_drop(
@@ -1512,6 +1526,10 @@ unsafe extern "system" fn dock_wnd_proc(
                 return 0;
             }
             state.evaluate_auto_hide();
+            0
+        }
+        WM_TIMER if wparam == TIMER_DRAG_HOVER => {
+            state.finish_drag_hover();
             0
         }
         WM_TIMER if wparam == TIMER_PREVIEW_SHOW => {

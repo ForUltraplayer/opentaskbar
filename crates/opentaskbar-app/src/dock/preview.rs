@@ -693,7 +693,23 @@ impl PreviewPopup {
             on_pointer_leave: Box::new(on_pointer_leave),
         }));
         set_window_long_ptr(hwnd, GWLP_USERDATA, Rc::as_ptr(&popup) as isize);
+        super::external_drop::register_preview(hwnd as usize, owner_dock_hwnd);
         Some(popup)
+    }
+
+    pub(crate) fn drag_hover_item(&self, x: i32, y: i32) -> Option<&PreviewItem> {
+        if !self.visible {
+            return None;
+        }
+        let mut point = windows_sys::Win32::Foundation::POINT { x, y };
+        if unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut point) } == 0
+        {
+            return None;
+        }
+        self.cards
+            .iter()
+            .find(|card| pt_in_rect(&card.card_rect, point.x, point.y))
+            .map(|card| &card.item)
     }
 
     /// Whether hovering a card activates that window's live preview (Aero Peek).
@@ -1421,6 +1437,7 @@ impl Drop for PreviewPopup {
         self.dcomp_fg = None;
         self.spatial_glass = None;
         if !self.hwnd.is_null() {
+            super::external_drop::unregister(self.hwnd as usize);
             unsafe {
                 DestroyWindow(self.hwnd);
             }

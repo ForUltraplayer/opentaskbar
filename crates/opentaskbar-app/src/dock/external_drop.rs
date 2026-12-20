@@ -24,6 +24,9 @@ use windows::core::{Ref, implement};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 pub(crate) const WM_APP_EXTERNAL_FILE_DROP: u32 = WM_APP + 0x7B;
+pub(crate) const WM_APP_DRAG_HOVER_DOCK: u32 = WM_APP + 0x180;
+pub(crate) const WM_APP_DRAG_HOVER_PREVIEW: u32 = WM_APP + 0x181;
+pub(crate) const WM_APP_DRAG_HOVER_LEAVE: u32 = WM_APP + 0x182;
 const MAX_DROP_FILES: u32 = 64;
 const MAX_DROP_QUEUE_PER_WINDOW: usize = 4;
 const MAX_PATH_CHARS: usize = opentaskbar_core::local_widget_data::MAX_FILE_PATH_CHARS;
@@ -36,6 +39,24 @@ pub(crate) struct FileDrop {
 
 static DROPS: LazyLock<Mutex<HashMap<usize, VecDeque<FileDrop>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+thread_local! {
+    static HOVER_ONLY_OWNER: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn set_hover_only(owner: usize, enabled: bool) {
+    HOVER_ONLY_OWNER.with(|current| {
+        if enabled {
+            current.set(owner);
+        } else if current.get() == owner {
+            current.set(0);
+        }
+    });
+}
+
+fn hover_only(owner: usize) -> bool {
+    HOVER_ONLY_OWNER.with(|current| current.get() == owner)
+}
 
 fn file_format() -> FORMATETC {
     FORMATETC {
@@ -127,7 +148,37 @@ pub(crate) fn take_pending(hwnd: usize) -> Vec<FileDrop> {
 #[implement(IDropTarget)]
 struct DockDropTarget {
     hwnd: usize,
+    owner: usize,
+    preview: bool,
+    last_point: Cell<Option<(i32, i32)>>,
     accepts_files: Cell<bool>,
+}
+
+impl DockDropTarget {
+    fn hover(&self, pt: &POINTL) {
+        let point = (pt.x, pt.y);
+        if self.last_point.replace(Some(point)) != Some(point) {
+            unsafe {
+                PostMessageW(
+                    self.owner as _,
+                    if self.preview {
+                        WM_APP_DRAG_HOVER_PREVIEW
+                    } else {
+                        WM_APP_DRAG_HOVER_DOCK
+                    },
+                    pt.x as usize,
+                    pt.y as isize,
+                );
+            }
+        }
+    }
+
+    fn leave(&self) {
+        self.last_point.set(None);
+        unsafe {
+            PostMessageW(self.owner as _, WM_APP_DRAG_HOVER_LEAVE, 0, 0);
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -136,14 +187,17 @@ impl IDropTarget_Impl for DockDropTarget_Impl {
         &self,
         data: Ref<IDataObject>,
         _keys: MODIFIERKEYS_FLAGS,
-        _pt: &POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         // Querying the format avoids copying path data on every drag enter.
         // The actual bounded payload is read only when the user drops.
+        self.hover(pt);
         self.accepts_files.set(
-            data.as_ref()
-                .is_some_and(|data| unsafe { data.QueryGetData(&file_format()) }.is_ok()),
+            !self.preview
+                && data
+                    .as_ref()
+                    .is_some_and(|data| unsafe { data.QueryGetData(&file_format()) }.is_ok()),
         );
         if !effect.is_null() {
             unsafe {
@@ -160,9 +214,10 @@ impl IDropTarget_Impl for DockDropTarget_Impl {
     fn DragOver(
         &self,
         _keys: MODIFIERKEYS_FLAGS,
-        _pt: &POINTL,
+        pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        self.hover(pt);
         if !effect.is_null() {
             unsafe {
                 *effect = if self.accepts_files.get() {
@@ -176,6 +231,7 @@ impl IDropTarget_Impl for DockDropTarget_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
+        self.leave();
         self.accepts_files.set(false);
         Ok(())
     }
@@ -187,10 +243,23 @@ impl IDropTarget_Impl for DockDropTarget_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        let paths = data
+        self.leave();
+        if self.preview || !self.accepts_files.replace(false) {
+            if !effect.is_null() {
+                unsafe {
+                    *effect = DROPEFFECT_NONE;
+                }
+            }
+            return Ok(());
+        }
+        let mut paths = data
             .as_ref()
             .and_then(|data| read_paths(data).ok())
             .unwrap_or_default();
+        if hover_only(self.owner) {
+            // Preserve launcher pinning while leaving documents for the target app.
+            paths.retain(|path| super::messages::hooks::is_pinnable_launcher(path));
+        }
         let chosen = if effect.is_null() {
             DROPEFFECT_NONE
         } else {
@@ -217,8 +286,19 @@ impl IDropTarget_Impl for DockDropTarget_Impl {
 /// Register while the dock STA is alive; retain DragAcceptFiles as a fallback
 /// if OLE registration fails. COM holds its own reference until revocation.
 pub(crate) fn register(hwnd: usize) -> bool {
+    register_target(hwnd, hwnd, false)
+}
+
+pub(crate) fn register_preview(hwnd: usize, owner: usize) -> bool {
+    register_target(hwnd, owner, true)
+}
+
+fn register_target(hwnd: usize, owner: usize, preview: bool) -> bool {
     let target: IDropTarget = DockDropTarget {
         hwnd,
+        owner,
+        preview,
+        last_point: Cell::new(None),
         accepts_files: Cell::new(false),
     }
     .into();
@@ -233,6 +313,7 @@ pub(crate) fn register(hwnd: usize) -> bool {
 
 /// Revoke before destroying the HWND, and discard any undelivered file drops.
 pub(crate) fn unregister(hwnd: usize) {
+    set_hover_only(hwnd, false);
     let _ = unsafe { RevokeDragDrop(HWND(hwnd as *mut _)) };
     if let Ok(mut drops) = DROPS.lock() {
         drops.remove(&hwnd);
@@ -241,7 +322,7 @@ pub(crate) fn unregister(hwnd: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed_effect;
+    use super::{allowed_effect, register, register_preview, unregister};
     use windows::Win32::System::Ole::{
         DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
     };
@@ -256,5 +337,56 @@ mod tests {
         assert_eq!(allowed_effect(DROPEFFECT_MOVE), DROPEFFECT_NONE);
         assert_eq!(allowed_effect(DROPEFFECT_LINK), DROPEFFECT_NONE);
         assert_eq!(allowed_effect(DROPEFFECT_NONE), DROPEFFECT_NONE);
+    }
+
+    #[test]
+    fn ole_target_can_be_revoked_and_registered_as_preview() {
+        use std::ptr::null_mut;
+        use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_POPUP,
+        };
+
+        // A hidden, test-owned window keeps this check independent of the running dock.
+        assert!(unsafe { OleInitialize(None) }.is_ok());
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                opentaskbar_core::wide("STATIC").as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            )
+        };
+        let (dock, preview) = if hwnd.is_null() {
+            (false, false)
+        } else {
+            let dock = register(hwnd as usize);
+            if dock {
+                unregister(hwnd as usize);
+            }
+            let preview = register_preview(hwnd as usize, hwnd as usize);
+            if preview {
+                unregister(hwnd as usize);
+            }
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+            (dock, preview)
+        };
+        unsafe {
+            OleUninitialize();
+        }
+        assert!(
+            dock && preview,
+            "OLE registration failed for the test window"
+        );
     }
 }
