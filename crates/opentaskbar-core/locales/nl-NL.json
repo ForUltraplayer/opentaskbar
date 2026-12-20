@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "Schermtijd",
     "ScreenTimeAtPcToday": "vandaag op de pc",
     "ScreenTimeDayDateFormat": "{0} {2} {1}",
-    "ScreenTimeWeeklyFooter": "Afgelopen zeven dagen: gemiddeld {0} per dag. Kies een dag om de apps te zien.",
+    "ScreenTimeWeeklyAverage": "Afgelopen zeven dagen: gemiddeld {0} per dag.",
     "ScreenTimeNoActivity": "Geen app-activiteit vastgelegd voor deze dag.",
     "ScreenTimeTrackingPaused": "Schermtijd bijhouden is gepauzeerd.",
     "ScreenTimeLessThanMinute": "< 1 min",

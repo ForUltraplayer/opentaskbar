@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "螢幕使用時間",
     "ScreenTimeAtPcToday": "今日使用電腦",
     "ScreenTimeDayDateFormat": "{1}{2}日，{0}",
-    "ScreenTimeWeeklyFooter": "最近七天平均每天 {0}。選取一天即可查看當天的應用程式。",
+    "ScreenTimeWeeklyAverage": "最近七天平均每天 {0}。",
     "ScreenTimeNoActivity": "這一天沒有應用程式活動紀錄。",
     "ScreenTimeTrackingPaused": "螢幕使用時間紀錄已暫停。",
     "ScreenTimeLessThanMinute": "< 1 分鐘",

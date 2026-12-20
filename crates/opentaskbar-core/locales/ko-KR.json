@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "화면 사용 시간",
     "ScreenTimeAtPcToday": "오늘 PC 사용",
     "ScreenTimeDayDateFormat": "{1} {2}일 {0}",
-    "ScreenTimeWeeklyFooter": "최근 7일간 하루 평균 {0}입니다. 날짜를 선택하면 해당 앱이 표시됩니다.",
+    "ScreenTimeWeeklyAverage": "최근 7일간 하루 평균 {0}입니다.",
     "ScreenTimeNoActivity": "이 날짜에 기록된 앱 활동이 없습니다.",
     "ScreenTimeTrackingPaused": "화면 사용 시간 기록이 일시 중지되었습니다.",
     "ScreenTimeLessThanMinute": "< 1분",

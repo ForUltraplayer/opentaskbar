@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "Ekran süresi",
     "ScreenTimeAtPcToday": "bugün bilgisayar başında",
     "ScreenTimeDayDateFormat": "{2} {1} {0}",
-    "ScreenTimeWeeklyFooter": "Son yedi günde günde ortalama {0}. Uygulamaları görmek için bir gün seçin.",
+    "ScreenTimeWeeklyAverage": "Son yedi günün günlük ortalaması {0}.",
     "ScreenTimeNoActivity": "Bu gün için uygulama etkinliği kaydedilmedi.",
     "ScreenTimeTrackingPaused": "Ekran süresi takibi duraklatıldı.",
     "ScreenTimeLessThanMinute": "< 1 dk",

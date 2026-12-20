@@ -38,6 +38,7 @@ fn render(name: &str, selected_day: usize, is_dark: bool) -> RenderResult {
 
 #[test]
 fn screen_time_flyout_renders_today_and_switched_day_in_both_themes() -> RenderResult {
+    opentaskbar_widgets_ui::screen_time::warm_sample_icons();
     render("flyout-dark-today", 6, true)?;
     render("flyout-light-today", 6, false)?;
     render("flyout-dark-day-switched", 4, true)?;

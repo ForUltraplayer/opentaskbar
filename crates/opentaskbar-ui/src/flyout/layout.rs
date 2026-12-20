@@ -1507,17 +1507,11 @@ pub(crate) struct ScreenTimeLayoutMetrics {
     pub rows_h: i32,
     pub chart_top: i32,
     pub chart_h: i32,
-    pub footer_top: i32,
-    pub footer_h: i32,
     pub total_h: i32,
 }
 
 #[must_use]
-pub(crate) fn screen_time_layout_metrics(
-    panel: &ScreenTimePanelSpec,
-    dpi: f32,
-    content_w: i32,
-) -> ScreenTimeLayoutMetrics {
+pub(crate) fn screen_time_layout_metrics(dpi: f32) -> ScreenTimeLayoutMetrics {
     let s = |v: f32| (v * dpi).round() as i32;
     let header_top = 0;
     let header_h = s(18.0);
@@ -1530,11 +1524,8 @@ pub(crate) fn screen_time_layout_metrics(
     let row_h = s(35.0);
     let rows_h = row_h * 5;
     let chart_top = rows_top + rows_h + s(10.0);
-    let chart_h = s(98.0);
-    let footer_top = chart_top + chart_h + s(10.0);
-    let footer_rows = wrapped_text_rows_for(&panel.footer, dpi, content_w, 11.0, 0.0).max(2);
-    let footer_h = footer_rows * s(15.0) + s(4.0);
-    let total_h = footer_top + footer_h;
+    let chart_h = s(86.0);
+    let total_h = chart_top + chart_h;
     ScreenTimeLayoutMetrics {
         header_top,
         header_h,
@@ -1548,8 +1539,6 @@ pub(crate) fn screen_time_layout_metrics(
         rows_h,
         chart_top,
         chart_h,
-        footer_top,
-        footer_h,
         total_h,
     }
 }
@@ -1787,9 +1776,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::PrayerGrid { items, .. } => prayer_grid_height_px(items.len(), dpi),
         FlyoutBlock::PeriodVisual(visual) => period_visual_height_px(visual, dpi, content_w),
         FlyoutBlock::PeriodFooter { .. } => s(54.0),
-        FlyoutBlock::ScreenTimePanel(panel) => {
-            screen_time_layout_metrics(panel, dpi, content_w).total_h
-        }
+        FlyoutBlock::ScreenTimePanel(_) => screen_time_layout_metrics(dpi).total_h,
     }
 }
 
@@ -2876,7 +2863,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             }
             FlyoutBlock::PeriodFooter { .. } => y += s(54.0),
             FlyoutBlock::ScreenTimePanel(panel) => {
-                let m = screen_time_layout_metrics(panel, dpi, content_w);
+                let m = screen_time_layout_metrics(dpi);
                 let chart_hit_top = y + m.chart_top + s(4.0);
                 let chart_hit_bot = y + m.chart_top + m.chart_h - s(4.0);
                 for day_idx in 0..7 {

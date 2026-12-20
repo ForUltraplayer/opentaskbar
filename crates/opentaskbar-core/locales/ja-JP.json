@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "スクリーンタイム",
     "ScreenTimeAtPcToday": "今日のPC使用時間",
     "ScreenTimeDayDateFormat": "{1}{2}日（{0}）",
-    "ScreenTimeWeeklyFooter": "直近7日間の平均は1日{0}です。日付を選ぶと、その日のアプリを確認できます。",
+    "ScreenTimeWeeklyAverage": "直近7日間の平均は1日{0}です。",
     "ScreenTimeNoActivity": "この日のアプリ使用記録はありません。",
     "ScreenTimeTrackingPaused": "スクリーンタイムの記録は一時停止中です。",
     "ScreenTimeLessThanMinute": "< 1分",

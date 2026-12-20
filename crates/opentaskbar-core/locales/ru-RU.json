@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "Экранное время",
     "ScreenTimeAtPcToday": "сегодня за компьютером",
     "ScreenTimeDayDateFormat": "{0}, {2} {1}",
-    "ScreenTimeWeeklyFooter": "За последние семь дней в среднем {0} в день. Выберите день, чтобы увидеть приложения.",
+    "ScreenTimeWeeklyAverage": "За последние семь дней в среднем {0} в день.",
     "ScreenTimeNoActivity": "За этот день активность приложений не записана.",
     "ScreenTimeTrackingPaused": "Учёт экранного времени приостановлен.",
     "ScreenTimeLessThanMinute": "< 1 мин",

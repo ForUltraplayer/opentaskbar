@@ -1,9 +1,6 @@
 //! Direct2D renderer for the local Screen Time flyout panel.
 //!
-//! Draws all six sections (header, hero + compact 7-day mini bars, selected
-//! day header, animated top-5 apps list, interactive 7-day bar chart, and
-//! summary footer) using design tokens from `pal`, honoring both light and dark
-//! themes.
+//! The header, totals, app rows and interactive chart share the active palette.
 
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
 use windows::Win32::Graphics::DirectWrite::{
@@ -12,7 +9,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::flyout::layout::{screen_time_day_column_x, screen_time_layout_metrics};
-use crate::flyout::model::{SCREEN_TIME_DAY_BASE, ScreenTimeAppRow, ScreenTimePanelSpec};
+use crate::flyout::model::{ScreenTimeAppRow, ScreenTimePanelSpec};
 use crate::flyout::screen_time_anim::ScreenTimeMotion;
 use opentaskbar_design::d2d::{
     D2dIconBitmapCache, DcD2d, TextAlign, d2d_color as d2d_rgba, d2d_rect,
@@ -32,15 +29,13 @@ pub(crate) fn paint_screen_time_panel(
     dpi: f32,
     is_dark: bool,
     pal: &opentaskbar_design::Palette,
-    hovered_id: Option<u32>,
-    focused_id: Option<u32>,
 ) -> i32 {
     let sf = |v: f32| v * dpi;
     let pad_f = pad as f32;
     let content_wf = content_w as f32;
     let right_f = pad_f + content_wf;
     let base_y = y as f32;
-    let m = screen_time_layout_metrics(panel, dpi, content_w);
+    let m = screen_time_layout_metrics(dpi);
 
     let text_fg = d2d_rgba(pal.text_primary, 1.0);
     let sub_fg = d2d_rgba(pal.text_secondary, 1.0);
@@ -232,23 +227,7 @@ pub(crate) fn paint_screen_time_panel(
     let switch_dir = motion.map_or(1.0, |anim| anim.switch_dir);
     let in_day_switch = switch_t < 0.999;
 
-    // Optional compact "Today" pill on the right when viewing today.
-    let today_pill_w = if panel.days[selected_day].is_today && !panel.today_tag.is_empty() {
-        let tw = d2d.measure_text_width(
-            &panel.today_tag,
-            sf(10.0),
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            false,
-        );
-        (tw + sf(14.0)).min(sf(68.0))
-    } else {
-        0.0
-    };
-    let day_hdr_right = if today_pill_w > 0.0 {
-        right_f - today_pill_w - sf(6.0)
-    } else {
-        right_f
-    };
+    let day_hdr_right = right_f;
 
     let day_total = motion.map_or(panel.selected_day_total_text.as_str(), |anim| {
         anim.day_total_text(panel)
@@ -313,28 +292,6 @@ pub(crate) fn paint_screen_time_panel(
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             TextAlign::Left,
             d2d_rgba(accent_rgb, hdr_alpha),
-            true,
-        );
-    }
-    if today_pill_w > 0.0 {
-        let pill_l = right_f - today_pill_w;
-        let pill_h = sf(17.0);
-        let pill_t = day_hdr_top + ((m.day_header_h as f32 - pill_h) * 0.5).max(0.0);
-        d2d.fill_rrect(
-            pill_l,
-            pill_t,
-            right_f,
-            pill_t + pill_h,
-            pill_h * 0.5,
-            d2d_rgba(accent_rgb, if is_dark { 0.16 } else { 0.12 }),
-        );
-        d2d.draw_text(
-            &panel.today_tag,
-            d2d_rect(pill_l, pill_t, right_f, pill_t + pill_h),
-            sf(10.0),
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            TextAlign::Center,
-            accent_fg,
             true,
         );
     }
@@ -544,7 +501,7 @@ pub(crate) fn paint_screen_time_panel(
         1.0,
     );
 
-    let plot_top = chart_top + sf(22.0);
+    let plot_top = chart_top + sf(10.0);
     let plot_bot = chart_bot - sf(24.0);
     let plot_h = (plot_bot - plot_top).max(sf(16.0));
     let label_top = plot_bot + sf(4.0);
@@ -587,19 +544,6 @@ pub(crate) fn paint_screen_time_panel(
             x += dash + gap;
         }
     }
-
-    // Determine which day shows the floating duration label above its bar:
-    // hovered day takes priority so users can peek any day before clicking,
-    // then keyboard-focused day, otherwise the currently selected day.
-    let hovered_day = hovered_id
-        .and_then(|id| id.checked_sub(SCREEN_TIME_DAY_BASE))
-        .map(|i| i as usize)
-        .filter(|&i| i < 7);
-    let focused_day = focused_id
-        .and_then(|id| id.checked_sub(SCREEN_TIME_DAY_BASE))
-        .map(|i| i as usize)
-        .filter(|&i| i < 7);
-    let readout_day = hovered_day.or(focused_day).unwrap_or(selected_day);
 
     for day_idx in 0..7 {
         let (col_l_i, col_r_i) = screen_time_day_column_x(day_idx, pad, content_w, dpi);
@@ -701,49 +645,6 @@ pub(crate) fn paint_screen_time_panel(
         }
     }
 
-    // Floating duration readout above the active (hovered/focused/selected) bar.
-    {
-        let (col_l_i, col_r_i) = screen_time_day_column_x(readout_day, pad, content_w, dpi);
-        let cx = (col_l_i + col_r_i) as f32 * 0.5;
-        let readout = &panel.days[readout_day].duration_text;
-        let readout_w =
-            (d2d.measure_text_width(readout, sf(9.5), DWRITE_FONT_WEIGHT_SEMI_BOLD, false)
-                + sf(6.0))
-            .max(sf(34.0));
-        let rl = (cx - readout_w * 0.5).clamp(
-            pad_f + sf(6.0),
-            (right_f - sf(6.0) - readout_w).max(pad_f + sf(6.0)),
-        );
-        let readout_col = if readout_day == selected_day || hovered_day == Some(readout_day) {
-            accent_fg
-        } else {
-            sub_fg
-        };
-        d2d.draw_text(
-            readout,
-            d2d_rect(rl, chart_top + sf(5.0), rl + readout_w, plot_top - sf(1.0)),
-            sf(9.5),
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            TextAlign::Center,
-            readout_col,
-            true,
-        );
-    }
-
-    // ------------------------------------------------------------------
-    // 6. Footer ("The last seven days: 4h 52m a day on average. Pick a day to see its apps.")
-    // ------------------------------------------------------------------
-    let footer_top = base_y + m.footer_top as f32;
-    let footer_bot = footer_top + m.footer_h as f32;
-    d2d.draw_wrapped_text(
-        &panel.footer,
-        d2d_rect(pad_f, footer_top, right_f, footer_bot),
-        sf(11.0),
-        DWRITE_FONT_WEIGHT_NORMAL,
-        TextAlign::Left,
-        d2d_rgba(pal.text_secondary, 0.90),
-    );
-
     m.total_h
 }
 
@@ -778,14 +679,17 @@ fn draw_app_row_content(
             alpha,
         );
     } else {
-        // Refined monogram badge fallback when an app has no cached icon yet.
+        // Neutral monogram for unavailable artwork.
         d2d.fill_rrect(
             icon_l,
             icon_t,
             icon_l + icon_sz,
             icon_t + icon_sz,
             sf(5.0),
-            d2d_rgba(pal.accent, (if is_dark { 0.20 } else { 0.14 }) * alpha),
+            d2d_rgba(
+                pal.text_secondary,
+                (if is_dark { 0.20 } else { 0.14 }) * alpha,
+            ),
         );
         let initial = row
             .name
@@ -801,7 +705,7 @@ fn draw_app_row_content(
             sf(10.5),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             TextAlign::Center,
-            d2d_rgba(pal.accent, alpha),
+            d2d_rgba(pal.text_secondary, alpha),
             false,
         );
     }

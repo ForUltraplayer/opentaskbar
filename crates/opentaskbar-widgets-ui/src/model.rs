@@ -337,7 +337,7 @@ pub struct WidgetRuntime {
     /// Active wakeup handle while the `screentime` flyout is open.
     pub screen_time_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     /// Coalesces background app-icon extraction for Screen Time.
-    pub screen_time_icon_in_flight: Arc<AtomicBool>,
+    pub(crate) screen_time_icons: Arc<crate::screen_time::IconQueue>,
     /// Incremented whenever background icon extraction populates a newly cached app icon.
     pub screen_time_icon_rev: Arc<AtomicU64>,
     /// Last periodic idle/rollover/flush check timestamp for Screen Time.
@@ -1209,7 +1209,7 @@ impl WidgetRuntime {
             timer_sync: TimerSync::default(),
             screen_time: crate::screen_time::shared_screen_time(),
             screen_time_live_update: Arc::new(Mutex::new(None)),
-            screen_time_icon_in_flight: Arc::new(AtomicBool::new(false)),
+            screen_time_icons: Arc::default(),
             screen_time_icon_rev: Arc::new(AtomicU64::new(0)),
             screen_time_last_check: None,
             screen_time_chip: Mutex::default(),

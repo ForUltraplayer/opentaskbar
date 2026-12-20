@@ -3923,8 +3923,8 @@ impl DcompEngine {
                         let step = opentaskbar_ui::chip_spec::SCREEN_TIME_PILL_STEP;
                         let halo = color_rgba(pal.dock_pill.0, pal.dock_pill.1, pal.dock_pill.2, 0.96);
                         let halo_brush = dc.CreateSolidColorBrush(&halo, None)?;
-                        let accent_brush = dc.CreateSolidColorBrush(
-                            &color_rgba(pal.widget_accent.0, pal.widget_accent.1, pal.widget_accent.2, 0.30),
+                        let fallback_brush = dc.CreateSolidColorBrush(
+                            &color_rgba(pal.text_secondary.0, pal.text_secondary.1, pal.text_secondary.2, 0.30),
                             None,
                         )?;
                         // Back-to-front so the top app overlaps the others.
@@ -3974,10 +3974,10 @@ impl DcompEngine {
                                 }
                             }
                             if !drew {
-                                // No cached icon yet: accent monogram badge keeps the stack readable.
+                                // Neutral monogram for unavailable artwork.
                                 dc.FillEllipse(
                                     &D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r },
-                                    &accent_brush,
+                                    &fallback_brush,
                                 );
                                 let initial = app
                                     .display_name
@@ -6438,6 +6438,7 @@ fn stacked_heatmap_layout(
 #[test]
 fn screen_time_pill_renders_in_both_themes() {
     let engine = DcompEngine::for_previews().expect("headless preview");
+    opentaskbar_widgets_ui::screen_time::warm_sample_icons();
     let spec = opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec();
     let width = engine.dock_count_chip_width(&spec).expect("content sized");
     for (theme, dark) in [("dark", true), ("light", false)] {

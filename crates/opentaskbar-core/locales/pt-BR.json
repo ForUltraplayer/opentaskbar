@@ -1491,7 +1491,7 @@
     "WidgetScreenTime": "Tempo de tela",
     "ScreenTimeAtPcToday": "hoje no PC",
     "ScreenTimeDayDateFormat": "{0}, {2} de {1}",
-    "ScreenTimeWeeklyFooter": "Últimos sete dias: média de {0} por dia. Escolha um dia para ver os apps.",
+    "ScreenTimeWeeklyAverage": "Últimos sete dias: média de {0} por dia.",
     "ScreenTimeNoActivity": "Nenhuma atividade de app registrada neste dia.",
     "ScreenTimeTrackingPaused": "O acompanhamento do tempo de tela está pausado.",
     "ScreenTimeLessThanMinute": "< 1 min",

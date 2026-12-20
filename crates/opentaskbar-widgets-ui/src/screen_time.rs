@@ -2,7 +2,7 @@
 //! localized date/duration formatting, async icon prefetching, and deterministic
 //! sample fixtures for Settings previews and visual verification.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use opentaskbar_core::i18n as loc;
@@ -14,7 +14,7 @@ use opentaskbar_ui::flyout::{
 };
 use opentaskbar_widgets::screen_time::{CivilDate, ScreenTimeStore, ScreenTimeTracker};
 
-use crate::{BoolFlightGuard, NotifyDataReadyCallback};
+use crate::NotifyDataReadyCallback;
 
 /// Tracker slot shared by every dock window's runtime in this process, so a
 /// secondary dock's flyout reads the same live data the primary dock records
@@ -163,7 +163,14 @@ pub fn build_screen_time_chip_spec(
             revision: icon_revision,
         };
     };
-    let store = tracker.store();
+    chip_from_store(
+        tracker.store(),
+        today,
+        tracker.pill_revision() ^ icon_revision.rotate_left(17),
+    )
+}
+
+fn chip_from_store(store: &ScreenTimeStore, today: CivilDate, revision: u64) -> WidgetChipSpec {
     let total_secs = store.day_total_secs(today);
     let top_apps = store
         .top_apps_for_day(today, 3)
@@ -181,7 +188,7 @@ pub fn build_screen_time_chip_spec(
     WidgetChipSpec::ScreenTime {
         total: format_screen_time_duration(total_secs).into(),
         top_apps,
-        revision: tracker.pill_revision() ^ icon_revision.rotate_left(17),
+        revision,
     }
 }
 
@@ -209,7 +216,7 @@ pub fn build_screen_time_flyout(
         0.0
     };
 
-    let days: [ScreenTimeDayBar; 7] = std::array::from_fn(|i| {
+    let mut days: [ScreenTimeDayBar; 7] = std::array::from_fn(|i| {
         let day = window[i];
         let ratio = if day.total_secs == 0 {
             0.0
@@ -260,12 +267,14 @@ pub fn build_screen_time_flyout(
         .collect();
 
     let avg_text = format_screen_time_duration(avg_secs);
-    let footer = loc::t_fmt("ScreenTimeWeeklyFooter", &[&avg_text]);
+    let average = loc::t_fmt("ScreenTimeWeeklyAverage", &[&avg_text]);
+    days[selected_idx].accessible_name.push_str(" · ");
+    days[selected_idx].accessible_name.push_str(&average);
     let tracking_paused = !tracking_enabled;
     let header_badge = if tracking_paused {
         loc::t("WidgetDetailPaused")
     } else {
-        loc::t("ScreenTimeSevenDays")
+        String::new()
     };
     let empty_message = if tracking_paused {
         loc::t("ScreenTimeTrackingPaused")
@@ -283,11 +292,9 @@ pub fn build_screen_time_flyout(
         selected_day_date: days[selected_idx].full_date.clone(),
         selected_day_total_secs,
         selected_day_total_text: days[selected_idx].duration_text.clone(),
-        today_tag: loc::t("Today"),
         apps,
         days,
         average_ratio,
-        footer,
         empty_message,
         tracking_paused,
     };
@@ -301,14 +308,54 @@ pub fn build_screen_time_flyout(
     }
 }
 
-/// Collects `(exe_key, exe_path, aumid)` entries from `store` whose icon is not
-/// yet in the platform cache and extracts them on a single coalesced worker
-/// thread, bumping `icon_rev` and waking the dock + open flyout on completion.
-pub fn prefetch_missing_icons(
+type IconRequest = (String, Option<String>);
+
+/// None means idle. A running worker drains new requests before retiring.
+#[derive(Default)]
+pub(crate) struct IconQueue(Mutex<Option<Vec<IconRequest>>>);
+
+impl IconQueue {
+    fn enqueue(&self, missing: Vec<IconRequest>) -> bool {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pending) = state.as_mut() {
+            for request in missing {
+                if !pending.contains(&request) {
+                    pending.push(request);
+                }
+            }
+            false
+        } else {
+            *state = Some(missing);
+            true
+        }
+    }
+
+    fn next_batch(&self) -> Option<Vec<IconRequest>> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let batch = state.take()?;
+        if batch.is_empty() {
+            return None;
+        }
+        *state = Some(Vec::new());
+        drop(state);
+        Some(batch)
+    }
+}
+
+/// Collect missing shell and executable sources from the visible rows.
+/// Resolve them on a single background worker,
+/// waking the dock and open flyout when artwork becomes available.
+pub(crate) fn prefetch_missing_icons(
     store: &ScreenTimeStore,
     date: CivilDate,
     limit: usize,
-    in_flight: &Arc<AtomicBool>,
+    queue: &Arc<IconQueue>,
     icon_rev: &Arc<AtomicU64>,
     live_update: &Arc<Mutex<Option<LiveUpdateHandle>>>,
     notify_ready: Option<NotifyDataReadyCallback>,
@@ -322,32 +369,26 @@ pub fn prefetch_missing_icons(
         })
         .map(|app| (app.exe_path, app.icon_spec))
         .collect();
-    if missing.is_empty() {
+    if missing.is_empty() || !queue.enqueue(missing) {
         return;
     }
-    if in_flight
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    let in_flight_worker = Arc::clone(in_flight);
+    let pending = Arc::downgrade(queue);
     let icon_rev = Arc::clone(icon_rev);
     let live_update = Arc::clone(live_update);
     let spawn = std::thread::Builder::new()
         .name("screen-time-icons".to_owned())
         .spawn(move || {
-            let guard = BoolFlightGuard {
-                in_flight: in_flight_worker,
-            };
             let mut extracted_any = false;
-            for (exe_path, icon_spec) in missing {
-                if extract_app_icon_cached(&exe_path, icon_spec.as_deref()).is_some() {
-                    extracted_any = true;
+            while let Some(batch) = pending.upgrade().and_then(|queue| queue.next_batch()) {
+                for (exe_path, icon_spec) in batch {
+                    if pending.strong_count() == 0 {
+                        return;
+                    }
+                    extracted_any |=
+                        extract_app_icon_cached(&exe_path, icon_spec.as_deref()).is_some();
                 }
             }
-            drop(guard);
-            if extracted_any {
+            if extracted_any && pending.strong_count() != 0 {
                 icon_rev.fetch_add(1, Ordering::Relaxed);
                 if let Ok(slot) = live_update.lock()
                     && let Some(handle) = slot.as_ref()
@@ -360,56 +401,55 @@ pub fn prefetch_missing_icons(
             }
         });
     if spawn.is_err() {
-        in_flight.store(false, Ordering::Release);
+        *queue
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
-/// Deterministic preview chip spec for Settings cards and visual verification
-/// (uses synthetic geometric icons and brand-free app labels).
+const SAMPLE_APPS: [(&str, &str); 6] = [
+    ("notepad.exe", "Text Editor"),
+    ("taskmgr.exe", "Task Manager"),
+    ("cmd.exe", "Terminal"),
+    ("charmap.exe", "Character Map"),
+    ("regedit.exe", "Registry Editor"),
+    ("mmc.exe", "Management Console"),
+];
+
+fn sample_path(file: &str) -> String {
+    let mut root = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default());
+    if file != "regedit.exe" {
+        root.push("System32");
+    }
+    root.join(file).to_string_lossy().into_owned()
+}
+
+/// Warm real artwork before offscreen rendering. Settings previews stay cache-only.
+pub fn warm_sample_icons() {
+    for (file, _) in SAMPLE_APPS {
+        opentaskbar_platform::icon_cache::warm_preview_executable(&sample_path(file));
+    }
+}
+
 #[must_use]
 pub fn sample_screen_time_chip_spec() -> WidgetChipSpec {
-    WidgetChipSpec::ScreenTime {
-        total: format_screen_time_duration(4 * 3600 + 13 * 60).into(),
-        top_apps: Arc::from([
-            ScreenTimeChipApp {
-                exe_key: "sample-editor.exe".to_owned(),
-                display_name: "Code Editor".to_owned(),
-                icon: Some(bgra_to_arc_icon(synthetic_badge_icon(
-                    opentaskbar_design::LIGHT.widget_blue,
-                    0,
-                ))),
-            },
-            ScreenTimeChipApp {
-                exe_key: "sample-browser.exe".to_owned(),
-                display_name: "Web Browser".to_owned(),
-                icon: Some(bgra_to_arc_icon(synthetic_badge_icon(
-                    opentaskbar_design::LIGHT.success,
-                    1,
-                ))),
-            },
-            ScreenTimeChipApp {
-                exe_key: "sample-terminal.exe".to_owned(),
-                display_name: "Terminal".to_owned(),
-                icon: Some(bgra_to_arc_icon(synthetic_badge_icon(
-                    opentaskbar_design::LIGHT.warning,
-                    2,
-                ))),
-            },
-        ]),
-        revision: 1,
-    }
+    let (store, today) = sample_store();
+    chip_from_store(&store, today, 1)
 }
 
-/// Deterministic 7-day sample flyout spec for screenshot verification
-/// (`selected_day` in `0..7`, where `6` is today and `4` is Thursday, November 26).
 #[must_use]
 pub fn sample_screen_time_flyout_spec(selected_day: usize) -> FlyoutSpec {
+    let (store, today) = sample_store();
+    build_screen_time_flyout(&store, today, selected_day, true)
+}
+
+fn sample_store() -> (ScreenTimeStore, CivilDate) {
     let today = CivilDate {
         year: 2026,
         month: 11,
         day: 28,
     };
-    let selected_idx = selected_day.min(6);
     let totals: [u64; 7] = [
         4 * 3600 + 5 * 60,  // Sun Nov 22: 4h 5m
         5 * 3600 + 42 * 60, // Mon Nov 23: 5h 42m
@@ -421,23 +461,11 @@ pub fn sample_screen_time_flyout_spec(selected_day: usize) -> FlyoutSpec {
     ];
 
     let mut store = ScreenTimeStore::default();
-    let apps = [
-        (
-            "editor",
-            "Code Editor",
-            opentaskbar_design::LIGHT.widget_blue,
-        ),
-        ("browser", "Web Browser", opentaskbar_design::LIGHT.success),
-        ("terminal", "Terminal", opentaskbar_design::LIGHT.warning),
-        ("music", "Music Player", opentaskbar_design::LIGHT.danger),
-        ("notes", "Notes", opentaskbar_design::LIGHT.widget_accent),
-        ("studio", "Design Studio", opentaskbar_design::LIGHT.accent),
-    ];
-    for (key, name, _) in apps {
+    for (key, name) in SAMPLE_APPS {
         store.apps.insert(
             key.to_owned(),
             opentaskbar_widgets::screen_time::StoredAppMeta {
-                p: String::new(),
+                p: sample_path(key),
                 n: name.to_owned(),
                 i: None,
             },
@@ -457,114 +485,81 @@ pub fn sample_screen_time_flyout_spec(selected_day: usize) -> FlyoutSpec {
             } else {
                 total * share / if i == 6 { 253 } else { 281 }
             };
-            store.add_seconds(date, apps[index].0, seconds);
+            store.add_seconds(date, SAMPLE_APPS[index].0, seconds);
             remaining -= seconds;
         }
     }
-    let mut spec = build_screen_time_flyout(&store, today, selected_idx, true);
-    if let FlyoutBlock::ScreenTimePanel(panel) = &mut spec.blocks[0] {
-        for row in &mut panel.apps {
-            if let Some(index) = apps.iter().position(|app| app.0 == row.exe_key) {
-                let (width, height, bgra) = synthetic_badge_icon(apps[index].2, index as u8);
-                row.icon = Some(Arc::new(FlyoutIcon {
-                    width,
-                    height,
-                    bgra,
-                }));
-            }
-        }
-    }
-    spec
-}
-
-fn bgra_to_arc_icon((width, height, bgra): (u32, u32, Vec<u8>)) -> (u32, u32, Arc<[u8]>) {
-    (width, height, Arc::from(bgra))
-}
-
-/// Generates a crisp anti-aliased 32x32 straight-BGRA32 rounded squircle badge
-/// with a distinct geometric emblem (zero external assets or brand marks).
-fn synthetic_badge_icon(rgb: (u8, u8, u8), emblem: u8) -> (u32, u32, Vec<u8>) {
-    let size = 32u32;
-    let mut bgra = vec![0u8; (size * size * 4) as usize];
-    let half = size as f32 * 0.5;
-    let corner_r = 7.5_f32;
-    let box_half = half - 1.5;
-
-    for y in 0..size {
-        for x in 0..size {
-            let px = x as f32 + 0.5 - half;
-            let py = y as f32 + 0.5 - half;
-            // Signed distance to a rounded square centered at the origin.
-            let qx = px.abs() - (box_half - corner_r);
-            let qy = py.abs() - (box_half - corner_r);
-            let outside = (qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - corner_r;
-            let cov = (0.5 - outside).clamp(0.0, 1.0);
-            if cov <= 0.0 {
-                continue;
-            }
-            // Subtle top-to-bottom sheen inside the rounded icon tile.
-            let grad = 1.0 - (y as f32 / size as f32) * 0.20;
-            let mut r = (f32::from(rgb.0) * grad).clamp(0.0, 255.0);
-            let mut g = (f32::from(rgb.1) * grad).clamp(0.0, 255.0);
-            let mut b = (f32::from(rgb.2) * grad).clamp(0.0, 255.0);
-
-            // Simple crisp white geometric emblem per icon index.
-            let on_emblem = match emblem % 6 {
-                // Stacked horizontal code bars
-                0 => {
-                    (py.abs() <= 1.2 && px.abs() <= 7.0)
-                        || ((py + 4.8).abs() <= 1.2 && (-7.0..=3.5).contains(&px))
-                        || ((py - 4.8).abs() <= 1.2 && (-3.5..=7.0).contains(&px))
-                }
-                // Compass ring + center dot
-                1 => {
-                    let dist = px.hypot(py);
-                    (5.2..=7.5).contains(&dist) || dist <= 2.3
-                }
-                // Chevron prompt + underscore
-                2 => {
-                    let chevron =
-                        (-6.5..=-0.5).contains(&px) && ((px + 6.5 - py.abs()).abs() <= 1.6);
-                    let bar = (py - 4.5).abs() <= 1.2 && (0.5..=6.5).contains(&px);
-                    chevron || bar
-                }
-                // Three vertical equalizer bars
-                3 => {
-                    ((px + 5.0).abs() <= 1.5 && py.abs() <= 4.5)
-                        || (px.abs() <= 1.5 && py.abs() <= 7.2)
-                        || ((px - 5.0).abs() <= 1.5 && py.abs() <= 5.5)
-                }
-                // Document lines
-                4 => {
-                    ((-6.0..=6.0).contains(&px)
-                        && ((py + 5.0).abs() <= 1.1 || (py + 1.0).abs() <= 1.1))
-                        || ((-6.0..=2.5).contains(&px) && (py - 3.2).abs() <= 1.1)
-                }
-                // Diamond prism
-                _ => {
-                    let manhattan = px.abs() + py.abs();
-                    (5.0..=7.8).contains(&manhattan) || manhattan <= 2.4
-                }
-            };
-            if on_emblem {
-                r = r * 0.12 + 255.0 * 0.88;
-                g = g * 0.12 + 255.0 * 0.88;
-                b = b * 0.12 + 255.0 * 0.88;
-            }
-
-            let idx = ((y * size + x) * 4) as usize;
-            bgra[idx] = b.round() as u8;
-            bgra[idx + 1] = g.round() as u8;
-            bgra[idx + 2] = r.round() as u8;
-            bgra[idx + 3] = (cov * 255.0).round() as u8;
-        }
-    }
-    (size, size, bgra)
+    (store, today)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_views_use_the_dock_artwork_for_each_executable() {
+        warm_sample_icons();
+        let (store, today) = sample_store();
+        let WidgetChipSpec::ScreenTime { top_apps, .. } = chip_from_store(&store, today, 0) else {
+            panic!()
+        };
+        assert_eq!(top_apps.len(), 3);
+        for app in top_apps.iter() {
+            let path = &store.apps[&app.exe_key].p;
+            let expected = opentaskbar_platform::icon_cache::lookup_memory_cached(
+                path,
+                opentaskbar_platform::icon_cache::ICON_PX,
+            );
+            assert_eq!(
+                app.icon.as_ref().map(|(_, _, pixels)| pixels.as_ref()),
+                expected.as_ref().map(|(_, _, pixels)| pixels.as_slice())
+            );
+        }
+        for day in [6, 4] {
+            let spec = build_screen_time_flyout(&store, today, day, true);
+            let FlyoutBlock::ScreenTimePanel(panel) = &spec.blocks[0] else {
+                panic!()
+            };
+            for row in &panel.apps {
+                let path = &store.apps[&row.exe_key].p;
+                let expected = opentaskbar_platform::icon_cache::lookup_memory_cached(
+                    path,
+                    opentaskbar_platform::icon_cache::ICON_PX,
+                );
+                assert_eq!(
+                    row.icon.as_ref().map(|icon| icon.bgra.as_slice()),
+                    expected.as_ref().map(|(_, _, pixels)| pixels.as_slice())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn icon_worker_drains_day_switches_before_retiring() {
+        let queue = IconQueue::default();
+        let today = ("today.exe".to_owned(), None);
+        let past = ("past.exe".to_owned(), None);
+        assert!(queue.enqueue(vec![today.clone()]));
+        assert_eq!(queue.next_batch(), Some(vec![today.clone()]));
+        assert!(!queue.enqueue(vec![past.clone()]));
+        assert!(!queue.enqueue(vec![past.clone()]));
+        assert_eq!(queue.next_batch(), Some(vec![past]));
+        assert_eq!(queue.next_batch(), None);
+        assert!(queue.enqueue(vec![today]));
+    }
+
+    #[test]
+    fn selected_day_announces_average_without_a_visible_period_badge() {
+        let (store, today) = sample_store();
+        let average = format_screen_time_duration(store.seven_day_average_secs(today));
+        let spec = build_screen_time_flyout(&store, today, 4, true);
+        let FlyoutBlock::ScreenTimePanel(panel) = &spec.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(panel.header_badge, "");
+        assert!(panel.days[4].accessible_name.contains(&average));
+        assert_eq!(panel.apps.len(), 5);
+    }
 
     #[test]
     fn unchanged_screen_time_pill_shares_its_label_and_icon_array() {

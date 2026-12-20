@@ -566,7 +566,7 @@ mod tests {
         });
         ScreenTimePanelSpec {
             header_title: "Screen time".to_owned(),
-            header_badge: "7 days".to_owned(),
+            header_badge: String::new(),
             today_total_secs: total_secs,
             today_total_text: format_screen_time_duration(total_secs),
             today_subtitle: "at the PC today".to_owned(),
@@ -574,7 +574,6 @@ mod tests {
             selected_day_date: days[selected_day].full_date.clone(),
             selected_day_total_secs: days[selected_day].total_secs,
             selected_day_total_text: days[selected_day].duration_text.clone(),
-            today_tag: "Today".to_owned(),
             apps: vec![
                 ScreenTimeAppRow {
                     accessible_name: String::new(),
@@ -597,7 +596,6 @@ mod tests {
             ],
             days,
             average_ratio: 0.57,
-            footer: "Footer".to_owned(),
             empty_message: "Empty".to_owned(),
             tracking_paused: false,
         }

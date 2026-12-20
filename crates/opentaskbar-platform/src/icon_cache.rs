@@ -338,18 +338,25 @@ fn lookup_memory_cached_raw(spec: &str, size: u32) -> Option<RawIcon> {
     if spec.trim().is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
-    let key = memory_cache_key(spec, size);
     let guard = memory_cache()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    memory_hit(&guard, spec, size)
+}
+
+fn memory_hit(guard: &MemoryIconCache, spec: &str, size: u32) -> Option<RawIcon> {
+    let key = memory_cache_key(spec, size);
     let entry = guard.entries.get(&key)?;
     entry.last_used.store(
         MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed),
         Ordering::Relaxed,
     );
-    let icon = entry.icon.clone();
-    drop(guard);
-    Some(icon)
+    Some(entry.icon.clone())
+}
+
+pub(crate) fn try_dock_icon(spec: &str) -> Option<RawIcon> {
+    let guard = memory_cache().try_read().ok()?;
+    memory_hit(&guard, spec, ICON_PX)
 }
 
 fn insert_memory_cache(spec: &str, size: u32, icon: &RawIcon) {
@@ -2759,6 +2766,15 @@ fn parse_worker_request(line: &str) -> (u32, &str) {
         return (size.clamp(12, MAX_DIM), spec);
     }
     (ICON_PX, trimmed)
+}
+
+/// Offscreen tests run without the application worker entry point. Limit in-process
+/// extraction to built-in fixtures and populate the same cache as the dock worker.
+#[doc(hidden)]
+pub fn warm_preview_executable(path: &str) {
+    if let Some(icon) = extract_best_sized(path, ICON_PX) {
+        insert_memory_cache(path, ICON_PX, &icon);
+    }
 }
 
 /// Worker entry point (`OpenTaskBar.exe --extract-icons`).

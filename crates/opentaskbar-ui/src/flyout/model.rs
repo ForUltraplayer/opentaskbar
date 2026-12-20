@@ -1474,11 +1474,9 @@ pub struct ScreenTimePanelSpec {
     pub selected_day_date: String,
     pub selected_day_total_secs: u64,
     pub selected_day_total_text: String,
-    pub today_tag: String,
     pub apps: Vec<ScreenTimeAppRow>,
     pub days: [ScreenTimeDayBar; 7],
     pub average_ratio: f32,
-    pub footer: String,
     pub empty_message: String,
     pub tracking_paused: bool,
 }

@@ -318,23 +318,25 @@ pub fn release_identity_cache() {
 #[must_use]
 pub fn cached_app_icon(exe_path: &str, icon_spec: Option<&str>) -> Option<RawIcon> {
     icon_spec
-        .and_then(|spec| icon_cache::lookup_memory_cached_raw_sized(spec, 32))
-        .or_else(|| icon_cache::cached_process_icon(exe_path))
+        .and_then(icon_cache::try_dock_icon)
+        .or_else(|| icon_cache::try_dock_icon(exe_path))
 }
 
-/// Extracts and caches a 32x32 straight-BGRA app icon for background worker use.
+/// Resolve the preferred shell source and executable through the dock worker.
 #[must_use]
 pub fn extract_app_icon_cached(exe_path: &str, icon_spec: Option<&str>) -> Option<RawIcon> {
-    if let Some(spec) = icon_spec
-        && let Some((w, h, pixels)) = icon_cache::resolve_first_valid(&[spec.to_owned()], 32)
-    {
-        return Some(RawIcon {
-            width: w,
-            height: h,
+    let specs: Vec<_> = icon_spec
+        .into_iter()
+        .chain([exe_path])
+        .map(str::to_owned)
+        .collect();
+    icon_cache::resolve_first_valid(&specs, icon_cache::ICON_PX).map(|(width, height, pixels)| {
+        RawIcon {
+            width,
+            height,
             pixels: pixels.into(),
-        });
-    }
-    icon_cache::extract_process_icon_cached(exe_path)
+        }
+    })
 }
 
 #[cfg(test)]

@@ -929,6 +929,8 @@ impl WidgetRuntime {
             self.brightness_width = brightness_width_dips(true);
         }
         if released & REL_SCREEN_TIME != 0 {
+            // Invalidate pending icon work on every dock, including secondary displays.
+            self.screen_time_icons = Arc::default();
             // Only the hook owner can release the shared tracker.
             if let Ok(mut slot) = self.screen_time_live_update.lock() {
                 *slot = None;
@@ -2698,7 +2700,7 @@ impl WidgetRuntime {
             tracker.store(),
             date,
             limit,
-            &self.screen_time_icon_in_flight,
+            &self.screen_time_icons,
             &self.screen_time_icon_rev,
             &self.screen_time_live_update,
             self.notify_data_ready_cb.clone(),

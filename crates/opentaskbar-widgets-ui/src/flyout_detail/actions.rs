@@ -3808,7 +3808,18 @@ impl WidgetRuntime {
                         if tracking {
                             self.observe_screen_time_now();
                         }
-                        LiveOutcome::Update(build(self, selected_day, tracking))
+                        let spec = build(self, selected_day, tracking);
+                        if let Some(flyout::FlyoutBlock::ScreenTimePanel(panel)) =
+                            spec.blocks.first()
+                            && panel.apps.iter().any(|row| row.icon.is_none())
+                        {
+                            let today = opentaskbar_widgets::screen_time::local_now().0;
+                            self.prefetch_screen_time_icons(
+                                today.add_days(selected_day as i64 - 6),
+                                5,
+                            );
+                        }
+                        LiveOutcome::Update(spec)
                     }
                     _ => LiveOutcome::KeepOpen,
                 });
