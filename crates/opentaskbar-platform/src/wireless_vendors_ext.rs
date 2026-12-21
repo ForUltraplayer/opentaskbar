@@ -1538,7 +1538,8 @@ pub fn classify_wireless_device_kind(
         }
         match (vid, pid) {
             // Sony DualSense / DualShock 4 & Nintendo Switch Pro / Joy-Con
-            (0x054C, 0x0CE6 | 0x0DF2 | 0x05C4 | 0x09CC) | (0x057E, 0x2009 | 0x2006 | 0x2007) => {
+            (0x054C, 0x0CE6 | 0x0DF2 | 0x05C4 | 0x05C5 | 0x09CC | 0x0BA0)
+            | (0x057E, 0x2009 | 0x2006 | 0x2007) => {
                 return WirelessDeviceKind::Gamepad;
             }
             // SteelSeries Apex Pro Wireless keyboards

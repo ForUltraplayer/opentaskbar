@@ -430,7 +430,10 @@ pub fn probe_standard_hid(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if !filter(device) || is_ignored_wired_product(&device.product) {
+        if !filter(device)
+            || is_ignored_wired_product(&device.product)
+            || is_playstation_bluetooth(device)
+        {
             continue;
         }
         if seen.contains(&device.id("hid")) {
@@ -1240,81 +1243,6 @@ pub fn is_zero_padded(report: &[u8]) -> bool {
     report.iter().skip(1).all(|&b| b == 0)
 }
 
-/// DualSense status byte (Linux `hid-playstation`): low nibble = capacity step, high nibble =
-/// state (`0` discharging, `1` charging, `2` full; `0xA`/`0xB`/`0xF` are error states).
-/// Framing is transport-specific: USB report `0x01` is exactly 64 bytes (status at 53),
-/// Bluetooth extended report `0x31` is 78 bytes (status at 54).
-pub fn parse_dualsense(report: &[u8], id: &str, name: &str) -> Option<BatteryReading> {
-    let offset = match report.first() {
-        Some(0x01) if report.len() == 64 => 53,
-        Some(0x31) if report.len() == 78 => 54,
-        _ => return None,
-    };
-    if is_zero_padded(report) {
-        return None;
-    }
-    let raw = report[offset];
-    let step = u32::from(raw & 0x0F);
-    let (level, charging) = match (raw >> 4) & 0x0F {
-        0x0 => ((step * 10 + 5).min(100), false),
-        0x1 => ((step * 10 + 5).min(100), true),
-        0x2 => (100, false),
-        _ => return None,
-    };
-    Some(BatteryReading::new(
-        id,
-        if name.trim().is_empty() {
-            "DualSense"
-        } else {
-            name
-        },
-        level,
-        charging,
-        BatterySource::GamepadHid,
-    ))
-}
-
-/// DualShock 4 status byte (Linux `hid-playstation`): low nibble = capacity, bit 4 = cable.
-/// On cable `0..=9` charging (midpoint), `10` charging at 100%, `11` full; other values are
-/// errors. On battery `0..=9` midpoint, `10+` = 100%. USB report `0x01` is 64 bytes (status
-/// at 30), Bluetooth report `0x11` is 78 bytes (status at 32).
-pub fn parse_dualshock4(report: &[u8], id: &str, name: &str) -> Option<BatteryReading> {
-    let offset = match report.first() {
-        Some(0x01) if report.len() == 64 => 30,
-        Some(0x11) if report.len() == 78 => 32,
-        _ => return None,
-    };
-    if is_zero_padded(report) {
-        return None;
-    }
-    let raw = report[offset];
-    let cable = raw & 0x10 != 0;
-    let step = u32::from(raw & 0x0F);
-    let (level, charging) = if cable {
-        match step {
-            0..=9 => (step * 10 + 5, true),
-            10 => (100, true),
-            11 => (100, false),
-            _ => return None,
-        }
-    } else if step < 10 {
-        (step * 10 + 5, false)
-    } else {
-        (100, false)
-    };
-    Some(BatteryReading::new(
-        id,
-        if name.trim().is_empty() {
-            "DualShock 4"
-        } else {
-            name
-        },
-        level,
-        charging,
-        BatterySource::GamepadHid,
-    ))
-}
-
 /// Switch Pro full report `0x30`, byte 2 high nibble: bits 7..5 = capacity state
 /// (`4` full, `3` medium, `2` low, `1` critical, `0` empty; `5..=7` reserved → rejected),
 /// bit 4 = charging. Coarse states map to honest band values, empty stays 0%.
@@ -1353,8 +1281,10 @@ pub fn parse_gamepad(
     name: &str,
 ) -> Option<BatteryReading> {
     match (vendor, product) {
-        (0x054C, 0x0CE6 | 0x0DF2) => parse_dualsense(report, id, name),
-        (0x054C, 0x05C4 | 0x09CC) => parse_dualshock4(report, id, name),
+        (SONY_VID, DUALSENSE_PID | DUALSENSE_EDGE_PID) => parse_dualsense(report, id, name),
+        (SONY_VID, DS4_V1_PID | DS4_ALT_PID | DS4_V2_PID | DS4_DONGLE_PID) => {
+            parse_dualshock4_for_pid(product, report, id, name)
+        }
         (0x057E, 0x2009) => parse_switch_pro(report, id, name),
         _ => None,
     }

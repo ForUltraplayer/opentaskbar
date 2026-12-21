@@ -401,4 +401,18 @@ mod tests {
         d.product = " wlmouse beast x 8k ".into();
         assert!(format_collection(&d).contains("product_string=\"WLMouse Beast X 8K\""));
     }
+
+    #[test]
+    fn playstation_pids_match_gamepad_collection() {
+        for pid in [0x05C4, 0x05C5, 0x09CC, 0x0BA0, 0x0CE6, 0x0DF2] {
+            let mut d = receiver(0x0001, 64, 64, 64);
+            d.vid = 0x054C;
+            d.pid = pid;
+            d.usage = 0x0005;
+            d.product = "DualSense".into();
+            let row = format_collection(&d);
+            assert!(row.contains("Gamepad=match(usage+length)"), "{row}");
+            assert!(row.contains("product_string=\"[redacted]\""), "{row}");
+        }
+    }
 }

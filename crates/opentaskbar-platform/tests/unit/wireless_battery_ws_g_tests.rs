@@ -254,10 +254,10 @@ fn gamepad_vendor_reports() {
     let charged = parse_dualsense(&ds, "ds", "DualSense").unwrap();
     assert_eq!(charged.level, 100);
     assert!(charged.charging);
-    ds[53] = 0x23; // full state overrides the step
+    ds[53] = 0x23; // full state overrides the step and stays charging (PS1)
     let full = parse_dualsense(&ds, "ds", "DualSense").unwrap();
     assert_eq!(full.level, 100);
-    assert!(!full.charging);
+    assert!(full.charging);
     ds[53] = 0xA0; // voltage error state
     assert!(parse_dualsense(&ds, "ds", "DualSense").is_none());
     // A zero-padded buffer (BT simple 0x01 report) is not "5%" / "0%".
@@ -277,12 +277,19 @@ fn gamepad_vendor_reports() {
     let r = parse_dualshock4(&ds4, "ds4", "DualShock 4").unwrap();
     assert_eq!(r.level, 100);
     assert!(r.charging);
-    ds4[30] = 0x1B; // cable + full
+    ds4[30] = 0x1B; // cable + full -> 100% charging (PS1)
     let r = parse_dualshock4(&ds4, "ds4", "DualShock 4").unwrap();
     assert_eq!(r.level, 100);
-    assert!(!r.charging);
-    ds4[30] = 0x03; // battery, step 3 -> 35%
-    assert_eq!(parse_dualshock4(&ds4, "ds4", "DS4").unwrap().level, 35);
+    assert!(r.charging);
+    // Direct USB DS4 without cable bit is rejected (spoofed dongle guard); 0BA0 adapter accepts it.
+    ds4[30] = 0x03;
+    assert!(parse_dualshock4(&ds4, "ds4", "DS4").is_none());
+    assert_eq!(
+        parse_dualshock4_for_pid(DS4_DONGLE_PID, &ds4, "ds4", "DS4")
+            .unwrap()
+            .level,
+        35
+    );
 
     let mut sw = vec![0u8; 13];
     sw[0] = 0x30;
