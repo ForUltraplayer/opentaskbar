@@ -563,26 +563,35 @@ fn wlmouse_feature_reports_and_models_parse_cleanly() {
     assert!(!parsed.charging);
     assert_eq!(parsed.device_kind, WirelessDeviceKind::Mouse);
 
-    // Charging via status marker 0xA2 or charge byte 1.
-    reply[1] = 0xA2;
-    reply[8] = 64;
-    let charging = parse_wlmouse_reply(&reply, 0xA856, "wl:2", "").expect("WLMouse charging");
-    assert_eq!(charging.name, "WLMouse Beast X V2 8K");
-    assert_eq!(charging.level, 64);
-    assert!(charging.charging);
-
-    // Asleep (0xA1), 0% non-charging placeholder, >100%, and wrong command echo are rejected.
-    reply[1] = WLMOUSE_ASLEEP;
-    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
-    reply[1] = 0xA0;
-    reply[7] = 0;
     reply[8] = 0;
     assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
-    reply[8] = 101;
-    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
-    reply[8] = 50;
-    reply[6] = 0x82;
-    assert!(parse_wlmouse_reply(&reply, 0xA887, "wl:1", "").is_none());
+
+    reply[1..9].copy_from_slice(&[0xA1, 0, 2, 2, 0, 0x83, 1, 0x60]);
+    let parse = |raw: &[u8]| parse_wlmouse_reply(raw, 0xA856, "wl:2", "Wireless Receiver");
+    let charging = parse(&reply).unwrap();
+    assert_eq!(charging.level, 96);
+    assert!(charging.charging);
+    reply[7..9].copy_from_slice(&[0, 0x2B]);
+    let active = parse(&reply).unwrap();
+    assert_eq!(active.level, 43);
+    assert!(!active.charging);
+    assert!(parse(&reply[..8]).is_none());
+    for (index, value) in [
+        (1, 0),
+        (1, 0xA0),
+        (1, 0xA2),
+        (1, 0xA4),
+        (3, 0),
+        (6, 0x82),
+        (7, 2),
+        (8, 101),
+    ] {
+        let mut invalid = reply.clone();
+        invalid[index] = value;
+        assert!(parse(&invalid).is_none());
+    }
+    reply[8] = 0;
+    assert_eq!(parse(&reply).unwrap().level, 0);
 }
 
 #[test]

@@ -847,13 +847,38 @@ pub fn paired_feature_exchange(
     None
 }
 
+fn wlmouse_response(
+    session: &HidSession,
+    budget: &Budget,
+    cancel: &AtomicBool,
+) -> Option<[u8; 65]> {
+    use crate::wireless_vendors_ext::WLMOUSE_BUSY;
+
+    // One request, with one extra read only when the receiver is waking.
+    for attempt in 0..2 {
+        let wait = Duration::from_millis(100);
+        if cancel.load(Ordering::Relaxed) || Instant::now() + wait >= budget.deadline {
+            return None;
+        }
+        std::thread::sleep(wait);
+        let mut reply = [0; 65];
+        if budget.expired(cancel) || !session.get_feature(&mut reply) {
+            return None;
+        }
+        if reply[1] != WLMOUSE_BUSY || attempt == 1 {
+            return Some(reply);
+        }
+    }
+    None
+}
+
 pub(crate) fn wlmouse_shape(device: &HidDevice) -> Result<(), &'static str> {
     if device.vid != crate::wireless_vendors_ext::WLMOUSE_VID {
         Err("vid")
     } else if !matches!(device.usage_page, 0xFFFF | 0xFF00..=0xFF02) {
         Err("usage_page")
-    } else if device.feature_len < 64 {
-        Err("feature_len<64")
+    } else if !matches!(device.feature_len, 64 | 65) {
+        Err("feature_len")
     } else {
         Ok(())
     }
@@ -981,7 +1006,14 @@ pub fn probe_compx_and_mice(
         }
     }
 
-    for device in devices {
+    let preferred = |d: &&HidDevice| {
+        d.usage_page == 0xFFFF && d.usage == 0 && d.feature_len == 65 && wlmouse_shape(d).is_ok()
+    };
+    for device in devices
+        .iter()
+        .filter(preferred)
+        .chain(devices.iter().filter(|d| !preferred(d)))
+    {
         if budget.expired(cancel) {
             break;
         }
@@ -1008,12 +1040,19 @@ pub fn probe_compx_and_mice(
         if wlmouse_shape(device).is_ok()
             && let Some(session) = HidSession::open(&device.path, true)
         {
-            let feat_len = (device.feature_len as usize).max(65);
-            let req = build_wlmouse_request(feat_len);
-            if session.set_feature(&req) {
-                unsafe { Sleep(30) };
-                let mut resp = vec![0u8; feat_len];
-                if session.get_feature(&mut resp)
+            let req = build_wlmouse_request(65);
+            if session.set_feature(&req)
+                && let Some(resp) = wlmouse_response(&session, &budget, cancel)
+            {
+                if matches!(
+                    resp[1],
+                    crate::wireless_vendors_ext::WLMOUSE_ASLEEP
+                        | crate::wireless_vendors_ext::WLMOUSE_BUSY
+                ) {
+                    seen.insert(device.id("hid"));
+                    continue;
+                }
+                if resp[0] == 0
                     && let Some(parsed) =
                         parse_wlmouse_reply(&resp, device.pid, &id, &device.product)
                 {

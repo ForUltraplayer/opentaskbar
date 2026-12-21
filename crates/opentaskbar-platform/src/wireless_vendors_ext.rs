@@ -1126,7 +1126,8 @@ pub fn wlmouse_model_name(pid: u16) -> &'static str {
 /// WLMouse 65-byte feature-report battery query command (`0x83` at offset 6 / payload[5]).
 pub const WLMOUSE_CMD_BATTERY: u8 = 0x83;
 /// WLMouse status byte indicating the mouse is asleep / out of range.
-pub const WLMOUSE_ASLEEP: u8 = 0xA1;
+pub const WLMOUSE_ASLEEP: u8 = 0xA4;
+pub const WLMOUSE_BUSY: u8 = 0xA2;
 
 /// Builds the 64/65-byte WLMouse HID feature report querying battery status:
 /// `[report 00] 00 00 02 02 00 83 ...` (command `0x83` at byte 6 of a 65-byte report).
@@ -1142,35 +1143,22 @@ pub fn build_wlmouse_request(report_len: usize) -> Vec<u8> {
 
 /// Parses a 64/65-byte WLMouse (`0x36A7`) HID feature report reply.
 ///
-/// Layout (after stripping optional leading `0x00` report ID):
-/// - `payload[0]`: operational status (`0xA1` asleep -> rejected; `0x00` / `0xA0` / `0xA2` active)
-/// - `payload[3..=5]`: `0x02, 0x00, 0x83` (command echo)
-/// - `payload[6]`: charging flag (`0` / `1`; `payload[0] == 0xA2` also denotes charging)
-/// - `payload[7]`: battery percentage (`0..=100`, index 8 in a 65-byte report)
+/// A1 is ready. Older Beast X receivers also have a nonzero A0 fixture.
+/// A zero status can be the request itself, even with stale trailing bytes.
 pub fn parse_wlmouse_reply(raw: &[u8], pid: u16, id: &str, name: &str) -> Option<BatteryReading> {
-    let payload = if raw.len() >= 65 && raw[0] == 0x00 {
-        &raw[1..]
-    } else {
-        raw
+    let payload = match raw {
+        [0, payload @ ..] if payload.len() == 64 => payload,
+        payload if payload.len() == 64 => payload,
+        _ => return None,
     };
-    if payload.len() < 9 {
-        return None;
-    }
-    if payload[3] != 0x02 || payload[4] != 0x00 || payload[5] != WLMOUSE_CMD_BATTERY {
-        return None;
-    }
-    let status = payload[0];
-    if status == WLMOUSE_ASLEEP || !matches!(status, 0x00 | 0xA0 | 0xA2) {
-        return None;
-    }
-    let charge_byte = payload[6];
-    if charge_byte > 1 && status != 0xA2 {
-        return None;
-    }
     let level = payload[7];
-    let charging = charge_byte == 1 || status == 0xA2;
-    // Guard against `0xA0` placeholder zero bytes while the receiver is idle.
-    if level > 100 || (level == 0 && !charging) {
+    match payload[0] {
+        0xA1 if payload[1..6] == [0, 2, 2, 0, WLMOUSE_CMD_BATTERY] => {}
+        0xA0 if level > 0 && payload[1..6] == [0, 0, 2, 0, WLMOUSE_CMD_BATTERY] => {}
+        _ => return None,
+    }
+    let charging = payload[6] == 1;
+    if payload[6] > 1 || level > 100 {
         return None;
     }
     let clean_name = if name.trim().is_empty() {

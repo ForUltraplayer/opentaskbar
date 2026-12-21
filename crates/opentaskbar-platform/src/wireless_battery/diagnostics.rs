@@ -105,7 +105,7 @@ fn format_collection(d: &HidDevice) -> String {
         "WLMouse",
         mouse
             .and(wlmouse_shape(d))
-            .map(|()| "vendor_page+feature>=64"),
+            .map(|()| "vendor_page+feature=64/65"),
     );
     probe(
         "Compx",
@@ -276,7 +276,7 @@ mod tests {
     fn exact_metadata_and_repeated_collections() {
         let expected = "VID=0x36A7 PID=0xA884 usage_page=0xFF02 usage=0x0002 \
             feature_report_byte_length=64 input_report_byte_length=17 output_report_byte_length=17 \
-            product_string=\"WLMouse 8K Receiver\" WLMouse=match(vendor_page+feature>=64) Compx=match(compx17)";
+            product_string=\"WLMouse 8K Receiver\" WLMouse=match(vendor_page+feature=64/65) Compx=match(compx17)";
         let device = || receiver(0xFF02, 64, 17, 17);
         assert_eq!(format_collection(&device()), expected);
         assert_eq!(
@@ -290,6 +290,22 @@ mod tests {
     }
 
     #[test]
+    fn beast_x_v2_collections() {
+        for (page, usage, feature, input, expected) in [
+            (0xFFFF, 0, 65, 0, true),
+            (0xFFFF, 1, 513, 0, false),
+            (0xFFFF, 1, 0, 9, false),
+            (0xFFA0, 1, 0, 9, false),
+        ] {
+            let mut d = receiver(page, feature, input, 0);
+            d.pid = 0xA856;
+            d.usage = usage;
+            assert_eq!(wlmouse_shape(&d).is_ok(), expected);
+            assert_eq!(format_collection(&d).contains("WLMouse=match"), expected);
+        }
+    }
+
+    #[test]
     fn receiver_pages_and_report_boundaries() {
         for (page, feature, input, output, wl, compx) in [
             (
@@ -297,7 +313,7 @@ mod tests {
                 65,
                 0,
                 0,
-                "match(vendor_page+feature>=64)",
+                "match(vendor_page+feature=64/65)",
                 "skip(usage_page)",
             ),
             (
@@ -305,24 +321,17 @@ mod tests {
                 64,
                 65,
                 65,
-                "match(vendor_page+feature>=64)",
+                "match(vendor_page+feature=64/65)",
                 "skip(usage_page)",
             ),
-            (
-                0xFF00,
-                63,
-                64,
-                65,
-                "skip(feature_len<64)",
-                "match(nordic64)",
-            ),
-            (0xFF02, 0, 65, 64, "skip(feature_len<64)", "match(nordic64)"),
+            (0xFF00, 63, 64, 65, "skip(feature_len)", "match(nordic64)"),
+            (0xFF02, 0, 65, 64, "skip(feature_len)", "match(nordic64)"),
             (
                 0xFF02,
                 0,
                 17,
                 16,
-                "skip(feature_len<64)",
+                "skip(feature_len)",
                 "skip(input_or_output_len)",
             ),
             (
@@ -330,7 +339,7 @@ mod tests {
                 0,
                 17,
                 17,
-                "skip(feature_len<64)",
+                "skip(feature_len)",
                 "skip(input_or_output_len)",
             ),
             (0xFF03, 65, 17, 17, "skip(usage_page)", "skip(usage_page)"),
