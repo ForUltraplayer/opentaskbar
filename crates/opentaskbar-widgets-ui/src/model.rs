@@ -343,6 +343,10 @@ pub struct WidgetRuntime {
     /// Last periodic idle/rollover/flush check timestamp for Screen Time.
     pub screen_time_last_check: Option<Instant>,
     pub(crate) screen_time_chip: Mutex<crate::screen_time::ChipCache>,
+    /// Notification-driven Power Mode overlay & power plan controller.
+    pub power_mode: Arc<Mutex<power_mode::PowerModeController>>,
+    /// Active wakeup handle while the `powermode` flyout is open.
+    pub power_mode_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     /// Accumulated mouse-wheel delta for brightness stepping (`120` = one configured step).
     pub brightness_wheel_remainder: i32,
     /// Last background brightness scan; shared by every dock runtime.
@@ -1081,6 +1085,8 @@ impl WidgetRuntime {
             brightness_width: brightness_width_dips(settings.brightness_show_percent()),
             brightness: Arc::new(brightness::BrightnessController::new()),
             brightness_live_update: Arc::new(Mutex::new(None)),
+            power_mode: Arc::new(Mutex::new(power_mode::PowerModeController::default())),
+            power_mode_live_update: Arc::new(Mutex::new(None)),
             brightness_wheel_remainder: 0,
             last_brightness_poll: Arc::default(),
             net_down_history: VecDeque::new(),

@@ -480,6 +480,7 @@ impl DockState {
             widget.slide_x.abs() > SPRING_SLIDE.pos_eps
                 || widget.slide_vel_x.abs() > SPRING_SLIDE.vel_eps
                 || widget.awake_anim.is_some()
+                || widget.power_mode_anim.is_some()
         }) {
             return true;
         }
@@ -1492,6 +1493,15 @@ impl DockState {
                 } else {
                     None
                 };
+                let power_mode_state =
+                    if widgets::registry::canonical_widget_id(wd.id) == "powermode" {
+                        let spec =
+                            self.widget_runtime
+                                .chip_spec(wd.id, &self.settings, self.is_dark);
+                        opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(&spec)
+                    } else {
+                        None
+                    };
                 self.widget_visuals.push(WidgetVisual {
                     order_token: format!("widget:{}", settings::canonical_widget_order_id(wd.id)),
                     slide_x: 0.0,
@@ -1500,6 +1510,8 @@ impl DockState {
                     width_dips,
                     awake_state,
                     awake_anim: None,
+                    power_mode_state,
+                    power_mode_anim: None,
                     bg,
                     media_ambient,
                     live_ambient: widgets::LivePlatform::from_widget_id(wd.id)
@@ -1512,6 +1524,7 @@ impl DockState {
             }
         }
         self.rebuild_visual_tree();
+        self.sync_power_mode_watcher();
         true
     }
 
@@ -1683,6 +1696,44 @@ impl DockState {
             ) == layout::MotionPolicy::Full
     }
 
+    /// Whether the Power Mode pill may animate its needle and label on external updates.
+    /// Strictly gated on visibility (not hidden/suspended) and motion preferences.
+    pub(crate) fn power_mode_motion_enabled(&self) -> bool {
+        self.awake_motion_enabled()
+            && !self.is_suspended()
+            && !self.target_hidden
+            && self.hide_motion.value < 0.95
+    }
+
+    /// Lazily registers or tears down OS power-setting notifications strictly while
+    /// the Power Mode widget is enabled on this dock (or the main Dynamic Island).
+    pub(crate) fn sync_power_mode_watcher(&mut self) {
+        let on_dock = self
+            .widget_visuals
+            .iter()
+            .any(|wv| widgets::registry::canonical_widget_id(wv.id) == "powermode");
+        let on_island = !self.is_secondary
+            && self.dynamic_island.is_some()
+            && self.settings.is_widget_enabled("powermode");
+        let needed = (on_dock || on_island) && self.hwnd != 0;
+        if needed && self.power_mode_watcher.is_none() {
+            let notify_cb = self.widget_runtime.power_mode_live_notify_cb();
+            if !self.is_secondary {
+                crate::dock::messages::set_power_mode_live_wakeup(Some(Arc::clone(&notify_cb)));
+            }
+            self.power_mode_watcher = crate::platform::power_mode::PowerModeWatcher::start(
+                self.hwnd,
+                WM_APP_POWER_MODE_CHANGED,
+                Some(notify_cb),
+            );
+        } else if !needed && self.power_mode_watcher.is_some() {
+            self.power_mode_watcher = None;
+            if !self.is_secondary {
+                crate::dock::messages::set_power_mode_live_wakeup(None);
+            }
+        }
+    }
+
     /// Extra HWND width reserved while an animating widget chip is growing toward
     /// a wider target, preventing per-frame `SetWindowPos` calls mid-animation.
     pub(crate) fn widget_width_anim_reserve(&self) -> f32 {
@@ -1691,12 +1742,72 @@ impl DockState {
         }
         self.widget_visuals
             .iter()
-            .filter_map(|wv| {
+            .map(|wv| {
                 wv.awake_anim
                     .as_ref()
-                    .map(|anim| anim.window_reserve(wv.width_dips))
+                    .map_or(0.0, |anim| anim.window_reserve(wv.width_dips))
+                    + wv.power_mode_anim
+                        .as_ref()
+                        .map_or(0.0, |anim| anim.window_reserve(wv.width_dips))
             })
             .sum()
+    }
+
+    /// Synchronises the Power Mode pill's smooth needle spring + label crossfade transition.
+    pub(crate) fn sync_power_mode_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
+        let Some(id) = self.widget_visuals.get(index).map(|wv| wv.id) else {
+            return (false, false);
+        };
+        let spec = self
+            .widget_runtime
+            .chip_spec(id, &self.settings, self.is_dark);
+        let Some(next_state) = opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(&spec)
+        else {
+            return (false, false);
+        };
+        let animate = self.power_mode_motion_enabled();
+        let wv = &mut self.widget_visuals[index];
+        if !animate {
+            let changed = (live_w - wv.width_dips).abs() > 0.5
+                || wv.power_mode_anim.is_some()
+                || wv.power_mode_state.as_ref() != Some(&next_state);
+            wv.width_dips = live_w;
+            wv.power_mode_anim = None;
+            wv.power_mode_state = Some(next_state);
+            if changed {
+                wv.last_key.clear();
+            }
+            return (false, changed);
+        }
+        let mut needs_bounds = false;
+        if let Some(anim) = wv.power_mode_anim.as_mut() {
+            if anim.to != next_state || (anim.target_width - live_w).abs() > 0.5 {
+                let prev_reserve = anim.window_reserve(wv.width_dips);
+                anim.retarget(next_state.clone(), live_w);
+                if anim.window_reserve(wv.width_dips) > prev_reserve + 0.5 {
+                    needs_bounds = true;
+                }
+                wv.last_key.clear();
+            }
+            wv.power_mode_state = Some(next_state);
+            return (true, needs_bounds);
+        }
+        let prev_state = wv
+            .power_mode_state
+            .clone()
+            .unwrap_or_else(|| next_state.clone());
+        let started =
+            PowerModeChipAnim::begin(prev_state, next_state.clone(), wv.width_dips, live_w, true);
+        wv.power_mode_state = Some(next_state);
+        if let Some(anim) = started {
+            if anim.window_reserve(wv.width_dips) > 0.5 {
+                needs_bounds = true;
+            }
+            wv.power_mode_anim = Some(anim);
+            wv.last_key.clear();
+            return (true, needs_bounds);
+        }
+        (false, false)
     }
 
     /// Synchronises the Keep Awake chip's smooth width + content transition against
@@ -1787,24 +1898,31 @@ impl DockState {
         let mut width_changed = false;
         let mut awake_animating = false;
         let awake_anim_allowed = self.awake_motion_enabled();
+        let power_mode_anim_allowed = self.power_mode_motion_enabled();
         // A resizing widget reflows the strip: its neighbours and the pill
         // glide from where they show (captured only when a width jumps; the
-        // Keep Awake chip animates its own width smoothly so it skips FLIP).
+        // Keep Awake and Power Mode chips animate their own width smoothly so they skip FLIP).
         let reflow = if live_widths
             .iter()
             .zip(&self.widget_visuals)
             .any(|((_, live_w), wv)| {
-                !(awake_anim_allowed && widgets::registry::canonical_widget_id(wv.id) == "awake")
-                    && (live_w - wv.width_dips).abs() > 0.5
+                let cid = widgets::registry::canonical_widget_id(wv.id);
+                let self_animated = (awake_anim_allowed && cid == "awake")
+                    || (power_mode_anim_allowed && cid == "powermode");
+                !self_animated && (live_w - wv.width_dips).abs() > 0.5
             }) {
             self.reflow_snapshot()
         } else {
             None
         };
         for (index, (id, live_w)) in live_widths.into_iter().enumerate() {
-            let is_awake = widgets::registry::canonical_widget_id(id) == "awake";
-            if is_awake {
+            let cid = widgets::registry::canonical_widget_id(id);
+            if cid == "awake" {
                 let (animating, needs_bounds) = self.sync_awake_transition(index, live_w);
+                awake_animating |= animating;
+                width_changed |= needs_bounds;
+            } else if cid == "powermode" {
+                let (animating, needs_bounds) = self.sync_power_mode_transition(index, live_w);
                 awake_animating |= animating;
                 width_changed |= needs_bounds;
             } else {

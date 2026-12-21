@@ -43,6 +43,7 @@ pub mod net_monitor;
 pub mod notification_listener;
 pub mod outlook_auth;
 pub mod pins;
+pub mod power_mode;
 pub mod privacy_dots;
 pub mod quick_network;
 pub mod radio;

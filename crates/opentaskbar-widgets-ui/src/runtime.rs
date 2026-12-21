@@ -285,11 +285,45 @@ const REL_SOCIAL_TWITCH: u64 = 1 << 28;
 const REL_SOCIAL_KICK: u64 = 1 << 29;
 const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
 const REL_SOCIAL_X: u64 = 1 << 31;
+const REL_POWER_MODE: u64 = 1 << 32;
 
 impl WidgetRuntime {
     /// Monotonic seconds on the media timeline clock.
     pub fn now_secs(&self) -> f64 {
         self.timeline_epoch.elapsed().as_secs_f64()
+    }
+
+    /// Re-queries the power mode / plan snapshot upon receiving a live OS power notification.
+    /// Never called on periodic timer ticks (zero polling).
+    pub fn refresh_power_mode(&mut self) -> bool {
+        let changed = self
+            .power_mode
+            .lock()
+            .map(|mut ctrl| ctrl.refresh())
+            .unwrap_or(false);
+        if changed {
+            self.tooltip_text = None;
+        }
+        if let Ok(slot) = self.power_mode_live_update.lock()
+            && let Some(handle) = slot.as_ref()
+        {
+            handle.notify();
+        }
+        changed
+    }
+
+    /// Thread-safe callback waking any open Power Mode flyout from OS notification threads
+    /// or reentrant `WM_POWERBROADCAST` delivery without borrowing `&mut DockState`.
+    #[must_use]
+    pub fn power_mode_live_notify_cb(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let live_update = Arc::clone(&self.power_mode_live_update);
+        Arc::new(move || {
+            if let Ok(slot) = live_update.lock()
+                && let Some(handle) = slot.as_ref()
+            {
+                handle.notify();
+            }
+        })
     }
 
     /// Returns the revision-cached adaptive ambient palette for the active SMTC cover artwork.
@@ -657,6 +691,7 @@ impl WidgetRuntime {
             (REL_GITHUB_ACTIVITY, "githubactivity"),
             (REL_EMAIL, "email"),
             (REL_BRIGHTNESS, "brightness"),
+            (REL_POWER_MODE, "powermode"),
             (REL_SOCIAL_YOUTUBE, "social_youtube"),
             (REL_SOCIAL_TWITCH, "social_twitch"),
             (REL_SOCIAL_KICK, "social_kick"),
@@ -942,6 +977,14 @@ impl WidgetRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 screen_time::ChipCache::default();
             opentaskbar_platform::screen_time::release_identity_cache();
+        }
+        if released & REL_POWER_MODE != 0 {
+            if let Ok(mut ctrl) = self.power_mode.lock() {
+                ctrl.clear_cached();
+            }
+            if let Ok(mut slot) = self.power_mode_live_update.lock() {
+                *slot = None;
+            }
         }
         if released & REL_MARKETS != 0 {
             {

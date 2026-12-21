@@ -2,7 +2,7 @@
 //!
 //! Built-in catalog categories:
 //! - `Time & Weather`    (9): `clock`, `prayer`, `weather`, `dayprogress`, `weekprogress`, `monthprogress`, `yearprogress`, `stopwatch`, `countdown`
-//! - `System & Hardware` (5): `stats`, `netspeed`, `battery`, `bluetoothbattery`, `storage`
+//! - `System & Hardware` (6): `stats`, `netspeed`, `battery`, `powermode`, `bluetoothbattery`, `storage`
 //! - `AI Quotas`         (9): `aiusage_claude`, `aiusage_codex`,
 //!   `aiusage_opencode`, `aiusage_copilot`, `aiusage_deepseek`,
 //!   `aiusage_ollama`, `aiusage_kimi`, `aiusage_openrouter`, `aiusage_cursor`
@@ -41,6 +41,7 @@ pub mod custom_widgets;
 pub mod focus_break;
 mod local_store;
 pub mod local_widgets;
+pub mod power_mode;
 pub mod registry;
 pub mod reminders;
 pub mod screen_time;

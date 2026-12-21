@@ -1776,7 +1776,10 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::PrayerGrid { items, .. } => prayer_grid_height_px(items.len(), dpi),
         FlyoutBlock::PeriodVisual(visual) => period_visual_height_px(visual, dpi, content_w),
         FlyoutBlock::PeriodFooter { .. } => s(54.0),
-        FlyoutBlock::ScreenTimePanel(_) => screen_time_layout_metrics(dpi).total_h,
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            screen_time_layout_metrics(panel, dpi, content_w).total_h
+        }
+        FlyoutBlock::PowerModePanel(panel) => power_mode_panel_height_px(panel, content_w, dpi),
     }
 }
 
@@ -2882,6 +2885,9 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     ));
                 }
                 y += m.total_h;
+            }
+            FlyoutBlock::PowerModePanel(panel) => {
+                y += layout_power_mode_panel(panel, pad, content_w, y, dpi, &mut targets);
             }
         }
     }

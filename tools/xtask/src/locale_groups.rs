@@ -109,6 +109,7 @@ const RULES: &[(&str, &[&str])] = &[
             "ScreenTime",
             "Finance",
             "Calendar",
+            "PowerMode",
         ],
     ),
     (
@@ -231,6 +232,8 @@ mod tests {
         assert_eq!(category_for("DockEditUngroupItem"), "dock");
         assert_eq!(category_for("ThemeFieldName"), "themes");
         assert_eq!(path_for("BrightnessLinkAll"), "widgets.BrightnessLinkAll");
+        assert_eq!(path_for("PowerModeOnBattery"), "widgets.PowerModeOnBattery");
+        assert_eq!(category_for("WidgetPowerMode"), "widgets");
         assert_eq!(category_for("CompletelyUnknown"), "other");
     }
 }

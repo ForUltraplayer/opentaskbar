@@ -129,6 +129,8 @@ pub fn show_flyout_impl<'a>(
             wide(
                 &if let Some(FlyoutBlock::ScreenTimePanel(panel)) = spec.blocks.first() {
                     format!("{} · {}", panel.header_title, panel.today_total_text)
+                } else if let Some(panel) = power_mode_panel(&spec) {
+                    panel.title.clone()
                 } else if !is_tray {
                     String::new()
                 } else if spec.title.is_empty() {
@@ -244,6 +246,9 @@ pub fn show_flyout_impl<'a>(
     let screen_time_active = screen_time_anim
         .as_ref()
         .is_some_and(|anim| anim.is_active());
+    let pm_motion = animate && power_mode_motion_enabled();
+    let power_mode_anim = power_mode_panel(&spec)
+        .map(|panel| PowerModeAnimState::new(panel, pm_motion, Instant::now()));
     let mut state = Box::new(FlyoutState {
         hwnd,
         tag: tag.to_owned(),
@@ -303,6 +308,7 @@ pub fn show_flyout_impl<'a>(
         hover_frame: Instant::now(),
         screen_time_anim,
         screen_time_frame: Instant::now(),
+        power_mode_anim,
         row_drag: None,
         dragging_slider: None,
         editing: None,
@@ -335,12 +341,18 @@ pub fn show_flyout_impl<'a>(
         );
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        if (animate || screen_time_active)
+        if (animate || screen_time_active || state.power_mode_anim_active())
             && SetTimer(hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) == 0
         {
             state.animating = false;
             if let Some(anim) = state.screen_time_anim.as_mut() {
                 anim.snap_all();
+            }
+            if let (Some(panel), Some(anim)) = (
+                power_mode_panel(&state.spec),
+                state.power_mode_anim.as_mut(),
+            ) {
+                anim.sync_spec(panel, false, Instant::now());
             }
             state.apply_alpha(1.0);
             SetWindowPos(

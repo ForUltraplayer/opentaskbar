@@ -785,6 +785,15 @@ fn with_preview_fixtures(
             *percent = Some(75);
             *monitor_count = 2;
         }
+        WidgetChipSpec::PowerMode {
+            mode,
+            label,
+            available,
+        } if !*available => {
+            *mode = opentaskbar_ui::chip_spec::PowerModeChipLevel::Balanced;
+            *label = loc::t("PowerModeShortBalanced").into();
+            *available = true;
+        }
         _ => {}
     }
     (spec, ChipPaintData::Live)

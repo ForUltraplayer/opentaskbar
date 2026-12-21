@@ -822,6 +822,21 @@ pub(crate) struct FlyoutTargetKey<S> {
 }
 
 impl FlyoutTargetKey<&str> {
+    pub(crate) const fn action(id: u32) -> Self {
+        Self {
+            manage: false,
+            owner: FlyoutTargetOwner::Action(id),
+            slot: 0,
+        }
+    }
+
+    pub(crate) const fn action_id(self) -> Option<u32> {
+        match self.owner {
+            FlyoutTargetOwner::Action(id) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn to_owned_key(self) -> FlyoutTargetKey<String> {
         FlyoutTargetKey {
             manage: self.manage,
@@ -2175,6 +2190,8 @@ pub enum FlyoutBlock {
     /// Local Screen Time dashboard panel with hero total, 7-day mini chart,
     /// selectable 7-day bar chart, and animated top-5 app breakdown.
     ScreenTimePanel(Box<ScreenTimePanelSpec>),
+    /// Dedicated animated Power Mode panel (modes + power plans + footer link).
+    PowerModePanel(super::power_mode::PowerModePanelSpec),
 }
 
 #[derive(Clone, Debug, PartialEq)]

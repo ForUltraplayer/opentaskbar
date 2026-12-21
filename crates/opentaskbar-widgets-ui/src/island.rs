@@ -2408,6 +2408,65 @@ impl WidgetRuntime {
                     ],
                 )
             }
+            "powermode" => {
+                let (headline, subtitle, active_mode, active_plan_name, overlay_supported) =
+                    self.power_mode.lock().map_or_else(
+                        |_| {
+                            (
+                                loc::t("PowerModeUnavailable"),
+                                String::new(),
+                                opentaskbar_platform::power_mode::PowerMode::Balanced,
+                                None,
+                                false,
+                            )
+                        },
+                        |mut ctrl| {
+                            let snap = ctrl.ensure_snapshot().clone();
+                            let active_plan_name = snap
+                                .plans
+                                .iter()
+                                .find(|p| p.is_active)
+                                .map(|p| p.name.clone());
+                            let headline = ctrl.active_mode_label().to_owned();
+                            let subtitle = ctrl.source_label().to_owned();
+                            (
+                                headline,
+                                subtitle,
+                                snap.active_mode(),
+                                active_plan_name,
+                                snap.overlay_supported,
+                            )
+                        },
+                    );
+                let mut rows = vec![row(loc::t("WidgetPowerMode"), headline.clone(), None)];
+                if let Some(plan) = active_plan_name {
+                    rows.push(row(loc::t("PowerModePlanSection"), plan, None));
+                }
+                let actions = if overlay_supported {
+                    vec![
+                        act(
+                            "efficiency",
+                            loc::t("PowerModeShortEfficiency"),
+                            active_mode
+                                == opentaskbar_platform::power_mode::PowerMode::BestEfficiency,
+                        ),
+                        act(
+                            "balanced",
+                            loc::t("PowerModeShortBalanced"),
+                            active_mode == opentaskbar_platform::power_mode::PowerMode::Balanced,
+                        ),
+                        act(
+                            "performance",
+                            loc::t("PowerModeShortPerformance"),
+                            active_mode
+                                == opentaskbar_platform::power_mode::PowerMode::BestPerformance,
+                        ),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                make_spec(headline, subtitle, rows, actions)
+            }
             "quicksettings" => make_spec(
                 title.clone(),
                 format!(
@@ -3288,6 +3347,25 @@ impl WidgetRuntime {
                 true
             }
             ("brightness", "toggle_link") => true,
+            ("powermode", action @ ("efficiency" | "balanced" | "performance")) => {
+                let mode = match action {
+                    "efficiency" => opentaskbar_platform::power_mode::PowerMode::BestEfficiency,
+                    "performance" => opentaskbar_platform::power_mode::PowerMode::BestPerformance,
+                    _ => opentaskbar_platform::power_mode::PowerMode::Balanced,
+                };
+                let ok = self
+                    .power_mode
+                    .lock()
+                    .map(|mut ctrl| {
+                        let source = ctrl.ensure_snapshot().source;
+                        ctrl.set_power_mode(source, mode).is_ok()
+                    })
+                    .unwrap_or(false);
+                if ok {
+                    self.tooltip_text = None;
+                }
+                ok
+            }
             ("quicksettings", "wifi") => {
                 self.toggle_radio("wifi");
                 true

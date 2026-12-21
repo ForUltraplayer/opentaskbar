@@ -314,6 +314,27 @@ impl std::fmt::Debug for ScreenTimeChipApp {
     }
 }
 
+/// Visual power mode level for the dock pill gauge icon and transitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum PowerModeChipLevel {
+    Efficiency,
+    #[default]
+    Balanced,
+    Performance,
+}
+
+impl PowerModeChipLevel {
+    /// Normalized gauge position in `[0.0, 1.0]`.
+    #[must_use]
+    pub const fn gauge_ratio(self) -> f32 {
+        match self {
+            Self::Efficiency => 0.14,
+            Self::Balanced => 0.50,
+            Self::Performance => 0.88,
+        }
+    }
+}
+
 /// Exact reference 1-to-1 dock widget specs ported from `Widgets/*.xaml` and `Widgets/*.cs`.
 #[derive(Clone, Debug)]
 pub enum WidgetChipSpec {
@@ -351,6 +372,12 @@ pub enum WidgetChipSpec {
         label: String,
         remaining: Option<String>,
         keep_display: bool,
+    },
+    /// Power mode pill: compact vector gauge icon reflecting the active mode + short label.
+    PowerMode {
+        mode: PowerModeChipLevel,
+        label: std::sync::Arc<str>,
+        available: bool,
     },
     /// `WeatherWidget.cs`: `[Icon 20px] [18px Bold Temp] [Place / Condition] | [Today / High/Low]` or unavailable text
     Weather {
@@ -930,6 +957,16 @@ impl WidgetChipSpec {
                     ),
                 ]
             }
+            Self::PowerMode {
+                label, available, ..
+            } => vec![line(
+                "WidgetPowerMode",
+                if *available {
+                    label.to_string()
+                } else {
+                    loc::t("PowerModeUnavailable")
+                },
+            )],
             Self::Weather {
                 available,
                 temp,
@@ -1562,6 +1599,10 @@ impl WidgetChipSpec {
                 let text_w = measure(&txt, 12.0, true, false)?;
                 Some(audio_chip_width(text_w))
             }
+            Self::PowerMode { label, .. } => {
+                let text_w = measure(label, 12.0, true, false)?;
+                Some(power_mode_chip_width(text_w))
+            }
             _ => None,
         }
     }
@@ -1585,6 +1626,7 @@ pub fn is_content_sized_count_widget(canonical_id: &str) -> bool {
             | "dev_dub"
             | "audio"
             | "screentime"
+            | "powermode"
     )
 }
 
@@ -1922,6 +1964,20 @@ pub fn screen_time_chip_width(icon_count: usize, text_w: f32) -> f32 {
         + SCREEN_TIME_PILL_PAD
 }
 
+pub const POWER_MODE_CHIP_PAD: f32 = 11.0;
+pub const POWER_MODE_CHIP_GAUGE: f32 = 16.0;
+pub const POWER_MODE_CHIP_GAP: f32 = 6.5;
+
+#[must_use]
+pub fn power_mode_chip_width(text_w: f32) -> f32 {
+    (POWER_MODE_CHIP_PAD
+        + POWER_MODE_CHIP_GAUGE
+        + POWER_MODE_CHIP_GAP
+        + text_w.max(0.0)
+        + POWER_MODE_CHIP_PAD)
+        .max(82.0)
+}
+
 impl ProductivityChip {
     /// Primary and secondary text for surfaces without a dedicated capsule.
     pub fn summary(&self) -> (String, String) {
@@ -2090,12 +2146,52 @@ pub struct AwakeChipCrossfade {
     pub progress: f32,
 }
 
+/// Snapshot of the Power Mode chip's visible state for external-change animations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerModeVisualState {
+    pub mode: PowerModeChipLevel,
+    pub label: std::sync::Arc<str>,
+    pub available: bool,
+}
+
+impl PowerModeVisualState {
+    /// Extracts the visible mode and label from a Power Mode chip spec.
+    #[must_use]
+    pub fn from_spec(spec: &WidgetChipSpec) -> Option<Self> {
+        let WidgetChipSpec::PowerMode {
+            mode,
+            label,
+            available,
+        } = spec
+        else {
+            return None;
+        };
+        Some(Self {
+            mode: *mode,
+            label: label.clone(),
+            available: *available,
+        })
+    }
+}
+
+/// Active transition state for the Power Mode dock pill: spring-driven needle ratio
+/// plus crossfade progress (`0.0..=1.0`) between the previous and next labels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowerModeChipTransition {
+    pub from_label: std::sync::Arc<str>,
+    pub to_label: std::sync::Arc<str>,
+    pub needle_ratio: f32,
+    pub progress: f32,
+    pub available: bool,
+}
+
 /// Additional chip data normally supplied by the dock's live caches.
 pub enum ChipPaintData {
     Live,
     Media(MediaChipHint),
     Storage(HashMap<String, f32>),
     AwakeTransition(AwakeChipCrossfade),
+    PowerModeTransition(PowerModeChipTransition),
 }
 
 #[cfg(test)]

@@ -1579,10 +1579,14 @@ pub fn catalog(
     }
 
     for widget in widgets {
-        let keywords = if widget.id == "brightness" {
-            "brightness monitorian ddc ci screen backlight display dimmer sun unison link"
-        } else {
-            widget.id
+        let keywords = match widget.id {
+            "brightness" => {
+                "brightness monitorian ddc ci screen backlight display dimmer sun unison link"
+            }
+            "powermode" => {
+                "power mode plan efficiency balanced performance battery plugged ac dc gauge"
+            }
+            other => other,
         };
         entries.push(SettingsSearchEntry {
             page: SettingsPage::Widgets,

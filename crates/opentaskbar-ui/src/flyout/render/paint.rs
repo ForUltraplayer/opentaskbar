@@ -67,6 +67,7 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .map(|target| target.id);
         let hovered_id = self.hovered_id;
+        let power_mode_anim = self.power_mode_anim.as_ref();
         let grid_active_id = self.tray_ui.active_id(hovered_id, focused_id);
         let hover_pt = self.hover_pt;
         let row_drag = self.row_drag;
@@ -7415,6 +7416,19 @@ impl FlyoutState<'_> {
                             &pal,
                         );
                     }
+                    FlyoutBlock::PowerModePanel(panel) => {
+                        let fallback_anim;
+                        let anim = if let Some(anim) = power_mode_anim {
+                            anim
+                        } else {
+                            fallback_anim = PowerModeAnimState::settled(panel);
+                            &fallback_anim
+                        };
+                        y += paint_power_mode_panel(
+                            d2d, panel, anim, pad, content_w, y, dpi, is_dark, &pal, system_ink,
+                            hovered_id, focused_id,
+                        );
+                    }
                     other => {
                         let _ = super::team_b::paint_team_b_block(d2d, &team_b_ctx, &mut y, other);
                     }
@@ -7676,6 +7690,7 @@ pub fn render_flyout_spec_offscreen(
             _ => None,
         }),
         screen_time_frame: Instant::now(),
+        power_mode_anim: power_mode_panel(spec).map(PowerModeAnimState::settled),
         row_drag: None,
         dragging_slider: None,
         editing: None,
@@ -7925,7 +7940,11 @@ pub(crate) fn offscreen_state(
     let viewport_h_px = (height_px - content_top_px - pad).max(1);
     // The grid tooltip depends on the hovered icon, so resolve it like a live move.
     let hovered_id = hover_pt
-        .filter(|_| tray_grid_cells(spec).is_some() || is_screen_time_panel(spec))
+        .filter(|_| {
+            tray_grid_cells(spec).is_some()
+                || is_screen_time_panel(spec)
+                || has_power_mode_panel(spec)
+        })
         .and_then(|(x, y)| {
             let point = (x as i32, y as i32);
             resolve_hit_target(&targets, None, content_top_px, viewport_h_px, 0, 0, point)
@@ -8017,6 +8036,7 @@ pub(crate) fn offscreen_state(
         hover_frame: now,
         screen_time_anim,
         screen_time_frame: now,
+        power_mode_anim: power_mode_panel(spec).map(PowerModeAnimState::settled),
         row_drag: None,
         dragging_slider: None,
         editing: None,

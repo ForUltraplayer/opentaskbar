@@ -32,6 +32,125 @@ pub(crate) const SPRING_AWAKE_CONTENT: opentaskbar_ui::motion::ScalarSpringParam
         vel_eps: 0.02,
     };
 
+/// Crisp, subtly under-damped spring (`zeta = 0.72`, ~260 ms settle) for the Power Mode
+/// dock pill gauge needle so external mode changes feel fluid and mechanical.
+pub(crate) const SPRING_POWER_NEEDLE: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::ScalarSpringParams {
+        omega: 22.0,
+        zeta: 0.72,
+        min_bound: 0.0,
+        max_bound: 1.0,
+        pos_eps: 0.002,
+        vel_eps: 0.015,
+    };
+
+/// Smooth spring-needle + label crossfade + width reflow for the Power Mode dock pill.
+///
+/// Runs strictly while visible during ~260 ms state changes; dropped on settle so resting
+/// frames pay zero CPU/GPU cost.
+#[derive(Clone, Debug)]
+pub(crate) struct PowerModeChipAnim {
+    pub(crate) from: opentaskbar_ui::chip_spec::PowerModeVisualState,
+    pub(crate) to: opentaskbar_ui::chip_spec::PowerModeVisualState,
+    pub(crate) target_width: f32,
+    pub(crate) width_vel: f32,
+    pub(crate) needle_ratio: f32,
+    pub(crate) needle_vel: f32,
+    pub(crate) content_t: f32,
+    pub(crate) content_vel: f32,
+}
+
+impl PowerModeChipAnim {
+    pub(crate) fn begin(
+        from: opentaskbar_ui::chip_spec::PowerModeVisualState,
+        to: opentaskbar_ui::chip_spec::PowerModeVisualState,
+        current_width: f32,
+        target_width: f32,
+        animate: bool,
+    ) -> Option<Self> {
+        if !animate || !current_width.is_finite() || !target_width.is_finite() {
+            return None;
+        }
+        if from == to && (target_width - current_width).abs() <= 0.5 {
+            return None;
+        }
+        let content_t = if from == to { 1.0 } else { 0.0 };
+        Some(Self {
+            needle_ratio: from.mode.gauge_ratio(),
+            needle_vel: if from.mode == to.mode && from.label != to.label {
+                if to.mode.gauge_ratio() > 0.5 {
+                    -4.0
+                } else {
+                    4.0
+                }
+            } else {
+                0.0
+            },
+            from,
+            to,
+            target_width,
+            width_vel: 0.0,
+            content_t,
+            content_vel: 0.0,
+        })
+    }
+
+    pub(crate) fn retarget(
+        &mut self,
+        to: opentaskbar_ui::chip_spec::PowerModeVisualState,
+        target_width: f32,
+    ) {
+        if target_width.is_finite() {
+            self.target_width = target_width;
+        }
+        if to != self.to {
+            self.from = self.to.clone();
+            self.to = to;
+            self.content_t = 0.0;
+            self.content_vel = 0.0;
+        }
+    }
+
+    pub(crate) fn step(&mut self, width_dips: &mut f32, dt: f32) -> bool {
+        let width_moving = opentaskbar_ui::motion::step_scalar_spring(
+            width_dips,
+            &mut self.width_vel,
+            self.target_width,
+            dt,
+            SPRING_AWAKE_WIDTH,
+        );
+        let needle_moving = opentaskbar_ui::motion::step_scalar_spring(
+            &mut self.needle_ratio,
+            &mut self.needle_vel,
+            self.to.mode.gauge_ratio(),
+            dt,
+            SPRING_POWER_NEEDLE,
+        );
+        let content_moving = opentaskbar_ui::motion::step_scalar_spring(
+            &mut self.content_t,
+            &mut self.content_vel,
+            1.0,
+            dt,
+            SPRING_AWAKE_CONTENT,
+        );
+        width_moving || needle_moving || content_moving
+    }
+
+    pub(crate) fn window_reserve(&self, current_width: f32) -> f32 {
+        (self.target_width - current_width).max(0.0)
+    }
+
+    pub(crate) fn transition(&self) -> opentaskbar_ui::chip_spec::PowerModeChipTransition {
+        opentaskbar_ui::chip_spec::PowerModeChipTransition {
+            from_label: self.from.label.clone(),
+            to_label: self.to.label.clone(),
+            needle_ratio: self.needle_ratio.clamp(0.0, 1.0),
+            progress: self.content_t.clamp(0.0, 1.0),
+            available: self.to.available,
+        }
+    }
+}
+
 /// Smooth width + content crossfade for the Keep Awake dock chip.
 ///
 /// Active only during the ~220 ms state change; dropped on settle so resting
@@ -136,6 +255,8 @@ pub struct WidgetVisual {
     pub(crate) width_dips: f32,
     pub(crate) awake_state: Option<opentaskbar_ui::chip_spec::AwakeVisualState>,
     pub(crate) awake_anim: Option<AwakeChipTransition>,
+    pub(crate) power_mode_state: Option<opentaskbar_ui::chip_spec::PowerModeVisualState>,
+    pub(crate) power_mode_anim: Option<PowerModeChipAnim>,
     pub(crate) bg: VisualNode,
     pub(crate) media_ambient: Option<Box<MediaAmbientVisuals>>,
     pub(crate) live_ambient: Option<Box<DockLiveAmbient>>,
@@ -1175,6 +1296,7 @@ pub struct DockState {
     pub(crate) overflow_last_check: Option<Instant>,
     /// Main dock only: Core Audio push notifications for the default output volume.
     pub(crate) volume_watcher: Option<crate::platform::volume_watch::VolumeWatcher>,
+    pub(crate) power_mode_watcher: Option<crate::platform::power_mode::PowerModeWatcher>,
     /// ShrinkPriority compaction factor per widget while the dock overflows.
     pub(crate) widget_shrink: HashMap<&'static str, f32>,
     /// Current ambient-mode dim level (`1.0` = full opacity).
@@ -1995,6 +2117,7 @@ impl DockState {
             recently_closed_keys: Vec::new(),
             power_notify: 0,
             volume_watcher: None,
+            power_mode_watcher: None,
             session_locked: false,
             display_off: false,
             shell_hook_registered: false,

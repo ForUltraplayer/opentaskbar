@@ -14,6 +14,7 @@ const EXPECTED_BUILTIN_CATALOG_WIDGETS: &[(&str, &str)] = &[
     ("stats", "System & Hardware"),
     ("netspeed", "System & Hardware"),
     ("battery", "System & Hardware"),
+    ("powermode", "System & Hardware"),
     ("bluetoothbattery", "System & Hardware"),
     ("storage", "System & Hardware"),
     ("aiusage_claude", "AI Quotas"),

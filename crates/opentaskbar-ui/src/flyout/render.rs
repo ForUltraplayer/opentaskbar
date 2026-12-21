@@ -93,6 +93,8 @@ pub struct FlyoutState<'a> {
     /// Spring-driven motion channels for [`FlyoutBlock::ScreenTimePanel`].
     pub(crate) screen_time_anim: Option<Box<ScreenTimeMotion>>,
     pub(crate) screen_time_frame: Instant,
+    /// Animated springs/crossfades for `FlyoutBlock::PowerModePanel` (parked when settled).
+    pub(crate) power_mode_anim: Option<PowerModeAnimState>,
     /// A pressed row of a drag group, until the button is released.
     pub(crate) row_drag: Option<RowDrag>,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.

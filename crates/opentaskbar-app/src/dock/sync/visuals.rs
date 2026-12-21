@@ -81,6 +81,11 @@ impl DockState {
                     widget.last_key.clear();
                     awake_snapped.push(idx);
                 }
+                if let Some(anim) = widget.power_mode_anim.take() {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_snapped.push(idx);
+                }
             }
             if !awake_snapped.is_empty() {
                 for idx in awake_snapped {
@@ -573,6 +578,7 @@ impl DockState {
             );
         }
         let awake_motion = self.awake_motion_enabled();
+        let power_mode_motion = self.power_mode_motion_enabled();
         let mut awake_repaint = Vec::new();
         let mut awake_settled = false;
         for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
@@ -593,6 +599,23 @@ impl DockState {
                     awake_settled = true;
                 } else if anim.step(&mut widget.width_dips, dt) {
                     widget.awake_anim = Some(anim);
+                    awake_repaint.push(idx);
+                    moving = true;
+                } else {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    awake_settled = true;
+                }
+            }
+            if let Some(mut anim) = widget.power_mode_anim.take() {
+                if !power_mode_motion {
+                    widget.width_dips = anim.target_width;
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    awake_settled = true;
+                } else if anim.step(&mut widget.width_dips, dt) {
+                    widget.power_mode_anim = Some(anim);
                     awake_repaint.push(idx);
                     moving = true;
                 } else {

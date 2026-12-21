@@ -416,6 +416,7 @@ pub const WIDGET_GLYPHS: &[(&str, &str)] = &[
     ("stats", "\u{E9D9}"),
     ("netspeed", "\u{E8AB}"),
     ("battery", "\u{E850}"),
+    ("powermode", "\u{EC4A}"),
     ("bluetoothbattery", "\u{E702}"),
     ("storage", "\u{EDA2}"),
     ("media", "\u{E8D6}"),

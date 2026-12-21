@@ -338,6 +338,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
         include_str!("gallery.rs"),
         include_str!("layout.rs"),
         include_str!("model.rs"),
+        include_str!("power_mode.rs"),
         include_str!("render.rs"),
         include_str!("render/charts.rs"),
         include_str!("render/helpers.rs"),

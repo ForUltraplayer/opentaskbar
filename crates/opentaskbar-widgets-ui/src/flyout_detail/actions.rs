@@ -2919,6 +2919,56 @@ impl WidgetRuntime {
                 }
                 return Self::flyout_settings_changed("brightness", settings_changed);
             }
+            // Power Mode & Power Plan switcher (event-driven, animated gauge + gliding highlight)
+            "powermode" => {
+                let _ = self.refresh_power_mode();
+                let mut session = power_mode::PowerModeFlyoutSession::default();
+                let init = {
+                    let Ok(mut ctrl) = self.power_mode.lock() else {
+                        return false;
+                    };
+                    session.last_live_source = Some(ctrl.ensure_snapshot().source);
+                    ctrl.panel(&mut session)
+                };
+                let live_handle = flyout::LiveUpdateHandle::new();
+                if let Ok(mut slot) = self.power_mode_live_update.lock() {
+                    *slot = Some(live_handle.clone());
+                }
+                flyout::set_next_live_update_handle(Some(live_handle));
+                flyout::show_flyout_live_with_options(
+                    "powermode",
+                    owner_hwnd,
+                    is_dark,
+                    anchor_x,
+                    anchor_y,
+                    init,
+                    border,
+                    options,
+                    |ev| {
+                        let outcome = self
+                            .power_mode
+                            .lock()
+                            .map(|mut ctrl| {
+                                power_mode::handle_power_mode_flyout_event(
+                                    &mut ctrl,
+                                    &mut session,
+                                    ev,
+                                    |uri| pins::launch(uri.to_owned()),
+                                )
+                            })
+                            .unwrap_or(LiveOutcome::Close);
+                        if matches!(outcome, LiveOutcome::Update(_)) {
+                            self.tooltip_text = None;
+                        }
+                        outcome
+                    },
+                );
+                if let Ok(mut slot) = self.power_mode_live_update.lock() {
+                    *slot = None;
+                }
+                self.tooltip_text = None;
+                return false;
+            }
             // Exact `AudioWidget.PopulateFlyout` (live interactive Output + Input mixer!)
             "audio" => {
                 let mut picker = None;

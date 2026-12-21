@@ -3499,6 +3499,21 @@ impl ChipPaint<'_> {
                 (cf.progress.clamp(0.0, 1.0) * 100.0).round() as u32
             );
         }
+        let power_mode_transition = wv
+            .power_mode_anim
+            .as_ref()
+            .map(PowerModeChipAnim::transition);
+        if let Some(tr) = &power_mode_transition {
+            use std::fmt::Write as _;
+            let _ = write!(
+                key,
+                "|pm={}>{}:n={}@{}",
+                tr.from_label,
+                tr.to_label,
+                (tr.needle_ratio.clamp(0.0, 1.0) * 200.0).round() as u32,
+                (tr.progress.clamp(0.0, 1.0) * 100.0).round() as u32
+            );
+        }
         if self.vertical_settings.is_some() {
             key.push_str("|vertical");
         }
@@ -3521,9 +3536,10 @@ impl ChipPaint<'_> {
                 self.chrome,
             )
         } else {
-            let paint_data = match awake_crossfade {
-                Some(cf) => dcomp::ChipPaintData::AwakeTransition(cf),
-                None => dcomp::ChipPaintData::Live,
+            let paint_data = match (awake_crossfade, power_mode_transition) {
+                (Some(cf), _) => dcomp::ChipPaintData::AwakeTransition(cf),
+                (_, Some(tr)) => dcomp::ChipPaintData::PowerModeTransition(tr),
+                (None, None) => dcomp::ChipPaintData::Live,
             };
             engine.create_widget_chip_surface_with_data(
                 spec,

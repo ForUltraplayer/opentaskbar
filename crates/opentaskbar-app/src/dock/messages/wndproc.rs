@@ -61,6 +61,24 @@ thread_local! {
     /// a chorded right+left release must not drop capture while right is still down.
     static CAPTURED_BUTTONS: std::cell::Cell<(usize, u8)> = const { std::cell::Cell::new((0, 0)) };
     static INTENTIONAL_CAPTURE_RELEASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Wakeup hook for an open modal Power Mode flyout when `WM_POWERBROADCAST` or
+    /// `WM_APP_POWER_MODE_CHANGED` arrives while `DockWndProcGuard` is held.
+    static POWER_MODE_LIVE_WAKEUP: std::cell::RefCell<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn set_power_mode_live_wakeup(cb: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+    POWER_MODE_LIVE_WAKEUP.with(|slot| {
+        *slot.borrow_mut() = cb;
+    });
+}
+
+fn wake_power_mode_flyout_reentrant() {
+    POWER_MODE_LIVE_WAKEUP.with(|slot| {
+        if let Some(cb) = slot.borrow().as_ref() {
+            cb();
+        }
+    });
 }
 pub(crate) const CAP_LEFT: u8 = 1;
 pub(crate) const CAP_RIGHT: u8 = 2;
@@ -424,6 +442,13 @@ unsafe extern "system" fn dock_wnd_proc(
                 // `tick_pending` with one fresh WM_APP_VSYNC instead of stalling permanently.
                 mark_vsync_dropped(hwnd as usize);
             }
+        }
+        if msg == WM_APP_POWER_MODE_CHANGED
+            || (msg == WM_POWERBROADCAST
+                && crate::platform::power_mode::is_power_mode_broadcast(wparam, lparam))
+        {
+            wake_power_mode_flyout_reentrant();
+            return if msg == WM_POWERBROADCAST { 1 } else { 0 };
         }
         if msg == WM_APP_DISMISS_POPUPS {
             crate::ui::flyout::dismiss_active_flyout();
@@ -1150,6 +1175,10 @@ unsafe extern "system" fn dock_wnd_proc(
             state.handle_audio_endpoint_changed();
             0
         }
+        WM_APP_POWER_MODE_CHANGED => {
+            state.handle_power_mode_notification();
+            0
+        }
         WM_APP_OVERLAY_ICONS => {
             if !state.is_suspended() {
                 state.update_visuals();
@@ -1407,6 +1436,9 @@ unsafe extern "system" fn dock_wnd_proc(
                 }
             } else if event == crate::dock::screen_time::PBT_APMSUSPEND && !state.is_secondary {
                 state.widget_runtime.on_screen_time_suspend();
+            }
+            if crate::platform::power_mode::is_power_mode_broadcast(wparam, lparam) {
+                state.handle_power_mode_notification();
             }
             1
         }
@@ -1768,7 +1800,9 @@ unsafe extern "system" fn dock_wnd_proc(
             crate::ui::flyout::dismiss_active_flyout();
             sync_escape_hook_for_drag(hwnd as usize, false);
             state.set_clipboard_history_listener(false);
+            state.power_mode_watcher = None;
             if !state.is_secondary {
+                set_power_mode_live_wakeup(None);
                 sync_keyboard_hook(false);
                 // Unhook on this thread, then persist the batched tracker data.
                 state.screen_time_hook = None;
@@ -3222,6 +3256,45 @@ impl DockState {
         // The audio widget and its tooltip must follow the new device now, not
         // on the next 2 s poll.
         self.update_visuals();
+    }
+
+    /// Live OS notification for a power mode overlay, active plan, or AC/DC source change.
+    /// Animates the dock pill smoothly when visible; costs zero wakeups when hidden or unchanged.
+    pub(crate) fn handle_power_mode_notification(&mut self) {
+        let Some(watcher) = self.power_mode_watcher.as_ref() else {
+            return;
+        };
+        let _ = watcher.take_pending();
+        let changed = self.widget_runtime.refresh_power_mode();
+        if !changed {
+            return;
+        }
+        self.tooltip_cache = None;
+        if let Some(index) = self
+            .widget_visuals
+            .iter()
+            .position(|wv| widgets::registry::canonical_widget_id(wv.id) == "powermode")
+        {
+            let id = self.widget_visuals[index].id;
+            let live_w = self.widget_open_width_for(id);
+            let (animating, needs_bounds) = self.sync_power_mode_transition(index, live_w);
+            let _ = self.paint_dock_widget_chip(index);
+            if needs_bounds {
+                self.sync_window_bounds();
+            }
+            if animating {
+                self.ensure_animation();
+            }
+            if !self.is_suspended() && !self.target_hidden {
+                self.update_visuals();
+            }
+        }
+        if !self.is_secondary
+            && self.settings.is_widget_enabled("powermode")
+            && let Some(island) = &mut self.dynamic_island
+        {
+            island.tick();
+        }
     }
 
     fn show_volume_change(&mut self, vol: u32, muted: bool) {

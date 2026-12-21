@@ -46,6 +46,7 @@ pub(crate) struct AccessibleItems {
 pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
     tag == "tray"
         || is_screen_time_panel(spec)
+        || has_power_mode_panel(spec)
         || tag.starts_with("stack:")
         // App group flyouts carry their id as the tag; their spec is the
         // editable title plus the member tile grid.
@@ -97,6 +98,7 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
         FlyoutBlock::TextInput {
             id: field, label, ..
         } if *field == id => Some(label),
+        FlyoutBlock::PowerModePanel(panel) => panel.accessible_name_for(id),
         _ => None,
     })
 }
@@ -156,12 +158,29 @@ fn tray_row_accessible_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> 
     None
 }
 
+fn element_key(spec: &FlyoutSpec, id: u32) -> Option<FlyoutTargetKey<&str>> {
+    if let Some(panel) = power_mode_panel(spec) {
+        return panel
+            .accessible_name_for(id)
+            .map(|_| FlyoutTargetKey::action(id));
+    }
+    flyout_target_key(spec, id)
+}
+
+fn element_id(spec: &FlyoutSpec, key: FlyoutTargetKey<&str>) -> Option<u32> {
+    if let Some(panel) = power_mode_panel(spec) {
+        let id = key.action_id()?;
+        return panel.accessible_name_for(id).is_some().then_some(id);
+    }
+    flyout_target_id(spec, key)
+}
+
 impl AccessibleItems {
     /// Hit-target id an invocation carrying `token` activates in `spec`, or
     /// `None` when its icon or button is no longer there.
     pub(crate) fn invocation_target(&self, token: usize, spec: &FlyoutSpec) -> Option<u32> {
         let item = self.items.iter().find(|item| item.token == token)?;
-        flyout_target_id(spec, item.key.as_key())
+        element_id(spec, item.key.as_key())
     }
 
     /// Brings the child windows in line with the painted targets. Does nothing,
@@ -177,7 +196,7 @@ impl AccessibleItems {
             targets.iter().filter_map(|target| {
                 let name = element_name(spec, target.id)
                     .or_else(|| tray_row_accessible_name(spec, target.id))?;
-                let key = flyout_target_key(spec, target.id)?;
+                let key = element_key(spec, target.id)?;
                 let scroll = if target.in_header() { 0 } else { scroll };
                 let rc = target.rect;
                 Some((

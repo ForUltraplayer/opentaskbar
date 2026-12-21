@@ -550,6 +550,44 @@ impl FlyoutState<'_> {
         true
     }
 
+    /// Returns `true` when the Power Mode panel has an in-flight spring, stagger, or hover/press animation.
+    pub(crate) fn power_mode_anim_active(&self) -> bool {
+        power_mode_panel(&self.spec)
+            .zip(self.power_mode_anim.as_ref())
+            .is_some_and(|(panel, anim)| anim.is_active(panel))
+    }
+
+    /// Starts `TIMER_ANIM` when Power Mode panel motion becomes active while idle.
+    pub(crate) fn ensure_power_mode_anim_timer(&mut self) {
+        if self.closing || !self.power_mode_anim_active() {
+            return;
+        }
+        if !self.animating
+            && !self.hover_anim
+            && self.height_anim.is_none()
+            && unsafe { SetTimer(self.hwnd, TIMER_ANIM, flyout_anim_interval_ms(), None) } == 0
+            && let (Some(panel), Some(anim)) =
+                (power_mode_panel(&self.spec), self.power_mode_anim.as_mut())
+        {
+            anim.sync_spec(panel, false, Instant::now());
+        }
+    }
+
+    /// Syncs pointer hover/press micro-interaction state into `power_mode_anim`.
+    fn sync_power_mode_interaction(&mut self) {
+        let Some(anim) = self.power_mode_anim.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let motion = power_mode_motion_enabled();
+        if anim.sync_interaction(self.hovered_id, self.pressed_id, motion, now) {
+            unsafe {
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+            self.ensure_power_mode_anim_timer();
+        }
+    }
+
     /// Keeps the animation timer running while hover intensities settle. The timer interval
     /// reuses the flyout animation cadence and is stopped once everything is at rest, so an
     /// idle flyout does not render continuously.
@@ -692,6 +730,18 @@ impl FlyoutState<'_> {
         self.strip_content_w_px = strip_w;
         self.targets = targets;
         self.keyboard_index = keyboard_index;
+        if let Some(panel) = power_mode_panel(&self.spec) {
+            let now = Instant::now();
+            let motion = power_mode_motion_enabled();
+            if let Some(anim) = self.power_mode_anim.as_mut() {
+                anim.sync_spec(panel, motion, now);
+            } else {
+                self.power_mode_anim = Some(PowerModeAnimState::new(panel, motion, now));
+            }
+            self.ensure_power_mode_anim_timer();
+        } else {
+            self.power_mode_anim = None;
+        }
         if width_px != self.width_px || new_height_px != self.height_px {
             let can_animate_height = width_px == self.width_px
                 && new_height_px != self.height_px
@@ -1265,6 +1315,26 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<HitTarget> {
+        if let Some(anim) = &self.power_mode_anim
+            && y >= self.content_top_px
+            && y < self.content_top_px + self.viewport_h_px
+            && let Some(panel) = power_mode_panel(&self.spec)
+            && !panel.plans.is_empty()
+        {
+            let stride = super::power_mode::row_stride_px(self.dpi);
+            let cy = y + self.scroll_at(y);
+            for target in &self.targets {
+                if let Some(pos) = anim.positions.get(&(target.id & !POWER_PIN_BIT)) {
+                    let mut hit = *target;
+                    let offset = ((pos.value - pos.target) * stride).round() as i32;
+                    hit.rect.top += offset;
+                    hit.rect.bottom += offset;
+                    if pt_in_rect(&hit.rect, x, cy) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
         resolve_hit_target(
             &self.targets,
             self.strip_viewport,
@@ -1274,6 +1344,12 @@ impl FlyoutState<'_> {
             self.strip_scroll_x,
             (x, y),
         )
+        .filter(|t| {
+            !self
+                .power_mode_anim
+                .as_ref()
+                .is_some_and(|a| a.positions.contains_key(&(t.id & !POWER_PIN_BIT)))
+        })
     }
 
     fn tray_primary_hit(&self, x: i32, y: i32) -> Option<u32> {
@@ -1389,6 +1465,7 @@ impl FlyoutState<'_> {
         if let Some(target) = self.hit_at(x, y) {
             self.pressed_id = Some(target.id);
             self.sync_screen_time_interaction();
+            self.sync_power_mode_interaction();
             if target.is_text {
                 // C2 TextInput: clicking the field starts in-place editing.
                 if self.editing.as_ref().is_none_or(|(id, _)| *id != target.id) {
@@ -1426,12 +1503,14 @@ impl FlyoutState<'_> {
             } else if self.editing.is_some() {
                 self.commit_editing();
             }
-        } else if self.editing.is_some() {
-            self.pressed_id = None;
-            self.sync_screen_time_interaction();
-            self.commit_editing();
-        } else if self.pressed_id.take().is_some() {
-            self.sync_screen_time_interaction();
+        } else {
+            if self.pressed_id.take().is_some() {
+                self.sync_screen_time_interaction();
+                self.sync_power_mode_interaction();
+            }
+            if self.editing.is_some() {
+                self.commit_editing();
+            }
         }
     }
 
@@ -1491,6 +1570,7 @@ impl FlyoutState<'_> {
         }
         if changed {
             self.sync_screen_time_interaction();
+            self.sync_power_mode_interaction();
         }
         if (changed && !self.hover_t.is_empty())
             || hit.is_some_and(|t| t.is_slider && self.hover_t.get(&t.id) != Some(&1.0))
@@ -1513,7 +1593,9 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn handle_lbutton_up(&mut self, x: i32, y: i32) {
-        if self.pressed_id.take().is_some() {
+        let pressed = self.pressed_id.take();
+        if pressed.is_some() {
+            self.sync_power_mode_interaction();
             self.sync_screen_time_interaction();
         }
         if let Some(drag) = self.row_drag.take() {
@@ -1559,6 +1641,9 @@ impl FlyoutState<'_> {
         }
         if !self.closing {
             let hit = self.hit_at(x, y);
+            if self.power_mode_anim.is_some() && pressed != hit.map(|target| target.id) {
+                return;
+            }
             if self.tag == "tray" && !self.tray_click.accepts_release(hit.map(|t| t.id)) {
                 return;
             }
@@ -1581,6 +1666,31 @@ impl FlyoutState<'_> {
         }
         let hit = self.hit_at(x, y);
         if self.tag == "tray" && !self.tray_click.accepts_release(hit.map(|t| t.id)) {
+            return;
+        }
+        if let Some(panel) = power_mode_panel(&self.spec) {
+            if let Some((id, label)) = hit.and_then(|t| panel.pin_action(t.id)) {
+                use crate::menu::{MenuEntry, MenuIcon, show_popup_menu_at_point};
+                let mut point = POINT { x, y };
+                // SAFETY: the point belongs to this live flyout.
+                unsafe {
+                    windows_sys::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut point);
+                }
+                let entry = MenuEntry::with_shortcut(id, MenuIcon::Pin, label, "Ctrl+P");
+                self.suppress_blur = true;
+                let choice = show_popup_menu_at_point(
+                    self.hwnd as usize,
+                    self.is_dark,
+                    &[entry],
+                    self.border,
+                    None,
+                    point,
+                );
+                self.suppress_blur = false;
+                if choice == Some(id) {
+                    self.dispatch_live(LiveEvent::Click(id));
+                }
+            }
             return;
         }
         if let Some(id) = hit.map(|target| target.menu_id) {
@@ -1697,6 +1807,19 @@ impl FlyoutState<'_> {
             self.on_live.is_some(),
         );
         self.focus_target(index);
+    }
+
+    /// Moves keyboard focus inside a Power Mode panel using Up/Down/Left/Right/Home/End.
+    fn move_power_mode_focus(&mut self, key: u16) -> bool {
+        let Some(panel) = power_mode_panel(&self.spec) else {
+            return false;
+        };
+        let ids: Vec<u32> = self.targets.iter().map(|t| t.id).collect();
+        let Some(index) = power_mode_key_target(panel, key, self.keyboard_index, &ids) else {
+            return false;
+        };
+        self.focus_target(Some(index));
+        true
     }
 
     /// Moves keyboard focus inside a tray icon grid. Returns `false` when the
@@ -1845,7 +1968,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         // Shift+F10 and the context-menu key arrive with no pointer position.
-        WM_CONTEXTMENU if state.tag == "tray" && lparam as u32 == u32::MAX => {
+        WM_CONTEXTMENU
+            if (state.tag == "tray" || has_power_mode_panel(&state.spec))
+                && lparam as u32 == u32::MAX =>
+        {
             state.open_keyboard_context_menu();
             0
         }
@@ -1885,12 +2011,13 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                 glass.clear_pointer();
             }
             let cleared_hover_pt = state.hover_pt.take().is_some() && state.uses_pointer_position();
-            let cleared_pressed = state.pressed_id.take().is_some();
+            let cleared_press = state.pressed_id.take().is_some();
             if (state.dragging_slider.is_none() && state.hovered_id.take().is_some())
                 || cleared_hover_pt
-                || cleared_pressed
+                || cleared_press
             {
                 state.sync_hover_animation();
+                state.sync_power_mode_interaction();
                 state.sync_screen_time_interaction();
                 unsafe {
                     InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -2011,11 +2138,21 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             if state.screen_time_anim_active() {
                 state.step_screen_time_animation(now);
             }
+            if let (Some(panel), Some(anim)) = (
+                power_mode_panel(&state.spec),
+                state.power_mode_anim.as_mut(),
+            ) && anim.step(panel, Instant::now())
+            {
+                unsafe {
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+            }
             if animation_idle(
                 state.animating,
                 state.hover_anim,
                 state.height_anim.is_some(),
             ) && !state.screen_time_anim_active()
+                && !state.power_mode_anim_active()
             {
                 unsafe {
                     KillTimer(hwnd, TIMER_ANIM);
@@ -2155,6 +2292,7 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         windows_sys::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
             if state.pressed_id.take().is_some() {
                 state.sync_screen_time_interaction();
+                state.sync_power_mode_interaction();
             }
             // Capture lost mid-drag: the rows keep their order.
             if state.row_drag.take().is_some() {
@@ -2239,6 +2377,19 @@ pub unsafe extern "system" fn flyout_wnd_proc(
         WM_KEYDOWN if state.keyboard_navigation && !state.closing => {
             match wparam as u16 {
                 VK_TAB => state.focus_next_target(unsafe { GetKeyState(VK_SHIFT as i32) } < 0),
+                0x50 if has_power_mode_panel(&state.spec)
+                    && unsafe { GetKeyState(VK_CONTROL as i32) } < 0 =>
+                {
+                    if lparam & (1 << 30) == 0
+                        && let Some(target) =
+                            state.keyboard_index.and_then(|i| state.targets.get(i))
+                        && let Some((id, _)) =
+                            power_mode_panel(&state.spec).and_then(|p| p.pin_action(target.id))
+                    {
+                        state.dispatch_live(LiveEvent::Click(id));
+                    }
+                }
+                key if state.move_power_mode_focus(key) => {}
                 key if state.move_grid_focus(key) => {}
                 key if state.handle_screen_time_key(key) => {}
                 // Ctrl+Up/Down moves a focused draggable row, as dragging it would.

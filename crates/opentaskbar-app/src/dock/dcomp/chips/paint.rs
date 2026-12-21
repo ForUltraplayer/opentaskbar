@@ -251,6 +251,7 @@ fn vertical_widget_summary(
         "dev_datafast" => WidgetIcon::Glyph(0xE9F9),
         "dev_dub" => WidgetIcon::Glyph(0xE71B),
         "social_youtube" => WidgetIcon::Glyph(0xE714),
+        "powermode" => WidgetIcon::Glyph(0xEC4A),
         _ => WidgetIcon::Glyph(0xE8A5),
     };
     let (icon, mut color) = match spec {
@@ -283,6 +284,14 @@ fn vertical_widget_summary(
         WidgetChipSpec::Awake { mood, .. } => (
             default_icon.clone(),
             crate::widgets::awake::chip_icon_color(*mood, is_dark),
+        ),
+        WidgetChipSpec::PowerMode { available, .. } => (
+            default_icon.clone(),
+            if *available {
+                pal.accent
+            } else {
+                pal.text_secondary
+            },
         ),
         _ => (default_icon.clone(), pal.widget_accent),
     };
@@ -521,6 +530,19 @@ fn vertical_widget_summary(
             let ratio = percent.map(|p| f32::from(p) / 100.0);
             (text, loc::t("WidgetBrightness"), ratio)
         }
+        WidgetChipSpec::PowerMode {
+            mode,
+            label,
+            available,
+        } => (
+            if *available {
+                label.to_string()
+            } else {
+                unavailable()
+            },
+            loc::t("WidgetPowerMode"),
+            available.then_some(mode.gauge_ratio()),
+        ),
         WidgetChipSpec::WorldClock { code, time, .. } => (time.clone(), code.clone(), None),
         WidgetChipSpec::Social {
             label,
@@ -2419,6 +2441,119 @@ impl DcompEngine {
                         height_dips,
                         is_dark,
                     )?;
+                }
+                WidgetChipSpec::PowerMode {
+                    mode,
+                    label,
+                    available,
+                } => {
+                    use opentaskbar_ui::chip_spec::{
+                        POWER_MODE_CHIP_GAP, POWER_MODE_CHIP_GAUGE, POWER_MODE_CHIP_PAD,
+                    };
+                    draw_card(border_rgb)?;
+                    let (needle_ratio, progress, from_label, to_label, avail) = match data {
+                        ChipPaintData::PowerModeTransition(tr) => (
+                            tr.needle_ratio,
+                            tr.progress.clamp(0.0, 1.0),
+                            tr.from_label.as_ref(),
+                            tr.to_label.as_ref(),
+                            tr.available,
+                        ),
+                        _ => (
+                            mode.gauge_ratio(),
+                            1.0_f32,
+                            label.as_ref(),
+                            label.as_ref(),
+                            *available,
+                        ),
+                    };
+                    let accent_col = system_colors.map_or(
+                        if avail { pal.accent } else { pal.text_secondary },
+                        |(ink, _)| ink,
+                    );
+                    let track_col = system_colors.map_or(pal.text_secondary, |(ink, _)| ink);
+                    let to_w = measure_text_w(to_label, &fmt_12_b_l);
+                    let from_w = if progress < 0.999 && from_label != to_label {
+                        measure_text_w(from_label, &fmt_12_b_l)
+                    } else {
+                        to_w
+                    };
+                    let text_w = from_w + (to_w - from_w) * progress;
+                    let inner_w = POWER_MODE_CHIP_GAUGE + POWER_MODE_CHIP_GAP + text_w;
+                    let start_x =
+                        ((width_dips - inner_w) * 0.5).max(POWER_MODE_CHIP_PAD - 2.0);
+                    let gauge_cx = start_x + POWER_MODE_CHIP_GAUGE * 0.5;
+                    let target_rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = dc;
+                    let _ = opentaskbar_ui::flyout::draw_power_gauge_d2d(
+                        &self.d2d_factory,
+                        target_rt,
+                        gauge_cx,
+                        cy,
+                        7.2,
+                        needle_ratio,
+                        1.55,
+                        color_rgba(
+                            track_col.0,
+                            track_col.1,
+                            track_col.2,
+                            if is_dark { 0.32 } else { 0.26 },
+                        ),
+                        color_rgba(accent_col.0, accent_col.1, accent_col.2, 0.95),
+                        color_rgba(accent_col.0, accent_col.1, accent_col.2, 1.0),
+                    );
+                    let text_l = start_x + POWER_MODE_CHIP_GAUGE + POWER_MODE_CHIP_GAP;
+                    let text_r = (width_dips - 6.0).max(text_l + 8.0);
+                    if progress < 0.999 && from_label != to_label {
+                        let base_fg = if avail { fg_p } else { fg_s };
+                        // Two-phase fade-slide keeps outgoing and incoming labels crisp
+                        // without ghosted overlap or transient mid-expansion ellipsis.
+                        let out_t = (progress / 0.45).clamp(0.0, 1.0);
+                        let in_t = ((progress - 0.35) / 0.65).clamp(0.0, 1.0);
+                        let out_alpha = (1.0 - out_t) * base_fg.a;
+                        let in_alpha = in_t * base_fg.a;
+                        let clip_rc = rect(text_l, 0.0, text_r, height_dips);
+                        dc.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        if out_alpha > 0.01 {
+                            let dy = -4.5 * out_t;
+                            let b_out = dc.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    a: out_alpha,
+                                    ..base_fg
+                                },
+                                None,
+                            )?;
+                            draw_text(
+                                from_label,
+                                &fmt_12_b_l,
+                                rect(text_l, dy, text_l + from_w.max(text_r - text_l) + 4.0, height_dips + dy),
+                                &b_out,
+                            );
+                        }
+                        if in_alpha > 0.01 {
+                            let dy = 4.5 * (1.0 - in_t);
+                            let b_in = dc.CreateSolidColorBrush(
+                                &D2D1_COLOR_F {
+                                    a: in_alpha,
+                                    ..base_fg
+                                },
+                                None,
+                            )?;
+                            draw_text(
+                                to_label,
+                                &fmt_12_b_l,
+                                rect(text_l, dy, text_l + to_w.max(text_r - text_l) + 4.0, height_dips + dy),
+                                &b_in,
+                            );
+                        }
+                        dc.PopAxisAlignedClip();
+                    } else {
+                        draw_text(
+                            to_label,
+                            &fmt_12_b_l,
+                            rect(text_l, 0.0, text_r, height_dips),
+                            if avail { &p_brush } else { &s_brush },
+                        );
+                    }
                 }
                 WidgetChipSpec::Clock {
                     layout,
@@ -6053,6 +6188,166 @@ fn dock_awake_width_has_no_trailing_slack_across_off_timed_and_unlimited() {
             .save(dir.join("transition-mid.png"))
             .expect("save transition-mid png");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn power_mode_pill_renders_all_modes_and_themes_with_distinct_gauges() {
+    use opentaskbar_ui::chip_spec::{PowerModeChipLevel, PowerModeChipTransition};
+
+    let Ok(engine) = DcompEngine::for_previews() else {
+        return;
+    };
+    let dpi = 2.0_f32;
+    let height = 40.0_f32;
+
+    let bgra_to_rgba = |mut img: image::RgbaImage| -> image::RgbaImage {
+        for p in img.pixels_mut() {
+            p.0.swap(0, 2);
+        }
+        img
+    };
+
+    let measure_w =
+        |spec: &WidgetChipSpec| -> f32 { engine.dock_count_chip_width(spec).unwrap_or(112.0) };
+
+    let render_pill = |spec: &WidgetChipSpec, w: f32, is_dark: bool, data: &ChipPaintData| {
+        bgra_to_rgba(
+            engine
+                .paint_widget_chip_surface(
+                    spec,
+                    w,
+                    height,
+                    dpi,
+                    is_dark,
+                    WidgetInteraction::Idle,
+                    None,
+                    1.0,
+                    ChipChrome::FrostedPill,
+                    data,
+                    |engine, width, height, paint| {
+                        engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                    },
+                )
+                .expect("power mode pill render"),
+        )
+    };
+
+    let specs = [
+        (
+            "efficiency",
+            WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Efficiency,
+                label: "Efficiency".into(),
+                available: true,
+            },
+        ),
+        (
+            "balanced",
+            WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Balanced,
+                label: "Balanced".into(),
+                available: true,
+            },
+        ),
+        (
+            "performance",
+            WidgetChipSpec::PowerMode {
+                mode: PowerModeChipLevel::Performance,
+                label: "Performance".into(),
+                available: true,
+            },
+        ),
+    ];
+
+    let mut dark_imgs = Vec::new();
+    let mut light_imgs = Vec::new();
+    for (slug, spec) in &specs {
+        let w = measure_w(spec);
+        assert!(
+            w >= 82.0,
+            "expected readable pill width for {slug}, got {w}"
+        );
+        let dark_img = render_pill(spec, w, true, &ChipPaintData::Live);
+        let light_img = render_pill(spec, w, false, &ChipPaintData::Live);
+        assert!(dark_img.as_raw().iter().any(|&b| b != 0));
+        assert!(light_img.as_raw().iter().any(|&b| b != 0));
+        assert_ne!(dark_img.as_raw(), light_img.as_raw());
+        dark_imgs.push((*slug, w, dark_img));
+        light_imgs.push((*slug, w, light_img));
+    }
+
+    // Efficiency, Balanced, and Performance must render distinct gauge/label pixels.
+    assert_ne!(dark_imgs[0].2.as_raw(), dark_imgs[1].2.as_raw());
+    assert_ne!(dark_imgs[1].2.as_raw(), dark_imgs[2].2.as_raw());
+
+    let mid_w = (dark_imgs[1].1 + dark_imgs[2].1) * 0.5;
+    let mid_tr = PowerModeChipTransition {
+        from_label: "Balanced".into(),
+        to_label: "Performance".into(),
+        needle_ratio: 0.72,
+        progress: 0.72,
+        available: true,
+    };
+    let mid_img = render_pill(
+        &specs[2].1,
+        mid_w,
+        true,
+        &ChipPaintData::PowerModeTransition(mid_tr),
+    );
+    assert!(mid_img.as_raw().iter().any(|&b| b != 0));
+
+    if let Some(out_dir) = std::env::var_os("OPENTASKBAR_DUMP_POWER_MODE") {
+        let dir = std::path::PathBuf::from(out_dir);
+        std::fs::create_dir_all(&dir).expect("create power-mode dump dir");
+        for (slug, _, img) in &dark_imgs {
+            img.save(dir.join(format!("pill-dark-{slug}.png")))
+                .expect("save dark power mode pill png");
+        }
+        for (slug, _, img) in &light_imgs {
+            img.save(dir.join(format!("pill-light-{slug}.png")))
+                .expect("save light power mode pill png");
+        }
+        mid_img
+            .save(dir.join("pill-dark-transition.png"))
+            .expect("save transition power mode pill png");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn power_mode_chip_anim_springs_smoothly_and_respects_reduced_motion() {
+    use crate::dock::state::PowerModeChipAnim;
+    use opentaskbar_ui::chip_spec::{PowerModeChipLevel, PowerModeVisualState};
+
+    let bal = PowerModeVisualState {
+        mode: PowerModeChipLevel::Balanced,
+        label: "Balanced".into(),
+        available: true,
+    };
+    let perf = PowerModeVisualState {
+        mode: PowerModeChipLevel::Performance,
+        label: "Performance".into(),
+        available: true,
+    };
+
+    // Reduced motion snaps immediately with zero animation frames.
+    assert!(PowerModeChipAnim::begin(bal.clone(), perf.clone(), 96.0, 114.0, false).is_none());
+
+    // Smooth external mode transition settles within ~1s and stops producing frames.
+    let mut w = 96.0_f32;
+    let mut anim = PowerModeChipAnim::begin(bal, perf, w, 114.0, true).expect("transition");
+    let mut frames = 0usize;
+    while anim.step(&mut w, 1.0 / 60.0) {
+        frames += 1;
+        assert!(
+            frames < 120,
+            "power mode chip animation must settle promptly"
+        );
+    }
+    assert!(frames >= 5, "expected smooth multi-frame spring");
+    assert!((w - 114.0).abs() < 0.5);
+    assert!((anim.needle_ratio - PowerModeChipLevel::Performance.gauge_ratio()).abs() < 0.01);
 }
 
 #[cfg(test)]
