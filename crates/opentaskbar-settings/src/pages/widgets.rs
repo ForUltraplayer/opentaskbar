@@ -130,6 +130,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             &[]
         }
         "bluetoothbattery" => {
+            s.wireless_battery_appearance = defaults.wireless_battery_appearance;
             s.wireless_battery_low_threshold = defaults.wireless_battery_low_threshold;
             s.wireless_battery_poll_seconds = defaults.wireless_battery_poll_seconds;
             s.wireless_battery_listen_only = defaults.wireless_battery_listen_only;
@@ -755,6 +756,20 @@ mod tests {
         write_density_override(&mut settings, "Clock", WidgetDensityMode::Compact);
         reset_widget_settings(&mut settings, WidgetEditor::Widget("clock"));
         assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn wireless_reset_restores_classic() {
+        let mut settings = DockSettings {
+            wireless_battery_appearance:
+                opentaskbar_core::settings::WirelessBatteryAppearance::Ring,
+            ..DockSettings::default()
+        };
+        reset_widget_settings(&mut settings, WidgetEditor::Widget("bluetoothbattery"));
+        assert_eq!(
+            settings.wireless_battery_appearance,
+            opentaskbar_core::settings::WirelessBatteryAppearance::Classic
+        );
     }
 
     #[test]

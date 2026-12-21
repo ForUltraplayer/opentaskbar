@@ -678,6 +678,7 @@ pub fn run() {
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
         let panicked = std::panic::catch_unwind(|| dock::run(settings)).is_err();
         opentaskbar_core::log::info("Dock stopped; running final shutdown cleanup.");
+        opentaskbar_widgets_ui::wireless_battery_flyout::flush_shared_wireless_history();
         // Idempotent backstop for the panic path, where `dock::run` teardown
         // may not have completed: never leave an injected modifier held.
         opentaskbar_shell::taskbar::release_held_keys_for_shutdown();

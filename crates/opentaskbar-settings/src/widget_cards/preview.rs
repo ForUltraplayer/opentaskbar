@@ -83,7 +83,11 @@ fn preview_width_for_spec(
             widgets::setting_bool(settings, "StorageCompactMode", false),
             resolve_widget_density(settings, "storage") == WidgetDensityMode::Compact,
         ),
-        WidgetChipSpec::Bluetooth { devices } => widgets::bluetooth_width_dips(devices.len()),
+        WidgetChipSpec::Bluetooth {
+            appearance,
+            tier,
+            devices,
+        } => opentaskbar_ui::chip_spec::bluetooth_chip_width_dips(*appearance, *tier, devices),
         WidgetChipSpec::Brightness { show_percent, .. } => {
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
@@ -189,19 +193,36 @@ pub(crate) struct WidgetPreviews {
     original: DockSettings,
     expanded: DockSettings,
     dark: bool,
+    theme_generation: u64,
     scale: f32,
     fit: f32,
     chips: RefCell<HashMap<&'static str, Rc<PreviewChip>>>,
 }
 
+impl WidgetPreviews {
+    fn matches(
+        &self,
+        settings: &DockSettings,
+        dark: bool,
+        theme_generation: u64,
+        scale: f32,
+    ) -> bool {
+        self.dark == dark
+            && self.theme_generation == theme_generation
+            && self.scale == scale
+            && &self.original == settings
+    }
+}
+
 impl SettingsView {
     pub(crate) fn sync_widget_previews(&mut self, gallery: bool, dark: bool, window: &mut Window) {
         let scale = window.scale_factor();
+        let theme_generation = opentaskbar_design::theme::ThemeManager::generation();
         if gallery
             && self
                 .widget_previews
                 .as_ref()
-                .is_some_and(|p| p.dark == dark && p.scale == scale && p.original == self.settings)
+                .is_some_and(|p| p.matches(&self.settings, dark, theme_generation, scale))
         {
             return;
         }
@@ -219,6 +240,7 @@ impl SettingsView {
                 original: self.settings.clone(),
                 expanded: expanded_settings(&self.settings),
                 dark,
+                theme_generation,
                 scale,
                 fit: opentaskbar_design::widget_fit_scale(
                     opentaskbar_ui::layout::size_profile(&self.settings).shelf,
@@ -229,17 +251,44 @@ impl SettingsView {
     }
 
     pub(crate) fn render_widget_preview(&self, id: &'static str) -> AnyElement {
+        self.render_chip_preview(id, id, None)
+    }
+
+    pub(super) fn render_chip_preview(
+        &self,
+        id: &'static str,
+        cache_key: &'static str,
+        appearance: Option<opentaskbar_core::settings::WirelessBatteryAppearance>,
+    ) -> AnyElement {
         let Some(previews) = self.widget_previews.clone() else {
             return div().into_any_element();
         };
         let chip = previews
             .chips
             .borrow_mut()
-            .entry(id)
+            .entry(cache_key)
             .or_insert_with(|| {
                 let settings = &previews.expanded;
                 let profile = opentaskbar_ui::layout::size_profile(settings);
-                let (spec, data) = preview_spec(&self.widget_runtime, id, settings, previews.dark);
+                let (mut spec, data) =
+                    preview_spec(&self.widget_runtime, id, settings, previews.dark);
+                if let (
+                    Some(choice),
+                    WidgetChipSpec::Bluetooth {
+                        appearance,
+                        devices,
+                        tier,
+                    },
+                ) = (appearance, &mut spec)
+                {
+                    *appearance = choice;
+                    *tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::Compact;
+                    devices.truncate(2);
+                    if let Some(device) = devices.get_mut(1).filter(|d| d.id == "preview-bt") {
+                        device.percent = 62;
+                        device.state = opentaskbar_ui::chip_spec::WirelessChipState::Charging;
+                    }
+                }
                 let base = self
                     .widget_runtime
                     .widget_width_dips_for_density(id, settings, 1.0);
@@ -248,12 +297,20 @@ impl SettingsView {
                     spec,
                     data,
                     width,
-                    height: profile.cell / previews.fit,
+                    height: if appearance.is_some() {
+                        40.0
+                    } else {
+                        profile.cell / previews.fit
+                    },
                     image: OnceCell::new(),
                 })
             })
             .clone();
-        let fit = previews.fit;
+        let fit = if appearance.is_some() {
+            0.78
+        } else {
+            previews.fit
+        };
         let width = chip.width * fit;
         let height = chip.height * fit;
         gpui::canvas(
@@ -504,20 +561,30 @@ fn with_preview_fixtures(
             *percent = 78;
             *charging = true;
         }
-        WidgetChipSpec::Bluetooth { devices } if devices.is_empty() => {
-            devices.push((
+        WidgetChipSpec::Bluetooth { devices, .. } if devices.is_empty() => {
+            use opentaskbar_ui::chip_spec::{BluetoothChipDevice, WirelessChipState};
+            devices.push(BluetoothChipDevice::simple(
+                "preview-mouse",
+                loc::t("WirelessBatterySampleMouse"),
                 widgets::telemetry::BluetoothDeviceKind::Mouse,
                 84,
-                false,
-                false,
-                false,
+                WirelessChipState::Normal,
             ));
-            devices.push((
-                widgets::telemetry::BluetoothDeviceKind::Generic,
-                62,
-                false,
-                false,
-                false,
+            let mut earbuds = BluetoothChipDevice::simple(
+                "preview-bt",
+                loc::t("WirelessBatterySampleEarbuds"),
+                widgets::telemetry::BluetoothDeviceKind::Headphones,
+                76,
+                WirelessChipState::Normal,
+            );
+            earbuds.is_earbuds = true;
+            devices.push(earbuds);
+            devices.push(BluetoothChipDevice::simple(
+                "preview-keyboard",
+                loc::t("WirelessBatterySampleKeyboard"),
+                widgets::telemetry::BluetoothDeviceKind::Keyboard,
+                16,
+                WirelessChipState::Low,
             ));
         }
 
@@ -804,6 +871,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wireless_preview_cache_tracks_appearance_theme_and_scale() {
+        use opentaskbar_core::settings::WirelessBatteryAppearance as Look;
+        let mut settings = DockSettings::default();
+        let cache = WidgetPreviews {
+            original: settings.clone(),
+            expanded: expanded_settings(&settings),
+            dark: true,
+            theme_generation: 7,
+            scale: 1.0,
+            fit: 1.0,
+            chips: RefCell::new(HashMap::new()),
+        };
+        assert!(cache.matches(&settings, true, 7, 1.0));
+        assert!(!cache.matches(&settings, false, 7, 1.0));
+        assert!(!cache.matches(&settings, true, 8, 1.0));
+        assert!(!cache.matches(&settings, true, 7, 1.5));
+        let runtime = preview_runtime(&settings);
+        for choice in Look::ALL {
+            settings.wireless_battery_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 7, 1.0),
+                choice == Look::Classic
+            );
+            for dark in [false, true] {
+                let (spec, _) = preview_spec(
+                    &runtime,
+                    "bluetoothbattery",
+                    &expanded_settings(&settings),
+                    dark,
+                );
+                assert!(
+                    matches!(spec, WidgetChipSpec::Bluetooth { appearance, ref devices, .. } if appearance == choice && !devices.is_empty())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn gallery_uses_expanded_specs_without_changing_dock_settings() {
         let mut source = DockSettings {
             global_widget_density: WidgetDensityMode::Compact,
@@ -954,20 +1059,22 @@ mod tests {
             widgets::stats_width_dips(4)
         );
         let bluetooth = WidgetChipSpec::Bluetooth {
+            appearance: opentaskbar_core::settings::WirelessBatteryAppearance::Classic,
+            tier: opentaskbar_ui::chip_spec::WirelessBatterySizeTier::Compact,
             devices: vec![
-                (
+                opentaskbar_ui::chip_spec::BluetoothChipDevice::simple(
+                    "m",
+                    "Mouse",
                     widgets::telemetry::BluetoothDeviceKind::Mouse,
                     84,
-                    false,
-                    false,
-                    false,
+                    opentaskbar_ui::chip_spec::WirelessChipState::Normal,
                 ),
-                (
+                opentaskbar_ui::chip_spec::BluetoothChipDevice::simple(
+                    "g",
+                    "Device",
                     widgets::telemetry::BluetoothDeviceKind::Generic,
                     62,
-                    false,
-                    false,
-                    false,
+                    opentaskbar_ui::chip_spec::WirelessChipState::Normal,
                 ),
             ],
         };

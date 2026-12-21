@@ -6,6 +6,7 @@ mod helpers;
 mod paint;
 mod productivity;
 mod text;
+pub(crate) mod wireless_battery;
 
 pub use self::geometry::*;
 pub use self::ghost::*;

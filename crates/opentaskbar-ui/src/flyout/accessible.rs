@@ -47,6 +47,7 @@ pub(crate) fn mirrors_targets(tag: &str, spec: &FlyoutSpec) -> bool {
     tag == "tray"
         || is_screen_time_panel(spec)
         || has_power_mode_panel(spec)
+        || is_wireless_battery_panel(spec)
         || tag.starts_with("stack:")
         // App group flyouts carry their id as the tag; their spec is the
         // editable title plus the member tile grid.
@@ -74,6 +75,43 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
                     .map(|day| day.accessible_name.as_str())
             }
         }
+        FlyoutBlock::WirelessBatteryPanel(panel) => match id {
+            WIRELESS_BATTERY_BT_SETTINGS_ID => Some(panel.bt_settings_accessible_name.as_str()),
+            WIRELESS_BATTERY_BACK_ID => Some(panel.back_label.as_str()),
+            WIRELESS_BATTERY_REFRESH_ID => Some(panel.refresh_accessible_name.as_str()),
+            WIRELESS_BATTERY_SETTINGS_ID => Some(panel.settings_accessible_name.as_str()),
+            WIRELESS_BATTERY_DETAIL_HIDE_ID => Some(panel.hide_accessible_name.as_str()),
+            WIRELESS_BATTERY_EMPTY_ACTION_ID => Some(panel.empty_action_label.as_str()),
+            WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID => Some(panel.empty_bt_settings_label.as_str()),
+            WIRELESS_BATTERY_UNDO_HIDE_ID => panel.toast.as_ref().map(|t| t.undo_label.as_str()),
+            WIRELESS_BATTERY_CHART_ID => Some(panel.chart_labels.chart_accessible_name.as_str()),
+            id if (WIRELESS_BATTERY_BUD_TAB_BASE..WIRELESS_BATTERY_BUD_TAB_BASE + 3)
+                .contains(&id) =>
+            {
+                let WirelessFlyoutView::Detail(dev_idx) = panel.view else {
+                    return None;
+                };
+                panel
+                    .devices
+                    .get(dev_idx)
+                    .and_then(|d| d.earbuds.as_ref())
+                    .and_then(|parts| parts.get((id - WIRELESS_BATTERY_BUD_TAB_BASE) as usize))
+                    .map(|part| part.accessible_name.as_str())
+            }
+            id if (WIRELESS_BATTERY_HIDE_BASE..WIRELESS_BATTERY_HIDE_BASE + 32).contains(&id) => {
+                panel
+                    .devices
+                    .get((id - WIRELESS_BATTERY_HIDE_BASE) as usize)
+                    .map(|dev| dev.hide_accessible_name.as_str())
+            }
+            id if (WIRELESS_BATTERY_CARD_BASE..WIRELESS_BATTERY_CARD_BASE + 32).contains(&id) => {
+                panel
+                    .devices
+                    .get((id - WIRELESS_BATTERY_CARD_BASE) as usize)
+                    .map(|dev| dev.accessible_name.as_str())
+            }
+            _ => None,
+        },
         FlyoutBlock::TrayIconGrid(cells) => cells
             .iter()
             .find(|cell| cell.id == id)

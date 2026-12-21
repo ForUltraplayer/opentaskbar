@@ -3878,6 +3878,194 @@ impl WidgetRuntime {
                 }
                 return false;
             }
+            "bluetoothbattery" => {
+                wireless_battery_flyout::ensure_wireless_history_loaded();
+                let live_handle = flyout::LiveUpdateHandle::new();
+                if let Ok(mut slot) = self.wb_live_update.lock() {
+                    *slot = Some(live_handle.clone());
+                }
+                flyout::set_next_live_update_handle(Some(live_handle));
+                let mut session = wireless_battery_flyout::WirelessFlyoutSession::default();
+                let mut settings_changed = false;
+                let build = |runtime: &Self,
+                             cur_settings: &DockSettings,
+                             cur_session: &wireless_battery_flyout::WirelessFlyoutSession|
+                 -> FlyoutSpec {
+                    let (raw, loading) = runtime
+                        .bt_battery
+                        .lock()
+                        .map(|c| (c.devices.clone(), c.loading))
+                        .unwrap_or_default();
+                    let history_slot = wireless_battery_flyout::shared_wireless_history();
+                    let guard = history_slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let now_unix = wireless_battery_flyout::now_unix_secs();
+                    if let Some(tracker) = guard.as_ref() {
+                        wireless_battery_flyout::build_wireless_battery_flyout(
+                            &raw,
+                            loading,
+                            tracker.store(),
+                            now_unix,
+                            cur_settings,
+                            cur_session,
+                        )
+                    } else {
+                        wireless_battery_flyout::build_wireless_battery_flyout(
+                            &raw,
+                            loading,
+                            &opentaskbar_widgets::wireless_history::WirelessBatteryHistoryStore::default(),
+                            now_unix,
+                            cur_settings,
+                            cur_session,
+                        )
+                    }
+                };
+                let init = build(self, settings, &session);
+                show_live!("bluetoothbattery", init, |ev| match ev {
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_BACK_ID) => {
+                        session.selected_device_key = None;
+                        session.selected_earbud_part = 0;
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(
+                        flyout::WIRELESS_BATTERY_BT_SETTINGS_ID
+                        | flyout::WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID,
+                    ) => {
+                        pins::launch("ms-settings:bluetooth".to_owned());
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_SETTINGS_ID) => {
+                        self.open_settings_for_widget("bluetoothbattery");
+                        LiveOutcome::Close
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_REFRESH_ID) => {
+                        self.refresh_bluetooth_devices_forced(settings);
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_EMPTY_ACTION_ID) => {
+                        if !settings.ignored_wireless_devices.is_empty() {
+                            settings.ignored_wireless_devices.clear();
+                            session.last_hidden = None;
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        } else {
+                            self.refresh_bluetooth_devices_forced(settings);
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_UNDO_HIDE_ID) => {
+                        if let Some((_, ids)) = session.last_hidden.take() {
+                            settings
+                                .ignored_wireless_devices
+                                .retain(|entry| !ids.iter().any(|x| x.eq_ignore_ascii_case(entry)));
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(flyout::WIRELESS_BATTERY_DETAIL_HIDE_ID) => {
+                        if let Some(key) = session.selected_device_key.take() {
+                            let raw = self
+                                .bt_battery
+                                .lock()
+                                .map(|c| c.devices.clone())
+                                .unwrap_or_default();
+                            let member_ids =
+                                wireless_battery_flyout::member_ids_for_group_key(&raw, &key);
+                            let dev_name = raw
+                                .iter()
+                                .find(|d| member_ids.iter().any(|id| id == &d.id))
+                                .map_or_else(|| key.clone(), |d| d.name.clone());
+                            for mid in &member_ids {
+                                if !settings
+                                    .ignored_wireless_devices
+                                    .iter()
+                                    .any(|e| e.eq_ignore_ascii_case(mid))
+                                {
+                                    settings.ignored_wireless_devices.push(mid.clone());
+                                }
+                            }
+                            session.selected_earbud_part = 0;
+                            session.last_hidden = Some((dev_name, member_ids));
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::WIRELESS_BATTERY_BUD_TAB_BASE
+                            ..flyout::WIRELESS_BATTERY_BUD_TAB_BASE + 3)
+                            .contains(&id) =>
+                    {
+                        session.selected_earbud_part =
+                            (id - flyout::WIRELESS_BATTERY_BUD_TAB_BASE) as usize;
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::WIRELESS_BATTERY_CARD_BASE
+                            ..flyout::WIRELESS_BATTERY_CARD_BASE + 32)
+                            .contains(&id) =>
+                    {
+                        let idx = (id - flyout::WIRELESS_BATTERY_CARD_BASE) as usize;
+                        let current = build(self, settings, &session);
+                        if let Some(flyout::FlyoutBlock::WirelessBatteryPanel(panel)) =
+                            current.blocks.first()
+                            && let Some(dev) = panel.devices.get(idx)
+                        {
+                            session.selected_device_key = Some(dev.key.clone());
+                            session.selected_earbud_part = 0;
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Click(id)
+                        if (flyout::WIRELESS_BATTERY_HIDE_BASE
+                            ..flyout::WIRELESS_BATTERY_HIDE_BASE + 32)
+                            .contains(&id) =>
+                    {
+                        let idx = (id - flyout::WIRELESS_BATTERY_HIDE_BASE) as usize;
+                        let current = build(self, settings, &session);
+                        if let Some(flyout::FlyoutBlock::WirelessBatteryPanel(panel)) =
+                            current.blocks.first()
+                            && let Some(dev) = panel.devices.get(idx)
+                        {
+                            let raw = self
+                                .bt_battery
+                                .lock()
+                                .map(|c| c.devices.clone())
+                                .unwrap_or_default();
+                            let member_ids =
+                                wireless_battery_flyout::member_ids_for_group_key(&raw, &dev.key);
+                            for mid in &member_ids {
+                                if !settings
+                                    .ignored_wireless_devices
+                                    .iter()
+                                    .any(|e| e.eq_ignore_ascii_case(mid))
+                                {
+                                    settings.ignored_wireless_devices.push(mid.clone());
+                                }
+                            }
+                            session.last_hidden = Some((dev.name.clone(), member_ids));
+                            settings_changed = true;
+                            self.tooltip_text = None;
+                            refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        }
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    LiveEvent::Update => {
+                        refresh_chip(&self.chip_spec("bluetoothbattery", settings, is_dark));
+                        LiveOutcome::Update(build(self, settings, &session))
+                    }
+                    _ => LiveOutcome::KeepOpen,
+                });
+                if let Ok(mut slot) = self.wb_live_update.lock() {
+                    *slot = None;
+                }
+                return Self::flyout_settings_changed("bluetoothbattery", settings_changed);
+            }
             "focus" => {
                 self.tick_timers(settings);
                 self.focus.with_mut(|s| s.sync_from_settings(settings));

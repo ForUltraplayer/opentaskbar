@@ -605,6 +605,19 @@ impl WirelessBatteryAggregator {
                 continue;
             }
             if !r.is_live() {
+                if r.has_live_spare() {
+                    // Live base station with the headset switched off: keep the fresh spare
+                    // battery reading active without fabricating a primary headset level.
+                    lock_tombstones().remove(&key);
+                    self.guard.pending.remove(&key);
+                    r.connected = false;
+                    r.charging = false;
+                    r.stale = false;
+                    r.level = -1;
+                    active.insert(key.clone());
+                    self.cache.insert(key, r);
+                    continue;
+                }
                 // Last-known provenance (registry snapshot, unverified link): it may
                 // seed an entry once, but never overwrites or renews a retained one and
                 // never resurrects an expired one.

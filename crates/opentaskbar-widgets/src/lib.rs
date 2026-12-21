@@ -28,6 +28,7 @@ pub mod screen_time;
 pub mod telemetry;
 pub mod uia_raw;
 pub mod widget_snapshot;
+pub mod wireless_history;
 
 /// RGB color tuple `(r, g, b)` shared with the design and dock layers.
 pub type Rgb = (u8, u8, u8);

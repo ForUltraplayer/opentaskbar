@@ -128,12 +128,20 @@ pub fn wireless_kind_to_bt(kind: wireless_battery::WirelessDeviceKind) -> Blueto
 }
 
 /// One aggregated reading -> one widget row, with level, spare level, sample time,
-/// staleness and link state taken from the same sample. Unknown levels yield `None`: they
-/// are never shown as 0%.
+/// staleness and link state taken from the same sample. Unknown levels yield `None`
+/// unless a live base station reports a fresh spare battery while the primary headset
+/// is switched off (`!is_connected && !stale && secondary_level.is_some()`).
 pub fn wireless_reading_to_row(
     reading: wireless_battery::WirelessReading,
 ) -> Option<BluetoothBatteryDevice> {
-    let percent = u32::from(reading.level_percent_opt()?);
+    let secondary_level = reading
+        .secondary_level
+        .map(|spare| (spare * 100.0).round().clamp(0.0, 100.0) as u8);
+    let percent = match reading.level_percent_opt() {
+        Some(level) => u32::from(level),
+        None if !reading.is_connected && !reading.stale && secondary_level.is_some() => 0,
+        None => return None,
+    };
     Some(BluetoothBatteryDevice {
         kind: wireless_kind_to_bt(reading.device_kind),
         percent,
@@ -142,9 +150,7 @@ pub fn wireless_reading_to_row(
         stale: reading.stale,
         connected: reading.is_connected && !reading.stale,
         sampled_at: Some(reading.sampled_at),
-        secondary_level: reading
-            .secondary_level
-            .map(|spare| (spare * 100.0).round().clamp(0.0, 100.0) as u8),
+        secondary_level,
         id: reading.id,
         name: reading.name,
     })
@@ -204,7 +210,7 @@ pub fn connected_wireless_rows(
     let none_found = rows.is_empty();
     (
         rows.into_iter()
-            .filter(BluetoothBatteryDevice::is_live)
+            .filter(|row| row.is_live() || row.has_live_spare())
             .collect(),
         none_found,
     )
@@ -232,7 +238,11 @@ pub fn run_wireless_refresh(
     if let Ok(mut guard) = cache.lock() {
         match snapshot {
             Ok(rows) => {
-                telemetry::apply_bluetooth_snapshot(&mut guard, generation, rows);
+                if telemetry::apply_bluetooth_snapshot(&mut guard, generation, rows) {
+                    let accepted = guard.devices.clone();
+                    drop(guard);
+                    crate::wireless_battery_flyout::record_wireless_history_rows(&accepted);
+                }
             }
             Err(_) => {
                 telemetry::apply_bluetooth_error(&mut guard, generation);
@@ -1810,15 +1820,14 @@ impl WidgetRuntime {
             if let Some(force) = refresh {
                 self.spawn_wireless_refresh(settings, force);
             }
+            let devices = self.bluetooth_chip_devices(settings);
+            let appearance = settings.wireless_battery_appearance.resolved();
+            let tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::from_shelf_dips(
+                opentaskbar_ui::layout::size_profile(settings).shelf,
+            );
+            self.bt_width =
+                opentaskbar_ui::chip_spec::bluetooth_chip_width_dips(appearance, tier, &devices);
             let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
-            let visible_count = self.bt_battery.lock().ok().map_or(0, |cache| {
-                cache
-                    .devices
-                    .iter()
-                    .filter(|d| !bt_is_ignored(&ignored, d))
-                    .count()
-            });
-            self.bt_width = bluetooth_width_dips(visible_count);
 
             let threshold = setting_i64(
                 settings,
@@ -2055,14 +2064,12 @@ impl WidgetRuntime {
                 )
             }
             "bluetoothbattery" => {
-                let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
-                let visible_count = self.bt_battery.lock().ok().map_or(0, |g| {
-                    g.devices
-                        .iter()
-                        .filter(|d| !bt_is_ignored(&ignored, d))
-                        .count()
-                });
-                bluetooth_width_dips(visible_count)
+                let appearance = settings.wireless_battery_appearance.resolved();
+                let tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::from_shelf_dips(
+                    opentaskbar_ui::layout::size_profile(settings).shelf,
+                );
+                let devices = self.bluetooth_chip_devices(settings);
+                opentaskbar_ui::chip_spec::bluetooth_chip_width_dips(appearance, tier, &devices)
             }
             "aiusage_claude" | "aiusage_codex"
                 if telemetry::AiPercentMode::for_provider(settings, canonical)
@@ -2948,6 +2955,7 @@ impl WidgetRuntime {
         let bt_cache = Arc::clone(&self.bt_battery);
         let queue = Arc::clone(&self.wb_queue);
         let generation = Arc::clone(&self.wb_generation);
+        let live_update = Arc::clone(&self.wb_live_update);
         let notify_data_ready = self.notify_data_ready_cb.clone();
         let spawned = std::thread::Builder::new()
             .name("opentaskbar-wb".to_owned())
@@ -2964,6 +2972,7 @@ impl WidgetRuntime {
                 loop {
                     let tag = generation.fetch_add(1, Ordering::AcqRel) + 1;
                     run_wireless_refresh(&cur_settings, cur_force || first_pass, &bt_cache, tag);
+                    notify_wireless_flyout(&live_update);
                     if let Some(callback) = &notify_data_ready {
                         callback();
                     }
@@ -2982,6 +2991,7 @@ impl WidgetRuntime {
                             q.in_flight = false;
                             guard.completed = true;
                             drop(q);
+                            notify_wireless_flyout(&live_update);
                             None
                         }
                     };

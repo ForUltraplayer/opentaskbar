@@ -10,6 +10,7 @@ pub const APP_DATA_FOLDER_NAME: &str = "OpenTaskbar";
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 pub const LOCAL_WIDGET_DATA_FILE_NAME: &str = "widget-data.json";
 pub const SCREEN_TIME_FILE_NAME: &str = "screen-time.json";
+pub const WIRELESS_BATTERY_HISTORY_FILE_NAME: &str = "wireless-battery-history.json";
 /// Shared diagnostics file. The Rust build intentionally uses the same `log.txt` name as the
 /// original build so there is no second, unfamiliar log file for users or support to find.
 pub const RUST_LOG_FILE_NAME: &str = "log.txt";
@@ -43,6 +44,10 @@ pub fn local_widget_data_path() -> PathBuf {
 
 pub fn screen_time_path() -> PathBuf {
     shared_app_data_dir().join(SCREEN_TIME_FILE_NAME)
+}
+
+pub fn wireless_battery_history_path() -> PathBuf {
+    shared_app_data_dir().join(WIRELESS_BATTERY_HISTORY_FILE_NAME)
 }
 
 pub fn rust_log_path() -> PathBuf {

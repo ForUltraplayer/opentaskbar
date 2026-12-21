@@ -82,9 +82,24 @@ fn bluetooth_summary_revision_only_tracks_visible_fields() {
         vec![bt_row("bt:A", 40)]
     ));
     assert_ne!(cache.revision, first);
+    // Changing the spare battery level (including None vs Some(0)) must move the revision.
+    let mut with_zero_spare = bt_row("bt:A", 40);
+    with_zero_spare.secondary_level = Some(0);
+    let rev_no_spare = cache.revision;
+    assert!(apply_bluetooth_snapshot(
+        &mut cache,
+        4,
+        vec![with_zero_spare]
+    ));
+    assert_ne!(cache.revision, rev_no_spare);
+    let mut with_spare = bt_row("bt:A", 40);
+    with_spare.secondary_level = Some(87);
+    let rev_zero_spare = cache.revision;
+    assert!(apply_bluetooth_snapshot(&mut cache, 5, vec![with_spare]));
+    assert_ne!(cache.revision, rev_zero_spare);
     // Error path marks rows stale: visible change, revision moves.
     let before_error = cache.revision;
-    assert!(apply_bluetooth_error(&mut cache, 3));
+    assert!(apply_bluetooth_error(&mut cache, 5));
     assert_ne!(cache.revision, before_error);
 }
 

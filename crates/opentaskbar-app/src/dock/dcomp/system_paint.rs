@@ -91,6 +91,7 @@ impl DcompEngine {
 
             match card {
                 SystemCard::Wireless { devices, empty } => {
+                    use opentaskbar_ui::chip_spec::WirelessChipState;
                     if devices.is_empty()
                         && let Some(&row) = sys.rows.first()
                     {
@@ -99,8 +100,50 @@ impl DcompEngine {
                     for (device, &row) in devices.iter().zip(&sys.rows) {
                         let cap_w = 30.0;
                         let cap = (row.2 - cap_w, row.1 + 6.0, row.2, row.3 - 6.0);
-                        ink.battery(cap, device.percent, device.charging)?;
-                        let pct = crate::widgets::format_percent(device.percent);
+                        ink.battery(
+                            cap,
+                            if device.state == WirelessChipState::Disconnected {
+                                0
+                            } else {
+                                device.percent
+                            },
+                            device.charging,
+                        )?;
+                        let pct = match device.state {
+                            WirelessChipState::Disconnected => "—".to_owned(),
+                            WirelessChipState::Sleeping => {
+                                format!("~{}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Low => {
+                                format!("△ {}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Critical => {
+                                format!("! {}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Charging => {
+                                format!("⚡ {}", crate::widgets::format_percent(device.percent))
+                            }
+                            WirelessChipState::Normal => {
+                                crate::widgets::format_percent(device.percent)
+                            }
+                        };
+                        let pct_col = match device.state {
+                            WirelessChipState::Charging => {
+                                crate::dock::dcomp::chips::wireless_battery::emerald_rgb(is_dark)
+                            }
+                            WirelessChipState::Low => {
+                                crate::dock::dcomp::chips::wireless_battery::warning_text_rgb(
+                                    &pal, is_dark,
+                                )
+                            }
+                            WirelessChipState::Critical => {
+                                crate::dock::dcomp::chips::wireless_battery::danger_text_rgb(
+                                    &pal, is_dark,
+                                )
+                            }
+                            WirelessChipState::Sleeping | WirelessChipState::Disconnected => muted,
+                            WirelessChipState::Normal => fg,
+                        };
                         let pct_w = ink.measure(&pct, 13.0, true);
                         ink.text(
                             &pct,
@@ -108,7 +151,7 @@ impl DcompEngine {
                             true,
                             2,
                             (cap.0 - 8.0 - pct_w - 4.0, row.1, cap.0 - 8.0, row.3),
-                            fg,
+                            pct_col,
                             0.98,
                         )?;
                         ink.glyph(
@@ -822,11 +865,13 @@ unsafe fn paint_pill(
     unsafe {
         match pill {
             SystemPill::Wireless(row) => {
+                use opentaskbar_ui::chip_spec::WirelessChipState;
                 let Some(WirelessRow {
                     glyph: device_glyph,
                     name,
                     percent,
-                    charging,
+                    state,
+                    ..
                 }) = row
                 else {
                     ink.glyph("\u{E702}", full(x, x + 18.0), 15.0, fg, 0.9)?;
@@ -841,6 +886,24 @@ unsafe fn paint_pill(
                     )?;
                     return Ok(());
                 };
+                let pct_col = match state {
+                    WirelessChipState::Charging => {
+                        crate::dock::dcomp::chips::wireless_battery::emerald_rgb(ink.is_dark)
+                    }
+                    WirelessChipState::Low => {
+                        crate::dock::dcomp::chips::wireless_battery::warning_text_rgb(
+                            &pal,
+                            ink.is_dark,
+                        )
+                    }
+                    WirelessChipState::Critical => {
+                        crate::dock::dcomp::chips::wireless_battery::danger_text_rgb(
+                            &pal,
+                            ink.is_dark,
+                        )
+                    }
+                    _ => muted,
+                };
                 ink.glyph(device_glyph, full(x, x + 18.0), 15.0, fg, 0.92)?;
                 x += 24.0;
                 let cap = (
@@ -849,11 +912,34 @@ unsafe fn paint_pill(
                     width - PILL_PAD,
                     cy + 6.0,
                 );
-                ink.battery(cap, *percent, *charging)?;
-                let pct = crate::widgets::format_percent(*percent);
+                ink.battery(
+                    cap,
+                    if *state == WirelessChipState::Disconnected {
+                        0
+                    } else {
+                        *percent
+                    },
+                    *state == WirelessChipState::Charging,
+                )?;
+                let pct = match state {
+                    WirelessChipState::Disconnected => "—".to_owned(),
+                    WirelessChipState::Sleeping => {
+                        format!("~{}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Low => {
+                        format!("△ {}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Critical => {
+                        format!("! {}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Charging => {
+                        format!("⚡ {}", crate::widgets::format_percent(*percent))
+                    }
+                    WirelessChipState::Normal => crate::widgets::format_percent(*percent),
+                };
                 let pct_w = ink.measure(&pct, 12.0, true);
                 let pct_l = cap.0 - 6.0 - pct_w;
-                ink.text(&pct, 12.0, true, 1, full(pct_l, cap.0), muted, 0.98)?;
+                ink.text(&pct, 12.0, true, 1, full(pct_l, cap.0), pct_col, 0.98)?;
                 ink.text(name, 13.0, true, 1, full(x, pct_l - 10.0), fg, 0.98)?;
             }
             SystemPill::Storage {

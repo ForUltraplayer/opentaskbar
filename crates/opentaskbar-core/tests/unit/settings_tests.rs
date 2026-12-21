@@ -3171,3 +3171,40 @@ fn overflow_targets_respect_explicit_modes_and_legacy_settings() {
         .insert("secondary_light_strip".into(), serde_json::json!(false));
     assert!(settings.monitor_accepts_widget_overflow("screen"));
 }
+
+#[test]
+fn wireless_battery_appearance_defaults_to_classic_and_round_trips_all_variants() {
+    let legacy: DockSettings = serde_json::from_str(r#"{"Theme":"Dark"}"#).unwrap();
+    assert_eq!(
+        legacy.wireless_battery_appearance,
+        WirelessBatteryAppearance::Classic
+    );
+
+    for appearance in WirelessBatteryAppearance::ALL {
+        let settings = DockSettings {
+            wireless_battery_appearance: appearance,
+            ..DockSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let loaded: DockSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.wireless_battery_appearance, appearance);
+        assert_eq!(
+            WirelessBatteryAppearance::parse(appearance.as_str()),
+            Some(appearance)
+        );
+    }
+
+    let alias: DockSettings =
+        serde_json::from_str(r#"{"WirelessBatteryAppearance":"ring-pct"}"#).unwrap();
+    assert_eq!(
+        alias.wireless_battery_appearance,
+        WirelessBatteryAppearance::RingPercent
+    );
+
+    let unknown: DockSettings =
+        serde_json::from_str(r#"{"WirelessBatteryAppearance":"FutureMode"}"#).unwrap();
+    assert_eq!(
+        unknown.wireless_battery_appearance.resolved(),
+        WirelessBatteryAppearance::Classic
+    );
+}

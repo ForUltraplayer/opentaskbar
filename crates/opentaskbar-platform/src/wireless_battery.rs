@@ -37,6 +37,8 @@ use crate::win32_helpers::wide;
 mod aggregate;
 mod diagnostics;
 mod helpers;
+mod mice;
+pub(crate) use mice::glorious_power;
 mod model;
 mod poll;
 mod vendors;

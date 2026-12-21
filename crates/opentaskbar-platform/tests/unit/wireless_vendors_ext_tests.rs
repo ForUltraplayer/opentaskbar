@@ -2,13 +2,14 @@ use super::*;
 
 #[test]
 fn hyperx_all_three_verified_families_parse_cleanly() {
-    // 1. HpCloudHeadset64 (Stinger 2 / Mini / II Core)
-    let profile = hyperx_profile(HP_HYPERX_VID, 0x0D93).expect("Stinger 2 profile");
+    // 1. HpCloudHeadset64 (Cloud III Wireless 05B7 / 0C9D / 0FCC & Cloud II Core 069F)
+    let profile = hyperx_profile(HP_HYPERX_VID, 0x05B7).expect("Cloud III profile");
     assert_eq!(profile.protocol, HyperXDeviceProtocol::HpCloudHeadset64);
     assert_eq!(profile.device_kind, WirelessDeviceKind::Headphones);
-    let req = build_hyperx_protocol_request(profile.protocol, 64);
+    let req = build_hyperx_protocol_request(profile.protocol, 62);
+    assert_eq!(req.len(), 62);
     assert_eq!(&req[..2], &[0x66, 0x89]);
-    let mut reply = vec![0u8; 64];
+    let mut reply = vec![0u8; 62];
     reply[0] = 0x66;
     reply[1] = 0x89;
     reply[4] = 84;
@@ -19,17 +20,50 @@ fn hyperx_all_three_verified_families_parse_cleanly() {
     assert!(parsed.charging);
     assert_eq!(parsed.device_kind, WirelessDeviceKind::Headphones);
     assert_eq!(parsed.source, BatterySource::HyperXHid);
+    // Offline (r[4] == 0), >100, wrong echo, and short frame rejected.
+    reply[4] = 0;
+    assert!(
+        parse_hyperx_protocol(profile.protocol, &reply, "hx:1", "", profile.device_kind).is_none()
+    );
+    reply[4] = 101;
+    assert!(
+        parse_hyperx_protocol(profile.protocol, &reply, "hx:1", "", profile.device_kind).is_none()
+    );
+    reply[1] = 0x0D;
+    reply[4] = 50;
+    assert!(
+        parse_hyperx_protocol(profile.protocol, &reply, "hx:1", "", profile.device_kind).is_none()
+    );
+    assert!(
+        parse_hyperx_protocol(
+            profile.protocol,
+            &[0x66, 0x89, 0, 0, 50],
+            "hx:1",
+            "",
+            profile.device_kind
+        )
+        .is_none()
+    );
 
-    // 2. KingstonCloud20 (Kingston Cloud II 0x0951:0x1718)
+    // 2. KingstonCloud20 (Kingston Cloud II 0x0951:0x1718 & Cloud Flight S 0x0951:0x16EA):
+    // 62-byte `06 00 02 ... BB 02/03` -> reply `0B _ BB 02/03`.
     let k_profile = hyperx_profile(KINGSTON_HYPERX_VID, 0x1718).expect("Kingston Cloud II");
     assert_eq!(k_profile.protocol, HyperXDeviceProtocol::KingstonCloud20);
-    let k_req = build_hyperx_protocol_request(k_profile.protocol, 20);
-    assert_eq!(&k_req[..3], &[0x21, 0xFF, 0x05]);
+    let k_req = build_hyperx_protocol_request(k_profile.protocol, 62);
+    assert_eq!(k_req.len(), 62);
+    assert_eq!(
+        &k_req[..16],
+        &[
+            0x06, 0x00, 0x02, 0x00, 0x9A, 0x00, 0x00, 0x68, 0x4A, 0x8E, 0x0A, 0x00, 0x00, 0x00,
+            0xBB, 0x02
+        ]
+    );
+    let k_chg_req = build_hyperx_charging_request(k_profile.protocol, 62).expect("Kingston chg");
+    assert_eq!(k_chg_req[14..16], [0xBB, 0x03]);
     let mut k_reply = vec![0u8; 20];
-    k_reply[0] = 0x21;
-    k_reply[1] = 0xFF;
-    k_reply[2] = 0x05;
-    k_reply[4] = 0;
+    k_reply[0] = 0x0B;
+    k_reply[2] = 0xBB;
+    k_reply[3] = 0x02;
     k_reply[7] = 63;
     let k_parsed = parse_hyperx_protocol(
         k_profile.protocol,
@@ -41,21 +75,25 @@ fn hyperx_all_three_verified_families_parse_cleanly() {
     .expect("KingstonCloud20 reply");
     assert_eq!(k_parsed.level, 63);
     assert!(!k_parsed.charging);
-
-    // Fallback to byte 3 when byte 7 is 0
-    k_reply[7] = 0;
-    k_reply[3] = 48;
-    k_reply[4] = 1;
-    let k_fallback = parse_hyperx_protocol(
-        k_profile.protocol,
-        &k_reply,
-        "hx:2b",
-        "HyperX Cloud II",
-        k_profile.device_kind,
-    )
-    .expect("KingstonCloud20 byte 3 fallback");
-    assert_eq!(k_fallback.level, 48);
-    assert!(k_fallback.charging);
+    let mut k_chg = vec![0u8; 20];
+    k_chg[0] = 0x0B;
+    k_chg[2] = 0xBB;
+    k_chg[3] = 0x03;
+    k_chg[4] = 1;
+    assert_eq!(
+        parse_hyperx_charging_reply(k_profile.protocol, &k_chg),
+        Some(true)
+    );
+    assert!(
+        parse_hyperx_protocol(
+            k_profile.protocol,
+            &k_chg,
+            "hx:2",
+            "",
+            k_profile.device_kind
+        )
+        .is_none()
+    );
 
     // 3. PulsefireMouse64 (Haste 2 / Dart) with leading 0x00 report ID framing
     let m_profile = hyperx_profile(HP_HYPERX_VID, 0x02B8).expect("Pulsefire Haste 2");
@@ -97,12 +135,31 @@ fn hyperx_all_three_verified_families_parse_cleanly() {
 #[test]
 fn hyperx_exact_pid_protocols_are_separated() {
     let pid = |vid, pid| hyperx_profile(vid, pid).map(|p| p.protocol);
-    assert_eq!(
-        pid(HP_HYPERX_VID, 0x018B),
-        Some(HyperXDeviceProtocol::HpCloudII)
-    );
+    // Deferred Cloud Mini (089B) and wrong Stinger Core PID (1733) must not be actively probed.
+    assert_eq!(pid(HP_HYPERX_VID, 0x089B), None);
+    assert_eq!(pid(KINGSTON_HYPERX_VID, 0x1733), None);
+
+    for p in [0x018B, 0x0696, 0x0D93, 0x0C8C] {
+        assert_eq!(pid(HP_HYPERX_VID, p), Some(HyperXDeviceProtocol::HpCloudII));
+    }
+    for p in [0x02CC, 0x06BE, 0x03C6, 0x0FAE] {
+        assert_eq!(
+            pid(HP_HYPERX_VID, p),
+            Some(HyperXDeviceProtocol::HpCloudIIIS)
+        );
+    }
+    for p in [0x05B7, 0x0C9D, 0x0FCC, 0x069F] {
+        assert_eq!(
+            pid(HP_HYPERX_VID, p),
+            Some(HyperXDeviceProtocol::HpCloudHeadset64)
+        );
+    }
     assert_eq!(
         pid(KINGSTON_HYPERX_VID, 0x1718),
+        Some(HyperXDeviceProtocol::KingstonCloud20)
+    );
+    assert_eq!(
+        pid(KINGSTON_HYPERX_VID, 0x16EA),
         Some(HyperXDeviceProtocol::KingstonCloud20)
     );
     assert_eq!(
@@ -110,37 +167,73 @@ fn hyperx_exact_pid_protocols_are_separated() {
         Some(HyperXDeviceProtocol::CloudAlpha)
     );
     assert_eq!(
-        pid(KINGSTON_HYPERX_VID, 0x16C4),
-        Some(HyperXDeviceProtocol::CloudFlightVoltage)
+        pid(KINGSTON_HYPERX_VID, 0x1743),
+        Some(HyperXDeviceProtocol::CloudAlpha)
     );
     assert_eq!(
-        pid(HP_HYPERX_VID, 0x05B7),
-        Some(HyperXDeviceProtocol::HpCloudIII)
+        pid(KINGSTON_HYPERX_VID, 0x1765),
+        Some(HyperXDeviceProtocol::CloudAlpha)
     );
-    for p in [0x02CC, 0x06BE, 0x0D97, 0x0F98] {
+    assert_eq!(
+        pid(HP_HYPERX_VID, 0x08BE),
+        Some(HyperXDeviceProtocol::CloudAlpha2)
+    );
+    for (v, p) in [
+        (KINGSTON_HYPERX_VID, 0x16C4),
+        (KINGSTON_HYPERX_VID, 0x1723),
+        (KINGSTON_HYPERX_VID, 0x1749),
+        (HP_HYPERX_VID, 0x0E90),
+    ] {
+        assert_eq!(pid(v, p), Some(HyperXDeviceProtocol::CloudFlightVoltage));
+    }
+    assert_eq!(
+        pid(HP_HYPERX_VID, 0x0AC1),
+        Some(HyperXDeviceProtocol::CloudFlight2)
+    );
+    for p in [0x01BF, 0x01C5] {
+        assert_eq!(
+            pid(HP_HYPERX_VID, p),
+            Some(HyperXDeviceProtocol::InstantPair)
+        );
+    }
+    for (v, p) in [
+        (KINGSTON_HYPERX_VID, 0x170B),
+        (KINGSTON_HYPERX_VID, 0x1713),
+        (KINGSTON_HYPERX_VID, 0x173F),
+        (HP_HYPERX_VID, 0x0A93),
+        (HP_HYPERX_VID, 0x0B93),
+        (HP_HYPERX_VID, 0x0A8E),
+    ] {
+        assert_eq!(pid(v, p), Some(HyperXDeviceProtocol::StingerCoreFeature));
+    }
+    for p in [0x0D97, 0x0F98] {
         assert_eq!(
             pid(HP_HYPERX_VID, p),
             Some(HyperXDeviceProtocol::HpVendor50)
         );
     }
 
-    // HP Cloud II: 06 FF BB 02 level (byte 7) + 06 FF BB 03 charge state (byte 4).
+    // HP Cloud II: 06 FF BB 01 link + 02 level (byte 7) + 03 charge state (byte 4).
     let cloud2 = HyperXDeviceProtocol::HpCloudII;
     assert_eq!(
-        &build_hyperx_protocol_request(cloud2, 20)[..4],
-        &[0x06, 0xFF, 0xBB, 0x02]
+        &build_hyperx_link_request(cloud2, 64).unwrap()[..4],
+        &[0x06, 0xFF, 0xBB, 0x01]
     );
     assert_eq!(
-        &build_hyperx_charging_request(cloud2, 20).unwrap()[..4],
-        &[0x06, 0xFF, 0xBB, 0x03]
+        parse_hyperx_link_reply(cloud2, &[0x06, 0xFF, 0xBB, 0x01, 0x00]),
+        Some(false)
     );
-    let mut reply = vec![0u8; 20];
+    assert_eq!(
+        parse_hyperx_link_reply(cloud2, &[0x06, 0xFF, 0xBB, 0x01, 0x01]),
+        Some(true)
+    );
+    let mut reply = vec![0u8; 64];
     reply[..4].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x02]);
     reply[7] = 66;
     let r = parse_hyperx_protocol(cloud2, &reply, "hx", "", WirelessDeviceKind::Headphones)
         .expect("HP Cloud II level");
     assert_eq!(r.level, 66);
-    let mut charge = vec![0u8; 20];
+    let mut charge = vec![0u8; 64];
     charge[..4].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x03]);
     charge[4] = 1;
     assert_eq!(parse_hyperx_charging_reply(cloud2, &charge), Some(true));
@@ -149,9 +242,19 @@ fn hyperx_exact_pid_protocols_are_separated() {
         "a charge-state reply is never a level"
     );
 
-    // Cloud Alpha: 21 BB 0B -> level byte 3; 21 BB 0C -> charge byte 3.
+    // Cloud Alpha: 21 BB 03 link + 0B level byte 3 + 0C charge byte 3 on FF43:0202.
     let alpha = HyperXDeviceProtocol::CloudAlpha;
-    let mut a = vec![0u8; 20];
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x098D, 0xFF43, 0x0202, 32, 32, 0).is_ok());
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x098D, 0xFF00, 0x0001, 32, 32, 0).is_err());
+    assert_eq!(
+        parse_hyperx_link_reply(alpha, &[0x21, 0xBB, 0x03, 0x01]),
+        Some(true)
+    );
+    assert_eq!(
+        parse_hyperx_link_reply(alpha, &[0x21, 0xBB, 0x03, 0x00]),
+        Some(false)
+    );
+    let mut a = vec![0u8; 32];
     a[..3].copy_from_slice(&[0x21, 0xBB, 0x0B]);
     a[3] = 37;
     assert_eq!(
@@ -164,20 +267,62 @@ fn hyperx_exact_pid_protocols_are_separated() {
     a[3] = 1;
     assert_eq!(parse_hyperx_charging_reply(alpha, &a), Some(true));
 
-    // Cloud III: 66 0D <level>; charge state 66 8A / 66 0C <state>.
-    let cloud3 = HyperXDeviceProtocol::HpCloudIII;
-    let mut c3 = vec![0u8; 64];
-    c3[..3].copy_from_slice(&[0x66, 0x0D, 58]);
-    assert_eq!(
-        parse_hyperx_protocol(cloud3, &c3, "hx", "", WirelessDeviceKind::Headphones)
-            .unwrap()
-            .level,
-        58
+    // Cloud III S (06BE): spec vector `0C 02 03 01 00 06 47 0F 40` -> 71%, 3904 mV.
+    let c3s = HyperXDeviceProtocol::HpCloudIIIS;
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x06BE, 0x01C0, 0x0001, 64, 64, 0).is_ok());
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x06BE, 0xFF00, 0x0001, 64, 64, 0).is_err());
+    let c3s_req = build_hyperx_protocol_request(c3s, 64);
+    assert_eq!(&c3s_req[..6], &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06]);
+    let c3s_rep = [0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 0x47, 0x0F, 0x40];
+    let parsed = parse_hyperx_protocol(c3s, &c3s_rep, "hx", "", WirelessDeviceKind::Headphones)
+        .expect("Cloud III S spec vector");
+    assert_eq!(parsed.level, 71);
+    assert_eq!(parsed.voltage_mv, Some(3904));
+    // >100 / 0xFF = headset off; short frame & wrong echo rejected.
+    let mut c3s_off = c3s_rep;
+    c3s_off[6] = 0xFF;
+    assert!(
+        parse_hyperx_protocol(c3s, &c3s_off, "hx", "", WirelessDeviceKind::Headphones).is_none()
     );
-    c3[..3].copy_from_slice(&[0x66, 0x0C, 0x01]);
-    assert_eq!(parse_hyperx_charging_reply(cloud3, &c3), Some(true));
+    assert!(
+        parse_hyperx_protocol(c3s, &c3s_rep[..6], "hx", "", WirelessDeviceKind::Headphones)
+            .is_none()
+    );
+    assert_eq!(
+        parse_hyperx_cloud3s_event(&[0x0D, 0x02, 0x03, 0x00, 0x0A, 0x01]),
+        Some(HyperXCloudIIISPush::Charging(true))
+    );
+    assert_eq!(
+        parse_hyperx_cloud3s_event(&[0x0D, 0x02, 0x03, 0x00, 0x0C, 0x00]),
+        Some(HyperXCloudIIISPush::Power(false))
+    );
 
-    // Cloud III S / Haste 2: 50 02 -> 51 02 <level> <charging>.
+    // Cloud Alpha 2 (08BE): FF13:FF00, 52 01 link -> 53 01 LL, 50 02 -> 51 02 LL CC _ _ VV_lo VV_hi.
+    let alpha2 = HyperXDeviceProtocol::CloudAlpha2;
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x08BE, 0xFF13, 0xFF00, 64, 64, 0).is_ok());
+    assert_eq!(
+        parse_hyperx_link_reply(alpha2, &[0x53, 0x01, 0x00]),
+        Some(false)
+    );
+    assert_eq!(
+        parse_hyperx_link_reply(alpha2, &[0x53, 0x01, 0x01]),
+        Some(true)
+    );
+    let a2_rep = [0x51, 0x02, 82, 1, 0, 0, 0x60, 0x0F]; // 82%, charging, 3936 mV LE
+    let a2_parsed =
+        parse_hyperx_protocol(alpha2, &a2_rep, "hx", "", WirelessDeviceKind::Headphones)
+            .expect("Cloud Alpha 2");
+    assert_eq!(a2_parsed.level, 82);
+    assert!(a2_parsed.charging);
+    assert_eq!(a2_parsed.voltage_mv, Some(3936));
+    let a2_full = [0x51, 0x02, 100, 2, 0, 0, 0, 0];
+    let a2_full_p =
+        parse_hyperx_protocol(alpha2, &a2_full, "hx", "", WirelessDeviceKind::Headphones)
+            .expect("Cloud Alpha 2 full");
+    assert_eq!(a2_full_p.level, 100);
+    assert!(!a2_full_p.charging);
+
+    // Haste 2 mice (HpVendor50): 50 02 -> 51 02 <level> <charging>.
     let v50 = HyperXDeviceProtocol::HpVendor50;
     assert_eq!(&build_hyperx_protocol_request(v50, 64)[..2], &[0x50, 0x02]);
     let mut h2 = vec![0u8; 64];
@@ -192,6 +337,9 @@ fn hyperx_exact_pid_protocols_are_separated() {
 #[test]
 fn hyperx_cloud_flight_big_endian_millivolt_curve() {
     let flight = HyperXDeviceProtocol::CloudFlightVoltage;
+    assert!(
+        hyperx_collection_match(KINGSTON_HYPERX_VID, 0x16C4, 0xFF53, 0x0001, 20, 20, 0).is_ok()
+    );
     let mut reply = vec![0u8; 20];
     reply[..3].copy_from_slice(&[0x21, 0xFF, 0x05]);
     reply[3..5].copy_from_slice(&3800u16.to_be_bytes());
@@ -200,17 +348,155 @@ fn hyperx_cloud_flight_big_endian_millivolt_curve() {
     assert_eq!(r.level, 60);
     assert_eq!(r.voltage_mv, Some(3800));
     assert!(!r.charging);
-    reply[3..5].copy_from_slice(&4150u16.to_be_bytes()); // 0x1036: charger-raised
-    let r =
+    // Charging status: r[3] in {0x10, 0x11} and r[4] < 20; full when r[3] == 0x11 && r[4] >= 10.
+    reply[3] = 0x10;
+    reply[4] = 0x05;
+    let chg =
         parse_hyperx_protocol(flight, &reply, "hx", "", WirelessDeviceKind::Headphones).unwrap();
-    assert_eq!(r.level, 100);
-    assert!(r.charging);
+    assert!(chg.charging);
+    reply[3] = 0x11;
+    reply[4] = 12;
+    let full =
+        parse_hyperx_protocol(flight, &reply, "hx", "", WirelessDeviceKind::Headphones).unwrap();
+    assert!(full.charging);
+    assert_eq!(full.level, 100);
+    // r[3] == 0x10 with r[4] >= 20 or mv == 0 (offline) rejected.
+    reply[3] = 0x10;
+    reply[4] = 20;
+    assert!(
+        parse_hyperx_protocol(flight, &reply, "hx", "", WirelessDeviceKind::Headphones).is_none()
+    );
+    reply[3..5].copy_from_slice(&0u16.to_be_bytes());
+    assert!(
+        parse_hyperx_protocol(flight, &reply, "hx", "", WirelessDeviceKind::Headphones).is_none()
+    );
     assert_eq!(hyperx_flight_percent_from_mv(3200), 0);
+    assert_eq!(hyperx_flight_percent_from_mv(3350), 0);
     assert_eq!(hyperx_flight_percent_from_mv(3650), 20);
+    assert_eq!(hyperx_flight_percent_from_mv(4100), 100);
     reply[3..5].copy_from_slice(&5000u16.to_be_bytes());
     assert!(
         parse_hyperx_protocol(flight, &reply, "hx", "", WirelessDeviceKind::Headphones).is_none()
     );
+}
+
+#[test]
+fn hyperx_flight2_instant_pair_stinger_core_and_stinger2_gate() {
+    // Cloud Flight 2 (03F0:0AC1) passive read-only reports.
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x0AC1, 0xFF90, 0xFF00, 64, 0, 0).is_ok());
+    assert_eq!(
+        parse_hyperx_flight2_event(&[0xFB, 0x13, 0x00, 77]),
+        Some(HyperXFlight2Event::Battery(77))
+    );
+    assert_eq!(
+        parse_hyperx_flight2_event(&[0x00, 0x51, 0x02, 54, 0]),
+        Some(HyperXFlight2Event::Battery(54))
+    );
+    assert_eq!(
+        parse_hyperx_flight2_event(&[0xFB, 0x09, 1]),
+        Some(HyperXFlight2Event::Charging(true))
+    );
+    assert_eq!(
+        parse_hyperx_flight2_event(&[0xFB, 0x0A, 0]),
+        Some(HyperXFlight2Event::Power(false))
+    );
+    assert_eq!(
+        parse_hyperx_flight2_event(&[0x45, 0x02, 0, 0]),
+        Some(HyperXFlight2Event::Heartbeat)
+    );
+    assert_eq!(parse_hyperx_flight2_event(&[0xFB, 0x13, 0, 101]), None);
+
+    // Instant Pair 3-in-1 (03F0:01BF / 01C5): spec vector slot 2 -> Req `50 82`, Rep `51 82 40 01` => 64% charging.
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x01BF, 0xFFA0, 0x0001, 27, 0, 0).is_ok());
+    assert!(hyperx_collection_match(HP_HYPERX_VID, 0x01BF, 0xFF90, 0x0001, 0, 2, 0).is_ok());
+    let slot2_req = build_hyperx_instant_pair_slot_request(2, 64).expect("slot 2 req");
+    assert_eq!(&slot2_req[..2], &[0x50, 0x82]);
+    assert_eq!(
+        parse_hyperx_instant_pair_slot_battery(2, &[0x51, 0x82, 0x40, 0x01]),
+        Some((64, true))
+    );
+    assert_eq!(
+        parse_hyperx_instant_pair_slot_battery(1, &[0x51, 0x82, 0x40, 0x01]),
+        None
+    );
+    let mut table = vec![0u8; 27];
+    table[..2].copy_from_slice(&[0x71, 0x02]);
+    // Slot 2 (offset 3 + 8 = 11): connected, VID 0x03F0, PID 0x05BE (Cloud III S)
+    table[11 + 1] = 1;
+    table[11 + 2..11 + 4].copy_from_slice(&HP_HYPERX_VID.to_le_bytes());
+    table[11 + 4..11 + 6].copy_from_slice(&0x05BEu16.to_le_bytes());
+    let slots = parse_hyperx_instant_pair_table(&table).expect("Instant Pair table");
+    assert_eq!(
+        slots,
+        vec![InstantPairSlot {
+            slot: 2,
+            vendor_id: HP_HYPERX_VID,
+            product_id: 0x05BE
+        }]
+    );
+    assert_eq!(
+        hyperx_instant_pair_child_info(HP_HYPERX_VID, 0x05BE).0,
+        "HyperX Cloud III S Wireless"
+    );
+    assert_eq!(
+        hyperx_instant_pair_child_info(HP_HYPERX_VID, 0x0BC1).0,
+        "HyperX Cloud Flight 2"
+    );
+    assert!(parse_hyperx_instant_pair_table(&table[..26]).is_none());
+
+    // Stinger Core Feature 0xFF (170B): spec vector r[9]=0x03, r[11..13]=[0xE3, 0x0E] (3811 mV) => 55%.
+    let sc = HyperXDeviceProtocol::StingerCoreFeature;
+    assert!(hyperx_collection_match(KINGSTON_HYPERX_VID, 0x170B, 0xFF00, 0x0001, 0, 0, 64).is_ok());
+    assert!(is_hyperx_stinger_core_stale(&[0xFF, 0x01, 0x00, 0x00]));
+    let mut link = vec![0u8; 20];
+    link[0] = 0xFF;
+    link[1] = 0x07;
+    link[11] = 0x01;
+    assert_eq!(parse_hyperx_link_reply(sc, &link), Some(true));
+    link[11] = 0x00;
+    assert_eq!(parse_hyperx_link_reply(sc, &link), Some(false));
+    let mut bat = vec![0u8; 20];
+    bat[0] = 0xFF;
+    bat[1] = 0x12;
+    bat[2] = 0x05;
+    bat[9] = 0x03;
+    bat[11] = 0xE3;
+    bat[12] = 0x0E; // 3811 mV LE
+    let parsed = parse_hyperx_protocol(sc, &bat, "hx:sc", "", WirelessDeviceKind::Headphones)
+        .expect("Stinger Core 3811 mV");
+    assert_eq!(parsed.level, 55);
+    assert!(!parsed.charging);
+    assert_eq!(parsed.voltage_mv, Some(3811));
+    // Charging + full + boundary curves.
+    bat[9] = 0x05;
+    bat[11..13].copy_from_slice(&4000u16.to_le_bytes());
+    let chg = parse_hyperx_protocol(sc, &bat, "hx:sc", "", WirelessDeviceKind::Headphones)
+        .expect("Stinger Core charging");
+    assert_eq!(chg.level, 70);
+    assert!(chg.charging);
+    bat[9] = 0x06;
+    let full = parse_hyperx_protocol(sc, &bat, "hx:sc", "", WirelessDeviceKind::Headphones)
+        .expect("Stinger Core full");
+    assert_eq!(full.level, 100);
+    assert!(!full.charging);
+    assert_eq!(hyperx_stinger_core_percent_from_mv(4121, false), 100);
+    assert_eq!(hyperx_stinger_core_percent_from_mv(3517, false), 0);
+    bat[1] = 0x99;
+    assert!(parse_hyperx_protocol(sc, &bat, "hx:sc", "", WirelessDeviceKind::Headphones).is_none());
+
+    // Stinger 2 (03F0:0D93) 60s poll gate + exponential backoff.
+    let t0 = std::time::Instant::now();
+    let mut gate = Stinger2PollGate::new(t0);
+    assert!(gate.is_due(t0));
+    gate.record_success(t0, None);
+    assert!(!gate.is_due(t0 + std::time::Duration::from_secs(59)));
+    assert!(gate.is_due(t0 + std::time::Duration::from_secs(60)));
+    gate.record_timeout(t0);
+    assert!(!gate.is_due(t0 + std::time::Duration::from_secs(59)));
+    assert!(gate.is_due(t0 + std::time::Duration::from_secs(60)));
+    gate.record_timeout(t0);
+    assert!(!gate.is_due(t0 + std::time::Duration::from_secs(119)));
+    assert!(gate.is_due(t0 + std::time::Duration::from_secs(120)));
 }
 
 #[test]
@@ -230,6 +516,7 @@ fn glorious_mouse_and_gmmk_feature_reports_parse() {
     assert_eq!(&req[..7], &[0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83]);
 
     let mut reply = vec![0u8; 65];
+    reply[1] = 0xA1;
     reply[3] = 0x02;
     reply[4] = 0x02;
     reply[6] = 0x83; // battery function echo
@@ -242,12 +529,30 @@ fn glorious_mouse_and_gmmk_feature_reports_parse() {
     assert!(parsed.charging);
     assert_eq!(parsed.device_kind, WirelessDeviceKind::Mouse);
 
-    // Asleep mouse (0xA1) and a reply to another function must be rejected.
-    reply[1] = 0xA1;
+    // Asleep mouse (0xA4) and a reply to another function must be rejected.
+    reply[1] = 0xA4;
     assert!(parse_glorious_reply(&reply, GLORIOUS_VID_SINOWEALTH, 0x2016, "gl:1", "").is_none());
-    reply[1] = 0x00;
+    reply[1] = 0xA1;
     reply[6] = 0x82;
     assert!(parse_glorious_reply(&reply, GLORIOUS_VID_SINOWEALTH, 0x2016, "gl:1", "").is_none());
+
+    // GMMK 3 (320F:5088) requires GMMK/Glorious product string (Bug GL1); EVision / empty rejected
+    assert!(!is_glorious_keyboard(GLORIOUS_VID_GMMK, 0x5088, ""));
+    assert!(!is_glorious_keyboard(
+        GLORIOUS_VID_GMMK,
+        0x5088,
+        "ATK V75X 2.4G Dongle"
+    ));
+    assert!(!is_glorious_device(
+        GLORIOUS_VID_GMMK,
+        0x5088,
+        "ATK V75X 2.4G Dongle"
+    ));
+    assert!(is_glorious_keyboard(
+        GLORIOUS_VID_GMMK,
+        0x5088,
+        "Glorious GMMK 3 Wireless"
+    ));
 
     // GMMK Wireless keyboard reply
     let mut gmmk = vec![0u8; 65];
@@ -255,8 +560,14 @@ fn glorious_mouse_and_gmmk_feature_reports_parse() {
     gmmk[2] = 0x02;
     gmmk[3] = 88;
     gmmk[4] = 0;
-    let kbd =
-        parse_glorious_reply(&gmmk, GLORIOUS_VID_GMMK, 0x5088, "gl:kbd", "").expect("GMMK 3 reply");
+    let kbd = parse_glorious_reply(
+        &gmmk,
+        GLORIOUS_VID_GMMK,
+        0x5088,
+        "gl:kbd",
+        "Glorious GMMK 3 Wireless",
+    )
+    .expect("GMMK 3 reply");
     assert_eq!(kbd.device_kind, WirelessDeviceKind::Keyboard);
     assert_eq!(kbd.source, BatterySource::Keyboard24gHid);
     assert_eq!(kbd.level, 88);
@@ -596,8 +907,12 @@ fn wlmouse_feature_reports_and_models_parse_cleanly() {
 
 #[test]
 fn nuphy_and_expanded_mouse_keyboard_support_work_cleanly() {
+    assert_eq!(nuphy_model_name(0x3245), "NuPhy Air75 V2");
     assert_eq!(nuphy_model_name(0x3246), "NuPhy Air75 V2");
-    assert_eq!(nuphy_model_name(0x3247), "NuPhy Halo75 V2");
+    assert_eq!(nuphy_model_name(0x32F5), "NuPhy Halo75 V2");
+    assert_eq!(nuphy_model_name(0x3247), "NuPhy Halo96 V2");
+    assert_eq!(nuphy_model_name(0x2620), "NuPhy Kick75 IO");
+    assert_eq!(nuphy_model_name(0xA011), "NuPhy WH80");
     assert_eq!(vendor_token_for_vid(NUPHY_VID), Some("nuphy"));
     assert_eq!(vendor_token_for_vid(PULSAR_VID), Some("pulsar"));
     assert_eq!(vendor_token_for_vid(LAMZU_VID_V2), Some("lamzu"));
@@ -608,10 +923,14 @@ fn nuphy_and_expanded_mouse_keyboard_support_work_cleanly() {
     assert_eq!(req.len(), 65);
     assert_eq!(&req[..7], &[0x00, 0x55, 0x05, 0x00, 0x21, 0x01, 0x20]);
 
+    // Bug K3: valid NuPhyIO reply includes echo [01, 20, 00, 00] and checksum at payload[3]
     let mut reply = vec![0u8; 65];
     reply[1] = 0xAA;
     reply[2] = 0x05;
+    reply[3] = 0x00;
+    reply[5..9].copy_from_slice(&[0x01, 0x20, 0x00, 0x00]);
     reply[9] = 0x80 | 0x49; // 73% (0x49) + charging bit
+    reply[4] = reply[5..65].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
     assert!(is_valid_nuphy_reply(&reply));
     let parsed = parse_nuphy_reply(&reply, 0x3246, "np:1", "").expect("NuPhy Air75 V2");
     assert_eq!(parsed.name, "NuPhy Air75 V2");
@@ -620,10 +939,15 @@ fn nuphy_and_expanded_mouse_keyboard_support_work_cleanly() {
     assert_eq!(parsed.device_kind, WirelessDeviceKind::Keyboard);
     assert_eq!(parsed.source, BatterySource::Keyboard24gHid);
 
-    // Reject 0% non-charging and >100%.
+    // Reject bad checksum, missing echo, 0% non-charging, and >100%.
+    let mut bad_chk = reply.clone();
+    bad_chk[4] ^= 0x01;
+    assert!(!is_valid_nuphy_reply(&bad_chk));
     reply[9] = 0;
+    reply[4] = reply[5..65].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
     assert!(parse_nuphy_reply(&reply, 0x3246, "np:1", "").is_none());
     reply[9] = 105;
+    reply[4] = reply[5..65].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
     assert!(parse_nuphy_reply(&reply, 0x3246, "np:1", "").is_none());
 
     // Expanded VID/PID and name classification for mice & keyboards.

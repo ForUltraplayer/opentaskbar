@@ -106,12 +106,13 @@ mod dc_renderer {
     };
     use windows::Win32::Graphics::Direct2D::{
         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-        D2D1_BITMAP_PROPERTIES, D2D1_DASH_STYLE_CUSTOM, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+        D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+        D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_LINE_JOIN_ROUND,
         D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
         D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
-        ID2D1Factory, ID2D1Factory1, ID2D1SolidColorBrush,
+        ID2D1Factory, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
@@ -769,6 +770,139 @@ mod dc_renderer {
                     alpha,
                 )
                 .is_ok()
+            }
+        }
+
+        /// Creates a rounded cap/join stroke style, optionally with a custom dash pattern.
+        pub fn create_stroke_style(
+            &self,
+            round_caps: bool,
+            dashes: Option<&[f32]>,
+        ) -> Option<ID2D1StrokeStyle> {
+            let cap = if round_caps {
+                D2D1_CAP_STYLE_ROUND
+            } else {
+                D2D1_CAP_STYLE_FLAT
+            };
+            let props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: cap,
+                endCap: cap,
+                dashCap: cap,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                dashStyle: if dashes.is_some() {
+                    D2D1_DASH_STYLE_CUSTOM
+                } else {
+                    D2D1_DASH_STYLE_SOLID
+                },
+                ..Default::default()
+            };
+            let factory = self._factory.cast::<ID2D1Factory>().ok()?;
+            unsafe { factory.CreateStrokeStyle(&props, dashes).ok() }
+        }
+
+        /// Paints a 24x24 outline SVG icon path with rounded caps/joins.
+        pub fn draw_svg_stroke_24(
+            &self,
+            data: &str,
+            rect: D2D_RECT_F,
+            color: (u8, u8, u8),
+            alpha: f32,
+            stroke_width_24: f32,
+        ) -> bool {
+            let style = self.create_stroke_style(true, None);
+            unsafe {
+                crate::brand_paths::draw_path_data_stroke_24(
+                    &self._factory,
+                    &self.target,
+                    data,
+                    rect,
+                    color,
+                    alpha,
+                    style.as_ref(),
+                    stroke_width_24,
+                )
+                .is_ok()
+            }
+        }
+
+        /// Paints a filled SVG icon path centered in `rect` from a square `view_box`.
+        pub fn draw_svg_fill(
+            &self,
+            data: &str,
+            view_box: f32,
+            rect: D2D_RECT_F,
+            color: (u8, u8, u8),
+            alpha: f32,
+        ) -> bool {
+            unsafe {
+                crate::brand_paths::draw_path_data_fill_viewbox(
+                    &self._factory,
+                    &self.target,
+                    data,
+                    view_box,
+                    rect,
+                    color,
+                    alpha,
+                )
+                .is_ok()
+            }
+        }
+
+        /// Draws a clockwise circular arc starting at `start_rad` (`-PI/2` = 12 o'clock).
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_ring_arc(
+            &self,
+            cx: f32,
+            cy: f32,
+            radius: f32,
+            start_rad: f32,
+            sweep_rad: f32,
+            color: D2D1_COLOR_F,
+            stroke_w: f32,
+            round_caps: bool,
+            dashes: Option<&[f32]>,
+        ) {
+            let style = self.create_stroke_style(round_caps, dashes);
+            unsafe {
+                let _ = crate::brand_paths::draw_circular_arc(
+                    &self._factory,
+                    &self.target,
+                    cx,
+                    cy,
+                    radius,
+                    start_rad,
+                    sweep_rad,
+                    color,
+                    stroke_w,
+                    style.as_ref(),
+                );
+            }
+        }
+
+        /// Draws a dashed line between two points using `dashes` (in multiples of `stroke_w`).
+        #[allow(clippy::too_many_arguments)]
+        pub fn draw_dashed_line(
+            &self,
+            x0: f32,
+            y0: f32,
+            x1: f32,
+            y1: f32,
+            color: D2D1_COLOR_F,
+            stroke_w: f32,
+            dashes: &[f32],
+        ) {
+            let Some(brush) = self.brush(color) else {
+                return;
+            };
+            let style = self.create_stroke_style(false, Some(dashes));
+            unsafe {
+                self.target.DrawLine(
+                    Vector2 { X: x0, Y: y0 },
+                    Vector2 { X: x1, Y: y1 },
+                    &brush,
+                    stroke_w,
+                    style.as_ref(),
+                );
             }
         }
 

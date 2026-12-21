@@ -46,6 +46,8 @@ pub struct WirelessRow {
     pub name: String,
     pub percent: u32,
     pub charging: bool,
+    pub state: opentaskbar_ui::chip_spec::WirelessChipState,
+    pub appearance: opentaskbar_core::settings::WirelessBatteryAppearance,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -359,25 +361,19 @@ fn net_histories(down: &VecDeque<u64>, up: &VecDeque<u64>) -> (Vec<f32>, Vec<f32
 
 impl WidgetRuntime {
     fn wireless_rows(&self, settings: &DockSettings) -> Vec<WirelessRow> {
-        let ignored = setting_string_list(settings, "IgnoredWirelessDevices");
-        self.bt_battery
-            .lock()
-            .ok()
-            .map(|guard| {
-                guard
-                    .devices
-                    .iter()
-                    .filter(|d| !bt_is_ignored(&ignored, d))
-                    .take(4)
-                    .map(|d| WirelessRow {
-                        glyph: d.kind.fluent_glyph(),
-                        name: d.name.clone(),
-                        percent: d.percent.min(100),
-                        charging: d.charging && d.is_live(),
-                    })
-                    .collect()
+        let appearance = settings.wireless_battery_appearance.resolved();
+        self.bluetooth_chip_devices(settings)
+            .into_iter()
+            .take(4)
+            .map(|d| WirelessRow {
+                glyph: d.kind.fluent_glyph(),
+                name: d.name,
+                percent: d.percent.min(100),
+                charging: d.state == opentaskbar_ui::chip_spec::WirelessChipState::Charging,
+                state: d.state,
+                appearance,
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     fn stats_metrics(&self, settings: &DockSettings) -> Vec<StatsMetric> {

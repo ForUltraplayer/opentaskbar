@@ -247,6 +247,167 @@ impl AwakeChipTransition {
     }
 }
 
+/// Compact snapshot of the Wireless & Bluetooth Batteries chip state used to
+/// detect level changes, appearance changes, and plug-in transitions without
+/// polling or permanent background repaints.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WirelessChipSnapshot {
+    pub(crate) appearance: opentaskbar_core::settings::WirelessBatteryAppearance,
+    pub(crate) count: usize,
+    pub(crate) ratios: [f32; 6],
+    pub(crate) charging: [bool; 6],
+}
+
+impl WirelessChipSnapshot {
+    pub(crate) fn from_spec(spec: &opentaskbar_ui::chip_spec::WidgetChipSpec) -> Option<Self> {
+        let opentaskbar_ui::chip_spec::WidgetChipSpec::Bluetooth {
+            appearance,
+            tier,
+            devices,
+        } = spec
+        else {
+            return None;
+        };
+        let (shown, _, _) =
+            opentaskbar_ui::chip_spec::bluetooth_visible_selection(*appearance, *tier, devices);
+        let mut ratios = [0.0_f32; 6];
+        let mut charging = [false; 6];
+        for (slot, &dev_idx) in shown.iter().take(6).enumerate() {
+            let dev = &devices[dev_idx];
+            ratios[slot] =
+                if dev.state == opentaskbar_ui::chip_spec::WirelessChipState::Disconnected {
+                    0.0
+                } else {
+                    (dev.percent.min(100) as f32) / 100.0
+                };
+            charging[slot] = dev.state == opentaskbar_ui::chip_spec::WirelessChipState::Charging;
+        }
+        Some(Self {
+            appearance: appearance.resolved(),
+            count: shown.len().min(6),
+            ratios,
+            charging,
+        })
+    }
+}
+
+/// Bounded spring + single-pass charging sheen transition for the Wireless &
+/// Bluetooth Batteries dock chip. Automatically settles and drops to `None` so
+/// the taskbar never repaints permanently while charging or idle.
+#[derive(Clone, Debug)]
+pub(crate) struct WirelessChipTransition {
+    pub(crate) ratios: [f32; 6],
+    pub(crate) ratio_vels: [f32; 6],
+    pub(crate) target_ratios: [f32; 6],
+    pub(crate) switch_alpha: f32,
+    pub(crate) switch_vel: f32,
+    /// Remaining single-pass charging sheen timer (`0.0..=1.8s`), or `None` when settled.
+    pub(crate) sheen_elapsed: Option<f32>,
+}
+
+const WIRELESS_CHARGE_SHEEN_SECS: f32 = 1.6;
+const SPRING_WIRELESS_FILL: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::MotionPreset::Fluid.spring(0.0, 1.0, 0.002, 0.008);
+const SPRING_WIRELESS_SWITCH: opentaskbar_ui::motion::ScalarSpringParams =
+    opentaskbar_ui::motion::MotionPreset::Snappy.spring(0.0, 1.0, 0.004, 0.015);
+
+impl WirelessChipTransition {
+    pub(crate) fn begin(
+        prev: &WirelessChipSnapshot,
+        next: &WirelessChipSnapshot,
+        trigger_sheen: bool,
+        animate: bool,
+    ) -> Option<Self> {
+        if !animate {
+            return None;
+        }
+        let appearance_changed = prev.appearance != next.appearance;
+        let plugged_in = (0..next.count).any(|i| next.charging[i] && !prev.charging[i]);
+        let ratios_changed = prev.count == next.count
+            && (0..next.count).any(|i| (prev.ratios[i] - next.ratios[i]).abs() > 0.005);
+        let any_charging = (0..next.count).any(|i| next.charging[i]);
+        let run_sheen = any_charging && (plugged_in || trigger_sheen);
+        if !appearance_changed && !ratios_changed && !run_sheen {
+            return None;
+        }
+        let start_ratios = if appearance_changed || prev.count != next.count {
+            next.ratios
+        } else {
+            prev.ratios
+        };
+        Some(Self {
+            ratios: start_ratios,
+            ratio_vels: [0.0; 6],
+            target_ratios: next.ratios,
+            switch_alpha: if appearance_changed { 0.0 } else { 1.0 },
+            switch_vel: 0.0,
+            sheen_elapsed: run_sheen.then_some(0.0),
+        })
+    }
+
+    pub(crate) fn retarget(
+        &mut self,
+        prev: &WirelessChipSnapshot,
+        next: &WirelessChipSnapshot,
+        trigger_sheen: bool,
+    ) {
+        if prev.appearance != next.appearance {
+            self.switch_alpha = 0.0;
+            self.switch_vel = 0.0;
+        }
+        self.target_ratios = next.ratios;
+        let plugged_in = (0..next.count).any(|i| next.charging[i] && !prev.charging[i]);
+        let any_charging = (0..next.count).any(|i| next.charging[i]);
+        if any_charging && (plugged_in || trigger_sheen) {
+            self.sheen_elapsed = Some(0.0);
+        } else if !any_charging {
+            self.sheen_elapsed = None;
+        }
+    }
+
+    /// Advances springs and bounded charging sheen by `dt`; returns `true` while active.
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
+        let mut active = false;
+        for i in 0..6 {
+            active |= opentaskbar_ui::motion::step_scalar_spring(
+                &mut self.ratios[i],
+                &mut self.ratio_vels[i],
+                self.target_ratios[i],
+                dt,
+                SPRING_WIRELESS_FILL,
+            );
+        }
+        if self.switch_alpha < 0.999 || self.switch_vel.abs() > 0.015 {
+            active |= opentaskbar_ui::motion::step_scalar_spring(
+                &mut self.switch_alpha,
+                &mut self.switch_vel,
+                1.0,
+                dt,
+                SPRING_WIRELESS_SWITCH,
+            );
+        }
+        if let Some(elapsed) = self.sheen_elapsed.as_mut() {
+            *elapsed += dt.clamp(0.0, 0.05);
+            if *elapsed >= WIRELESS_CHARGE_SHEEN_SECS {
+                self.sheen_elapsed = None;
+            } else {
+                active = true;
+            }
+        }
+        active
+    }
+
+    pub(crate) fn paint_state(&self) -> opentaskbar_ui::chip_spec::WirelessChipMotionState {
+        opentaskbar_ui::chip_spec::WirelessChipMotionState {
+            ratios: self.ratios,
+            switch_alpha: self.switch_alpha.clamp(0.0, 1.0),
+            charge_sheen: self
+                .sheen_elapsed
+                .map(|e| (e / WIRELESS_CHARGE_SHEEN_SECS).clamp(0.0, 1.0)),
+        }
+    }
+}
+
 pub struct WidgetVisual {
     pub(crate) order_token: String,
     pub(crate) id: &'static str,
@@ -257,6 +418,8 @@ pub struct WidgetVisual {
     pub(crate) awake_anim: Option<AwakeChipTransition>,
     pub(crate) power_mode_state: Option<opentaskbar_ui::chip_spec::PowerModeVisualState>,
     pub(crate) power_mode_anim: Option<PowerModeChipAnim>,
+    pub(crate) wireless_state: Option<WirelessChipSnapshot>,
+    pub(crate) wireless_anim: Option<WirelessChipTransition>,
     pub(crate) bg: VisualNode,
     pub(crate) media_ambient: Option<Box<MediaAmbientVisuals>>,
     pub(crate) live_ambient: Option<Box<DockLiveAmbient>>,

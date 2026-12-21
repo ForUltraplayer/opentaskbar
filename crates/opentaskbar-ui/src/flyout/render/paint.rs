@@ -87,6 +87,7 @@ impl FlyoutState<'_> {
         let spatial_glass = &mut self.spatial_glass;
         let icon_bitmaps = &mut self.icon_bitmaps;
         let screen_time_anim = self.screen_time_anim.as_deref();
+        let wireless_battery_anim = self.wireless_battery_anim.as_deref();
         let tooltip_fit = &mut self.tray_ui.tooltip;
         let _ = self.shadow_rings;
 
@@ -481,6 +482,20 @@ impl FlyoutState<'_> {
                         false,
                     );
                 }
+            }
+            if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
+                super::wireless_battery::paint_wireless_battery_header(
+                    d2d,
+                    panel,
+                    wireless_battery_anim,
+                    hovered_id,
+                    w,
+                    pad,
+                    content_w,
+                    dpi,
+                    is_dark,
+                    &pal,
+                );
             }
 
             let clip_top = content_top_px;
@@ -7429,6 +7444,33 @@ impl FlyoutState<'_> {
                             hovered_id, focused_id,
                         );
                     }
+                    FlyoutBlock::WirelessBatteryPanel(panel) => {
+                        y += super::wireless_battery::paint_wireless_battery_panel(
+                            d2d,
+                            panel,
+                            wireless_battery_anim,
+                            hovered_id,
+                            focused_id,
+                            y,
+                            pad,
+                            content_w,
+                            dpi,
+                            is_dark,
+                            &pal,
+                        );
+                        if matches!(panel.view, WirelessFlyoutView::Grid)
+                            && panel.devices.len() > 6
+                            && scroll_y < max_s
+                        {
+                            super::wireless_battery::paint_wireless_scroll_fade(
+                                d2d,
+                                clip_bottom,
+                                w,
+                                dpi,
+                                &pal,
+                            );
+                        }
+                    }
                     other => {
                         let _ = super::team_b::paint_team_b_block(d2d, &team_b_ctx, &mut y, other);
                     }
@@ -7606,13 +7648,21 @@ pub fn render_flyout_spec_offscreen(
     };
     let s = |v: f32| (v * safe_dpi).round() as i32;
     let width_px = resolve_flyout_width_px(spec.width_dips, 1200, safe_dpi);
-    let pad = s(if is_gallery_panel(spec) || is_screen_time_panel(spec) {
-        flyout_pad_dips(spec)
-    } else {
-        FLYOUT_PAD_DIPS
-    });
+    let pad = s(
+        if is_gallery_panel(spec) || is_screen_time_panel(spec) || is_wireless_battery_panel(spec) {
+            flyout_pad_dips(spec)
+        } else {
+            FLYOUT_PAD_DIPS
+        },
+    );
     let (content_top_px, content_h_px, targets) = layout_flyout(spec, width_px, safe_dpi);
-    let height_px = (content_top_px + content_h_px + pad).clamp(s(64.0), s(760.0));
+    let full = content_top_px + content_h_px + pad;
+    let height_px = if is_wireless_battery_panel(spec) {
+        panel_height_px(spec, full, safe_dpi)
+    } else {
+        full
+    }
+    .clamp(s(64.0), s(760.0));
     let viewport_h_px = (height_px - content_top_px - pad).max(1);
     let (strip_viewport, strip_content_w_px) =
         image_strip_bounds(spec, width_px, safe_dpi).map_or((None, 0), |(vp, w)| (Some(vp), w));
@@ -7691,6 +7741,13 @@ pub fn render_flyout_spec_offscreen(
         }),
         screen_time_frame: Instant::now(),
         power_mode_anim: power_mode_panel(spec).map(PowerModeAnimState::settled),
+        wireless_battery_anim: spec.blocks.iter().find_map(|block| match block {
+            FlyoutBlock::WirelessBatteryPanel(panel) => {
+                Some(Box::new(WirelessBatteryMotion::settled(panel)))
+            }
+            _ => None,
+        }),
+        wireless_battery_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
         editing: None,
@@ -7922,14 +7979,17 @@ pub(crate) fn offscreen_state(
     };
     let s = |v: f32| (v * safe_dpi).round() as i32;
     let width_px = resolve_flyout_width_px(spec.width_dips, 1920, safe_dpi);
-    let pad = s(if is_gallery_panel(spec) || is_screen_time_panel(spec) {
-        flyout_pad_dips(spec)
-    } else {
-        FLYOUT_PAD_DIPS
-    });
+    let pad = s(
+        if is_gallery_panel(spec) || is_screen_time_panel(spec) || is_wireless_battery_panel(spec) {
+            flyout_pad_dips(spec)
+        } else {
+            FLYOUT_PAD_DIPS
+        },
+    );
     let (content_top_px, content_h_px, targets) = layout_flyout(spec, width_px, safe_dpi);
     let full = content_top_px + content_h_px + pad;
-    let height_px = if clipboard_text_height(spec, safe_dpi) > 0 {
+    let height_px = if clipboard_text_height(spec, safe_dpi) > 0 || is_wireless_battery_panel(spec)
+    {
         panel_height_px(spec, full, safe_dpi)
     } else {
         full
@@ -7944,6 +8004,7 @@ pub(crate) fn offscreen_state(
             tray_grid_cells(spec).is_some()
                 || is_screen_time_panel(spec)
                 || has_power_mode_panel(spec)
+                || is_wireless_battery_panel(spec)
         })
         .and_then(|(x, y)| {
             let point = (x as i32, y as i32);
@@ -7967,6 +8028,21 @@ pub(crate) fn offscreen_state(
             let mut anim = ScreenTimeMotion::settled(panel);
             if hovered_id.is_some() {
                 anim.set_interaction(hovered_id, None, false);
+            }
+            Some(Box::new(anim))
+        }
+        _ => None,
+    });
+    let wireless_battery_anim = spec.blocks.iter().find_map(|block| match block {
+        FlyoutBlock::WirelessBatteryPanel(panel) => {
+            let mut anim = WirelessBatteryMotion::settled(panel);
+            if hovered_id.is_some() {
+                anim.set_interaction(hovered_id, None, None, false);
+            }
+            if let Some(pt) = hover_pt
+                && let Some(idx) = wireless_battery_chart_index_at(spec, width_px, safe_dpi, 0, pt)
+            {
+                anim.set_chart_hover_idx(Some(idx));
             }
             Some(Box::new(anim))
         }
@@ -8037,6 +8113,8 @@ pub(crate) fn offscreen_state(
         screen_time_anim,
         screen_time_frame: now,
         power_mode_anim: power_mode_panel(spec).map(PowerModeAnimState::settled),
+        wireless_battery_anim,
+        wireless_battery_frame: now,
         row_drag: None,
         dragging_slider: None,
         editing: None,

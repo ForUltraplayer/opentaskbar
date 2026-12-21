@@ -151,6 +151,7 @@ pub fn keeps_dock_flyout(widget_id: &str) -> bool {
             | "stopwatch"
             | "stockmarket"
             | "currency"
+            | "bluetoothbattery"
     )
 }
 
@@ -2610,11 +2611,11 @@ mod tests {
     }
 
     #[test]
-    fn bluetooth_battery_opens_no_popup_at_all() {
+    fn bluetooth_battery_opens_the_dedicated_dock_flyout() {
         assert!(!opens_island_card("bluetoothbattery"));
-        assert!(!keeps_dock_flyout("bluetoothbattery"));
-        assert!(registry::widget_opens_no_dock_popup("bluetoothbattery"));
-        assert!(!registry::widget_has_flyout("bluetoothbattery"));
+        assert!(keeps_dock_flyout("bluetoothbattery"));
+        assert!(!registry::widget_opens_no_dock_popup("bluetoothbattery"));
+        assert!(registry::widget_has_flyout("bluetoothbattery"));
     }
 
     #[test]

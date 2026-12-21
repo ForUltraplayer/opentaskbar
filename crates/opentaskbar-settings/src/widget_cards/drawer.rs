@@ -36,6 +36,254 @@ fn list_remove_button(
 }
 
 impl SettingsView {
+    fn wireless_appearance_picker(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+        use opentaskbar_core::settings::WirelessBatteryAppearance as Look;
+        use plainui::accessibility::{
+            AccessibilityInfo, SemanticRole, wrap_accessible, wrap_accessible_with_actions,
+        };
+        use plainui::semantic_actions::{ActionError, SemanticAction};
+        use std::rc::Rc;
+        let options = [
+            (
+                Look::Classic,
+                "WirelessBatteryClassic",
+                loc::t("WirelessBatteryClassic"),
+                loc::t("WirelessBatteryClassicDescription"),
+            ),
+            (
+                Look::Ring,
+                "WirelessBatteryRing",
+                loc::t("WirelessBatteryRing"),
+                loc::t("WirelessBatteryRingDescription"),
+            ),
+            (
+                Look::RingPercent,
+                "WirelessBatteryRingPercent",
+                loc::t("WirelessBatteryRingPercent"),
+                loc::t("WirelessBatteryRingPercentDescription"),
+            ),
+            (
+                Look::SingleFocus,
+                "WirelessBatterySingleFocus",
+                loc::t("WirelessBatterySingleFocus"),
+                loc::t("WirelessBatterySingleFocusDescription"),
+            ),
+            (
+                Look::CompactColumns,
+                "WirelessBatteryCompactColumns",
+                loc::t("WirelessBatteryCompactColumns"),
+                loc::t("WirelessBatteryCompactColumnsDescription"),
+            ),
+            (
+                Look::FilledCapsule,
+                "WirelessBatteryFilledCapsule",
+                loc::t("WirelessBatteryFilledCapsule"),
+                loc::t("WirelessBatteryFilledCapsuleDescription"),
+            ),
+        ];
+        let active = self.settings.wireless_battery_appearance.resolved();
+        let handles = options.each_ref().map(|(choice, key, _, _)| {
+            self.switch_focus_handle(&(*key).into(), cx)
+                .tab_index(0)
+                .tab_stop(active == *choice)
+        });
+        let targets = options.each_ref().map(|(choice, _, _, _)| *choice);
+        let focus_targets = handles.clone();
+        let select = Rc::new(cx.listener(move |this, index: &usize, window, cx| {
+            focus_targets[*index].focus(window, cx);
+            let next = targets[*index];
+            if this.settings.wireless_battery_appearance != next {
+                this.settings.wireless_battery_appearance = next;
+                this.auto_save(cx);
+                cx.notify();
+            }
+        }));
+        let mut grid = div().w_full().flex().flex_col().gap(px(7.));
+        for (row_index, pair) in options.as_chunks::<2>().0.iter().enumerate() {
+            let mut row = div().w_full().flex().gap(px(7.));
+            for (column, (choice, key, title, description)) in pair.iter().enumerate() {
+                let index = row_index * 2 + column;
+                let selected = active == *choice;
+                let focus = handles[index].clone();
+                let click = select.clone();
+                let key_select = select.clone();
+                let invoke = select.clone();
+                let hover = t.surface_hover;
+                let accent = t.accent;
+                let border = t.line_strong;
+                let selected_hover = t.accent_hover;
+                let indicator = div()
+                    .size(px(15.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgba(if selected { accent } else { t.switch_off }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(selected, |dot| {
+                        dot.bg(rgba(accent))
+                            .child(icon_glyph("\u{E73E}", 11., t.accent_fg))
+                    });
+                let labels = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(fonts::scaled_size(12.0)))
+                            .line_height(px(fonts::scaled_size(15.0)))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgba(t.text_primary))
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(fonts::scaled_size(11.0)))
+                            .line_height(px(fonts::scaled_size(14.0)))
+                            .text_color(rgba(t.text_secondary))
+                            .child(description.clone()),
+                    );
+                let preview = div()
+                    .w_full()
+                    .h(px(38.))
+                    .flex_shrink_0()
+                    .rounded(px(7.))
+                    .bg(rgba(t.canvas_bg))
+                    .border_1()
+                    .border_color(rgba(t.separator))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .max_w_full()
+                            .min_w_0()
+                            .rounded(px(7.))
+                            .bg(rgba(t.surface_muted))
+                            .overflow_hidden()
+                            .child(self.render_chip_preview(
+                                "bluetoothbattery",
+                                key,
+                                Some(*choice),
+                            )),
+                    );
+                let frame = apply_focus_ring(
+                    div()
+                        .id(*key)
+                        .track_focus(&focus)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(7.))
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(rgba(if selected { accent } else { t.border }))
+                        .bg(rgba(if selected {
+                            t.accent_soft
+                        } else {
+                            t.surface_muted
+                        }))
+                        .cursor_pointer()
+                        .hover(move |style| {
+                            if selected {
+                                style.border_color(rgba(selected_hover))
+                            } else {
+                                style.bg(rgba(hover)).border_color(rgba(border))
+                            }
+                        }),
+                    t,
+                    FocusPolicy::FocusVisible,
+                )
+                .child(preview)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(labels)
+                        .child(indicator),
+                )
+                .on_click(move |_, win, app| click(&index, win, app))
+                .on_key_down(move |event: &gpui::KeyDownEvent, win, app| {
+                    let modifiers = &event.keystroke.modifiers;
+                    if modifiers.control
+                        || modifiers.alt
+                        || modifiers.platform
+                        || modifiers.function
+                        || modifiers.shift
+                    {
+                        return;
+                    }
+                    let next = match event.keystroke.key.as_str() {
+                        "space" | "enter" => index,
+                        "left" => (index + 5) % 6,
+                        "right" => (index + 1) % 6,
+                        "up" => (index + 4) % 6,
+                        "down" => (index + 2) % 6,
+                        "home" => 0,
+                        "end" => 5,
+                        _ => return,
+                    };
+                    key_select(&next, win, app);
+                    app.stop_propagation();
+                });
+                let mut info = AccessibilityInfo::for_role(SemanticRole::RadioButton);
+                info.name = Some(title.clone().into());
+                info.description = Some(description.clone().into());
+                info.checked = Some(selected);
+                info.selected = Some(selected);
+                row = row.child(wrap_accessible_with_actions(
+                    frame.into_any_element(),
+                    info,
+                    Some(focus),
+                    Rc::new(move |action, _, win, app| match action {
+                        SemanticAction::Select
+                        | SemanticAction::AddToSelection
+                        | SemanticAction::Invoke => {
+                            invoke(&index, win, app);
+                            Ok(())
+                        }
+                        _ => Err(ActionError::Unsupported),
+                    }),
+                ));
+            }
+            grid = grid.child(row);
+        }
+        let title = loc::t("WirelessBatteryAppearance");
+        let mut info = AccessibilityInfo::for_role(SemanticRole::RadioGroup);
+        info.name = Some(title.clone().into());
+        info.selection_required = true;
+        let group = wrap_accessible(grid.into_any_element(), info, None);
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_b_1()
+            .border_color(rgba(t.separator))
+            .child(self.setting_row(
+                None,
+                t,
+                Some("\u{E790}"),
+                title,
+                None,
+                group,
+                SettingRowLayout::Stack,
+            ))
+            .into_any_element()
+    }
+
     fn apply_widget_placement_choice(
         &mut self,
         wid: &'static str,
@@ -602,6 +850,7 @@ impl SettingsView {
                 // (legacy `extra` copies are retired on load).
                 let ignored_count = self.settings.ignored_wireless_devices.len();
                 vec![
+                    self.wireless_appearance_picker(t, cx),
                     self.setting_row(
                         Some("WirelessBatteryLowThreshold"),
                         t,
@@ -689,10 +938,13 @@ impl SettingsView {
                             if ignored_count > 0 {
                                 loc::t_fmt(
                                     "RestoreIgnoredCount",
-                                    &[&loc::t("Restore"), &ignored_count.to_string()],
+                                    &[
+                                        &loc::t("WirelessBatteryRestoreAction"),
+                                        &ignored_count.to_string(),
+                                    ],
                                 )
                             } else {
-                                loc::t("Restore")
+                                loc::t("WirelessBatteryRestoreAction")
                             },
                             ButtonVariant::Secondary,
                             ignored_count > 0,

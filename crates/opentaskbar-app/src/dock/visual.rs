@@ -1502,6 +1502,15 @@ impl DockState {
                     } else {
                         None
                     };
+                let wireless_state =
+                    if widgets::registry::canonical_widget_id(wd.id) == "bluetoothbattery" {
+                        let spec =
+                            self.widget_runtime
+                                .chip_spec(wd.id, &self.settings, self.is_dark);
+                        WirelessChipSnapshot::from_spec(&spec)
+                    } else {
+                        None
+                    };
                 self.widget_visuals.push(WidgetVisual {
                     order_token: format!("widget:{}", settings::canonical_widget_order_id(wd.id)),
                     slide_x: 0.0,
@@ -1512,6 +1521,8 @@ impl DockState {
                     awake_anim: None,
                     power_mode_state,
                     power_mode_anim: None,
+                    wireless_state,
+                    wireless_anim: None,
                     bg,
                     media_ambient,
                     live_ambient: widgets::LivePlatform::from_widget_id(wd.id)
@@ -1862,6 +1873,74 @@ impl DockState {
         (false, false)
     }
 
+    /// Synchronizes bounded motion for the Wireless & Bluetooth Batteries dock
+    /// chip (level springs, appearance switch crossfade, and single-pass plug-in
+    /// charging sheen). Returns `true` while an animation frame is needed.
+    pub(crate) fn sync_wireless_chip_transition(
+        &mut self,
+        index: usize,
+        trigger_sheen: bool,
+    ) -> bool {
+        let animate = self.animations_effective() && self.widget_anim_gate_open();
+        let spec = self.widget_runtime.chip_spec(
+            self.widget_visuals[index].id,
+            &self.settings,
+            self.is_dark,
+        );
+        let Some(next_state) = WirelessChipSnapshot::from_spec(&spec) else {
+            return false;
+        };
+        let wv = &mut self.widget_visuals[index];
+        if !animate {
+            let had_anim = wv.wireless_anim.take().is_some();
+            wv.wireless_state = Some(next_state);
+            if had_anim {
+                wv.last_key.clear();
+            }
+            return false;
+        }
+        let prev_state = wv
+            .wireless_state
+            .clone()
+            .unwrap_or_else(|| next_state.clone());
+        if let Some(anim) = wv.wireless_anim.as_mut() {
+            if prev_state != next_state || trigger_sheen {
+                anim.retarget(&prev_state, &next_state, trigger_sheen);
+                wv.last_key.clear();
+            }
+            wv.wireless_state = Some(next_state);
+            return true;
+        }
+        let started =
+            WirelessChipTransition::begin(&prev_state, &next_state, trigger_sheen, animate);
+        wv.wireless_state = Some(next_state);
+        if let Some(anim) = started {
+            wv.wireless_anim = Some(anim);
+            wv.last_key.clear();
+            return true;
+        }
+        false
+    }
+
+    /// Briefly pulses the wireless battery chip's charging sheen once (e.g. on
+    /// flyout open), then settles back to a static charging mark.
+    pub(crate) fn trigger_wireless_charging_sheen(&mut self) {
+        if !self.animations_effective() || !self.widget_anim_gate_open() {
+            return;
+        }
+        let mut started = false;
+        for idx in 0..self.widget_visuals.len() {
+            if widgets::registry::canonical_widget_id(self.widget_visuals[idx].id)
+                == "bluetoothbattery"
+            {
+                started |= self.sync_wireless_chip_transition(idx, true);
+            }
+        }
+        if started {
+            self.ensure_animation();
+        }
+    }
+
     pub(crate) fn refresh_widgets(&mut self) -> bool {
         if dynamic_island::is_modal_flyout_active() {
             return false;
@@ -1931,6 +2010,9 @@ impl DockState {
                     wv.width_dips = live_w;
                     wv.last_key.clear();
                     width_changed = true;
+                }
+                if cid == "bluetoothbattery" && self.sync_wireless_chip_transition(index, false) {
+                    awake_animating = true;
                 }
             }
             changed |= self.paint_dock_widget_chip(index);

@@ -138,6 +138,7 @@ pub struct DevPropKey {
 }
 
 #[repr(C)]
+#[cfg_attr(target_arch = "x86", repr(packed(1)))]
 pub struct SpDevinfoData {
     pub(crate) cb_size: u32,
     pub(crate) class_guid: Guid,
@@ -537,6 +538,7 @@ unsafe extern "system" {
     ) -> i32;
     pub fn HidD_GetProductString(handle: Handle, buffer: *mut u8, buffer_length: u32) -> u8;
     pub fn HidD_GetSerialNumberString(handle: Handle, buffer: *mut u8, buffer_length: u32) -> u8;
+    pub fn HidD_FlushQueue(handle: Handle) -> u8;
     pub fn HidD_GetFeature(handle: Handle, report_buffer: *mut u8, report_buffer_length: u32)
     -> u8;
     pub fn HidD_SetFeature(

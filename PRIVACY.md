@@ -19,6 +19,7 @@ OpenTaskbar stores its settings, pinned apps, widget data, themes, and logs in `
 - If you turn on Clipboard History, copied text and images are kept on this device only, in plain text, for up to 50 items and 1–30 days by your choice; pinned items stay until you remove them.
 - Notes, to-dos, and File Drop entries are local. File Drop stores file paths, not file contents, and clearing it does not delete the original files.
 - When you enable Screen time, OpenTaskbar stores daily foreground usage totals, executable paths, display names and icon references for seven days in `screen-time.json` on this device. It records no window titles or input content and uploads nothing. You can pause tracking or clear history in Settings.
+- When you enable Wireless & Bluetooth Batteries, OpenTaskbar keeps a bounded local battery history (`wireless-battery-history.json`, capped at 32 devices, 192 samples per device, 48 hours of history, and 256 KB on disk) on this device only, to draw the 12-hour history chart and calculate discharge-only battery estimates. Devices are keyed by a one-way SHA-256 hash of their physical identifier rather than clear-text serial numbers or Bluetooth addresses. Nothing is uploaded, and you can delete the history file or the `%LOCALAPPDATA%\OpenTaskbar` folder at any time.
 
 ## When a feature talks to a service
 

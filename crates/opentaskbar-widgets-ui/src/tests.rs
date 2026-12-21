@@ -231,8 +231,7 @@ fn hover_does_not_request_settings_reload() {
         false
     ));
     // Real click/commit paths keep the previous save + live-reload behaviour.
-    // bluetoothbattery is flyout-free now, so it never requests a reload.
-    assert!(!WidgetRuntime::flyout_settings_changed(
+    assert!(WidgetRuntime::flyout_settings_changed(
         "bluetoothbattery",
         true
     ));
@@ -1042,8 +1041,8 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
         ),
         DirectClickOutcome::OpenFlyout
     );
-    // Bluetooth Battery is flyout-free: its click opens native Bluetooth settings.
-    assert!(!widget_has_flyout("bluetoothbattery"));
+    // Bluetooth Battery opens the Layout B flyout on left-click.
+    assert!(widget_has_flyout("bluetoothbattery"));
     let launched_bt = std::cell::RefCell::new(Vec::new());
     assert_eq!(
         runtime.handle_direct_click_with_launcher(
@@ -1053,10 +1052,10 @@ fn direct_clicks_open_flyout_for_all_flyout_widgets() {
             &mut settings,
             |uri| launched_bt.borrow_mut().push(uri.to_owned()),
         ),
-        DirectClickOutcome::Handled,
-        "bluetoothbattery body click must not open a flyout"
+        DirectClickOutcome::OpenFlyout,
+        "bluetoothbattery body click opens the Layout B flyout"
     );
-    assert_eq!(*launched_bt.borrow(), vec!["ms-settings:bluetooth"]);
+    assert!(launched_bt.borrow().is_empty());
     // Media is flyout-free: a body click is handled in place.
     assert!(!widget_has_flyout("media"));
     assert_eq!(
@@ -1108,20 +1107,12 @@ fn quick_settings_tooltips_follow_the_six_chip_zones() {
 }
 
 #[test]
-fn media_and_wireless_flyout_open_paths_are_all_gated_off() {
-    // Pure regression: both public open paths bail out at `widget_has_flyout`, so
-    // neither Media nor Wireless Battery can open a dock flyout regardless of id casing,
-    // alias, or edge anchor.
+fn media_flyout_open_paths_are_gated_off_while_wireless_exposes_flyout() {
+    // Pure regression: both public open paths bail out at `widget_has_flyout` for Media,
+    // while Wireless Battery now exposes the Layout B flyout across all aliases.
     let mut runtime = WidgetRuntime::default();
     let mut settings = DockSettings::default();
-    for id in [
-        "media",
-        "Media",
-        "MEDIA",
-        "bluetoothbattery",
-        "BluetoothBattery",
-        "btbattery",
-    ] {
+    for id in ["media", "Media", "MEDIA"] {
         assert!(!widget_has_flyout(id), "{id} must not expose a flyout");
         assert!(
             !runtime.open_widget_flyout_on_edge(
@@ -1135,6 +1126,13 @@ fn media_and_wireless_flyout_open_paths_are_all_gated_off() {
             ),
             "open_widget_flyout_on_edge must reject {id}"
         );
+    }
+    for id in ["bluetoothbattery", "BluetoothBattery", "btbattery"] {
+        assert!(
+            widget_has_flyout(id),
+            "{id} must expose the Layout B flyout"
+        );
+        assert!(!crate::registry::widget_opens_no_dock_popup(id));
     }
 }
 

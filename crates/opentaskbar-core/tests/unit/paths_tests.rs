@@ -38,6 +38,10 @@ fn all_shared_paths_live_under_the_reference_folder_name() {
         from_base(base).join(RENDER_MODE_FILE_NAME)
     );
     assert_eq!(
+        root.join("wireless-battery-history.json"),
+        from_base(base).join(WIRELESS_BATTERY_HISTORY_FILE_NAME)
+    );
+    assert_eq!(
         shared_app_data_dir().file_name().unwrap(),
         APP_DATA_FOLDER_NAME
     );

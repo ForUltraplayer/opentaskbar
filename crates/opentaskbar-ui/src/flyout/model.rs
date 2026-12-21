@@ -897,8 +897,10 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
         }
     }
     spec.blocks.iter().flat_map(move |block| {
-        let mut row = [None; 4];
+        let mut row = [None; 8];
         let mut screen_ids = 0..0;
+        let mut wb_devices: &[WirelessFlyoutDevice] = &[];
+        let mut wb_buds = 0..0u32;
         let mut cells: &[TrayIconCell] = &[];
         let mut tiles: &[AppTile] = &[];
         let mut buttons: &[FlyoutButton] = &[];
@@ -932,6 +934,57 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
             FlyoutBlock::ScreenTimePanel(panel) => {
                 screen_ids = 0..(7 + panel.apps.len().min(5) as u32);
             }
+            FlyoutBlock::WirelessBatteryPanel(panel) => {
+                match panel.view {
+                    WirelessFlyoutView::Grid => {
+                        row[0] = Some((
+                            WIRELESS_BATTERY_BT_SETTINGS_ID,
+                            action(WIRELESS_BATTERY_BT_SETTINGS_ID),
+                        ));
+                        if panel.devices.is_empty() {
+                            row[4] = Some((
+                                WIRELESS_BATTERY_EMPTY_ACTION_ID,
+                                action(WIRELESS_BATTERY_EMPTY_ACTION_ID),
+                            ));
+                            row[5] = Some((
+                                WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID,
+                                action(WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID),
+                            ));
+                        } else {
+                            let cap = panel.devices.len().min(32);
+                            wb_devices = &panel.devices[..cap];
+                        }
+                    }
+                    WirelessFlyoutView::Detail(idx) => {
+                        row[0] = Some((WIRELESS_BATTERY_BACK_ID, action(WIRELESS_BATTERY_BACK_ID)));
+                        row[3] = Some((
+                            WIRELESS_BATTERY_DETAIL_HIDE_ID,
+                            action(WIRELESS_BATTERY_DETAIL_HIDE_ID),
+                        ));
+                        row[4] =
+                            Some((WIRELESS_BATTERY_CHART_ID, action(WIRELESS_BATTERY_CHART_ID)));
+                        if let Some(dev) = panel.devices.get(idx)
+                            && let Some(buds) = dev.earbuds.as_ref()
+                        {
+                            wb_buds = 0..(buds.len().min(3) as u32);
+                        }
+                    }
+                }
+                row[1] = Some((
+                    WIRELESS_BATTERY_REFRESH_ID,
+                    action(WIRELESS_BATTERY_REFRESH_ID),
+                ));
+                row[2] = Some((
+                    WIRELESS_BATTERY_SETTINGS_ID,
+                    action(WIRELESS_BATTERY_SETTINGS_ID),
+                ));
+                if panel.toast.is_some() {
+                    row[6] = Some((
+                        WIRELESS_BATTERY_UNDO_HIDE_ID,
+                        action(WIRELESS_BATTERY_UNDO_HIDE_ID),
+                    ));
+                }
+            }
             FlyoutBlock::TrayIconGrid(grid) => cells = grid,
             FlyoutBlock::AppTileGrid(grid) => tiles = grid,
             FlyoutBlock::ButtonBar(bar) => buttons = bar,
@@ -946,6 +999,36 @@ fn flyout_targets(spec: &FlyoutSpec) -> impl Iterator<Item = (u32, FlyoutTargetK
                     SCREEN_TIME_ROW_BASE + index - 7
                 };
                 (id, action(id))
+            }))
+            .chain(wb_buds.map(move |index| {
+                let id = WIRELESS_BATTERY_BUD_TAB_BASE + index;
+                (id, action(id))
+            }))
+            .chain(wb_devices.iter().enumerate().flat_map(move |(i, dev)| {
+                let card_id = WIRELESS_BATTERY_CARD_BASE + i as u32;
+                let hide_id = WIRELESS_BATTERY_HIDE_BASE + i as u32;
+                [
+                    (
+                        card_id,
+                        identified(
+                            manage,
+                            card_id,
+                            Some(dev.key.as_str()),
+                            dev.name.as_str(),
+                            0,
+                        ),
+                    ),
+                    (
+                        hide_id,
+                        identified(
+                            manage,
+                            hide_id,
+                            Some(dev.key.as_str()),
+                            dev.name.as_str(),
+                            1,
+                        ),
+                    ),
+                ]
             }))
             .chain(cells.iter().map(move |cell| {
                 (
@@ -1450,6 +1533,125 @@ pub enum PeriodVisual {
 pub const SCREEN_TIME_DAY_BASE: u32 = 100;
 /// Hit-target ID base for the top-5 app rows in [`FlyoutBlock::ScreenTimePanel`].
 pub const SCREEN_TIME_ROW_BASE: u32 = 200;
+
+/// Hit-target IDs for [`FlyoutBlock::WirelessBatteryPanel`].
+pub const WIRELESS_BATTERY_BT_SETTINGS_ID: u32 = 300;
+pub const WIRELESS_BATTERY_BACK_ID: u32 = 301;
+pub const WIRELESS_BATTERY_REFRESH_ID: u32 = 302;
+pub const WIRELESS_BATTERY_SETTINGS_ID: u32 = 303;
+pub const WIRELESS_BATTERY_DETAIL_HIDE_ID: u32 = 304;
+pub const WIRELESS_BATTERY_EMPTY_ACTION_ID: u32 = 305;
+pub const WIRELESS_BATTERY_EMPTY_BT_SETTINGS_ID: u32 = 306;
+pub const WIRELESS_BATTERY_UNDO_HIDE_ID: u32 = 307;
+pub const WIRELESS_BATTERY_CHART_ID: u32 = 308;
+/// Hit-target ID base for up to 3 earbud part tabs (`Left`, `Right`, `Case`).
+pub const WIRELESS_BATTERY_BUD_TAB_BASE: u32 = 320;
+/// Hit-target ID base for up to 32 device cards in the Layout B card grid.
+pub const WIRELESS_BATTERY_CARD_BASE: u32 = 400;
+/// Hit-target ID base for per-card hide buttons (`450..482`).
+pub const WIRELESS_BATTERY_HIDE_BASE: u32 = 450;
+
+/// Active view inside [`WirelessBatteryPanelSpec`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WirelessFlyoutView {
+    #[default]
+    Grid,
+    Detail(usize),
+}
+
+/// One earbud component (`Left`, `Right`, or `Case`) inside [`WirelessFlyoutDevice`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct WirelessFlyoutEarbudPart {
+    pub key: &'static str,
+    pub label: String,
+    pub percent: Option<u8>,
+    pub percent_text: String,
+    pub state: crate::chip_spec::WirelessChipState,
+    pub detail_subtitle: String,
+    pub state_badge_full: Option<String>,
+    pub history: [Option<u8>; 25],
+    pub forecast: Option<[Option<u8>; 25]>,
+    pub no_forecast_reason: String,
+    pub accessible_name: String,
+}
+
+/// One wireless device card / detail item inside [`WirelessBatteryPanelSpec`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct WirelessFlyoutDevice {
+    pub key: String,
+    pub name: String,
+    pub kind: telemetry::BluetoothDeviceKind,
+    pub percent: Option<u8>,
+    pub percent_text: String,
+    pub secondary_level: Option<u8>,
+    pub state: crate::chip_spec::WirelessChipState,
+    pub coarse: bool,
+    pub conn_short: String,
+    pub conn_full: String,
+    pub estimate_mini: String,
+    pub detail_subtitle: String,
+    pub state_badge_short: Option<String>,
+    pub state_badge_full: Option<String>,
+    pub history: [Option<u8>; 25],
+    pub forecast: Option<[Option<u8>; 25]>,
+    pub no_forecast_reason: String,
+    pub earbuds: Option<Vec<WirelessFlyoutEarbudPart>>,
+    pub accessible_name: String,
+    pub hide_accessible_name: String,
+}
+
+/// Transient undo toast shown at the bottom of the flyout after hiding a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WirelessFlyoutToast {
+    pub message: String,
+    pub undo_label: String,
+}
+
+/// Localized labels used by the interactive 24-hour battery chart and detail hero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WirelessChartLabels {
+    pub axis_start: String,
+    pub axis_now: String,
+    pub axis_end: String,
+    pub legend_measured: String,
+    pub legend_forecast: String,
+    pub default_with_forecast: String,
+    pub default_measured_only: String,
+    pub off_label: String,
+    pub ago_template: String,
+    pub later_template: String,
+    pub hours_short: String,
+    pub mins_short: String,
+    pub hours_mins_short: String,
+    pub ring_sub_battery: String,
+    pub ring_sub_coarse: String,
+    pub chart_accessible_name: String,
+}
+
+/// Complete declarative model for the Layout B Wireless & Bluetooth Batteries flyout panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WirelessBatteryPanelSpec {
+    pub header_title: String,
+    pub header_pill: String,
+    pub back_label: String,
+    pub refreshing_label: String,
+    pub refreshing: bool,
+    pub view: WirelessFlyoutView,
+    pub selected_earbud_part: usize,
+    pub devices: Vec<WirelessFlyoutDevice>,
+    pub empty_title: String,
+    pub empty_action_label: String,
+    pub empty_action_is_restore: bool,
+    pub empty_bt_settings_label: String,
+    pub bt_settings_accessible_name: String,
+    pub refresh_accessible_name: String,
+    pub settings_accessible_name: String,
+    pub hide_accessible_name: String,
+    pub toast: Option<WirelessFlyoutToast>,
+    pub chart_labels: WirelessChartLabels,
+    /// Optional fixed hover index (`0..=48`) used for deterministic offscreen renders.
+    pub initial_hover_index: Option<u8>,
+}
 
 /// One app usage row inside [`ScreenTimePanelSpec`].
 #[derive(Clone, Debug, PartialEq)]
@@ -2192,6 +2394,9 @@ pub enum FlyoutBlock {
     ScreenTimePanel(Box<ScreenTimePanelSpec>),
     /// Dedicated animated Power Mode panel (modes + power plans + footer link).
     PowerModePanel(super::power_mode::PowerModePanelSpec),
+    /// Layout B Wireless & Bluetooth Batteries panel with card grid, inline
+    /// device detail view, 24 h history/forecast chart, and earbuds switcher.
+    WirelessBatteryPanel(Box<WirelessBatteryPanelSpec>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

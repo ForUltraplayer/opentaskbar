@@ -983,5 +983,178 @@ pub unsafe fn draw_path_data_fill_scaled(
     Ok(())
 }
 
+/// Draws a 24x24 `viewBox` outline SVG path centered in `dest` with explicit
+/// `alpha` and 24-unit `stroke_width` (for example `1.85`), using a rounded
+/// cap/join stroke style when provided.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dest` must describe a finite target rectangle.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_path_data_stroke_24(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    data: &str,
+    dest: D2D_RECT_F,
+    color: Rgb,
+    alpha: f32,
+    stroke_style: Option<&ID2D1StrokeStyle>,
+    stroke_width_24: f32,
+) -> Result<()> {
+    unsafe {
+        let geometry = build_outline_geometry(factory, data)?;
+        let dw = (dest.right - dest.left).max(1.0);
+        let dh = (dest.bottom - dest.top).max(1.0);
+        let scale = dw.min(dh) / 24.0;
+        let tx = (dest.left + dest.right) * 0.5 - 12.0 * scale;
+        let ty = (dest.top + dest.bottom) * 0.5 - 12.0 * scale;
+
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&mut prev);
+        let combined = Matrix3x2 {
+            M11: scale * prev.M11,
+            M12: scale * prev.M12,
+            M21: scale * prev.M21,
+            M22: scale * prev.M22,
+            M31: tx * prev.M11 + ty * prev.M21 + prev.M31,
+            M32: tx * prev.M12 + ty * prev.M22 + prev.M32,
+        };
+        dc.SetTransform(&combined);
+        let _restore =
+            super::d2d::TransformGuard::new(&prev, |matrix: &Matrix3x2| dc.SetTransform(matrix));
+        let brush = dc.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: f32::from(color.0) / 255.0,
+                g: f32::from(color.1) / 255.0,
+                b: f32::from(color.2) / 255.0,
+                a: alpha.clamp(0.0, 1.0),
+            },
+            None,
+        )?;
+        dc.DrawGeometry(&geometry, &brush, stroke_width_24.max(0.5), stroke_style);
+    }
+    Ok(())
+}
+
+/// Draws a filled `view_box x view_box` SVG path centered inside `dest`.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling
+/// thread, and `dest` must describe a finite target rectangle.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_path_data_fill_viewbox(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    data: &str,
+    view_box: f32,
+    dest: D2D_RECT_F,
+    color: Rgb,
+    alpha: f32,
+) -> Result<()> {
+    unsafe {
+        let geometry = build_path_geometry(factory, data)?;
+        let vb = view_box.max(1.0);
+        let dw = (dest.right - dest.left).max(1.0);
+        let dh = (dest.bottom - dest.top).max(1.0);
+        let scale = dw.min(dh) / vb;
+        let half = vb * 0.5;
+        let tx = (dest.left + dest.right) * 0.5 - half * scale;
+        let ty = (dest.top + dest.bottom) * 0.5 - half * scale;
+
+        let mut prev = Matrix3x2::default();
+        dc.GetTransform(&mut prev);
+        let combined = Matrix3x2 {
+            M11: scale * prev.M11,
+            M12: scale * prev.M12,
+            M21: scale * prev.M21,
+            M22: scale * prev.M22,
+            M31: tx * prev.M11 + ty * prev.M21 + prev.M31,
+            M32: tx * prev.M12 + ty * prev.M22 + prev.M32,
+        };
+        dc.SetTransform(&combined);
+        let _restore =
+            super::d2d::TransformGuard::new(&prev, |matrix: &Matrix3x2| dc.SetTransform(matrix));
+        let brush = dc.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: f32::from(color.0) / 255.0,
+                g: f32::from(color.1) / 255.0,
+                b: f32::from(color.2) / 255.0,
+                a: alpha.clamp(0.0, 1.0),
+            },
+            None,
+        )?;
+        dc.FillGeometry(&geometry, &brush, None);
+    }
+    Ok(())
+}
+
+/// Draws a clockwise circular arc starting at `start_rad` (where `-PI/2` is
+/// 12 o'clock) spanning `sweep_rad` (`0..=TAU`). Full circles draw cleanly via
+/// `DrawEllipse` so Direct2D never collapses start==end.
+///
+/// # Safety
+/// `factory` and `dc` must be live Direct2D objects usable from the calling thread.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_circular_arc(
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    color: D2D1_COLOR_F,
+    stroke_width: f32,
+    stroke_style: Option<&ID2D1StrokeStyle>,
+) -> Result<()> {
+    use std::f32::consts::TAU;
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE,
+        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    };
+
+    if radius <= 0.1 || stroke_width <= 0.0 || sweep_rad <= 0.001 {
+        return Ok(());
+    }
+    unsafe {
+        let brush = dc.CreateSolidColorBrush(&color, None)?;
+        if sweep_rad >= TAU - 0.004 {
+            let ell = D2D1_ELLIPSE {
+                point: Vector2 { X: cx, Y: cy },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            dc.DrawEllipse(&ell, &brush, stroke_width, stroke_style);
+            return Ok(());
+        }
+        let end_rad = start_rad + sweep_rad;
+        let sx = cx + start_rad.cos() * radius;
+        let sy = cy + start_rad.sin() * radius;
+        let ex = cx + end_rad.cos() * radius;
+        let ey = cy + end_rad.sin() * radius;
+        let path = factory.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        sink.BeginFigure(Vector2 { X: sx, Y: sy }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: Vector2 { X: ex, Y: ey },
+            size: D2D_SIZE_F {
+                width: radius,
+                height: radius,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if sweep_rad > std::f32::consts::PI {
+                D2D1_ARC_SIZE_LARGE
+            } else {
+                D2D1_ARC_SIZE_SMALL
+            },
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        dc.DrawGeometry(&path, &brush, stroke_width, stroke_style);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

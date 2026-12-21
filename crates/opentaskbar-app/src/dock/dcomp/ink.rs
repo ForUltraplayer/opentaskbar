@@ -336,10 +336,12 @@ impl<'a> Ink<'a> {
     }
 
     /// Battery capsule with a terminal nub; a bolt sits inside while charging.
+    /// Emerald green is used only while charging; normal state uses the accent colour.
     pub(super) unsafe fn battery(&self, r: Rect, percent: u32, charging: bool) -> Result<()> {
         let pal = &self.pal;
+        let emerald = crate::dock::dcomp::chips::wireless_battery::emerald_rgb(self.is_dark);
         let edge = if charging {
-            pal.success
+            emerald
         } else {
             pal.text_secondary
         };
@@ -356,17 +358,19 @@ impl<'a> Ink<'a> {
             let inner = (body.0 + 2.0, body.1 + 2.0, body.2 - 2.0, body.3 - 2.0);
             let fill_w = (inner.2 - inner.0) * (percent.min(100) as f32 / 100.0);
             let fill = if charging {
-                pal.success
-            } else if percent <= 20 {
+                emerald
+            } else if percent <= 10 {
                 pal.danger
+            } else if percent <= 20 {
+                pal.warning
             } else {
-                pal.text_primary
+                pal.accent
             };
             self.fill(
                 (inner.0, inner.1, inner.0 + fill_w, inner.3),
                 2.0,
                 fill,
-                if charging { 0.95 } else { 0.72 },
+                0.95,
             )?;
             if charging {
                 self.glyph("\u{E945}", body, (h - 2.0).max(8.0), pal.surface, 1.0)?;

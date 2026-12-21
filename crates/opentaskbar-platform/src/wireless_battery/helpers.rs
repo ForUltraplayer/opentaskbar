@@ -182,16 +182,12 @@ pub fn normalize_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Kablolu cihaz filtresi (`IsIgnoredWiredDevice` + genel "wired" kontrolü).
+/// Wired-only device filter: excludes empty names and the wired-only Wraith W75 keyboard.
+/// USB-cabled wireless peripherals (which often include "Wired" in their USB descriptor while
+/// charging) are intentionally allowed (Bug G1).
 pub fn is_ignored_wired_device(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return true;
-    }
-    if lower.contains("wraith w75") {
-        return true;
-    }
-    lower.contains("wired") && !lower.contains("wireless")
+    lower.is_empty() || lower.contains("wraith w75")
 }
 
 pub fn is_ignored_wired_product(product: &str) -> bool {

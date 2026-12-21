@@ -316,11 +316,10 @@ impl ProbePolicy {
 }
 
 pub fn build_corsair_legacy_request(report_len: usize) -> Vec<u8> {
-    let len = report_len.max(64);
+    let len = report_len.max(2);
     let mut packet = vec![0u8; len];
-    let offset = usize::from(len == 65);
-    packet[offset] = 0xC9;
-    packet[offset + 1] = 0x64;
+    packet[0] = 0xC9;
+    packet[1] = 0x64;
     packet
 }
 
@@ -362,128 +361,7 @@ pub fn probe_asus_rog(
     cancel: &AtomicBool,
     policy: &ProbePolicy,
 ) -> Vec<WirelessReading> {
-    if !policy.allows_source(BatterySource::AsusRogHid) {
-        return Vec::new();
-    }
-    let budget = Budget::new(900);
-    let mut result = Vec::new();
-    // Physical identities (not PIDs): two identical ROG mice stay two rows.
-    let mut seen_ids = HashSet::new();
-    let mut seen_hid_ids = HashSet::new();
-    // One pair-list read per receiver names both its keyboard and mouse tiles.
-    let mut omni_pairs: HashMap<String, Vec<u16>> = HashMap::new();
-    for device in devices {
-        if budget.expired(cancel) {
-            break;
-        }
-        if device.vid != ASUS_VID
-            || !matches!(device.usage_page, 0xFF00 | 0xFF01)
-            || !matches!(device.input_len, 64 | 65)
-            || !matches!(device.output_len, 64 | 65)
-            || is_ignored_wired_product(&device.product)
-        {
-            continue;
-        }
-        let Some(query) = asus_rog_query(device.pid, &device.path) else {
-            continue;
-        };
-        // An OMNI receiver carries a keyboard and a mouse: each gets its own tile.
-        let id = if is_asus_omni_receiver(device.pid) {
-            let role = match query {
-                AsusRogQuery::Keyboard { .. } => "keyboard",
-                AsusRogQuery::Mouse { .. } => "mouse",
-            };
-            format!("{}:{role}", device.id("rog"))
-        } else {
-            device.id("rog")
-        };
-        if seen_ids.contains(&id) {
-            continue;
-        }
-        let Some(session) = HidSession::open(&device.path, false) else {
-            continue;
-        };
-        let request = build_asus_request(query, device.output_len as usize);
-        let mut response = vec![0u8; (device.input_len as usize).max(64)];
-        let Some(bytes) = session.transact(
-            &request,
-            &mut response,
-            220,
-            |pkt| is_asus_reply(query, pkt),
-            cancel,
-        ) else {
-            continue;
-        };
-        let Some((level, charging)) = parse_asus_rog_reply(query, &response[..bytes]) else {
-            continue;
-        };
-        let paired_model = if is_asus_omni_receiver(device.pid) {
-            let paired = omni_pairs
-                .entry(device.id("hid"))
-                .or_insert_with(|| asus_omni_pair_list(devices, device, cancel));
-            asus_omni_model_name(query, paired)
-        } else {
-            None
-        };
-        let name = match paired_model {
-            Some(model) => model.to_owned(),
-            None if device.product.trim().is_empty() => "ASUS ROG Wireless".to_owned(),
-            None => device.product.trim().to_owned(),
-        };
-        seen_ids.insert(id.clone());
-        seen_hid_ids.insert(device.id("hid"));
-        result.push(reading_with_meta(
-            id,
-            name,
-            percent_01(i32::from(level)),
-            true,
-            charging,
-            BatterySource::AsusRogHid,
-            query.device_kind(),
-            None,
-        ));
-    }
-    // Standard HID stays available when the vendor exchange answered nothing; a cabled
-    // device has no battery tile either way.
-    let fallback = probe_standard_hid(devices, cancel, BatterySource::AsusRogHid, |d| {
-        d.vid == ASUS_VID && !is_asus_rog_cabled(d.pid) && !seen_hid_ids.contains(&d.id("hid"))
-    });
-    result.extend(fallback);
-    result
-}
-
-/// Product ids paired with the OMNI receiver that owns `collection`, read from the receiver's
-/// `mi_02&col01` collection. Empty when that collection is missing or does not answer.
-fn asus_omni_pair_list(
-    devices: &[HidDevice],
-    collection: &HidDevice,
-    cancel: &AtomicBool,
-) -> Vec<u16> {
-    let receiver = collection.id("hid");
-    let Some(control) = devices.iter().find(|d| {
-        d.vid == collection.vid
-            && d.pid == collection.pid
-            && d.path.to_ascii_lowercase().contains("&mi_02&col01")
-            && d.id("hid") == receiver
-    }) else {
-        return Vec::new();
-    };
-    let Some(session) = HidSession::open(&control.path, false) else {
-        return Vec::new();
-    };
-    let mut request = vec![0u8; (control.output_len as usize).max(64)];
-    request[..ASUS_OMNI_PAIR_LIST_REQUEST.len()].copy_from_slice(&ASUS_OMNI_PAIR_LIST_REQUEST);
-    let mut response = vec![0u8; (control.input_len as usize).max(64)];
-    session
-        .transact(
-            &request,
-            &mut response,
-            220,
-            |pkt| !parse_asus_omni_pair_list(pkt).is_empty(),
-            cancel,
-        )
-        .map(|bytes| parse_asus_omni_pair_list(&response[..bytes]))
-        .unwrap_or_default()
+    probe_asus_rog_impl(devices, cancel, policy)
 }
 
 /// Discards input reports already queued on a vendor channel (another app's answers, a
@@ -537,27 +415,163 @@ pub fn probe_corsair(
         return Vec::new();
     }
     let budget = Budget::new(950);
-    let mut result = Vec::new();
     let mut seen_ids = HashSet::new();
-    for device in devices {
+    let mut result = probe_corsair_mice_and_keyboards(devices, cancel, &budget, &mut seen_ids);
+    for device in corsair_select_candidates(devices) {
         if budget.expired(cancel) {
             break;
         }
-        if device.vid != CORSAIR_VID
-            || !matches!(
-                device.usage_page,
-                BRAGI_USAGE_PAGE | CORSAIR_LEGACY_USAGE_PAGE
-            )
-            || !matches!(device.input_len, 64 | 65)
-            || !matches!(device.output_len, 64 | 65)
-            || is_ignored_wired_product(&device.product)
-            || seen_ids.contains(&device.id("hid"))
+        let hid_id = device.id("hid");
+        if seen_ids.contains(&hid_id)
+            || is_corsair_bragi_v1_pid(device.pid)
+            || is_corsair_slipstream_v2_pid(device.pid)
+            || is_corsair_compx_pid(device.pid)
         {
             continue;
         }
         let Some(session) = HidSession::open(&device.path, false) else {
             continue;
         };
+        let id = device.id("corsair");
+
+        if let Some(profile) = corsair_headset_profile(device.pid) {
+            let name = if device.product.trim().is_empty() {
+                profile.default_name.to_owned()
+            } else {
+                device.product.trim().to_owned()
+            };
+            match profile.protocol {
+                CorsairHeadsetProtocol::LegacyVoid => {
+                    let out_len = (device.output_len as usize).max(2);
+                    let in_len = (device.input_len as usize).max(5);
+                    drain_input_reports(&session, in_len);
+                    let req = build_corsair_legacy_request(out_len);
+                    let mut resp = vec![0u8; in_len];
+                    let timeout = budget.remaining_ms().min(250);
+                    if timeout >= 40
+                        && let Some(read_len) = session.transact_bounded(
+                            &req,
+                            &mut resp,
+                            timeout,
+                            6,
+                            is_corsair_legacy_reply,
+                            cancel,
+                        )
+                    {
+                        seen_ids.insert(hid_id);
+                        if let Some(parsed) = parse_corsair_legacy(&resp[..read_len], &id, &name) {
+                            result.push(reading_with_meta(
+                                parsed.id,
+                                parsed.name,
+                                percent_01(parsed.level),
+                                parsed.connected,
+                                parsed.charging,
+                                BatterySource::CorsairHid,
+                                WirelessDeviceKind::Headphones,
+                                None,
+                            ));
+                        }
+                    }
+                }
+                CorsairHeadsetProtocol::BragiHeadset {
+                    routes,
+                    wired,
+                    value_32bit,
+                    ..
+                } => {
+                    let out_len = (device.output_len as usize).max(64);
+                    let in_len = (device.input_len as usize).max(64);
+                    for &route in routes {
+                        if budget.expired(cancel) {
+                            break;
+                        }
+                        drain_input_reports(&session, in_len);
+                        let level_req =
+                            build_bragi_headset_request(route, BRAGI_PROPERTY_LEVEL, out_len);
+                        let mut level_resp = vec![0u8; in_len];
+                        let timeout = budget.remaining_ms().min(450);
+                        if timeout < 40 {
+                            break;
+                        }
+                        let Some(level_len) = session.transact_bounded(
+                            &level_req,
+                            &mut level_resp,
+                            timeout,
+                            6,
+                            |pkt| is_bragi_headset_reply(pkt, route),
+                            cancel,
+                        ) else {
+                            continue;
+                        };
+                        let Some((raw_level, level_prefix)) =
+                            parse_bragi_headset_value(&level_resp[..level_len], route, value_32bit)
+                        else {
+                            continue;
+                        };
+                        let Some(level) =
+                            u16::try_from(raw_level).ok().and_then(bragi_level_percent)
+                        else {
+                            continue;
+                        };
+                        let charging = if !budget.expired(cancel) {
+                            let status_req =
+                                build_bragi_headset_request(route, BRAGI_PROPERTY_STATUS, out_len);
+                            let mut status_resp = vec![0u8; in_len];
+                            let status_timeout = budget.remaining_ms().min(450);
+                            if status_timeout >= 40 {
+                                session
+                                    .transact_bounded(
+                                        &status_req,
+                                        &mut status_resp,
+                                        status_timeout,
+                                        6,
+                                        |pkt| {
+                                            is_bragi_headset_charge_reply(pkt, route, &level_prefix)
+                                        },
+                                        cancel,
+                                    )
+                                    .and_then(|len| {
+                                        parse_bragi_headset_value(
+                                            &status_resp[..len],
+                                            route,
+                                            value_32bit,
+                                        )
+                                    })
+                                    .and_then(|(raw, _)| u16::try_from(raw).ok())
+                                    .and_then(bragi_charging_state)
+                                    .unwrap_or(false)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        seen_ids.insert(hid_id);
+                        // On a wireless receiver, raw 0 without charging means the headset is off.
+                        if !wired && raw_level == 0 && !charging {
+                            break;
+                        }
+                        result.push(reading_with_meta(
+                            id.clone(),
+                            name.clone(),
+                            percent_01(level as i32),
+                            true,
+                            charging,
+                            BatterySource::CorsairHid,
+                            WirelessDeviceKind::Headphones,
+                            None,
+                        ));
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        if device.usage_page != CORSAIR_LEGACY_USAGE_PAGE {
+            continue;
+        }
+        // Unlisted legacy 0xFFC5 Corsair headsets fallback.
         let out_len = (device.output_len as usize).max(64);
         let in_len = (device.input_len as usize).max(64);
         let name = if device.product.trim().is_empty() {
@@ -565,82 +579,63 @@ pub fn probe_corsair(
         } else {
             device.product.trim().to_owned()
         };
-        let id = device.id("corsair");
-        let kind = crate::wireless_vendors_ext::classify_wireless_device_kind(
-            device.vid,
-            device.pid,
-            &name,
-            BatterySource::CorsairHid,
-            &id,
-        );
-
-        if device.usage_page == BRAGI_USAGE_PAGE {
-            // Slipstream sub-device (0x09) first, then the directly attached host (0x08).
-            for endpoint in [0x09u8, 0x08u8] {
-                if budget.expired(cancel) {
-                    break;
-                }
-                let Some(level) = bragi_get_property(
-                    &session,
-                    endpoint,
-                    BRAGI_PROPERTY_LEVEL,
-                    out_len,
-                    in_len,
-                    cancel,
-                )
-                .and_then(bragi_level_percent) else {
-                    continue;
-                };
-                let charging = bragi_get_property(
-                    &session,
-                    endpoint,
-                    BRAGI_PROPERTY_STATUS,
-                    out_len,
-                    in_len,
-                    cancel,
-                )
-                .and_then(bragi_charging_state)
-                .unwrap_or(false);
-                seen_ids.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    id.clone(),
-                    name.clone(),
-                    percent_01(level as i32),
-                    true,
-                    charging,
-                    BatterySource::CorsairHid,
-                    kind,
-                    None,
-                ));
-                break;
-            }
-        } else if device.usage_page == CORSAIR_LEGACY_USAGE_PAGE {
-            drain_input_reports(&session, in_len);
-            let req = build_corsair_legacy_request(out_len);
-            let mut resp = vec![0u8; in_len];
-            if let Some(read_len) =
-                session.transact(&req, &mut resp, 220, is_corsair_legacy_reply, cancel)
-                && let Some(parsed) = parse_corsair_legacy(&resp[..read_len], &id, &name)
-            {
-                seen_ids.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::CorsairHid,
-                    WirelessDeviceKind::Headphones,
-                    None,
-                ));
-            }
+        drain_input_reports(&session, in_len);
+        let req = build_corsair_legacy_request(out_len);
+        let mut resp = vec![0u8; in_len];
+        if let Some(read_len) =
+            session.transact(&req, &mut resp, 220, is_corsair_legacy_reply, cancel)
+            && let Some(parsed) = parse_corsair_legacy(&resp[..read_len], &id, &name)
+        {
+            seen_ids.insert(hid_id);
+            result.push(reading_with_meta(
+                parsed.id,
+                parsed.name,
+                percent_01(parsed.level),
+                parsed.connected,
+                parsed.charging,
+                BatterySource::CorsairHid,
+                WirelessDeviceKind::Headphones,
+                None,
+            ));
         }
     }
     let fallback = probe_standard_hid(devices, cancel, BatterySource::CorsairHid, |d| {
-        d.vid == CORSAIR_VID && !seen_ids.contains(&d.id("hid"))
+        d.vid == CORSAIR_VID
+            && d.pid != CORSAIR_DARK_CORE_PRO_SE_CABLE_DEFERRED_PID
+            && corsair_headset_profile(d.pid).is_none()
+            && !is_corsair_bragi_v1_pid(d.pid)
+            && !is_corsair_slipstream_v2_pid(d.pid)
+            && !is_corsair_compx_pid(d.pid)
+            && !mice::reserved(d)
+            && !seen_ids.contains(&d.id("hid"))
     });
     result.extend(fallback);
     result
+}
+
+#[derive(Clone, Debug)]
+struct HyperXFlight2State {
+    level: Option<u8>,
+    charging: bool,
+    power_on: bool,
+    updated_at: Instant,
+}
+
+static HYPERX_STINGER2_GATES: OnceLock<
+    Mutex<HashMap<String, crate::wireless_vendors_ext::Stinger2PollGate>>,
+> = OnceLock::new();
+static HYPERX_FLIGHT2_STATES: OnceLock<Mutex<HashMap<String, HyperXFlight2State>>> =
+    OnceLock::new();
+
+fn sleep_cancellable(ms: u64, budget: &Budget, cancel: &AtomicBool) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        if budget.expired(cancel) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    !budget.expired(cancel)
 }
 
 pub fn probe_hyperx(
@@ -649,9 +644,15 @@ pub fn probe_hyperx(
     policy: &ProbePolicy,
 ) -> Vec<WirelessReading> {
     use crate::wireless_vendors_ext::{
-        HP_HYPERX_VID, KINGSTON_HYPERX_VID, build_hyperx_charging_request,
-        build_hyperx_protocol_request, hyperx_profile, is_valid_hyperx_charging_reply,
-        is_valid_hyperx_protocol_reply, parse_hyperx_charging_reply, parse_hyperx_protocol,
+        HP_HYPERX_VID, HyperXCloudIIISPush, HyperXDeviceProtocol, HyperXFlight2Event,
+        KINGSTON_HYPERX_VID, Stinger2PollGate, build_hyperx_charging_request,
+        build_hyperx_instant_pair_slot_request, build_hyperx_link_request,
+        build_hyperx_protocol_request, hyperx_collection_match, hyperx_instant_pair_child_info,
+        hyperx_profile, is_hyperx_stinger_core_ps_retry_pid, is_hyperx_stinger_core_stale,
+        is_valid_hyperx_charging_reply, is_valid_hyperx_link_reply, is_valid_hyperx_protocol_reply,
+        parse_hyperx_charging_reply, parse_hyperx_cloud3s_event, parse_hyperx_flight2_event,
+        parse_hyperx_instant_pair_slot_battery, parse_hyperx_instant_pair_table,
+        parse_hyperx_link_reply, parse_hyperx_protocol,
     };
 
     if !policy.allows_source(BatterySource::HyperXHid) {
@@ -660,122 +661,625 @@ pub fn probe_hyperx(
     let budget = Budget::new(950);
     let mut result = Vec::new();
     let mut seen = HashSet::new();
+    let present_hid_ids: HashSet<String> = devices
+        .iter()
+        .filter(|d| matches!(d.vid, HP_HYPERX_VID | KINGSTON_HYPERX_VID))
+        .map(|d| d.id("hid"))
+        .collect();
+    if let Ok(mut states) = HYPERX_FLIGHT2_STATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        states.retain(|key, state| {
+            present_hid_ids.contains(key) && state.updated_at.elapsed() <= Duration::from_secs(3600)
+        });
+    }
+    if let Ok(mut gates) = HYPERX_STINGER2_GATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        gates.retain(|key, _| present_hid_ids.contains(key));
+    }
 
     for device in devices {
         if budget.expired(cancel) {
             break;
         }
-        if !matches!(device.vid, HP_HYPERX_VID | KINGSTON_HYPERX_VID)
-            || !matches!(device.usage_page, 0xFF00 | 0xFF13 | 0xFF90 | 0xFFC0)
-            || !(20..=65).contains(&device.input_len)
-            || !(20..=65).contains(&device.output_len)
-            || is_ignored_wired_product(&device.product)
-            || seen.contains(&device.id("hid"))
-        {
+        if is_ignored_wired_product(&device.product) {
             continue;
         }
+        let hid_id = device.id("hid");
+        if seen.contains(&hid_id) {
+            continue;
+        }
+        let Ok(profile) = hyperx_collection_match(
+            device.vid,
+            device.pid,
+            device.usage_page,
+            device.usage,
+            device.input_len,
+            device.output_len,
+            device.feature_len,
+        ) else {
+            continue;
+        };
         let id = device.id("hyperx");
+        let name = if device.product.trim().is_empty() {
+            profile.default_name.to_owned()
+        } else {
+            device.product.trim().to_owned()
+        };
 
-        if let Some(profile) = hyperx_profile(device.vid, device.pid) {
-            let Some(session) = HidSession::open(&device.path, false) else {
-                continue;
-            };
-            let out_len = (device.output_len as usize).max(20);
-            let in_len = (device.input_len as usize).max(20);
-            drain_input_reports(&session, in_len);
-            let request = build_hyperx_protocol_request(profile.protocol, out_len);
-            let mut response = vec![0u8; in_len];
-            let Some(bytes) = session.transact(
-                &request,
-                &mut response,
-                240,
-                |pkt| is_valid_hyperx_protocol_reply(profile.protocol, pkt),
-                cancel,
-            ) else {
-                continue;
-            };
-            let name = if device.product.trim().is_empty() {
-                profile.default_name.to_owned()
-            } else {
-                device.product.trim().to_owned()
-            };
-            if let Some(mut parsed) = parse_hyperx_protocol(
-                profile.protocol,
-                &response[..bytes],
-                &id,
-                &name,
-                profile.device_kind,
-            ) {
-                // Protocols with a separate charging command (HP Cloud II `03`, Alpha `0C`).
-                if let Some(charge_request) =
-                    build_hyperx_charging_request(profile.protocol, out_len)
-                {
-                    let mut charge_response = vec![0u8; in_len];
-                    if let Some(len) = session.transact(
-                        &charge_request,
-                        &mut charge_response,
-                        200,
-                        |pkt| is_valid_hyperx_charging_reply(profile.protocol, pkt),
-                        cancel,
-                    ) && let Some(charging) =
-                        parse_hyperx_charging_reply(profile.protocol, &charge_response[..len])
-                    {
-                        parsed.charging = charging;
+        match profile.protocol {
+            HyperXDeviceProtocol::CloudFlight2 => {
+                // Passive read-only listener: never send any output or feature report.
+                let Some(session) = HidSession::open_read_only(&device.path) else {
+                    continue;
+                };
+                seen.insert(hid_id.clone());
+                let in_len = (device.input_len as usize).max(64);
+                let mut buffer = vec![0u8; in_len];
+                let listen_deadline = Instant::now()
+                    + Duration::from_millis(u64::from(budget.remaining_ms().min(220)));
+                let mut observed_level = None;
+                let mut observed_charging = None;
+                let mut observed_power = None;
+                for _ in 0..64 {
+                    if budget.expired(cancel) || Instant::now() >= listen_deadline {
+                        break;
+                    }
+                    let rem = listen_deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis()
+                        .min(100) as u32;
+                    let Some(bytes) = session.read_report(&mut buffer, rem.max(50)) else {
+                        break;
+                    };
+                    match parse_hyperx_flight2_event(&buffer[..bytes]) {
+                        Some(HyperXFlight2Event::Battery(lvl)) => {
+                            observed_level = Some(lvl);
+                            observed_power = Some(true);
+                        }
+                        Some(HyperXFlight2Event::Charging(chg)) => {
+                            observed_charging = Some(chg);
+                        }
+                        Some(HyperXFlight2Event::Power(on)) => {
+                            observed_power = Some(on);
+                            if !on {
+                                observed_level = None;
+                            }
+                        }
+                        Some(HyperXFlight2Event::Heartbeat) | None => {}
                     }
                 }
-                seen.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::HyperXHid,
-                    parsed.device_kind,
-                    None,
-                ));
+                let now = Instant::now();
+                let maybe_reading = {
+                    let mut states = HYPERX_FLIGHT2_STATES
+                        .get_or_init(|| Mutex::new(HashMap::new()))
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let state = states.entry(hid_id).or_insert_with(|| HyperXFlight2State {
+                        level: None,
+                        charging: false,
+                        power_on: true,
+                        updated_at: now,
+                    });
+                    if let Some(on) = observed_power {
+                        state.power_on = on;
+                        state.updated_at = now;
+                        if !on {
+                            state.level = None;
+                            state.charging = false;
+                        }
+                    }
+                    if let Some(chg) = observed_charging {
+                        state.charging = chg;
+                        state.updated_at = now;
+                    }
+                    if let Some(lvl) = observed_level {
+                        state.level = Some(lvl);
+                        state.power_on = true;
+                        state.updated_at = now;
+                    }
+                    let reading = if state.power_on
+                        && state.updated_at.elapsed() <= Duration::from_secs(3600)
+                    {
+                        state.level.map(|level| (level, state.charging))
+                    } else {
+                        None
+                    };
+                    drop(states);
+                    reading
+                };
+                if let Some((level, charging)) = maybe_reading {
+                    result.push(reading_with_meta(
+                        id,
+                        name,
+                        percent_01(i32::from(level)),
+                        true,
+                        charging,
+                        BatterySource::HyperXHid,
+                        profile.device_kind,
+                        None,
+                    ));
+                }
             }
-        } else if let Some(family) = hyperx_family(device.usage_page, device.vid) {
-            // Only probe unknown HP/Kingston PIDs when their product string explicitly identifies HyperX.
-            let lower = device.product.to_ascii_lowercase();
-            if !(lower.contains("hyperx") || lower.contains("cloud") || lower.contains("pulsefire"))
-            {
-                continue;
+            HyperXDeviceProtocol::InstantPair => {
+                // Open FFA0 read-only first, then FF90 for writes + fallback reads.
+                let Some(ffa0) = devices
+                    .iter()
+                    .find(|d| d.id("hid") == hid_id && d.usage_page == 0xFFA0 && d.input_len >= 27)
+                else {
+                    continue;
+                };
+                let Some(ff90) = devices
+                    .iter()
+                    .find(|d| d.id("hid") == hid_id && d.usage_page == 0xFF90 && d.output_len >= 2)
+                else {
+                    continue;
+                };
+                seen.insert(hid_id);
+                let Some(read_session) = HidSession::open_read_only(&ffa0.path) else {
+                    continue;
+                };
+                let Some(write_session) = HidSession::open(&ff90.path, false) else {
+                    continue;
+                };
+                let out_len = (ff90.output_len as usize).max(2);
+                let ffa0_in = (ffa0.input_len as usize).max(27);
+                let ff90_in = (ff90.input_len as usize).max(4);
+                let table_req = build_hyperx_protocol_request(profile.protocol, out_len);
+                if !write_session.write_report(&table_req, 150)
+                    && !write_session.set_output_report(&table_req)
+                {
+                    continue;
+                }
+                let listen_dual =
+                    |deadline: Instant, validator: &dyn Fn(&[u8]) -> bool| -> Option<Vec<u8>> {
+                        let mut buf_a0 = vec![0u8; ffa0_in];
+                        let mut buf_90 = vec![0u8; ff90_in];
+                        for _ in 0..12 {
+                            if budget.expired(cancel) || Instant::now() >= deadline {
+                                return None;
+                            }
+                            if let Some(n) = read_session.read_report(&mut buf_a0, 80)
+                                && validator(&buf_a0[..n])
+                            {
+                                return Some(buf_a0[..n].to_vec());
+                            }
+                            if budget.expired(cancel) || Instant::now() >= deadline {
+                                return None;
+                            }
+                            if ff90.input_len >= 4
+                                && let Some(n) = write_session.read_report(&mut buf_90, 50)
+                                && validator(&buf_90[..n])
+                            {
+                                return Some(buf_90[..n].to_vec());
+                            }
+                        }
+                        None
+                    };
+                let table_deadline = Instant::now()
+                    + Duration::from_millis(u64::from(budget.remaining_ms().min(450)));
+                let Some(table_raw) = listen_dual(table_deadline, &|pkt| {
+                    parse_hyperx_instant_pair_table(pkt).is_some()
+                }) else {
+                    continue;
+                };
+                let Some(slots) = parse_hyperx_instant_pair_table(&table_raw) else {
+                    continue;
+                };
+                for slot in slots {
+                    if budget.expired(cancel) {
+                        break;
+                    }
+                    let Some(slot_req) = build_hyperx_instant_pair_slot_request(slot.slot, out_len)
+                    else {
+                        continue;
+                    };
+                    if !write_session.write_report(&slot_req, 120)
+                        && !write_session.set_output_report(&slot_req)
+                    {
+                        continue;
+                    }
+                    let slot_deadline = Instant::now()
+                        + Duration::from_millis(u64::from(budget.remaining_ms().min(200)));
+                    let Some(slot_raw) = listen_dual(slot_deadline, &|pkt| {
+                        parse_hyperx_instant_pair_slot_battery(slot.slot, pkt).is_some()
+                    }) else {
+                        continue;
+                    };
+                    let Some((level, charging)) =
+                        parse_hyperx_instant_pair_slot_battery(slot.slot, &slot_raw)
+                    else {
+                        continue;
+                    };
+                    let (child_name, child_kind) =
+                        hyperx_instant_pair_child_info(slot.vendor_id, slot.product_id);
+                    result.push(reading_with_meta(
+                        format!("{id}:slot{}", slot.slot),
+                        child_name.to_owned(),
+                        percent_01(i32::from(level)),
+                        true,
+                        charging,
+                        BatterySource::HyperXHid,
+                        child_kind,
+                        None,
+                    ));
+                }
             }
-            let Some(session) = HidSession::open(&device.path, false) else {
-                continue;
-            };
-            let out_len = (device.output_len as usize).max(64);
-            let in_len = (device.input_len as usize).max(64);
-            let request = build_hyperx_request(family, out_len);
-            let mut response = vec![0u8; in_len];
-            if let Some(bytes) = session.transact(
-                &request,
-                &mut response,
-                220,
-                |pkt| valid_hyperx(family, pkt),
-                cancel,
-            ) && let Some(parsed) =
-                parse_hyperx(family, &response[..bytes], &id, &device.product)
-            {
-                let kind = crate::wireless_vendors_ext::classify_wireless_device_kind(
-                    device.vid,
-                    device.pid,
-                    &parsed.name,
-                    BatterySource::HyperXHid,
-                    &parsed.id,
-                );
-                seen.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::HyperXHid,
-                    kind,
-                    None,
-                ));
+            HyperXDeviceProtocol::StingerCoreFeature => {
+                let Some(session) = HidSession::open(&device.path, true) else {
+                    continue;
+                };
+                let feat_len = (device.feature_len as usize).clamp(20, 128);
+                let Some(link_req) = build_hyperx_link_request(profile.protocol, feat_len) else {
+                    continue;
+                };
+                if !session.set_feature(&link_req) {
+                    continue;
+                }
+                if !sleep_cancellable(20, &budget, cancel) {
+                    break;
+                }
+                let retries = if is_hyperx_stinger_core_ps_retry_pid(device.vid, device.pid) {
+                    10
+                } else {
+                    3
+                };
+                let mut link_buf = vec![0u8; feat_len];
+                let mut link_state = None;
+                for _ in 0..retries {
+                    if budget.expired(cancel) {
+                        break;
+                    }
+                    link_buf.fill(0);
+                    link_buf[0] = 0xFF;
+                    if !session.get_feature(&mut link_buf) {
+                        break;
+                    }
+                    if is_hyperx_stinger_core_stale(&link_buf) {
+                        if !sleep_cancellable(20, &budget, cancel) {
+                            break;
+                        }
+                        continue;
+                    }
+                    link_state = parse_hyperx_link_reply(profile.protocol, &link_buf);
+                    if link_state.is_some() {
+                        break;
+                    }
+                    if !sleep_cancellable(20, &budget, cancel) {
+                        break;
+                    }
+                }
+                let Some(online) = link_state else {
+                    continue;
+                };
+                seen.insert(hid_id);
+                if !online || budget.expired(cancel) {
+                    continue;
+                }
+                let bat_req = build_hyperx_protocol_request(profile.protocol, feat_len);
+                if !session.set_feature(&bat_req) {
+                    continue;
+                }
+                if !sleep_cancellable(20, &budget, cancel) {
+                    break;
+                }
+                let mut bat_buf = vec![0u8; feat_len];
+                for _ in 0..5 {
+                    if budget.expired(cancel) {
+                        break;
+                    }
+                    bat_buf.fill(0);
+                    bat_buf[0] = 0xFF;
+                    if !session.get_feature(&mut bat_buf) {
+                        break;
+                    }
+                    if bat_buf == link_buf || is_hyperx_stinger_core_stale(&bat_buf) {
+                        if !sleep_cancellable(20, &budget, cancel) {
+                            break;
+                        }
+                        continue;
+                    }
+                    if let Some(parsed) = parse_hyperx_protocol(
+                        profile.protocol,
+                        &bat_buf,
+                        &id,
+                        &name,
+                        profile.device_kind,
+                    ) {
+                        result.push(reading_with_meta(
+                            parsed.id,
+                            parsed.name,
+                            percent_01(parsed.level),
+                            parsed.connected,
+                            parsed.charging,
+                            BatterySource::HyperXHid,
+                            parsed.device_kind,
+                            None,
+                        ));
+                        break;
+                    }
+                }
+            }
+            HyperXDeviceProtocol::HpCloudIIIS => {
+                let Some(session) = HidSession::open(&device.path, false) else {
+                    continue;
+                };
+                let out_len = (device.output_len as usize).max(64);
+                let in_len = (device.input_len as usize).max(7);
+                drain_input_reports(&session, in_len);
+                let request = build_hyperx_protocol_request(profile.protocol, out_len);
+                let timeout = budget.remaining_ms().min(700);
+                if timeout < 40 {
+                    continue;
+                }
+                if !session.write_report(&request, timeout) && !session.set_output_report(&request)
+                {
+                    continue;
+                }
+                let mut response = vec![0u8; in_len];
+                let mut event_charging = None;
+                let mut event_power_off = false;
+                let start = Instant::now();
+                let mut matched_len = None;
+                for _ in 0..64 {
+                    if budget.expired(cancel) {
+                        break;
+                    }
+                    let rem =
+                        timeout
+                            .saturating_sub(
+                                start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
+                            )
+                            .min(budget.remaining_ms());
+                    if rem < 40 {
+                        break;
+                    }
+                    let read_start = Instant::now();
+                    let Some(bytes) = session.read_report(&mut response, rem) else {
+                        if read_start.elapsed().as_millis() < 40 || rem <= 300 {
+                            break;
+                        }
+                        continue;
+                    };
+                    if let Some(evt) = parse_hyperx_cloud3s_event(&response[..bytes]) {
+                        match evt {
+                            HyperXCloudIIISPush::Charging(chg) => event_charging = Some(chg),
+                            HyperXCloudIIISPush::Power(on) => event_power_off = !on,
+                        }
+                        continue;
+                    }
+                    if is_valid_hyperx_protocol_reply(profile.protocol, &response[..bytes]) {
+                        matched_len = Some(bytes);
+                        break;
+                    }
+                }
+                let Some(bytes) = matched_len else {
+                    continue;
+                };
+                seen.insert(hid_id);
+                if event_power_off {
+                    continue;
+                }
+                if let Some(mut parsed) = parse_hyperx_protocol(
+                    profile.protocol,
+                    &response[..bytes],
+                    &id,
+                    &name,
+                    profile.device_kind,
+                ) {
+                    if let Some(chg) = event_charging {
+                        parsed.charging = chg;
+                    }
+                    result.push(reading_with_meta(
+                        parsed.id,
+                        parsed.name,
+                        percent_01(parsed.level),
+                        parsed.connected,
+                        parsed.charging,
+                        BatterySource::HyperXHid,
+                        parsed.device_kind,
+                        None,
+                    ));
+                }
+            }
+            _ => {
+                // Cloud Stinger 2 (03F0:0D93): enforce 60 s minimum interval and exponential
+                // backoff on timeout so frequent queries never destabilize the dongle.
+                let is_stinger2 = device.vid == HP_HYPERX_VID && device.pid == 0x0D93;
+                if is_stinger2 {
+                    let now = Instant::now();
+                    let gated = {
+                        let mut gates = HYPERX_STINGER2_GATES
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let gate = gates
+                            .entry(hid_id.clone())
+                            .or_insert_with(|| Stinger2PollGate::new(now));
+                        let cached = if gate.is_due(now) {
+                            None
+                        } else {
+                            Some(gate.last_reading.clone())
+                        };
+                        drop(gates);
+                        cached
+                    };
+                    if let Some(cached) = gated {
+                        seen.insert(hid_id);
+                        if let Some(cached) = cached {
+                            result.push(reading_with_meta(
+                                cached.id,
+                                cached.name,
+                                percent_01(cached.level),
+                                cached.connected,
+                                cached.charging,
+                                BatterySource::HyperXHid,
+                                cached.device_kind,
+                                None,
+                            ));
+                        }
+                        continue;
+                    }
+                }
+
+                let Some(session) = HidSession::open(&device.path, false) else {
+                    continue;
+                };
+                let out_len = (device.output_len as usize).max(20);
+                let in_len = (device.input_len as usize).max(8);
+                drain_input_reports(&session, in_len);
+
+                // Link check first for protocols that support one (Cloud II HP, Alpha, Alpha 2).
+                if let Some(link_req) = build_hyperx_link_request(profile.protocol, out_len) {
+                    let mut link_resp = vec![0u8; in_len];
+                    let link_timeout = budget.remaining_ms().min(200);
+                    let link_reads = if profile.protocol == HyperXDeviceProtocol::CloudAlpha2 {
+                        16
+                    } else {
+                        4
+                    };
+                    if let Some(len) = session.transact_bounded(
+                        &link_req,
+                        &mut link_resp,
+                        link_timeout,
+                        link_reads,
+                        |pkt| is_valid_hyperx_link_reply(profile.protocol, pkt),
+                        cancel,
+                    ) && let Some(online) =
+                        parse_hyperx_link_reply(profile.protocol, &link_resp[..len])
+                    {
+                        if !online {
+                            seen.insert(hid_id.clone());
+                            if is_stinger2 {
+                                let mut gates = HYPERX_STINGER2_GATES
+                                    .get_or_init(|| Mutex::new(HashMap::new()))
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                gates
+                                    .entry(hid_id)
+                                    .or_insert_with(|| Stinger2PollGate::new(Instant::now()))
+                                    .record_success(Instant::now(), None);
+                            }
+                            continue;
+                        }
+                    } else if matches!(
+                        profile.protocol,
+                        HyperXDeviceProtocol::CloudAlpha | HyperXDeviceProtocol::CloudAlpha2
+                    ) || is_stinger2
+                    {
+                        if is_stinger2 {
+                            let mut gates = HYPERX_STINGER2_GATES
+                                .get_or_init(|| Mutex::new(HashMap::new()))
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            gates
+                                .entry(hid_id)
+                                .or_insert_with(|| Stinger2PollGate::new(Instant::now()))
+                                .record_timeout(Instant::now());
+                        }
+                        continue;
+                    }
+                }
+
+                let request = build_hyperx_protocol_request(profile.protocol, out_len);
+                let mut response = vec![0u8; in_len];
+                let (timeout_ms, max_reads) = match profile.protocol {
+                    HyperXDeviceProtocol::HpCloudHeadset64 => (budget.remaining_ms().min(700), 16),
+                    HyperXDeviceProtocol::CloudAlpha2 => (budget.remaining_ms().min(700), 32),
+                    _ => (budget.remaining_ms().min(240), 4),
+                };
+                if timeout_ms < 40 {
+                    continue;
+                }
+                let bytes = if profile.protocol == HyperXDeviceProtocol::HpCloudHeadset64 {
+                    // Cloud III / II Core: try WriteFile -> SetOutputReport -> SetFeature fallback.
+                    let sent = session.write_report(&request, timeout_ms)
+                        || session.set_output_report(&request)
+                        || session.set_feature(&request);
+                    if sent {
+                        read_until_valid(
+                            &mut response,
+                            timeout_ms,
+                            max_reads,
+                            |buf, rem| session.read_report(buf, rem),
+                            |pkt| is_valid_hyperx_protocol_reply(profile.protocol, pkt),
+                            cancel,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    session.transact_bounded(
+                        &request,
+                        &mut response,
+                        timeout_ms,
+                        max_reads,
+                        |pkt| is_valid_hyperx_protocol_reply(profile.protocol, pkt),
+                        cancel,
+                    )
+                };
+                let Some(bytes) = bytes else {
+                    if is_stinger2 {
+                        let mut gates = HYPERX_STINGER2_GATES
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        gates
+                            .entry(hid_id)
+                            .or_insert_with(|| Stinger2PollGate::new(Instant::now()))
+                            .record_timeout(Instant::now());
+                    }
+                    continue;
+                };
+                if let Some(mut parsed) = parse_hyperx_protocol(
+                    profile.protocol,
+                    &response[..bytes],
+                    &id,
+                    &name,
+                    profile.device_kind,
+                ) {
+                    if let Some(charge_request) =
+                        build_hyperx_charging_request(profile.protocol, out_len)
+                        && !budget.expired(cancel)
+                    {
+                        let mut charge_response = vec![0u8; in_len];
+                        if let Some(len) = session.transact(
+                            &charge_request,
+                            &mut charge_response,
+                            budget.remaining_ms().min(200),
+                            |pkt| is_valid_hyperx_charging_reply(profile.protocol, pkt),
+                            cancel,
+                        ) && let Some(charging) =
+                            parse_hyperx_charging_reply(profile.protocol, &charge_response[..len])
+                        {
+                            parsed.charging = charging;
+                        }
+                    }
+                    seen.insert(hid_id.clone());
+                    if is_stinger2 {
+                        let mut gates = HYPERX_STINGER2_GATES
+                            .get_or_init(|| Mutex::new(HashMap::new()))
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        gates
+                            .entry(hid_id)
+                            .or_insert_with(|| Stinger2PollGate::new(Instant::now()))
+                            .record_success(Instant::now(), Some(parsed.clone()));
+                    }
+                    result.push(reading_with_meta(
+                        parsed.id,
+                        parsed.name,
+                        percent_01(parsed.level),
+                        parsed.connected,
+                        parsed.charging,
+                        BatterySource::HyperXHid,
+                        parsed.device_kind,
+                        None,
+                    ));
+                }
             }
         }
     }
@@ -793,8 +1297,6 @@ pub fn probe_hyperx(
 pub fn is_verified_keyboard_24g_profile(vid: u16, pid: u16) -> Option<(u16, usize)> {
     match (vid, pid) {
         (0x258A, 0x010C | 0x013C | 0x0152 | 0x00B5) => Some((0xFF00, 64)),
-        (0x3554, 0xFA09) => Some((0xFF02, 17)),
-        (0x3151, 0x4011 | 0x4015) => Some((0xFF02, 64)),
         _ => None,
     }
 }
@@ -887,32 +1389,29 @@ pub(crate) fn wlmouse_shape(device: &HidDevice) -> Result<(), &'static str> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CompxShape {
     Compx17,
-    Atk1k,
+
     Nordic64,
 }
 
 pub(crate) fn compx_shape(device: &HidDevice) -> Result<CompxShape, &'static str> {
-    use crate::wireless_vendors_ext::{KEYCHRON_VENDOR_USAGE_PAGE, KEYCHRON_VID};
-
-    if !is_compx_vendor(device.vid) {
+    if mice::reserved(device) {
+        return Err("profile");
+    }
+    if !is_compx_vendor(device.vid) || is_phase2_reserved_collection(device) {
         return Err("vid");
     }
+    // Only preserve the existing WLMouse fallback outside the exact catalog.
+    if device.vid != crate::wireless_vendors_ext::WLMOUSE_VID {
+        return Err("pid");
+    }
     if device.usage_page == 0xFF02
+        && device.usage == 2
         && usize::from(device.input_len) == COMPX_REPORT_LEN
         && usize::from(device.output_len) == COMPX_REPORT_LEN
     {
         return Ok(CompxShape::Compx17);
     }
-    if device.vid == 0x373B && device.pid == 0x10F0 && device.usage_page == 0xFF10 {
-        return if device.feature_len >= 9 && device.input_len >= 10 {
-            Ok(CompxShape::Atk1k)
-        } else {
-            Err("atk1k_feature_or_input_len")
-        };
-    }
-    if !(matches!(device.usage_page, 0xFF02 | 0xFF00)
-        || (device.vid == KEYCHRON_VID && device.usage_page == KEYCHRON_VENDOR_USAGE_PAGE))
-    {
+    if !matches!(device.usage_page, 0xFF02 | 0xFF00) {
         return Err("usage_page");
     }
     if matches!(device.input_len, 64 | 65) && matches!(device.output_len, 64 | 65) {
@@ -928,17 +1427,8 @@ pub fn probe_compx_and_mice(
     policy: &ProbePolicy,
 ) -> Vec<WirelessReading> {
     use crate::wireless_vendors_ext::{
-        ENDGAME_GEAR_FEATURE_USAGE_PAGE, ENDGAME_GEAR_INPUT_USAGE_PAGE, ENDGAME_GEAR_VID,
-        FINALMOUSE_VID, NUPHY_VID, ZowieProtocol, build_endgame_gear_feature_request,
-        build_endgame_gear_request, build_finalmouse_request, build_glorious_request,
-        build_wlmouse_request, build_zowie_dw_feature_request, build_zowie_ec_cw_request,
-        build_zowie_request, compx_default_model_name, endgame_gear_model_name,
-        finalmouse_model_name, is_endgame_gear_input_frame, is_glorious_device,
-        is_glorious_keyboard, is_keychron_keyboard, is_valid_endgame_gear_reply,
-        is_valid_finalmouse_reply, is_valid_zowie_reply, parse_endgame_gear_battery_input,
-        parse_endgame_gear_link_input, parse_endgame_gear_reply, parse_finalmouse_reply,
-        parse_glorious_reply, parse_wlmouse_reply, parse_zowie_reply, zowie_model_name,
-        zowie_protocol,
+        NUPHY_VID, build_wlmouse_request, compx_default_model_name, is_glorious_keyboard,
+        is_keychron_keyboard, parse_wlmouse_reply,
     };
 
     if !policy.allows_source(BatterySource::CompxAtkVxe) {
@@ -948,63 +1438,7 @@ pub fn probe_compx_and_mice(
     let mut result = Vec::new();
     let mut seen = HashSet::new();
 
-    // Endgame Gear XM2we family: the command is a feature report `08` on the FF02:0002
-    // collection, the answer an input report `09` on the FF01 collection of the same device.
-    for device in devices.iter().filter(|d| {
-        d.vid == ENDGAME_GEAR_VID
-            && d.usage_page == ENDGAME_GEAR_FEATURE_USAGE_PAGE
-            && d.usage == 0x0002
-            && d.feature_len >= 17
-    }) {
-        if budget.expired(cancel)
-            || seen.contains(&device.id("hid"))
-            || policy.is_vid_disabled(device.vid, &device.product)
-        {
-            continue;
-        }
-        let feat_len = device.feature_len as usize;
-        // 0x03 = radio link state; only a linked mouse has a meaningful battery answer.
-        let linked = paired_feature_exchange(
-            devices,
-            device,
-            &build_endgame_gear_feature_request(0x03, feat_len),
-            Some(ENDGAME_GEAR_INPUT_USAGE_PAGE),
-            |pkt| is_endgame_gear_input_frame(pkt, 0x03),
-            cancel,
-        )
-        .and_then(|frame| parse_endgame_gear_link_input(&frame));
-        if linked != Some(true) {
-            continue;
-        }
-        let name = if device.product.trim().is_empty() {
-            endgame_gear_model_name(device.pid).to_owned()
-        } else {
-            device.product.trim().to_owned()
-        };
-        let id = device.id("compx");
-        if let Some(parsed) = paired_feature_exchange(
-            devices,
-            device,
-            &build_endgame_gear_feature_request(0x04, feat_len),
-            Some(ENDGAME_GEAR_INPUT_USAGE_PAGE),
-            |pkt| is_endgame_gear_input_frame(pkt, 0x04),
-            cancel,
-        )
-        .and_then(|frame| parse_endgame_gear_battery_input(&frame, device.pid, &id, &name))
-        {
-            seen.insert(device.id("hid"));
-            result.push(reading_with_meta(
-                parsed.id,
-                parsed.name,
-                percent_01(parsed.level),
-                parsed.connected,
-                parsed.charging,
-                BatterySource::CompxAtkVxe,
-                WirelessDeviceKind::Mouse,
-                None,
-            ));
-        }
-    }
+    mice::probe(devices, policy, &budget, cancel, &mut result);
 
     let preferred = |d: &&HidDevice| {
         d.usage_page == 0xFFFF && d.usage == 0 && d.feature_len == 65 && wlmouse_shape(d).is_ok()
@@ -1024,8 +1458,11 @@ pub fn probe_compx_and_mice(
         {
             continue;
         }
-        // Leave dedicated 2.4G / Keychron / NuPhy / GMMK keyboards to Keyboard24gHid.
+        // Leave dedicated 2.4G / BY 20B / Rongyuan / Phase 2 / Keychron / NuPhy / GMMK devices to Keyboard24gHid.
         if is_verified_keyboard_24g_profile(device.vid, device.pid).is_some()
+            || is_by_20b_keyboard_collection(device)
+            || is_rongyuan_phase1_pid(device.vid, device.pid)
+            || is_phase2_reserved_collection(device)
             || is_keychron_keyboard(device.vid, device.pid, &device.product, device.usage_page)
             || is_glorious_keyboard(device.vid, device.pid, &device.product)
             || device.vid == NUPHY_VID
@@ -1072,171 +1509,6 @@ pub fn probe_compx_and_mice(
             }
         }
 
-        // 1. Glorious wireless mice: battery function 0x83 over a 64/65-byte feature report.
-        if is_glorious_device(device.vid, device.pid, &device.product)
-            && matches!(device.usage_page, 0xFF00..=0xFF02)
-            && device.feature_len >= 64
-        {
-            let Some(session) = HidSession::open(&device.path, true) else {
-                continue;
-            };
-            let feat_len = (device.feature_len as usize).max(65);
-            let req = build_glorious_request(feat_len);
-            if session.set_feature(&req) {
-                unsafe { Sleep(20) };
-                let mut resp = vec![0u8; feat_len];
-                if session.get_feature(&mut resp)
-                    && let Some(parsed) =
-                        parse_glorious_reply(&resp, device.vid, device.pid, &id, &device.product)
-                {
-                    seen.insert(device.id("hid"));
-                    result.push(reading_with_meta(
-                        parsed.id,
-                        parsed.name,
-                        percent_01(parsed.level),
-                        parsed.connected,
-                        parsed.charging,
-                        parsed.source,
-                        parsed.device_kind,
-                        None,
-                    ));
-                }
-            }
-            continue;
-        }
-
-        // 2. Endgame Gear single-collection models (OP1we, XM2w 4k, OP1w 4k).
-        if device.vid == ENDGAME_GEAR_VID
-            && matches!(device.usage_page, 0xFF00 | 0xFF02 | 0xFFA0)
-            && (matches!(device.input_len, 17 | 64 | 65)
-                && matches!(device.output_len, 17 | 64 | 65))
-        {
-            let Some(session) = HidSession::open(&device.path, false) else {
-                continue;
-            };
-            let out_len = device.output_len as usize;
-            let in_len = (device.input_len as usize).max(17);
-            let name = if device.product.trim().is_empty() {
-                endgame_gear_model_name(device.pid).to_owned()
-            } else {
-                device.product.trim().to_owned()
-            };
-            let req = build_endgame_gear_request(out_len);
-            let mut resp = vec![0u8; in_len];
-            let parsed = session
-                .transact(&req, &mut resp, 220, is_valid_endgame_gear_reply, cancel)
-                .and_then(|n| parse_endgame_gear_reply(&resp[..n], device.pid, &id, &name));
-            if let Some(parsed) = parsed {
-                seen.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::CompxAtkVxe,
-                    WirelessDeviceKind::Mouse,
-                    None,
-                ));
-            }
-            continue;
-        }
-
-        // 3. Finalmouse (0x361D: UltralightX receiver `04` command -> `05` answer).
-        if device.vid == FINALMOUSE_VID
-            && matches!(device.usage_page, 0xFF00..=0xFF02)
-            && matches!(device.input_len, 64 | 65)
-            && matches!(device.output_len, 64 | 65)
-        {
-            let Some(session) = HidSession::open(&device.path, false) else {
-                continue;
-            };
-            let out_len = (device.output_len as usize).max(64);
-            let in_len = (device.input_len as usize).max(64);
-            let name = if device.product.trim().is_empty() {
-                finalmouse_model_name(device.pid).to_owned()
-            } else {
-                device.product.trim().to_owned()
-            };
-            drain_input_reports(&session, in_len);
-            let req = build_finalmouse_request(out_len);
-            let mut resp = vec![0u8; in_len];
-            if let Some(bytes) =
-                session.transact(&req, &mut resp, 220, is_valid_finalmouse_reply, cancel)
-                && let Some(parsed) = parse_finalmouse_reply(&resp[..bytes], device.pid, &id, &name)
-            {
-                seen.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::CompxAtkVxe,
-                    WirelessDeviceKind::Mouse,
-                    None,
-                ));
-            }
-            continue;
-        }
-
-        // 4. ZOWIE / BenQ (0x3057, 0x1EA7 and the documented 0x04A5 receivers).
-        if let Some(protocol) = zowie_protocol(device.vid, device.pid, &device.product)
-            && matches!(device.usage_page, 0xFF00 | 0xFF01 | 0xFF02 | 0xFFA0)
-        {
-            let name = if device.product.trim().is_empty() {
-                zowie_model_name(device.vid, device.pid).to_owned()
-            } else {
-                device.product.trim().to_owned()
-            };
-            let reply = match protocol {
-                ZowieProtocol::U2Dw if device.feature_len >= 3 => paired_feature_exchange(
-                    devices,
-                    device,
-                    &build_zowie_dw_feature_request(device.feature_len as usize),
-                    None,
-                    is_valid_zowie_reply,
-                    cancel,
-                ),
-                ZowieProtocol::EcCw | ZowieProtocol::Legacy
-                    if matches!(device.input_len, 64 | 65)
-                        && matches!(device.output_len, 64 | 65) =>
-                {
-                    HidSession::open(&device.path, false).and_then(|session| {
-                        let out_len = (device.output_len as usize).max(64);
-                        let in_len = (device.input_len as usize).max(64);
-                        drain_input_reports(&session, in_len);
-                        let req = if protocol == ZowieProtocol::EcCw {
-                            build_zowie_ec_cw_request(out_len)
-                        } else {
-                            build_zowie_request(out_len)
-                        };
-                        let mut resp = vec![0u8; in_len];
-                        session
-                            .transact(&req, &mut resp, 220, is_valid_zowie_reply, cancel)
-                            .map(|bytes| resp[..bytes].to_vec())
-                    })
-                }
-                _ => None,
-            };
-            if let Some(reply) = reply
-                && let Some(parsed) = parse_zowie_reply(&reply, device.vid, device.pid, &id, &name)
-            {
-                seen.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::CompxAtkVxe,
-                    WirelessDeviceKind::Mouse,
-                    None,
-                ));
-            }
-            continue;
-        }
-
         // 5. All COMPX_VENDORS (ATK / VXE / VGN / MCHOSE / Scyrox / WLMouse / Lamzu / Ninjutso / Ajazz / Attack Shark / Darmoshark / Zaopin / Incott / Keychron / Dareu / Rapoo)
         let Ok(shape) = compx_shape(device) else {
             continue;
@@ -1262,30 +1534,6 @@ pub fn probe_compx_and_mice(
                     cancel,
                 )
                 .and_then(|bytes| parse_compx17(&resp[..bytes], &id, &name))
-        } else if shape == CompxShape::Atk1k {
-            let feat_len = (device.feature_len as usize).max(9);
-            let sent = session.set_feature(&build_atk1k_feature_request(feat_len, true))
-                || session.set_feature(&build_atk1k_feature_request(feat_len, false));
-            if sent {
-                let in_len = (device.input_len as usize).max(65);
-                let mut resp = vec![0u8; in_len];
-                let mut found = None;
-                for _ in 0..4 {
-                    if budget.expired(cancel) {
-                        break;
-                    }
-                    let Some(bytes) = session.read_report(&mut resp, 250) else {
-                        break;
-                    };
-                    if let Some(reading) = parse_atk1k(&resp[..bytes], &id, &name) {
-                        found = Some(reading);
-                        break;
-                    }
-                }
-                found
-            } else {
-                None
-            }
         } else {
             let out_len = (device.output_len as usize).max(64);
             let in_len = (device.input_len as usize).max(64);
@@ -1336,33 +1584,42 @@ pub fn probe_keyboard_24g(
     policy: &ProbePolicy,
 ) -> Vec<WirelessReading> {
     use crate::wireless_vendors_ext::{
-        NUPHY_VID, build_glorious_request, build_nuphy_request, is_glorious_keyboard,
-        is_valid_nuphy_reply, keyboard_24g_default_name, nuphy_model_name, parse_glorious_reply,
-        parse_nuphy_reply,
+        build_glorious_request, is_glorious_keyboard, keyboard_24g_default_name,
+        parse_glorious_reply,
     };
 
     if !policy.allows_source(BatterySource::Keyboard24gHid) {
         return Vec::new();
     }
     let budget = Budget::new(950);
-    let mut result = Vec::new();
     let mut seen = HashSet::new();
+    let eligible: Vec<HidDevice> = devices
+        .iter()
+        .filter(|d| {
+            !is_ignored_wired(d.vid, d.pid, &d.product)
+                && !is_ignored_wired_product(&d.product)
+                && !policy.is_vid_disabled(d.vid, &d.product)
+        })
+        .cloned()
+        .collect();
+    let mut result = probe_by20_keyboards(&eligible, cancel, &budget, &mut seen);
+    result.extend(probe_rongyuan_4011(&eligible, cancel, &budget, &mut seen));
+    result.extend(probe_nuphy_keyboards(&eligible, cancel, &budget, &mut seen));
+    result.extend(probe_phase2_keyboards(
+        &eligible, cancel, &budget, &mut seen,
+    ));
 
-    for device in devices {
+    for device in &eligible {
         if budget.expired(cancel) {
             break;
         }
-        if is_ignored_wired(device.vid, device.pid, &device.product)
-            || is_ignored_wired_product(&device.product)
-            || policy.is_vid_disabled(device.vid, &device.product)
-            || seen.contains(&device.id("hid"))
-        {
+        if seen.contains(&device.id("hid")) {
             continue;
         }
 
         let id = device.id("kbd24g");
 
-        // 2. Glorious GMMK Wireless keyboards (0x320F)
+        // 2. Glorious GMMK Wireless keyboards (0x320F, product-gated for 0x5088 per Bug GL1)
         if is_glorious_keyboard(device.vid, device.pid, &device.product)
             && matches!(device.usage_page, 0xFF00..=0xFF02)
             && device.feature_len >= 64
@@ -1395,44 +1652,7 @@ pub fn probe_keyboard_24g(
             continue;
         }
 
-        // 2b. NuPhy 2.4G Wireless Keyboards (0x19F5: Air75 V2 / Halo75 V2 / NuPhyIO)
-        if device.vid == NUPHY_VID
-            && matches!(device.usage_page, 0xFF00..=0xFF60 | 0x0001)
-            && matches!(device.input_len, 64 | 65)
-            && matches!(device.output_len, 64 | 65)
-        {
-            let Some(session) = HidSession::open(&device.path, false) else {
-                continue;
-            };
-            let out_len = (device.output_len as usize).max(64);
-            let in_len = (device.input_len as usize).max(64);
-            let req = build_nuphy_request(out_len);
-            let mut resp = vec![0u8; in_len];
-            let name = if device.product.trim().is_empty() {
-                nuphy_model_name(device.pid).to_owned()
-            } else {
-                device.product.trim().to_owned()
-            };
-            if let Some(bytes) =
-                session.transact(&req, &mut resp, 240, is_valid_nuphy_reply, cancel)
-                && let Some(parsed) = parse_nuphy_reply(&resp[..bytes], device.pid, &id, &name)
-            {
-                seen.insert(device.id("hid"));
-                result.push(reading_with_meta(
-                    parsed.id,
-                    parsed.name,
-                    percent_01(parsed.level),
-                    parsed.connected,
-                    parsed.charging,
-                    BatterySource::Keyboard24gHid,
-                    WirelessDeviceKind::Keyboard,
-                    None,
-                ));
-            }
-            continue;
-        }
-
-        // 3. Verified 2.4G keyboards: AULA F75/F99, Weikav NUT75, Royal Kludge, Compx FA09, MonsGeek, Akko
+        // 3. Verified 2.4G keyboards (Sinowealth 0x258A)
         let Some((required_page, expected_len)) =
             is_verified_keyboard_24g_profile(device.vid, device.pid)
         else {
@@ -1511,14 +1731,14 @@ pub fn default_gamepad_name(vid: u16, pid: u16) -> &'static str {
     if is_playstation_pid(vid, pid) {
         return playstation_default_name(pid);
     }
-    match (vid, pid) {
-        (0x057E, 0x2009) => "Switch Pro Controller",
-        _ => "Wireless Controller",
+    if is_nintendo_pid(vid, pid) {
+        return nintendo_default_name(pid);
     }
+    "Wireless Controller"
 }
 
 pub fn is_supported_gamepad_pid(vid: u16, pid: u16) -> bool {
-    is_playstation_pid(vid, pid) || matches!((vid, pid), (0x057E, 0x2009))
+    is_playstation_pid(vid, pid) || is_nintendo_pid(vid, pid)
 }
 
 pub fn probe_gamepad_hid(
@@ -1534,57 +1754,23 @@ pub fn probe_gamepad_hid(
     let mut result = probe_playstation_hid(devices, cancel, policy, &budget, &mut seen, |d| {
         HidSession::open_read_only(&d.path)
     });
-
-    for device in devices {
-        if budget.expired(cancel) {
-            break;
-        }
-        if is_playstation_pid(device.vid, device.pid)
-            || !is_supported_gamepad_pid(device.vid, device.pid)
-            || device.usage_page != 0x0001
-            || !matches!(device.usage, 0x0004 | 0x0005)
-            || device.input_len < 16
-            || policy.is_vid_disabled(device.vid, &device.product)
-            || seen.contains(&device.id("hid"))
-        {
-            continue;
-        }
-        // Strictly read-only HID access (safe even in listen_only mode).
-        let Some(session) = HidSession::open_read_only(&device.path) else {
-            continue;
-        };
-        let in_len = device.input_len as usize;
-        let id = device.id("gamepad");
-        let name = if device.product.trim().is_empty() {
-            default_gamepad_name(device.vid, device.pid).to_owned()
-        } else {
-            device.product.trim().to_owned()
-        };
-
-        let mut buffer = vec![0u8; in_len];
-        let parsed = session
-            .read_report(&mut buffer, 120)
-            .and_then(|bytes| parse_gamepad(device.vid, device.pid, &buffer[..bytes], &id, &name));
-
-        if let Some(parsed) = parsed {
-            seen.insert(device.id("hid"));
-            result.push(reading_with_meta(
-                parsed.id,
-                parsed.name,
-                percent_01(parsed.level),
-                parsed.connected,
-                parsed.charging,
-                BatterySource::GamepadHid,
-                WirelessDeviceKind::Gamepad,
-                None,
-            ));
-        }
-    }
+    result.extend(probe_nintendo_hid(
+        devices,
+        cancel,
+        policy,
+        &budget,
+        &mut seen,
+        |d| HidSession::open_read_only(&d.path),
+    ));
+    result.extend(probe_phase2_controllers(
+        devices, cancel, policy, &budget, &mut seen,
+    ));
 
     let fallback = probe_standard_hid(devices, cancel, BatterySource::GamepadHid, |d| {
         d.usage_page == 0x0001
             && matches!(d.usage, 0x0004 | 0x0005)
             && !is_playstation_bluetooth(d)
+            && !is_nintendo_bluetooth(d)
             && !seen.contains(&d.id("hid"))
     });
     result.extend(fallback);

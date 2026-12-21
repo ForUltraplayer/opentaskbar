@@ -519,13 +519,10 @@ impl DockState {
                     "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
                         rel_x, w,
                     )),
-                    "bluetoothbattery" => crate::widgets::bluetooth_tile_at(
-                        rel_x,
-                        w,
+                    "bluetoothbattery" => {
                         self.widget_runtime
-                            .shown_bluetooth_device_names(&self.settings)
-                            .len(),
-                    ),
+                            .bluetooth_tile_at_for(&self.settings, rel_x, w)
+                    }
                     _ => None,
                 }
             });

@@ -113,6 +113,7 @@ mod power_mode;
 mod render;
 mod screen_time_anim;
 mod spec;
+mod wireless_battery_anim;
 
 pub use self::gallery::*;
 pub use self::input::*;
@@ -123,6 +124,7 @@ pub use self::power_mode::*;
 pub use self::render::*;
 pub use self::screen_time_anim::*;
 pub use self::spec::*;
+pub use self::wireless_battery_anim::*;
 
 #[cfg(test)]
 mod tests;

@@ -294,6 +294,12 @@ impl BluetoothBatteryDevice {
         self.connected && !self.stale
     }
 
+    /// `true` when the row carries a fresh spare/dock battery reading (even if the primary
+    /// headset is switched off).
+    pub fn has_live_spare(&self) -> bool {
+        !self.stale && self.secondary_level.is_some()
+    }
+
     /// Whether this row matches an `IgnoredWirelessDevices` entry (stable id first; plain
     /// names are still honoured for lists written by older builds).
     pub fn matches_ignore_entry(&self, entry: &str) -> bool {
@@ -362,6 +368,7 @@ pub(crate) fn bluetooth_summary_revision(devices: &[BluetoothBatteryDevice]) -> 
             u64::from(dev.stale),
             u64::from(dev.connected),
             u64::from(dev.charging),
+            dev.secondary_level.map_or(0x100, u64::from),
         ] {
             hash ^= flag;
             hash = hash.wrapping_mul(FNV_PRIME);
@@ -435,13 +442,20 @@ fn wireless_kind_to_bluetooth_kind(
     }
 }
 
-/// Converts one platform reading into a widget row. `None` when the level is unknown:
-/// an unknown charge must never be presented as `0%`. The link flags mirror the widget
-/// rows (`stale` rows are never `connected`), so `is_live()` keeps its meaning.
+/// Converts one platform reading into a widget row. `None` when the level is unknown
+/// unless a live base station reports a fresh spare battery while the primary headset is
+/// off (`!is_connected && !stale && secondary_level.is_some()`).
 fn wireless_reading_to_battery_row(
     reading: opentaskbar_platform::wireless_battery::WirelessReading,
 ) -> Option<BluetoothBatteryDevice> {
-    let percent = u32::from(reading.level_percent_opt()?);
+    let secondary_level = reading
+        .secondary_level
+        .map(|spare| (spare * 100.0).round().clamp(0.0, 100.0) as u8);
+    let percent = match reading.level_percent_opt() {
+        Some(level) => u32::from(level),
+        None if !reading.is_connected && !reading.stale && secondary_level.is_some() => 0,
+        None => return None,
+    };
     Some(BluetoothBatteryDevice {
         id: reading.id,
         name: reading.name,
@@ -452,26 +466,27 @@ fn wireless_reading_to_battery_row(
         stale: reading.stale,
         connected: reading.is_connected && !reading.stale,
         sampled_at: Some(reading.sampled_at),
-        secondary_level: reading
-            .secondary_level
-            .map(|spare| (spare * 100.0).round().clamp(0.0, 100.0) as u8),
+        secondary_level,
     })
 }
 
-/// Per-device merge key: the canonical `bt:<MAC12>` when the id carries a Bluetooth
-/// address (multi-battery `bt:<MAC>#N` component ids collapse onto the primary), else
-/// the id itself.
+/// Per-component merge key: canonical `bt:<MAC12>` (plus any `#<component>` suffix such as
+/// `#2` / `#3` so multi-cell earbuds and charging cases stay separate), else the trimmed id.
 fn bluetooth_merge_key(id: &str) -> String {
-    canonical_bt_id(id).map_or_else(
-        || {
-            id.split('#')
-                .next()
-                .unwrap_or(id)
-                .trim()
-                .to_ascii_lowercase()
-        },
-        |bt| bt.to_ascii_lowercase(),
-    )
+    let trimmed = id.trim();
+    let (base, component) = match trimmed.split_once('#') {
+        Some((base, suffix)) if !suffix.trim().is_empty() => {
+            (base, Some(suffix.trim().to_ascii_lowercase()))
+        }
+        _ => (trimmed, None),
+    };
+    let base_key = canonical_bt_id(base)
+        .map(|bt| bt.to_ascii_lowercase())
+        .unwrap_or_else(|| base.to_ascii_lowercase());
+    match component {
+        Some(suffix) => format!("{base_key}#{suffix}"),
+        None => base_key,
+    }
 }
 
 /// Unified Bluetooth battery snapshot for the Quick Settings flyout worker. Runs on a
@@ -534,6 +549,15 @@ pub fn merge_bluetooth_battery_sources(
     pnp: &[opentaskbar_platform::wireless_battery::WirelessReading],
     gatt: &[opentaskbar_platform::wireless_battery::WirelessReading],
 ) -> Vec<BluetoothBatteryDevice> {
+    let row_live_rank = |row: &BluetoothBatteryDevice| -> u8 {
+        if row.is_live() {
+            0
+        } else if row.has_live_spare() {
+            1
+        } else {
+            2
+        }
+    };
     let mut merged: HashMap<String, (u8, u8, BluetoothBatteryDevice)> = HashMap::new();
     let mut consider = |live_rank: u8, source_rank: u8, mut row: BluetoothBatteryDevice| {
         let key = bluetooth_merge_key(&row.id);
@@ -544,7 +568,7 @@ pub fn merge_bluetooth_battery_sources(
                 {
                     row.kind = existing.kind;
                 }
-                if row.secondary_level.is_none() {
+                if row.secondary_level.is_none() && !existing.stale {
                     row.secondary_level = existing.secondary_level;
                 }
                 *rank = live_rank;
@@ -557,7 +581,7 @@ pub fn merge_bluetooth_battery_sources(
                 {
                     existing.kind = row.kind;
                 }
-                if existing.secondary_level.is_none() {
+                if existing.secondary_level.is_none() && !row.stale {
                     existing.secondary_level = row.secondary_level;
                 }
             }
@@ -567,19 +591,19 @@ pub fn merge_bluetooth_battery_sources(
         }
     };
     for row in live_cache {
-        consider(u8::from(!row.is_live()), 0, row.clone());
+        consider(row_live_rank(row), 0, row.clone());
     }
     for list in [aggregate, pnp, gatt] {
         for reading in list {
             let Some(row) = wireless_reading_to_battery_row(reading.clone()) else {
                 continue;
             };
-            consider(u8::from(!row.is_live()), reading.source.priority(), row);
+            consider(row_live_rank(&row), reading.source.priority(), row);
         }
     }
     let mut rows: Vec<BluetoothBatteryDevice> =
         merged.into_values().map(|(_, _, row)| row).collect();
-    rows.sort_by_key(|row| row.name.to_lowercase());
+    rows.sort_by_key(|row| (row.name.to_lowercase(), row.id.to_lowercase()));
     rows
 }
 
@@ -871,5 +895,101 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].percent, 72);
         assert_eq!(merged[0].kind, BluetoothDeviceKind::Mouse);
+    }
+
+    #[test]
+    fn unified_merge_keeps_three_part_earbuds_separate_and_exposes_offline_spare() {
+        use opentaskbar_platform::wireless_battery::{
+            BatterySource, WirelessDeviceKind, WirelessReading,
+        };
+
+        let mk = |id: &str, name: &str, level_01: f32, source: BatterySource| WirelessReading {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            level_01,
+            sampled_at: Instant::now(),
+            is_connected: true,
+            is_charging: false,
+            source,
+            stale: false,
+            device_kind: WirelessDeviceKind::Headphones,
+            secondary_level: None,
+        };
+
+        let left = mk(
+            "bt:AABBCCDDEEFF",
+            "Buds Pro (Left)",
+            0.85,
+            BatterySource::BluetoothGatt,
+        );
+        let right = mk(
+            "bt:AABBCCDDEEFF#2",
+            "Buds Pro (Right)",
+            0.80,
+            BatterySource::BluetoothGatt,
+        );
+        let case = mk(
+            "bt:AABBCCDDEEFF#3",
+            "Buds Pro (Case)",
+            0.60,
+            BatterySource::BluetoothGatt,
+        );
+        // Duplicate lower-priority PnP reading for primary bud collapses onto Left only.
+        let pnp_left = mk(
+            "bt:aabbccddeeff",
+            "Buds Pro",
+            0.50,
+            BatterySource::Bluetooth,
+        );
+        // Duplicate reading for Right bud collapses onto #2 only.
+        let dup_right = mk(
+            "bt:aabbccddeeff#2",
+            "Buds Pro (Right)",
+            0.70,
+            BatterySource::Bluetooth,
+        );
+
+        let merged =
+            merge_bluetooth_battery_sources(&[], &[], &[pnp_left, dup_right], &[left, right, case]);
+        assert_eq!(merged.len(), 3, "left, right, and case must stay separate");
+        let by_id: HashMap<&str, u32> = merged.iter().map(|r| (r.id.as_str(), r.percent)).collect();
+        assert_eq!(by_id.get("bt:AABBCCDDEEFF"), Some(&85));
+        assert_eq!(by_id.get("bt:AABBCCDDEEFF#2"), Some(&80));
+        assert_eq!(by_id.get("bt:AABBCCDDEEFF#3"), Some(&60));
+
+        // Switched-off Nova Pro headset with a live spare battery survives into the data model
+        // and beats an older stale cache entry.
+        let stale_nova = BluetoothBatteryDevice {
+            id: "steelseries:1038:12E0:ABC".to_owned(),
+            name: "Arctis Nova Pro Wireless".to_owned(),
+            percent: 62,
+            kind: BluetoothDeviceKind::Headphones,
+            source_label: "SteelSeries".to_owned(),
+            charging: false,
+            stale: true,
+            connected: false,
+            sampled_at: Some(Instant::now()),
+            secondary_level: Some(50),
+        };
+        let off_live_spare = WirelessReading {
+            id: "steelseries:1038:12E0:ABC".to_owned(),
+            name: "Arctis Nova Pro Wireless".to_owned(),
+            level_01: -1.0,
+            sampled_at: Instant::now(),
+            is_connected: false,
+            is_charging: false,
+            source: BatterySource::SteelSeriesHid,
+            stale: false,
+            device_kind: WirelessDeviceKind::Headphones,
+            secondary_level: Some(0.87),
+        };
+        let merged_spare =
+            merge_bluetooth_battery_sources(&[stale_nova], &[off_live_spare], &[], &[]);
+        assert_eq!(merged_spare.len(), 1);
+        assert!(!merged_spare[0].connected);
+        assert!(!merged_spare[0].stale);
+        assert!(!merged_spare[0].is_live());
+        assert!(merged_spare[0].has_live_spare());
+        assert_eq!(merged_spare[0].secondary_level, Some(87));
     }
 }

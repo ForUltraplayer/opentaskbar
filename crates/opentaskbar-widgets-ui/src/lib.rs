@@ -50,6 +50,7 @@ pub mod sticky_notes;
 mod system_info;
 pub mod widget_icons;
 pub mod widget_screenshot;
+pub mod wireless_battery_flyout;
 
 pub use opentaskbar_widgets::{
     diagnostics, hover, lyrics, media_ambient, uia_raw, widget_snapshot,

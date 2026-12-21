@@ -20,6 +20,13 @@ impl Budget {
     pub(crate) fn expired(&self, cancel: &AtomicBool) -> bool {
         cancel.load(Ordering::Relaxed) || Instant::now() >= self.deadline
     }
+
+    pub(crate) fn remaining_ms(&self) -> u32 {
+        self.deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(u128::from(u32::MAX)) as u32
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -374,6 +381,10 @@ impl HidSession {
         Some(Self { handle })
     }
 
+    pub(super) fn flush_mouse_input(&self) -> Option<()> {
+        // SAFETY: the session owns a live HID handle for this entire call.
+        (unsafe { HidD_FlushQueue(self.handle.raw()) } != 0).then_some(())
+    }
     pub(crate) fn get_feature(&self, buffer: &mut [u8]) -> bool {
         (unsafe { HidD_GetFeature(self.handle.raw(), buffer.as_mut_ptr(), buffer.len() as u32) })
             != 0
@@ -437,12 +448,26 @@ impl HidSession {
         overlapped_io(self.handle.raw(), false, timeout_ms, &[], Some(destination))
     }
 
-    /// Vendor protokolleri için write -> read turu; yanıt doğrulanana kadar en fazla 4 okuma.
+    /// Vendor write -> read exchange, skipping up to `4` unrelated packets within `timeout_ms`.
     pub(crate) fn transact(
         &self,
         request: &[u8],
         response: &mut [u8],
         timeout_ms: u32,
+        validator: impl Fn(&[u8]) -> bool,
+        cancel: &AtomicBool,
+    ) -> Option<usize> {
+        self.transact_bounded(request, response, timeout_ms, 4, validator, cancel)
+    }
+
+    /// Vendor write -> read exchange, skipping up to `max_reads` unrelated packets within
+    /// `timeout_ms` so concurrent vendor software cannot hide the reply.
+    pub(crate) fn transact_bounded(
+        &self,
+        request: &[u8],
+        response: &mut [u8],
+        timeout_ms: u32,
+        max_reads: usize,
         validator: impl Fn(&[u8]) -> bool,
         cancel: &AtomicBool,
     ) -> Option<usize> {
@@ -452,23 +477,57 @@ impl HidSession {
         if !self.write_report(request, timeout_ms) && !self.set_output_report(request) {
             return None;
         }
-        let start = Instant::now();
-        for _ in 0..4 {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
+        read_until_valid(
+            response,
+            timeout_ms,
+            max_reads,
+            |buf, remaining| self.read_report(buf, remaining),
+            validator,
+            cancel,
+        )
+    }
+}
+
+/// Reads input reports until `validator` accepts one, skipping unrelated packets within
+/// `timeout_ms` and at most `max_reads` reads. Exits immediately on `cancel` or a fast
+/// non-timeout I/O failure (`None` returned in under 40 ms).
+pub fn read_until_valid(
+    response: &mut [u8],
+    timeout_ms: u32,
+    max_reads: usize,
+    mut read_next: impl FnMut(&mut [u8], u32) -> Option<usize>,
+    validator: impl Fn(&[u8]) -> bool,
+    cancel: &AtomicBool,
+) -> Option<usize> {
+    let start = Instant::now();
+    let mut reads = 0usize;
+    while reads < max_reads {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let elapsed = start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+        let remaining = timeout_ms.saturating_sub(elapsed);
+        if remaining < 40 {
+            break;
+        }
+        let read_start = Instant::now();
+        match read_next(response, remaining) {
+            Some(bytes) => {
+                reads += 1;
+                if validator(&response[..bytes]) {
+                    return Some(bytes);
+                }
             }
-            let elapsed = start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-            let remaining = timeout_ms.saturating_sub(elapsed);
-            if remaining < 40 {
-                break;
-            }
-            let bytes = self.read_report(response, remaining)?;
-            if validator(&response[..bytes]) {
-                return Some(bytes);
+            None => {
+                // `overlapped_io` clamps each wait slice to 300 ms; retry only when a slice
+                // genuinely timed out and budget remains, never spinning on a fast I/O error.
+                if read_start.elapsed().as_millis() < 40 || remaining <= 300 {
+                    break;
+                }
             }
         }
-        None
     }
+    None
 }
 
 pub fn is_system_mouse_or_keyboard(handle: Handle) -> bool {
@@ -742,7 +801,8 @@ pub fn finalize(fresh: Vec<WirelessReading>) -> Vec<WirelessReading> {
                 continue;
             }
             let live = item.is_connected && !item.stale;
-            if !live {
+            let live_spare = !item.stale && item.secondary_level.is_some();
+            if !live && !live_spare {
                 // Last-known provenance: never overwrite (and renew) a retained entry, and
                 // never resurrect one that already expired.
                 if guard.contains_key(&key) || lock_tombstones().contains(&key) {
@@ -759,7 +819,7 @@ pub fn finalize(fresh: Vec<WirelessReading>) -> Vec<WirelessReading> {
                     sampled_at: item.sampled_at,
                 },
             );
-            if live {
+            if live || live_spare {
                 output.push(item);
             }
         }
@@ -788,10 +848,31 @@ pub fn run_probe(
     match source {
         BatterySource::XInput => probe_xinput(cancel),
         BatterySource::StandardHid => {
-            probe_standard_hid(devices, cancel, BatterySource::StandardHid, |_| true)
+            for reading in probe_standard_hid(devices, cancel, BatterySource::StandardHid, |d| {
+                usb_audio_diagnostic_match(d).is_none()
+                    && !(d.vid == XBOX_AUDIO_VID && d.pid == XBOX_WIRELESS_HEADSET_PID)
+            }) {
+                emit(reading);
+            }
+            probe_usb_audio_headsets_with_emit(devices, cancel, policy, emit);
+            Vec::new()
         }
-        BatterySource::LogitechHidPlusPlus => probe_logitech(devices, cancel),
-        BatterySource::RazerHid => probe_razer(devices, cancel),
+        BatterySource::LogitechHidPlusPlus => {
+            let budget = Budget::new(1000);
+            for reading in probe_logitech_with_budget(devices, &budget, cancel) {
+                emit(reading);
+            }
+            probe_logitech_extended_headsets_with_budget(devices, &budget, cancel, emit);
+            Vec::new()
+        }
+        BatterySource::RazerHid => {
+            let budget = Budget::new(1000);
+            for reading in probe_razer_with_budget(devices, &budget, cancel) {
+                emit(reading);
+            }
+            probe_razer_audio_with_budget(devices, &budget, cancel, emit);
+            Vec::new()
+        }
         BatterySource::SteelSeriesHid => probe_steelseries(devices, cancel),
         BatterySource::BluetoothGatt => probe_ble_gatt_with_hid(cancel, devices, emit),
         BatterySource::AsusRogHid
@@ -942,6 +1023,9 @@ impl Drop for ProbeDone {
 /// Used when every source is disabled so nothing lingers in RAM or on screen.
 pub fn clear_retained_readings() {
     clear_ble_notify_state();
+    clear_razer_audio_state();
+    clear_g435_state();
+    clear_usb_audio_state();
     lock_cache().clear();
     lock_tombstones().clear();
     *LAST_AGGREGATE

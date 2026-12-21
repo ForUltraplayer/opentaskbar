@@ -420,16 +420,53 @@ fn vertical_widget_summary(
             },
             (*present).then_some(*percent as f32 / 100.0),
         ),
-        WidgetChipSpec::Bluetooth { devices } => devices.first().map_or_else(
-            || (unavailable(), String::new(), None),
-            |(kind, percent, _, _, _)| {
-                (
-                    crate::widgets::format_percent(*percent),
-                    crate::widgets::telemetry::bluetooth_kind_label(*kind).clone(),
-                    Some(*percent as f32 / 100.0),
-                )
-            },
-        ),
+        WidgetChipSpec::Bluetooth { devices, .. } => {
+            let order = opentaskbar_ui::chip_spec::bluetooth_priority_order(devices);
+            order.first().and_then(|&idx| devices.get(idx)).map_or_else(
+                || (unavailable(), String::new(), None),
+                |dev| {
+                    use opentaskbar_ui::chip_spec::WirelessChipState;
+                    // Correction #1: accent for normal, emerald ONLY for charging.
+                    color = match dev.state {
+                        WirelessChipState::Charging => {
+                            super::wireless_battery::emerald_rgb(is_dark)
+                        }
+                        WirelessChipState::Low => {
+                            super::wireless_battery::warning_text_rgb(&pal, is_dark)
+                        }
+                        WirelessChipState::Critical => {
+                            super::wireless_battery::danger_text_rgb(&pal, is_dark)
+                        }
+                        WirelessChipState::Sleeping | WirelessChipState::Disconnected => {
+                            pal.text_secondary
+                        }
+                        WirelessChipState::Normal => pal.accent,
+                    };
+                    let pct = match dev.state {
+                        WirelessChipState::Disconnected => "—".to_owned(),
+                        WirelessChipState::Sleeping => {
+                            format!("~{}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Low => {
+                            format!("△ {}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Critical => {
+                            format!("! {}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Charging => {
+                            format!("⚡ {}", crate::widgets::format_percent(dev.percent))
+                        }
+                        WirelessChipState::Normal => crate::widgets::format_percent(dev.percent),
+                    };
+                    (
+                        pct,
+                        crate::widgets::telemetry::bluetooth_kind_label(dev.kind).clone(),
+                        (dev.state != WirelessChipState::Disconnected)
+                            .then_some(dev.percent as f32 / 100.0),
+                    )
+                },
+            )
+        }
         WidgetChipSpec::Storage { drives } => drives.first().map_or_else(
             || (unavailable(), String::new(), None),
             |(drive, usage)| (usage.clone(), drive.clone(), None),
@@ -3573,80 +3610,39 @@ impl DcompEngine {
                         }
                     }
                 }
-                WidgetChipSpec::Bluetooth { devices } => {
+                WidgetChipSpec::Bluetooth {
+                    appearance,
+                    tier,
+                    devices,
+                } => {
                     draw_card(border_rgb)?;
-                    if devices.is_empty() {
-                        let sx = ((width_dips - 30.0) * 0.5).max(8.0);
-                        draw_glyph("\u{E702}", rect(sx, cy - 7.5, sx + 14.0, cy + 7.5), 13.5, pal.text_secondary, 0.72)?;
-                        draw_text("—", &fmt_11_b_l, rect(sx + 16.0, 0.0, width_dips - 6.0, height_dips), &s_brush);
-                    } else {
-                        let count = devices.len();
-                        let em = if is_dark { (0x34, 0xd3, 0x99) } else { (0x05, 0x96, 0x69) };
-                        let bar_y = (height_dips - 6.0).max(height_dips * 0.78);
-                        for (i, (kind, pct, low, charging, stale)) in
-                            devices.iter().take(crate::widgets::BLUETOOTH_MAX_TILES).enumerate()
-                        {
-                            let (tx, tile_w) = crate::widgets::bluetooth_tile_span(width_dips, count, i);
-                            if i > 0 {
-                                draw_vdiv(tx - 1.5, 18.0);
-                            }
-                            let bar_col = if *stale {
-                                pal.text_secondary
-                            } else if *low {
-                                pal.warning
-                            } else if *charging {
-                                em
-                            } else {
-                                pal.accent
-                            };
-                            draw_glyph(
-                                kind.fluent_glyph(),
-                                rect(tx + 2.0, cy - 9.0, tx + 17.0, cy + 6.0),
-                                13.5,
-                                if *low && !*stale { pal.warning } else { pal.text_secondary },
-                                if *stale { 0.62 } else { 0.94 },
-                            )?;
-                            let val_col = if *stale {
-                                pal.text_secondary
-                            } else if *low {
-                                pal.warning
-                            } else if *charging {
-                                em
-                            } else {
-                                pal.text_primary
-                            };
-                            let vb = dc.CreateSolidColorBrush(&color_rgba(val_col.0, val_col.1, val_col.2, if *stale { 0.72 } else { 0.98 }), None)?;
-                            let pct_str = crate::widgets::format_percent(*pct);
-                            let show_bolt = *charging && tile_w >= 62.0;
-                            let pct_l = tx + 18.0;
-                            let pct_r = if show_bolt { tx + tile_w - 13.0 } else { tx + tile_w - 2.0 };
-                            let avail_w = (pct_r - pct_l).max(1.0);
-                            let pct_fmt = if measure_text_w(&pct_str, &fmt_11_b_l) <= avail_w {
-                                &fmt_11_b_l
-                            } else if measure_text_w(&pct_str, &fmt_10_b_l) <= avail_w {
-                                &fmt_10_b_l
-                            } else {
-                                &fmt_9_l
-                            };
-                            draw_text(&pct_str, pct_fmt, rect(pct_l, 0.0, pct_r, bar_y), &vb);
-                            if show_bolt {
-                                draw_glyph("\u{E945}", rect(tx + tile_w - 12.0, cy - 7.5, tx + tile_w - 1.0, cy + 4.5), 9.5, em, 0.96)?;
-                            }
-                            draw_bar(
-                                dc,
-                                tx + 4.0,
-                                bar_y,
-                                (tile_w - 8.0).max(8.0),
-                                2.0,
-                                1.0,
-                                *pct as f32 / 100.0,
-                                1.5,
-                                &tr_brush,
-                                bar_col,
-                                if *stale { 0.45 } else { 0.95 },
-                            )?;
-                        }
-                    }
+                    let motion = match data {
+                        ChipPaintData::WirelessMotion(m) => Some(m),
+                        _ => None,
+                    };
+                    super::wireless_battery::paint_wireless_battery_chip(
+                        self,
+                        dc,
+                        *appearance,
+                        *tier,
+                        devices,
+                        width_dips,
+                        height_dips,
+                        is_dark,
+                        &pal,
+                        motion,
+                        &tr_brush,
+                        &s_brush,
+                        &fmt_11_b_l,
+                        &fmt_10_b_l,
+                        &fmt_10_b_c,
+                        &fmt_10_l,
+                        &fmt_9_l,
+                        &draw_glyph,
+                        &draw_vdiv,
+                        &measure_text_w,
+                        &draw_text,
+                    )?;
                 }
                 WidgetChipSpec::Storage { drives } => {
                     draw_card(border_rgb)?;

@@ -95,6 +95,9 @@ pub struct FlyoutState<'a> {
     pub(crate) screen_time_frame: Instant,
     /// Animated springs/crossfades for `FlyoutBlock::PowerModePanel` (parked when settled).
     pub(crate) power_mode_anim: Option<PowerModeAnimState>,
+    /// Spring-driven motion channels for [`FlyoutBlock::WirelessBatteryPanel`].
+    pub(crate) wireless_battery_anim: Option<Box<WirelessBatteryMotion>>,
+    pub(crate) wireless_battery_frame: Instant,
     /// A pressed row of a drag group, until the button is released.
     pub(crate) row_drag: Option<RowDrag>,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.
@@ -123,6 +126,7 @@ mod methods;
 mod paint;
 mod screen_time;
 mod team_b;
+mod wireless_battery;
 
 pub use self::charts::*;
 pub use self::helpers::*;

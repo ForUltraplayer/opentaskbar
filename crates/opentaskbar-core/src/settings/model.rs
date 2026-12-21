@@ -251,6 +251,122 @@ pub enum TemperatureUnit {
     Unknown,
 }
 
+/// Dock chip visual appearance for the Wireless & Bluetooth Batteries widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WirelessBatteryAppearance {
+    /// Icon, percent and 2 px bottom hairline bar (exact pre-redesign layout).
+    #[default]
+    #[serde(alias = "classic", alias = "default")]
+    Classic,
+    /// Circular battery ring around the device icon with side state marks.
+    #[serde(alias = "ring")]
+    Ring,
+    /// Circular battery ring with percent below (inline at 40 px, ring-only at 32 px).
+    #[serde(alias = "ring-pct", alias = "ring_percent", alias = "ringpercent")]
+    RingPercent,
+    /// Priority single-device focus capsule with name, bar, percent and overflow counter.
+    #[serde(
+        alias = "focus",
+        alias = "single-focus",
+        alias = "single_focus",
+        alias = "singlefocus"
+    )]
+    SingleFocus,
+    /// Device icon paired with a compact vertical battery column.
+    #[serde(
+        alias = "columns",
+        alias = "compact-columns",
+        alias = "compact_columns",
+        alias = "compactcolumns"
+    )]
+    CompactColumns,
+    /// Capsule chamber filled horizontally to the charge level.
+    #[serde(
+        alias = "pill",
+        alias = "filled-capsule",
+        alias = "filled_capsule",
+        alias = "filledcapsule"
+    )]
+    FilledCapsule,
+    /// Unrecognised value written by another build; behaves as [`Self::Classic`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl WirelessBatteryAppearance {
+    /// Ordered user-selectable appearances shown in the Settings drawer picker.
+    pub const ALL: [Self; 6] = [
+        Self::Classic,
+        Self::Ring,
+        Self::RingPercent,
+        Self::SingleFocus,
+        Self::CompactColumns,
+        Self::FilledCapsule,
+    ];
+
+    /// Resolves `Unknown` to [`Self::Classic`].
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Classic,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self.resolved() {
+            Self::Classic | Self::Unknown => "classic",
+            Self::Ring => "ring",
+            Self::RingPercent => "ring-pct",
+            Self::SingleFocus => "focus",
+            Self::CompactColumns => "columns",
+            Self::FilledCapsule => "pill",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "classic" | "default" => Some(Self::Classic),
+            "ring" => Some(Self::Ring),
+            "ring-pct" | "ring_percent" | "ringpercent" => Some(Self::RingPercent),
+            "focus" | "single-focus" | "single_focus" | "singlefocus" => Some(Self::SingleFocus),
+            "columns" | "compact-columns" | "compact_columns" | "compactcolumns" => {
+                Some(Self::CompactColumns)
+            }
+            "pill" | "filled-capsule" | "filled_capsule" | "filledcapsule" => {
+                Some(Self::FilledCapsule)
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Classic | Self::Unknown => "WirelessBatteryAppearanceClassic",
+            Self::Ring => "WirelessBatteryAppearanceRing",
+            Self::RingPercent => "WirelessBatteryAppearanceRingPercent",
+            Self::SingleFocus => "WirelessBatteryAppearanceSingleFocus",
+            Self::CompactColumns => "WirelessBatteryAppearanceCompactColumns",
+            Self::FilledCapsule => "WirelessBatteryAppearanceFilledCapsule",
+        }
+    }
+
+    #[must_use]
+    pub const fn desc_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Classic | Self::Unknown => "WirelessBatteryAppearanceClassicDesc",
+            Self::Ring => "WirelessBatteryAppearanceRingDesc",
+            Self::RingPercent => "WirelessBatteryAppearanceRingPercentDesc",
+            Self::SingleFocus => "WirelessBatteryAppearanceSingleFocusDesc",
+            Self::CompactColumns => "WirelessBatteryAppearanceCompactColumnsDesc",
+            Self::FilledCapsule => "WirelessBatteryAppearanceFilledCapsuleDesc",
+        }
+    }
+}
+
 /// Dock chip and Dynamic Island display mode for Period Progress widgets (`dayprogress`,
 /// `weekprogress`, `monthprogress`, `yearprogress`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1461,6 +1577,8 @@ pub struct DockSettings {
     #[serde(deserialize_with = "deserialize_null_default")]
     pub wireless_device_aliases: BTreeMap<String, String>,
     pub wireless_battery_listen_only: bool,
+    #[serde(default)]
+    pub wireless_battery_appearance: WirelessBatteryAppearance,
     pub weather_unit: TemperatureUnit,
     pub mirror_main_dock: bool,
     /// Pins and their order are retained by physical display identity when docks are independent.
@@ -1702,6 +1820,7 @@ impl Default for DockSettings {
             ignored_wireless_devices: Vec::new(),
             wireless_device_aliases: BTreeMap::new(),
             wireless_battery_listen_only: false,
+            wireless_battery_appearance: WirelessBatteryAppearance::Classic,
             weather_unit: TemperatureUnit::Celsius,
             mirror_main_dock: true,
             monitor_dock_pins: BTreeMap::new(),

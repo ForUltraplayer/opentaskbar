@@ -579,6 +579,7 @@ impl DockState {
         }
         let awake_motion = self.awake_motion_enabled();
         let power_mode_motion = self.power_mode_motion_enabled();
+        let wireless_motion = self.animations_effective() && self.widget_anim_gate_open();
         let mut awake_repaint = Vec::new();
         let mut awake_settled = false;
         for (idx, widget) in self.widget_visuals.iter_mut().enumerate() {
@@ -623,6 +624,20 @@ impl DockState {
                     widget.last_key.clear();
                     awake_repaint.push(idx);
                     awake_settled = true;
+                }
+            }
+            if let Some(mut anim) = widget.wireless_anim.take() {
+                if !wireless_motion {
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                } else if anim.step(dt) {
+                    widget.wireless_anim = Some(anim);
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
+                    moving = true;
+                } else {
+                    widget.last_key.clear();
+                    awake_repaint.push(idx);
                 }
             }
         }

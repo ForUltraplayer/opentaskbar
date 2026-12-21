@@ -607,22 +607,21 @@ const TRANSLATED_EVERYWHERE: &[&str] = &[
 /// the count and fails the gate; adding a real translation only lowers it.
 // Mirrored in `tools/xtask/src/locale.rs`; keep both in sync.
 const ENGLISH_IDENTICAL_BUDGET: &[(&str, usize)] = &[
-    // The month/day weekday pattern matches en-US where only the abbreviation is shown.
-    ("de-DE", 107),
-    ("es-ES", 84),
-    ("fr-FR", 113),
-    ("it-IT", 106),
-    ("ja-JP", 60),
-    ("ko-KR", 60),
+    // PowerModeTooltipFormat uses the same placeholders and separator across locales.
+    ("de-DE", 109),
+    ("es-ES", 86),
+    ("fr-FR", 115),
+    ("it-IT", 108),
+    ("ja-JP", 62),
+    ("ko-KR", 62),
     ("nl-NL", 130),
-    ("pl-PL", 84),
-    ("pt-BR", 102),
-    ("ru-RU", 51),
-    // Includes the one-year chart range, which is "1Y" in Turkish as well.
-    ("tr-TR", 43),
-    ("uk-UA", 53),
-    ("zh-CN", 50),
-    ("zh-TW", 45),
+    ("pl-PL", 86),
+    ("pt-BR", 104),
+    ("ru-RU", 53),
+    ("tr-TR", 45),
+    ("uk-UA", 55),
+    ("zh-CN", 51),
+    ("zh-TW", 46),
 ];
 
 #[test]

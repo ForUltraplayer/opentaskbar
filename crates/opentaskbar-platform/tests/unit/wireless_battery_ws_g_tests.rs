@@ -109,9 +109,15 @@ fn asus_rog_queries_follow_the_device_connection() {
         asus_rog_query(0x1ACE, &omni.replace("col03", "col01")),
         None
     );
-    // A cabled keyboard or mouse is charging, so it gets no tile.
-    assert_eq!(asus_rog_query(0x1B3F, ""), None);
-    assert_eq!(asus_rog_query(0x1B67, ""), None);
+    // Bug A4: cabled wireless ROG keyboards and mice are unblocked so charging is reported.
+    assert_eq!(
+        asus_rog_query(0x1B3F, ""),
+        Some(AsusRogQuery::Keyboard { report_id: 0 })
+    );
+    assert_eq!(
+        asus_rog_query(0x1B67, ""),
+        Some(AsusRogQuery::Mouse { report_id: 0 })
+    );
     assert_eq!(
         asus_rog_query(0x1A85, ""),
         Some(AsusRogQuery::Keyboard { report_id: 0 })
@@ -179,14 +185,17 @@ fn corsair_bragi_and_legacy() {
     status[3] = 2;
     assert_eq!(parse_corsair_bragi_charging(&status), Some(false));
     let mut legacy = vec![0u8; 64];
-    legacy[0] = 0xC9;
-    legacy[1] = 0x64;
+    legacy[0] = 0x64;
+    legacy[1] = 0x00;
     legacy[2] = 0x80 | 78; // bit 7 = mic boom flag, not battery
+    legacy[3] = 0xB1; // linked status byte
     legacy[4] = 0x01;
     let r = parse_corsair_legacy(&legacy, "corsair", "Void Elite").unwrap();
     assert_eq!(r.level, 78);
     assert!(!r.charging);
     assert!(is_corsair_interface(&desc(0x1B1C, 1, 0xFF42, 64)));
+    assert!(is_corsair_interface(&desc(0x1B1C, 0x0A55, 0xFFC5, 5)));
+    assert!(!is_corsair_interface(&desc(0x1B1C, 0x0A55, 0xFFC2, 64)));
 }
 
 #[test]
@@ -294,12 +303,12 @@ fn gamepad_vendor_reports() {
     let mut sw = vec![0u8; 13];
     sw[0] = 0x30;
     sw[1] = 0x81;
-    sw[2] = 0x70; // charging (0x10) + state 3 (medium)
+    sw[2] = 0x70; // charging (0x10) + state 3 -> 75% (NT1 0/25/50/75/100 scale)
     let r = parse_switch_pro(&sw, "sw", "Switch Pro").unwrap();
-    assert_eq!(r.level, 60);
+    assert_eq!(r.level, 75);
     assert!(r.charging);
-    sw[2] = 0x20; // state 1 = critical
-    assert_eq!(parse_switch_pro(&sw, "sw", "Switch Pro").unwrap().level, 10);
+    sw[2] = 0x20; // state 1 -> 25%
+    assert_eq!(parse_switch_pro(&sw, "sw", "Switch Pro").unwrap().level, 25);
     sw[2] = 0x00; // state 0 = empty, preserved as 0%
     assert_eq!(parse_switch_pro(&sw, "sw", "Switch Pro").unwrap().level, 0);
     sw[2] = 0xA0; // state 5 = reserved
@@ -903,21 +912,27 @@ fn steelseries_nova7_direct_vs_discrete_and_nova5_offsets() {
 
     let mut frame = vec![0u8; 65];
     frame[1] = 0xB0;
-    frame[2] = 0x03; // connected
-    frame[3] = 2; // discrete step 2 of 4
-    frame[4] = 0x00;
+    frame[2] = 0x00; // r[1] == 0x00 must NOT be rejected
+    frame[3] = 2; // discrete step 2 of 4 -> 50%
+    frame[4] = 0x03; // r[3] == 0x03 discharging (online)
     let discrete = ss_parse(SsProtocol::Nova7, &frame).expect("Nova 7 discrete");
     assert!((discrete.level - 0.5).abs() < f32::EPSILON);
     assert!(discrete.connected && !discrete.charging);
+    // Gen 1 firmware reporting >4 in r[2] uses direct percent (5..=100%).
     frame[3] = 42;
-    assert!(
-        ss_parse(SsProtocol::Nova7, &frame).is_none(),
-        "42 is not a 0..4 step"
-    );
+    let direct_gen1 = ss_parse(SsProtocol::Nova7, &frame).expect("Nova 7 direct % > 4");
+    assert!((direct_gen1.level - 0.42).abs() < 1e-6);
     let direct = ss_parse(SsProtocol::NovaDirect, &frame).expect("Gen 2 direct %");
     assert!((direct.level - 0.42).abs() < 1e-6);
-    frame[2] = 0x01;
+    // r[3] == 0x00 is offline on Nova 7 / Gen 2.
+    frame[4] = 0x00;
     assert!(!ss_parse(SsProtocol::NovaDirect, &frame).unwrap().connected);
+    // r[3] == 0x02 is charging on Nova 7 (spec vector: B0 00 03 02 00 00 00 -> 75% charging).
+    frame[3] = 3;
+    frame[4] = 0x02;
+    let chg = ss_parse(SsProtocol::Nova7, &frame).expect("Nova 7 charging r[3]==02");
+    assert!((chg.level - 0.75).abs() < f32::EPSILON);
+    assert!(chg.connected && chg.charging);
 
     let mut arctis7p = vec![0u8; 65];
     arctis7p[1] = 0xB0;
@@ -960,9 +975,14 @@ fn steelseries_nova7_direct_vs_discrete_and_nova5_offsets() {
     assert!(parsed.connected && parsed.charging);
     arctis9[2] = 0x00; // offline
     assert!(!ss_parse(SsProtocol::Arctis9, &arctis9).unwrap().connected);
+    // Raw values outside 0x64..=0x9A clamp into 0..=100% instead of being rejected.
     arctis9[2] = 0x01;
     arctis9[4] = 0x50;
-    assert!(ss_parse(SsProtocol::Arctis9, &arctis9).is_none());
+    let low = ss_parse(SsProtocol::Arctis9, &arctis9).expect("Arctis 9 clamps below 0x64");
+    assert!((low.level - 0.0).abs() < f32::EPSILON);
+    arctis9[4] = 0xA0;
+    let high = ss_parse(SsProtocol::Arctis9, &arctis9).expect("Arctis 9 clamps above 0x9A");
+    assert!((high.level - 1.0).abs() < f32::EPSILON);
     arctis9[1] = 0x00; // missing 0xAA header must be rejected
     arctis9[4] = 0x9A;
     assert!(ss_parse(SsProtocol::Arctis9, &arctis9).is_none());
