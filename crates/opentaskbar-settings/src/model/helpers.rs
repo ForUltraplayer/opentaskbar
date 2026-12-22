@@ -1200,6 +1200,14 @@ pub struct SettingsView {
     // Settings features
     pub backup_status: String,
     pub backup_preview: Option<BackupPreview>,
+    /// Sections selected for the next diagnostic package; changing them
+    /// invalidates the preview so saved bytes always match what was shown.
+    pub diagnostic_sections: opentaskbar_platform::diagnostics::SectionSet,
+    /// Collected package held in memory until the user saves or cancels it.
+    pub diagnostic_preview: Option<opentaskbar_platform::diagnostics::DiagnosticSnapshot>,
+    /// Index into `diagnostic_preview.files()` for the content pane.
+    pub diagnostic_selected_file: usize,
+    pub diagnostic_status: String,
     pub weather_country: String,
     /// City list for the selected country, refreshed from `country_city`.
     pub weather_cities: Vec<String>,
