@@ -977,6 +977,17 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     assert!(sys.tiles[0].2 < sys.tiles[1].0);
     assert_eq!(sys.rows.len(), 2);
     assert!(sys.row_header.is_some());
+    let maximized = island_system_detail_layout(
+        &stats_card,
+        360.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS + stats_card.expanded_height() + 200.0,
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+    );
+    let max_sys = maximized.system.as_ref().unwrap();
+    assert!(max_sys.tiles[0].3 > sys.tiles[0].3);
+    assert!(max_sys.rows[0].3 - max_sys.rows[0].1 > sys.rows[0].3 - sys.rows[0].1);
+    assert!(max_sys.rows[1].3 < maximized.panel.3);
 
     let net_card = SystemCard::Net(NetCard {
         down_label: "Download".into(),

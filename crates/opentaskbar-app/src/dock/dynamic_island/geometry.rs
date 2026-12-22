@@ -2950,21 +2950,30 @@ pub(crate) fn island_system_detail_layout(
     let mut buttons = Vec::new();
     let half_gap = 4.0;
     let mid = l + w * 0.5;
+    // Maximized cards can use extra room for readable rows without stretching
+    // controls indefinitely on tall monitors. Expanded geometry stays unchanged.
+    let extra_height = (total_h - header_h - card.expanded_height()).max(0.0);
     match card {
         SystemCard::Wireless { devices, .. } => {
-            for i in 0..devices.len().clamp(1, 4) {
-                let t = y + i as f32 * 30.0;
-                system.rows.push((l, t, r, t + 26.0));
+            let count = devices.len().clamp(1, 4);
+            let extra = (extra_height / count as f32).min(8.0);
+            for i in 0..count {
+                let t = y + i as f32 * (30.0 + extra);
+                system.rows.push((l, t, r, t + 26.0 + extra));
             }
         }
         SystemCard::Storage { drives, .. } => {
-            for i in 0..drives.len().clamp(1, 4) {
-                let t = y + i as f32 * 40.0;
-                system.rows.push((l, t, r, t + 32.0));
+            let count = drives.len().clamp(1, 4);
+            let extra = (extra_height / count as f32).min(8.0);
+            for i in 0..count {
+                let t = y + i as f32 * (40.0 + extra);
+                system.rows.push((l, t, r, t + 32.0 + extra));
             }
         }
         SystemCard::Stats(stats) => {
-            let tile_h = 104.0;
+            let tile_rows = stats.metrics.len().div_ceil(2).max(1);
+            let tile_extra = (extra_height / (tile_rows as f32 + 2.0)).min(16.0);
+            let tile_h = 104.0 + tile_extra;
             if stats.metrics.len() == 1 {
                 system.tiles.push((l, y, r, y + tile_h));
             } else {
@@ -2985,9 +2994,11 @@ pub(crate) fn island_system_detail_layout(
                 ProcessList::Ready(rows) => rows.len().max(1),
                 ProcessList::Status(_) => 1,
             };
+            let remaining = (extra_height - tile_extra * tile_rows as f32).max(0.0);
+            let row_extra = (remaining / rows as f32).min(6.0);
             for i in 0..rows {
-                let t = y + i as f32 * 26.0;
-                system.rows.push((l, t, r, t + 22.0));
+                let t = y + i as f32 * (26.0 + row_extra);
+                system.rows.push((l, t, r, t + 22.0 + row_extra));
             }
         }
         SystemCard::Net(_) => {
