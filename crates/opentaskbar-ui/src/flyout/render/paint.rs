@@ -98,9 +98,7 @@ impl FlyoutState<'_> {
         // the stock theme keeps the neutral white veils below.
         let themed = opentaskbar_design::theme::has_active_theme_customization();
         let border_w = (border.width_dips * dpi).clamp(1.0, 2.0);
-        let system_colors = spec
-            .atmosphere
-            .and_then(|_| crate::win32::forced_window_colors());
+        let system_colors = crate::win32::forced_window_colors();
         let surface_c = if let Some((_, base)) = system_colors {
             d2d_rgba(base, 1.0)
         } else if true_black {
