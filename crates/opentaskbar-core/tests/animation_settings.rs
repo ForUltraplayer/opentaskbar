@@ -55,6 +55,24 @@ fn loading_clamps_icon_animation_limits_once() {
         Some(animation_limits::MAGNIFY_SIZE.1)
     );
     assert_eq!(loaded.icon_animations.press_depth, 0);
+
+    // The lower bound clamps symmetrically.
+    let below = br#"{"IconAnimations":{"MagnifySize":50}}"#;
+    let loaded = opentaskbar_core::settings::parse_settings_json(below).expect("settings");
+    assert_eq!(
+        loaded.icon_animations.magnify_size,
+        Some(animation_limits::MAGNIFY_SIZE.0)
+    );
+
+    // An absent value stays `None` so the peak keeps following `FisheyeIntensity`
+    // instead of being materialized by the sanitizer.
+    let unset = br#"{"IconAnimations":{"PressDepth":-4}}"#;
+    let loaded = opentaskbar_core::settings::parse_settings_json(unset).expect("settings");
+    assert_eq!(loaded.icon_animations.magnify_size, None);
+    assert_eq!(
+        loaded.icon_animations.magnify_size,
+        IconAnimationSettings::default().magnify_size
+    );
 }
 
 #[test]

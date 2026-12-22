@@ -596,6 +596,39 @@ fn no_overlap_max_scale_survives_a_peak_below_the_default_floor() {
 }
 
 #[test]
+fn no_overlap_max_scale_follows_the_real_magnify_size_setting() {
+    // #653 REV-MAG-001: drive the hover budget from the real `MagnifySize`
+    // setting instead of a hand-picked `configured_max`, so a broken
+    // setting -> peak mapping fails here too.
+    let mut settings = DockSettings::default();
+    for percent in 101..=107 {
+        settings.icon_animations.magnify_size = Some(percent);
+        let configured = crate::dock::slots::profile_max_scale_with_animations(
+            &settings,
+            &settings.icon_animations.sanitized(),
+        );
+        assert!(
+            (configured - percent as f32 / 100.0).abs() < 1e-6,
+            "{percent} -> {configured}"
+        );
+        assert!(configured < 1.08, "{percent} -> {configured}");
+        // No panic is the primary check: the old inverted clamp panicked for
+        // every peak in (1.0, 1.08). The budget must stay within the peak.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(
+            budget.effective_max_scale.is_finite(),
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+        assert!(
+            budget.effective_max_scale <= configured,
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+    }
+}
+
+#[test]
 fn expansion_budget_is_continuous_under_overflow() {
     assert_eq!(free_expansion(100.0, 20.0, 0.0), 80.0);
     assert!((free_expansion(100.0, 20.0, 10.0) - 70.5).abs() < 0.001);
