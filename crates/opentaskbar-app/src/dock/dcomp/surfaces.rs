@@ -3367,6 +3367,15 @@ impl DcompEngine {
                             &note_dot_brush,
                         );
                     }
+                    if in_month && clock.focused_day == Some(day_u32) {
+                        let focus = opentaskbar_design::d2d::d2d_rect(
+                            cell_rect.left + 0.75,
+                            cell_rect.top + 0.75,
+                            cell_rect.right - 0.75,
+                            cell_rect.bottom - 0.75,
+                        );
+                        dc.DrawRoundedRectangle(&rounded(focus, 3.0), &p_brush, 1.5, None);
+                    }
                 }
 
                 // 4. Optional bottom expandable day-notes drawer (Option B).

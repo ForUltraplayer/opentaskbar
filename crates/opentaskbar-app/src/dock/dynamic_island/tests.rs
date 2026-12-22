@@ -2764,6 +2764,7 @@ fn detail_inputs(settings: &DockSettings, day: Option<(i32, u32, u32)>) -> Detai
             note_draft: "",
             note_input_focused: false,
             hovered_day: None,
+            focused_day: None,
             hovered_drawer_target: None,
         },
     }
@@ -2826,6 +2827,25 @@ fn detail_cache_key_reuses_the_caller_buffer() {
     write(&mut out);
     assert_eq!(out, expected);
     assert_eq!(out.capacity(), capacity, "the second key reused the buffer");
+}
+
+#[test]
+fn clock_focus_invalidates_the_render_cache_independently_of_hover() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    let mut model = build_detail_model(&mut runtime, "clock", &detail_inputs(&settings, None));
+    let mut key = String::new();
+    model.write_cache_key(&mut key, "clock", 1.0, true, false, None, None, None);
+    let resting = key.clone();
+    model.clock.as_mut().expect("clock detail").focused_day = Some(12);
+    model.write_cache_key(&mut key, "clock", 1.0, true, false, None, None, None);
+    assert_ne!(key, resting);
+    let focused = key.clone();
+    let clock = model.clock.as_mut().expect("clock detail");
+    clock.focused_day = None;
+    clock.hovered_day = Some(12);
+    model.write_cache_key(&mut key, "clock", 1.0, true, false, None, None, None);
+    assert_ne!(key, focused);
 }
 
 #[test]

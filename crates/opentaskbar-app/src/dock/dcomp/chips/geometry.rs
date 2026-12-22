@@ -124,6 +124,7 @@ pub struct IslandClockDetail {
     pub note_empty_label: String,
     pub note_add_label: String,
     pub hovered_day: Option<u32>,
+    pub focused_day: Option<u32>,
     pub hovered_close: bool,
     pub hovered_input: bool,
     pub hovered_add: bool,

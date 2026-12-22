@@ -2087,9 +2087,12 @@ impl DynamicIslandWindow {
                 selected_day: self.clock_selected_day,
                 note_draft: &self.clock_note_draft,
                 note_input_focused: self.clock_note_input_focused,
-                hovered_day: self
-                    .clock_hovered_day
-                    .or_else(|| self.focused_clock_day().map(|(_, _, day)| day)),
+                hovered_day: self.clock_hovered_day,
+                focused_day: if self.clock_note_input_focused {
+                    None
+                } else {
+                    self.focused_clock_day().map(|(_, _, day)| day)
+                },
                 hovered_drawer_target: self
                     .clock_hovered_drawer_target
                     .or_else(|| self.focused_clock_drawer()),

@@ -21,6 +21,7 @@ pub(crate) struct ClockDetailInputs<'a> {
     pub(crate) note_draft: &'a str,
     pub(crate) note_input_focused: bool,
     pub(crate) hovered_day: Option<u32>,
+    pub(crate) focused_day: Option<u32>,
     pub(crate) hovered_drawer_target: Option<ClockDrawerTarget>,
 }
 
@@ -287,6 +288,7 @@ fn clock_detail(
         note_empty_label: loc::t(loc::Key::StickyNotesNone).to_owned(),
         note_add_label: loc::t(loc::Key::ReminderSave).to_owned(),
         hovered_day: clock.hovered_day,
+        focused_day: clock.focused_day,
         hovered_close: clock.hovered_drawer_target == Some(ClockDrawerTarget::Close),
         hovered_input: clock.hovered_drawer_target == Some(ClockDrawerTarget::Input),
         hovered_add: clock.hovered_drawer_target == Some(ClockDrawerTarget::Add),
@@ -717,7 +719,7 @@ impl DetailModel {
         if let Some(ref clock) = self.clock {
             let _ = write!(
                 key,
-                "|clock={}|{}|{}|{}|{}|{}-{}-{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+                "|clock={}|{}|{}|{}|{}|{}-{}-{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}",
                 clock.time_text,
                 clock.date_text,
                 clock.tz_label,
@@ -733,6 +735,7 @@ impl DetailModel {
                 clock.note_draft,
                 clock.note_input_focused,
                 clock.hovered_day,
+                clock.focused_day,
                 clock_hovered_drawer_target,
             );
         }

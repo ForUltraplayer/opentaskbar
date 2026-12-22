@@ -395,7 +395,8 @@ Clock calendar days are exposed as named native controls using the same cell
 geometry as pointer hit testing. Tab traverses the days, arrow keys follow the
 layout direction, and Home/End select the first or last day. Calendar headers,
 painted cells, pointer targets and accessible bounds share the same RTL column
-mapping. Changing the month
+mapping. Keyboard focus has its own visible outline, including on selected days.
+Changing the month
 retires the old day tokens. The notes drawer exposes close, edit-focus, save and
 delete actions. Delete tokens identify the underlying note, so replacing a note
 cannot redirect a queued action. The edit-focus action activates the painted
