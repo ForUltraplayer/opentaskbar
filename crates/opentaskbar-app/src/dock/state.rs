@@ -2193,25 +2193,27 @@ impl DockState {
         // are skipped while the Recycle Bin is not shown; enabling it recreates them
         // through the regular theme-surface rebuild.
         let bin_target_px = recycle_bin_surface_px(profile.icon, dpi);
-        let bin_is_full = widgets::is_recycle_bin_non_empty();
+        let bin_is_full = settings.show_recycle_bin && widgets::is_recycle_bin_non_empty();
         // Only the variant the Recycle Bin currently shows is built at startup;
         // the other one is created on the first state flip
         // (`sync_recycle_bin_state`), each one costs ~12 ms.
-        let (bin_empty_surf, bin_empty_surf_px) = if bin_is_full {
+        let (bin_empty_surf, bin_empty_surf_px) = if !settings.show_recycle_bin || bin_is_full {
             (None, glyph_px as f32)
         } else {
             let (surf, px) =
                 create_recycle_bin_surface(&dcomp, false, bin_target_px, glyph_px, is_dark)?;
             (Some(surf), px)
         };
-        let (bin_full_surf, bin_full_surf_px) = if bin_is_full {
+        let (bin_full_surf, bin_full_surf_px) = if settings.show_recycle_bin && bin_is_full {
             let (surf, px) =
                 create_recycle_bin_surface(&dcomp, true, bin_target_px, glyph_px, is_dark)?;
             (Some(surf), px)
         } else {
             (None, glyph_px as f32)
         };
-        let bin_paint_key = Some((bin_target_px, glyph_px, is_dark));
+        let bin_paint_key = settings
+            .show_recycle_bin
+            .then_some((bin_target_px, glyph_px, is_dark));
         if let Some(surf) = if bin_is_full {
             bin_full_surf.as_ref()
         } else {
