@@ -182,6 +182,21 @@ fn renders_the_prototype_layout_and_adapts_to_short_areas(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn narrow_grid_keyboard_navigation_follows_the_rendered_columns(cx: &mut TestAppContext) {
+    let settings = settings_with_media();
+    let path = temp_settings("narrow-grid", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+    cx.simulate_resize(size(px(350.0), px(700.0)));
+    cx.run_until_parked();
+    assert_eq!(read(cx, &view, |view| view.columns), 2);
+    cx.simulate_keystrokes("tab tab tab");
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("Browser"));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("Player"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
 fn sort_button_supports_keyboard_and_empty_form_skips_submit(cx: &mut TestAppContext) {
     let settings = settings_with_media();
     let path = temp_settings("sort-keyboard", &settings);
