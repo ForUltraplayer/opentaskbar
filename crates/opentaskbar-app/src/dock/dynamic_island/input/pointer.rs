@@ -49,6 +49,9 @@ impl DynamicIslandWindow {
                 } else {
                     // A second finger enters pan mode: cancel any single-finger
                     // press so its visual cannot linger through the gesture.
+                    // Drop the capture the first finger took first, otherwise
+                    // it stays owned until some later click.
+                    self.release_owned_capture();
                     self.handle_capture_changed();
                 }
             }
