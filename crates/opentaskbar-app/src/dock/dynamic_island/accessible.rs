@@ -1455,6 +1455,140 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an interactive Windows UI Automation session"]
+    fn clock_controls_expose_uia_names_and_actions() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND as AutomationHwnd;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
+            UIA_InvokePatternId, UIA_TogglePatternId,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+            WS_POPUP, WS_VISIBLE,
+        };
+
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                destroy_child(self.0);
+            }
+        }
+
+        let class = wide("STATIC");
+        // SAFETY: the off-screen parent belongs to this test thread.
+        let parent = Parent(unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP | WS_VISIBLE,
+                -30000,
+                -30000,
+                200,
+                40,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        });
+        assert!(!parent.0.is_null());
+        let day = AccessibleElement {
+            token: 0x1_0000,
+            target: AccessibleTarget::ClockDay(2026, 12, 12),
+            name: AccessibleName::Date(2026, 12, 12),
+            checked: Some(false),
+            value: None,
+            rect: (0, 0, 40, 24),
+            label_rect: None,
+            detail: None,
+        };
+        let add = AccessibleElement {
+            token: 0x1_0001,
+            target: AccessibleTarget::ClockDrawer((2026, 12, 12), AccessibleClockAction::Add),
+            name: AccessibleName::ClockAdd,
+            checked: None,
+            rect: (50, 0, 80, 24),
+            ..day
+        };
+        let expected = (day.text().into_owned(), add.text().into_owned());
+        let mut day_item = Item::create(parent.0, &day).expect("calendar day");
+        let mut add_item = Item::create(parent.0, &add).expect("save button");
+        day_item.apply_visible(true);
+        add_item.apply_visible(true);
+        let handles = (day_item.hwnd, add_item.hwnd);
+        let (sender, receiver) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // SAFETY: this worker owns its COM apartment and the parent remains alive.
+            let result = unsafe {
+                let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+                let result = (|| -> windows::core::Result<_> {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                    let day = automation.ElementFromHandle(AutomationHwnd(handles.0 as _))?;
+                    let add = automation.ElementFromHandle(AutomationHwnd(handles.1 as _))?;
+                    let names = (
+                        day.CurrentName()?.to_string(),
+                        add.CurrentName()?.to_string(),
+                    );
+                    let toggle: IUIAutomationTogglePattern =
+                        day.GetCurrentPatternAs(UIA_TogglePatternId)?;
+                    let invoke: IUIAutomationInvokePattern =
+                        add.GetCurrentPatternAs(UIA_InvokePatternId)?;
+                    toggle.Toggle()?;
+                    invoke.Invoke()?;
+                    Ok(names)
+                })();
+                if initialized {
+                    CoUninitialize();
+                }
+                result
+            };
+            let _ = sender.send(result);
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut forwarded = Vec::new();
+        let result = loop {
+            // SAFETY: this thread owns the windows and pumps its messages for UIA.
+            unsafe {
+                let mut message = std::mem::MaybeUninit::<MSG>::uninit();
+                while PeekMessageW(message.as_mut_ptr(), std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0
+                {
+                    let message = message.assume_init_read();
+                    if message.message == WM_APP_ISLAND_ACCESSIBLE_INVOKE {
+                        forwarded.push(message.wParam);
+                    } else {
+                        TranslateMessage(&raw const message);
+                        DispatchMessageW(&raw const message);
+                    }
+                }
+            }
+            match receiver.try_recv() {
+                Ok(result) => break result,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    panic!("UIA worker exited without a result")
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    assert!(Instant::now() < deadline, "UIA provider timed out");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        worker.join().expect("UIA worker");
+        assert_eq!(result.expect("native UIA patterns"), expected);
+        assert!(forwarded.contains(&day.token));
+        assert!(forwarded.contains(&add.token));
+        day_item.destroy();
+        add_item.destroy();
+    }
+
+    #[test]
     fn media_seek_requires_a_track_and_a_valid_seekable_timeline() {
         assert_eq!(media_seek_percent("Track", true, 25.0, 100.0), Some(25));
         assert_eq!(media_seek_percent("Track", true, 110.0, 100.0), Some(100));
