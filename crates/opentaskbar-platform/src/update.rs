@@ -1725,14 +1725,82 @@ pub fn write_updater_script(
 }
 
 #[cfg(all(windows, not(feature = "store")))]
+fn is_safe_regular_file(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
+    };
+
+    let handle = file.as_raw_handle();
+    // SAFETY: `file` owns a live Windows file handle.
+    unsafe {
+        if GetFileType(handle) != FILE_TYPE_DISK {
+            return false;
+        }
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        GetFileInformationByHandle(handle, &mut info) != 0
+            && (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+                == 0
+            && info.nNumberOfLinks == 1
+    }
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn no_reparse_ancestors(path: &Path) -> bool {
+    let mut current = PathBuf::new();
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    for component in parent.components() {
+        current.push(component);
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if is_reparse_point(&metadata) || !metadata.is_dir() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(all(windows, not(feature = "store")))]
+fn system32_dir() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buffer = vec![0u16; 260];
+    // SAFETY: buffer is writable for buffer.len() UTF-16 code units.
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if len == 0 {
+        return None;
+    }
+    if (len as usize) > buffer.len() {
+        buffer.resize(len as usize, 0);
+        // SAFETY: resized buffer fits the required length.
+        let len2 = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+        if len2 == 0 || (len2 as usize) > buffer.len() {
+            return None;
+        }
+        buffer.truncate(len2 as usize);
+    } else {
+        buffer.truncate(len as usize);
+    }
+    Some(PathBuf::from(OsString::from_wide(&buffer)))
+}
+
+#[cfg(all(windows, not(feature = "store")))]
 fn is_directory_writable(dir: &Path, nonce: &str) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
 
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dir.join(format!(".opentaskbar-update-{nonce}.tmp")))
         .is_ok()
 }
@@ -1923,14 +1991,18 @@ fn launch_updater(
     else {
         return false;
     };
-    // Keep the verified helper open without write or delete sharing until the process is created.
+    // Keep the verified helper open without write, delete, or reparse traversal until launch.
     let Ok(helper) = fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
         .open(updater_exe)
     else {
         return false;
     };
+    if !is_safe_regular_file(&helper) || !no_reparse_ancestors(updater_exe) {
+        return false;
+    }
     let mut embedded = Vec::with_capacity(UPDATER_BYTES.len());
     if (&helper)
         .take(UPDATER_BYTES.len() as u64 + 1)
@@ -1965,6 +2037,13 @@ fn launch_updater(
         let Some(params) = updater_parameters(&args) else {
             return false;
         };
+        let system_dir = system32_dir();
+        let system_dir_wide = system_dir.as_ref().map(|dir| {
+            dir.as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<u16>>()
+        });
         // SAFETY: the structure is zero-initialized and all strings live through the call.
         let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -1972,6 +2051,9 @@ fn launch_updater(
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
         info.lpParameters = params.as_ptr();
+        if let Some(dir) = &system_dir_wide {
+            info.lpDirectory = dir.as_ptr();
+        }
         if unsafe { ShellExecuteExW(&mut info) } == 0 {
             opentaskbar_core::log::warn(format!(
                 "Could not launch elevated updater: {}",
@@ -2009,11 +2091,12 @@ fn launch_updater(
         true
     } else {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        match std::process::Command::new(updater_exe)
-            .args(&args)
-            .creation_flags(DETACHED_PROCESS)
-            .spawn()
-        {
+        let mut command = std::process::Command::new(updater_exe);
+        command.args(&args).creation_flags(DETACHED_PROCESS);
+        if let Some(dir) = system32_dir() {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
             Ok(mut child) => {
                 // The helper is detached, but its exit code is the only
                 // in-process evidence of whether the swap actually happened:

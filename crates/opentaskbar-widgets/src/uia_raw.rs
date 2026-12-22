@@ -211,11 +211,6 @@ const _: () = assert!(size_of::<ValueVtbl>() == 5 * size_of::<usize>());
 const _: () = assert!(size_of::<RawVariant>() == 8 + 2 * size_of::<usize>());
 const _: () = assert!(align_of::<RawVariant>() == 8);
 
-unsafe fn vtable<T>(ptr: ComPtr) -> &'static T {
-    // SAFETY: `ptr` is a live COM object whose first field points at its vtable.
-    unsafe { &*(*(ptr as *const *const T)) }
-}
-
 /// Reference-counted COM pointer, released exactly once on Drop.
 pub struct Com(ComPtr, PhantomData<u8>);
 
@@ -232,21 +227,56 @@ impl Com {
         self.0
     }
 
+    /// Borrows the COM object's vtable tied to `&self` so it cannot outlive the object.
+    ///
+    /// Null and alignment checks guard against malformed pointers; they do not by
+    /// themselves prove mapped memory or ABI compatibility.
+    ///
+    /// # Safety
+    /// `self.0` must point to a live COM object whose vtable layout matches `T`.
+    unsafe fn vtable<T>(&self) -> Option<&T> {
+        if self.0.is_null() {
+            return None;
+        }
+        let vtbl_ptr = self.0.cast::<*const T>();
+        if !vtbl_ptr.is_aligned() {
+            return None;
+        }
+        // SAFETY: `self.0` is non-null, aligned, and owned by `&self` for this borrow.
+        let vtbl = unsafe { vtbl_ptr.read() };
+        if vtbl.is_null() || !vtbl.is_aligned() {
+            return None;
+        }
+        // SAFETY: `vtbl` is non-null, aligned, and tied to `&self`'s lifetime.
+        Some(unsafe { &*vtbl })
+    }
+
     /// Obtains another interface from the same object (`QueryInterface`).
     fn query(&self, iid: &GUID) -> Option<Self> {
         let mut out: ComPtr = ptr::null_mut();
-        // SAFETY: `self.0` is live and `out` receives one reference on success.
-        let hr = unsafe { (vtable::<UnknownVtbl>(self.0).query_interface)(self.0, iid, &mut out) };
-        take_com_out(hr, &mut out)
+        // SAFETY: `self.0` is live and `out` receives one owned reference only when `SUCCEEDED(hr)`.
+        // On `FAILED(hr)` COM does not transfer ownership and `out` must not be released
+        // (matching `windows_core::Interface::cast`).
+        let query_interface = unsafe { self.vtable::<UnknownVtbl>()?.query_interface };
+        let hr = unsafe { query_interface(self.0, iid, &mut out) };
+        if hr >= 0 { Self::from_ptr(out) } else { None }
     }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // Copy `release` out before clearing `self.0` and invoking it so no vtable borrow
+            // overlaps with `Release`, and avoid panicking inside `Drop`.
+            let ptr = self.0;
             // SAFETY: `self.0` is a live reference acquired via CoCreateInstance / QueryInterface.
-            unsafe {
-                (vtable::<UnknownVtbl>(self.0).release)(self.0);
+            let release_fn = unsafe { self.vtable::<UnknownVtbl>().map(|vtbl| vtbl.release) };
+            self.0 = ptr::null_mut();
+            if let Some(release_fn) = release_fn {
+                // SAFETY: `ptr` owns one COM reference and is released exactly once.
+                unsafe {
+                    release_fn(ptr);
+                }
             }
         }
     }
@@ -254,17 +284,14 @@ impl Drop for Com {
 
 /// Converts a COM out-parameter into an owned `Com`.
 ///
-/// The COM contract leaves `out` null on failure, but a non-conforming
-/// implementation could still have written a reference. Release it so it
-/// cannot leak, and neutralize `out` in every case so the same reference is
-/// never released twice.
+/// COM transfers ownership only on `SUCCEEDED(hr)`; the out pointer is
+/// contractually null on failure. Neutralize `out` in every case so a
+/// non-conforming value can never be released twice, but do not release it
+/// after failure: its validity is not proven (matching
+/// `windows_core::Interface::cast`).
 fn take_com_out(hr: i32, out: &mut ComPtr) -> Option<Com> {
     let ptr = std::mem::replace(out, ptr::null_mut());
     if hr < 0 {
-        if !ptr.is_null() {
-            // SAFETY: a non-null COM out-parameter holds one live reference.
-            unsafe { (vtable::<UnknownVtbl>(ptr).release)(ptr) };
-        }
         return None;
     }
     Com::from_ptr(ptr)
@@ -292,9 +319,9 @@ impl Automation {
     /// `IUIAutomation::GetRootElement` (slot 5) — the desktop root element.
     pub fn root_element(&self) -> Option<Com> {
         let mut out: ComPtr = ptr::null_mut();
-        // SAFETY: `self.0.0` is live; `out` receives one reference on success.
+        // SAFETY: `self.0` is live; `out` receives one reference on success.
         let hr = unsafe {
-            (vtable::<AutomationVtbl>(self.0.as_ptr()).get_root_element)(self.0.as_ptr(), &mut out)
+            (self.0.vtable::<AutomationVtbl>()?.get_root_element)(self.0.as_ptr(), &mut out)
         };
         take_com_out(hr, &mut out)
     }
@@ -302,9 +329,9 @@ impl Automation {
     #[allow(clippy::not_unsafe_ptr_arg_deref)] // `hwnd` is an opaque Win32 handle, not a Rust pointer.
     pub fn element_from_handle(&self, hwnd: ComPtr) -> Option<Com> {
         let mut out: ComPtr = ptr::null_mut();
-        // SAFETY: `self.0.0` is live; `hwnd` is a live window handle from EnumWindows.
+        // SAFETY: `self.0` is live; `hwnd` is a live window handle from EnumWindows.
         let hr = unsafe {
-            (vtable::<AutomationVtbl>(self.0.as_ptr()).element_from_handle)(
+            (self.0.vtable::<AutomationVtbl>()?.element_from_handle)(
                 self.0.as_ptr(),
                 hwnd,
                 &mut out,
@@ -317,7 +344,7 @@ impl Automation {
         let mut out: ComPtr = ptr::null_mut();
         // SAFETY: `RawVariant` matches COM `VARIANT` ABI (VT_I4 has no heap ownership).
         let hr = unsafe {
-            (vtable::<AutomationVtbl>(self.0.as_ptr()).create_property_condition)(
+            (self.0.vtable::<AutomationVtbl>()?.create_property_condition)(
                 self.0.as_ptr(),
                 property_id,
                 RawVariant::from_i32(value),
@@ -332,7 +359,7 @@ impl Automation {
         let bstr = BSTR::from(value);
         // SAFETY: `bstr` remains live for the synchronous `[in]` COM call and is freed on drop.
         let hr = unsafe {
-            (vtable::<AutomationVtbl>(self.0.as_ptr()).create_property_condition)(
+            (self.0.vtable::<AutomationVtbl>()?.create_property_condition)(
                 self.0.as_ptr(),
                 property_id,
                 RawVariant::from_bstr_ref(&bstr),
@@ -355,7 +382,7 @@ impl Element {
         let mut out: ComPtr = ptr::null_mut();
         // SAFETY: both interfaces are live for the duration of the call.
         let hr = unsafe {
-            (vtable::<ElementVtbl>(self.0.as_ptr()).find_all)(
+            (self.0.vtable::<ElementVtbl>()?.find_all)(
                 self.0.as_ptr(),
                 scope,
                 condition.as_ptr(),
@@ -368,9 +395,8 @@ impl Element {
     pub fn current_name(&self) -> Option<String> {
         let mut raw: *mut u16 = ptr::null_mut();
         // SAFETY: `raw` is a live BSTR out-parameter freed by `BSTR::from_raw` below.
-        let hr = unsafe {
-            (vtable::<ElementVtbl>(self.0.as_ptr()).current_name)(self.0.as_ptr(), &mut raw)
-        };
+        let hr =
+            unsafe { (self.0.vtable::<ElementVtbl>()?.current_name)(self.0.as_ptr(), &mut raw) };
         if hr < 0 || raw.is_null() {
             return None;
         }
@@ -383,7 +409,7 @@ impl Element {
         let mut out: ComPtr = ptr::null_mut();
         // SAFETY: `self.0` is live and `out` receives an IUnknown pattern reference.
         let hr = unsafe {
-            (vtable::<ElementVtbl>(self.0.as_ptr()).get_current_pattern)(
+            (self.0.vtable::<ElementVtbl>()?.get_current_pattern)(
                 self.0.as_ptr(),
                 pattern_id,
                 &mut out,
@@ -401,8 +427,7 @@ impl Element {
         let pattern = self.pattern(UIA_VALUE_PATTERN_ID, &IID_IUI_AUTOMATION_VALUE_PATTERN)?;
         let mut raw: *mut u16 = ptr::null_mut();
         // SAFETY: the pattern is live; the BSTR out-parameter is freed below.
-        let hr =
-            unsafe { (vtable::<ValueVtbl>(pattern.as_ptr()).value)(pattern.as_ptr(), &mut raw) };
+        let hr = unsafe { (pattern.vtable::<ValueVtbl>()?.value)(pattern.as_ptr(), &mut raw) };
         if hr < 0 || raw.is_null() {
             return None;
         }
@@ -417,7 +442,7 @@ impl Element {
             UIA_RANGE_VALUE_PATTERN_ID,
             &IID_IUI_AUTOMATION_RANGE_VALUE_PATTERN,
         )?;
-        let vtbl = unsafe { vtable::<RangeValueVtbl>(pattern.as_ptr()) };
+        let vtbl = unsafe { pattern.vtable::<RangeValueVtbl>()? };
         let mut value = 0.0;
         let mut maximum = 0.0;
         let mut minimum = 0.0;
@@ -443,7 +468,7 @@ impl ElementArray {
     }
 
     pub fn elements(&self) -> Option<Vec<Element>> {
-        let vtbl = unsafe { vtable::<ArrayVtbl>(self.0.as_ptr()) };
+        let vtbl = unsafe { self.0.vtable::<ArrayVtbl>()? };
         let mut count = 0i32;
         // SAFETY: the array is live and `count` is a live out-parameter.
         if unsafe { (vtbl.length)(self.0.as_ptr(), &mut count) } < 0 || count < 0 {

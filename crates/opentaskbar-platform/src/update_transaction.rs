@@ -224,14 +224,16 @@ pub(super) fn read(target: &Path) -> io::Result<Option<Transaction>> {
 /// Use the same exclusive, delete-on-close lock as the native updater.
 pub(super) fn lock(target: &Path) -> io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
     let mut path = target.as_os_str().to_os_string();
     path.push(".update-lock");
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(PathBuf::from(path))
 }
 
@@ -363,8 +365,10 @@ pub(super) fn finish(
 pub(super) fn persist(target: &Path, record: &Transaction) -> io::Result<()> {
     use std::io::Write;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        MoveFileExW,
     };
     let path = path(target);
     let data = format!(
@@ -399,6 +403,8 @@ pub(super) fn persist(target: &Path, record: &Transaction) -> io::Result<()> {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&temporary)
         {
             Ok(file) => {
@@ -589,5 +595,110 @@ mod tests {
         drop(held);
         std::fs::remove_file(path(&target))?;
         std::fs::remove_dir(directory)
+    }
+
+    #[test]
+    fn native_updater_rejects_unsafe_paths_and_malformed_args() -> io::Result<()> {
+        let updater = match (option_env!("OT_UPDATER_EXE"), cfg!(feature = "store")) {
+            (Some(updater), _) => updater,
+            (None, true) => return Ok(()),
+            (None, false) => return Err(io::Error::other("native updater was not built")),
+        };
+        let invalid_records = [
+            r"\\server\share\record",
+            r"\\.\C:\record",
+            r"\\?\C:\record",
+            "C:/temp/record",
+            r"C:\temp\..\record",
+            r"C:\temp\record:stream",
+            r"C:\temp\CON.txt",
+            r"C:\temp\NUL",
+            r"C:\temp\record.",
+            "relative-record",
+        ];
+        for bad in invalid_records {
+            let status = std::process::Command::new(updater)
+                .arg(format!("--validate-record={bad}"))
+                .status()?;
+            assert_eq!(status.code(), Some(9), "expected reject for {bad}");
+        }
+
+        // Recover mode rejects invalid paths (exit 2) and non-helper caller location (exit 8)
+        // before creating any lock file.
+        for bad in [r"\\server\share\app.exe", r"C:\temp\app.txt"] {
+            let status = std::process::Command::new(updater)
+                .arg(format!("--recover={bad}"))
+                .status()?;
+            assert_eq!(status.code(), Some(2), "expected recover reject for {bad}");
+        }
+        let directory = std::env::temp_dir().join(format!(
+            "opentaskbar-recover-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory)?;
+        let target = directory.join("OpenTaskbar.exe");
+        let lock_path = directory.join("OpenTaskbar.exe.update-lock");
+        let status = std::process::Command::new(updater)
+            .arg(format!("--recover={}", target.display()))
+            .status()?;
+        assert_eq!(status.code(), Some(8));
+        assert!(!lock_path.exists());
+        std::fs::remove_dir(directory)?;
+
+        let zero_digest = "0".repeat(64);
+        let valid_src = r"--src=C:\nonexistent\payload.exe";
+        let valid_dst = r"--dst=C:\nonexistent\OpenTaskbar.exe";
+        let valid_sha = format!("--sha256={zero_digest}");
+        let bad_arg_sets: [&[&str]; 13] = [
+            &["--pid=1", "--pid=2", valid_src, valid_dst, &valid_sha],
+            &["--pid=042", valid_src, valid_dst, &valid_sha],
+            &["--pid=abc", valid_src, valid_dst, &valid_sha],
+            &["--pid=-1", valid_src, valid_dst, &valid_sha],
+            &["--pid=4294967296", valid_src, valid_dst, &valid_sha],
+            &["--settings-pid=0", valid_src, valid_dst, &valid_sha],
+            &[
+                "--pid=1",
+                r"--src=C:\nonexistent\other.exe",
+                valid_dst,
+                &valid_sha,
+            ],
+            &[
+                "--pid=1",
+                valid_src,
+                r"--dst=C:\nonexistent\app.txt",
+                &valid_sha,
+            ],
+            &[
+                "--pid=1",
+                r"--src=\\server\share\payload.exe",
+                valid_dst,
+                &valid_sha,
+            ],
+            &["--pid=1", valid_src, valid_dst, &valid_sha, "--unknown=1"],
+            &["--pid=1", valid_src, valid_dst, &valid_sha, "extra"],
+            &["--recover="],
+            &[
+                r"--recover=C:\nonexistent\OpenTaskbar.exe",
+                valid_src,
+                valid_dst,
+                &valid_sha,
+            ],
+        ];
+        for args in bad_arg_sets {
+            let status = std::process::Command::new(updater).args(args).status()?;
+            assert_eq!(status.code(), Some(2), "expected arg reject for {args:?}");
+        }
+
+        // Settings may invoke the updater with --pid=0 when the dock is not running.
+        // That must pass argument validation (exit 2) and fail later at staging lease (exit 4).
+        let status = std::process::Command::new(updater)
+            .args(["--pid=0", valid_src, valid_dst, &valid_sha])
+            .status()?;
+        assert_eq!(status.code(), Some(4));
+        Ok(())
     }
 }
