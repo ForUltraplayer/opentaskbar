@@ -35,6 +35,10 @@ thread_local! {
     /// `layout::win_tap_decide`); cleared when its keyup is answered.
     static BUFFERED_WIN_KEY: std::cell::Cell<Option<BufferedWinKey>> =
         const { std::cell::Cell::new(None) };
+    /// Bitmask of `Win+0..9` presses this hook already dispatched. Their
+    /// auto-repeat is swallowed until the matching key-up, so one held chord
+    /// never launches an app many times or toggles a slot back and forth.
+    static WIN_SLOT_KEY_LATCH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
     /// Bit 0/1: synthetic LWIN/RWIN DOWN successfully injected by this hook.
     /// Record both sides independently; never overwrite an unreleased side.
     static REPLAYED_WIN_DOWN: std::cell::Cell<u8> =
@@ -1483,6 +1487,11 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
         let injected = is_injected_key_event(info.flags);
         let is_key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if !is_key_down && !injected {
+            WIN_SLOT_KEY_LATCH.with(|latch| {
+                latch.set(latch.get() & !layout::win_slot_latch_bit(info.vk_code));
+            });
+        }
 
         // Read the previous tap state, then clear it unconditionally BEFORE the
         // injected/modifier/gate checks: a rejected key must never leave a
@@ -1780,6 +1789,14 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             && (win_down || buffered_at_entry.is_some())
             && let Some(slot_idx) = shortcut
         {
+            let latch_bit = layout::win_slot_latch_bit(info.vk_code);
+            if WIN_SLOT_KEY_LATCH
+                .with(|latch| layout::win_slot_is_repeat(latch.get(), info.vk_code))
+            {
+                // Auto-repeat of a press this hook already dispatched: swallow
+                // it so one held chord never launches or toggles twice.
+                return 1;
+            }
             let shift_held = isize::from(shift_down < 0);
             let primary = ACTIVE_DOCK_HWNDS
                 .try_lock()
@@ -1791,6 +1808,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     PostMessageW(primary as HWND, WM_APP_WIN_SLOT, slot_idx, shift_held) != 0
                 }
             {
+                WIN_SLOT_KEY_LATCH.with(|latch| latch.set(latch.get() | latch_bit));
                 WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
                 // Inject a harmless unassigned key so releasing `Win` after we swallow
                 // the digit does not cause Windows to open the Start menu.

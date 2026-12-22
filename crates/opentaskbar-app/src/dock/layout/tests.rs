@@ -282,6 +282,27 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
 }
 
 #[test]
+fn win_slot_latch_suppresses_only_the_held_digit() {
+    let bit = win_slot_latch_bit;
+    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(0x31), 1 << 1);
+    let mut latch = 0u16;
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    // A dispatched digit repeats until its key-up.
+    latch |= bit(0x31);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    // Another digit is still a fresh press (multi-digit chords).
+    assert!(!win_slot_is_repeat(latch, 0x32));
+    latch |= bit(0x32);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+    // Key-up releases exactly one digit.
+    latch &= !bit(0x31);
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
 fn win_tap_buffered_key_decision_table() {
     const LWIN: u32 = 0x5B;
     const RWIN: u32 = 0x5C;
