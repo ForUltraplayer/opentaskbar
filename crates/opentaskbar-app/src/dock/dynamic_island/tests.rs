@@ -116,8 +116,13 @@ fn visibility_modes() {
     use DynamicIslandVisibilityMode as V;
     assert!(policy::should_show(V::Always, false, true, false));
     assert!(!policy::should_show(V::Always, true, true, true));
+    assert!(policy::should_show(V::Always, true, false, false));
+    assert!(policy::should_show(V::Unknown, false, false, false));
+    assert!(policy::should_show(V::Unknown, true, false, false));
+    assert!(!policy::should_show(V::Unknown, false, true, true));
     assert!(policy::should_show(V::DesktopOnly, true, false, true));
     assert!(!policy::should_show(V::DesktopOnly, false, false, false));
+    assert!(!policy::should_show(V::DesktopOnly, true, true, true));
 }
 
 #[test]

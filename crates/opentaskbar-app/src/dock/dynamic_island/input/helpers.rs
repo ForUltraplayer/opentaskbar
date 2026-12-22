@@ -652,19 +652,16 @@ impl DynamicIslandWindow {
             }
         }
 
-        // Only DesktopOnly visibility inspects the foreground window; Always and
-        // Unknown modes skip the Win32 foreground and monitor probes entirely.
-        let fg_on_display = if self.settings.dynamic_island_visibility
-            == opentaskbar_core::settings::DynamicIslandVisibilityMode::DesktopOnly
-        {
-            match win32::try_get_foreground_application_window() {
-                ForegroundProbe::Window(hwnd) => {
-                    win32::is_window_on_monitor(hwnd, self.monitor.handle)
-                }
-                ForegroundProbe::DesktopOrEmpty | ForegroundProbe::OwnProcess => false,
+        // Only DesktopOnly uses foreground state. The other modes can skip the
+        // window, process and DWM queries on each visibility tick.
+        let desktop_visible = matches!(
+            self.settings.dynamic_island_visibility,
+            opentaskbar_core::settings::DynamicIslandVisibilityMode::DesktopOnly
+        ) && match win32::try_get_foreground_application_window() {
+            ForegroundProbe::Window(hwnd) => {
+                !win32::is_window_on_monitor(hwnd, self.monitor.handle)
             }
-        } else {
-            false
+            ForegroundProbe::DesktopOrEmpty | ForegroundProbe::OwnProcess => true,
         };
         // Both opt-ins suppress the island while a full-screen app owns the display.
         let suppress_fullscreen = self.settings.dynamic_island_hide_in_fullscreen
@@ -725,7 +722,7 @@ impl DynamicIslandWindow {
             && auto_hide_allows
             && policy::should_show(
                 self.settings.dynamic_island_visibility,
-                !fg_on_display,
+                desktop_visible,
                 suppress_fullscreen,
                 fullscreen,
             );
