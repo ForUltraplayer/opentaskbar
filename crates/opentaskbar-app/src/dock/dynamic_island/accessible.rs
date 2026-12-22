@@ -159,6 +159,69 @@ fn detail_action_identity(
     }
 }
 
+/// Returns only actions whose order and identity match the painted Pack 7 controls.
+fn pack7_action_identity<'a>(
+    detail: &widgets::IslandPack7Detail,
+    actions: &'a [widgets::IslandDetailAction],
+    index: usize,
+) -> Option<(&'a str, &'a str, Option<bool>)> {
+    use widgets::IslandPack7Detail;
+
+    let action = actions.get(index)?;
+    let checked = match detail {
+        IslandPack7Detail::Email(email) => {
+            let expected = if email.signed_out {
+                ["configure"].as_slice().get(index)
+            } else {
+                ["openinbox", "refresh"].as_slice().get(index)
+            }?;
+            if action.id != *expected {
+                return None;
+            }
+            None
+        }
+        IslandPack7Detail::Todo(todo) => {
+            if let Some(task) = todo.tasks.get(index) {
+                if action.id.strip_prefix("toggle:")?.parse::<u64>().ok()? != task.id {
+                    return None;
+                }
+                Some(task.completed)
+            } else if index == todo.tasks.len() && action.id == "open_flyout" {
+                None
+            } else {
+                return None;
+            }
+        }
+        IslandPack7Detail::Keyboard(keyboard) => {
+            let row = keyboard.rows.get(index)?;
+            if action.id == "next_layout" {
+                if index != 0 || keyboard.rows.len() != 1 {
+                    return None;
+                }
+            } else if action.id.strip_prefix("select:")?.parse::<isize>().ok()? != row.hkl {
+                return None;
+            }
+            Some(row.active)
+        }
+        IslandPack7Detail::Screenshot(_) => {
+            let expected = [
+                "mode_region",
+                "mode_window",
+                "mode_fullscreen",
+                "copy_last",
+                "open_folder",
+            ];
+            if action.id != *expected.get(index)? {
+                return None;
+            }
+            None
+        }
+        // FileDrop actions use list positions, which can refer to another file after a reorder.
+        IslandPack7Detail::FileDrop(_) => return None,
+    };
+    Some((&action.id, &action.label, checked))
+}
+
 fn awake_action_identity(
     detail: &widgets::island_productivity::ProductivityDetail,
     index: usize,
@@ -1025,6 +1088,43 @@ impl DynamicIslandWindow {
         }
         if self.current_presentation() == Presentation::Full
             && self.island.expanded
+            && let (Some(page), Some(spec), Some(layout)) = (
+                self.detail_page_id.as_deref(),
+                self.detail_spec.as_ref(),
+                self.detail_layout
+                    .as_ref()
+                    .filter(|layout| layout.pack7.is_some()),
+            )
+            && let Some(detail) = self.detail_pack7.as_ref()
+        {
+            for (index, &rect) in layout.buttons.iter().enumerate() {
+                let Some((action, label, checked)) =
+                    pack7_action_identity(detail, &spec.actions, index)
+                else {
+                    continue;
+                };
+                let Some(slot) = elements.get_mut(count) else {
+                    break;
+                };
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::Detail(index),
+                    name: AccessibleName::Detail,
+                    checked,
+                    value: None,
+                    rect: self.client_rect_px(rect),
+                    label_rect: None,
+                    detail: Some(DetailIdentity {
+                        page,
+                        action,
+                        label,
+                    }),
+                };
+                count += 1;
+            }
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
             && let (Some(page), Some(layout), Some((_, _, card))) = (
                 self.detail_page_id.as_deref(),
                 self.detail_layout
@@ -1508,6 +1608,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pack7_controls_match_current_actions_and_checked_states() {
+        use widgets::{
+            IslandKeyboardDetail, IslandKeyboardRow, IslandPack7Detail, IslandTodoDetail,
+            IslandTodoRow,
+        };
+
+        let action = |id: &str, label: &str| widgets::IslandDetailAction {
+            id: id.to_owned(),
+            label: label.to_owned().into(),
+            primary: false,
+        };
+        let todo = IslandPack7Detail::Todo(IslandTodoDetail {
+            title: String::new(),
+            remaining_label: String::new(),
+            tasks: vec![IslandTodoRow {
+                id: 42,
+                title: "Task".into(),
+                completed: true,
+            }],
+            placeholder: String::new(),
+            submit_label: String::new(),
+            empty_label: String::new(),
+        });
+        let actions = [action("toggle:42", "Task"), action("open_flyout", "Add")];
+        assert_eq!(
+            pack7_action_identity(&todo, &actions, 0),
+            Some(("toggle:42", "Task", Some(true)))
+        );
+        assert_eq!(
+            pack7_action_identity(&todo, &actions, 1),
+            Some(("open_flyout", "Add", None))
+        );
+        assert_eq!(
+            pack7_action_identity(&todo, &[action("toggle:43", "Other")], 0),
+            None
+        );
+        assert_eq!(pack7_action_identity(&todo, &actions, 2), None);
+
+        let keyboard = IslandPack7Detail::Keyboard(IslandKeyboardDetail {
+            title: String::new(),
+            rows: vec![IslandKeyboardRow {
+                hkl: 123,
+                code: "en".into(),
+                display_name: "English".into(),
+                active: true,
+            }],
+        });
+        assert_eq!(
+            pack7_action_identity(&keyboard, &[action("select:123", "English")], 0),
+            Some(("select:123", "English", Some(true)))
+        );
+        assert_eq!(
+            pack7_action_identity(&keyboard, &[action("select:124", "Other")], 0),
+            None
+        );
+
+        let screenshot = IslandPack7Detail::Screenshot(widgets::IslandScreenshotDetail {
+            title: "Screenshot",
+            modes: ["Region", "Window", "Fullscreen"],
+            last_filename: None,
+            copy_label: "Copy",
+            folder_label: "Folder",
+        });
+        let actions = [
+            action("mode_region", "Region"),
+            action("mode_window", "Window"),
+            action("mode_fullscreen", "Fullscreen"),
+            action("copy_last", "Copy"),
+            action("open_folder", "Folder"),
+        ];
+        assert_eq!(
+            pack7_action_identity(&screenshot, &actions, 4),
+            Some(("open_folder", "Folder", None))
+        );
+        assert_eq!(pack7_action_identity(&screenshot, &actions, 5), None);
+        assert_eq!(
+            pack7_action_identity(&screenshot, &[action("open_folder", "Folder")], 0),
+            None
+        );
+    }
+
+    #[test]
     fn clock_controls_keep_tokens_and_synchronize_note_values() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             BM_GETCHECK, CreateWindowExW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
@@ -1635,6 +1817,28 @@ mod tests {
         );
         controls.sync(parent.0, &[date(1, false)], true);
         assert_eq!(controls.take_clock_note(input_token), None);
+        let task = |action| AccessibleElement {
+            token: 0,
+            target: AccessibleTarget::Detail(0),
+            name: AccessibleName::Detail,
+            checked: Some(false),
+            value: None,
+            rect: (0, 0, 80, 24),
+            label_rect: None,
+            detail: Some(DetailIdentity {
+                page: "todo",
+                action,
+                label: "Task",
+            }),
+        };
+        controls.sync(parent.0, &[task("toggle:42")], true);
+        let old_task = controls.items.first().expect("task control").token;
+        controls.sync(parent.0, &[task("toggle:43")], true);
+        assert_eq!(controls.target(old_task), None);
+        assert_ne!(
+            controls.items.first().expect("replacement task").token,
+            old_task
+        );
         for item in controls.items.drain(..) {
             item.destroy();
         }

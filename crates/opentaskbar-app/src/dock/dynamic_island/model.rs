@@ -546,6 +546,7 @@ pub struct DynamicIslandWindow {
     pub(crate) detail_page_id: Option<String>,
     pub(crate) detail_spec: Option<IslandDetailSpec>,
     pub(crate) detail_layout: Option<IslandDetailLayout>,
+    pub(crate) detail_pack7: Option<crate::dock::dcomp::IslandPack7Detail>,
     /// Pairs the hook-routed wheel notch with its `WM_MOUSEWHEEL` twin.
     pub(crate) wheel_dedup: WheelDedup,
     pub(crate) last_wheel_page: Option<Instant>,

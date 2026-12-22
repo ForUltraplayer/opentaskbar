@@ -509,10 +509,11 @@ The maximized clock keeps its calendar grid at most 168 DIPs high and centres
 the heading, weekday labels and grid in the available space. Painting, hit testing
 and accessibility use the same calendar geometry.
 
-The generic, media, system and Keep Awake action accessibility bridge uses the displayed action's
+The generic, media, system, Keep Awake, email, task, keyboard and screenshot action accessibility bridge uses the displayed action's
 localized label and the same action index as pointer and keyboard dispatch.
-Changing the page or action retires its accessibility token. Remaining specialized
-controls require their own action identities before they can join the bridge. System
+Changing the page or action retires its accessibility token. Task completion and
+the active keyboard layout are exposed as checked states. FileDrop actions use
+list positions and remain outside the bridge until they have stable file identities. System
 sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
 values, and Home and End select the minimum and maximum. Horizontal keys follow
 the layout direction. Visible system sliders are mirrored as native trackbars

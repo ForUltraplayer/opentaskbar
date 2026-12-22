@@ -237,6 +237,7 @@ impl DynamicIslandWindow {
             detail_page_id: None,
             detail_spec: None,
             detail_layout: None,
+            detail_pack7: None,
             wheel_dedup: WheelDedup::default(),
             last_wheel_page: None,
             refresh_hz,
@@ -2062,6 +2063,7 @@ impl DynamicIslandWindow {
         self.detail_page_id = Some(id);
         self.detail_spec = Some(spec);
         self.detail_layout = Some(layout);
+        self.detail_pack7 = None;
         dirty
     }
 
@@ -2194,6 +2196,7 @@ impl DynamicIslandWindow {
             self.detail_page_id = Some(id);
             self.detail_spec = Some(model.spec);
             self.detail_layout = Some(model.layout);
+            self.detail_pack7 = model.pack7;
             return dirty;
         }
 
@@ -2201,6 +2204,7 @@ impl DynamicIslandWindow {
         self.clock_calendar = None;
         self.detail_spec = None;
         self.detail_layout = None;
+        self.detail_pack7 = None;
         if self.page_ids.is_empty() {
             let mut key = std::mem::take(&mut self.render_scratch.detail_key);
             key.clear();
