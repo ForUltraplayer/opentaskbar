@@ -13,6 +13,11 @@ fn grid_columns_match_the_breakpoints() {
     assert_eq!(layout::grid_columns(619.0), 4);
     assert_eq!(layout::grid_columns(450.0), 4);
     assert_eq!(layout::grid_columns(449.0), 3);
+    assert_eq!(layout::grid_columns(394.0), 3);
+    assert_eq!(layout::grid_columns(393.0), 2);
+    assert_eq!(layout::grid_columns(278.0), 2);
+    assert_eq!(layout::grid_columns(277.0), 1);
+    assert_eq!(layout::grid_columns(f32::NAN), 1);
 }
 
 #[test]

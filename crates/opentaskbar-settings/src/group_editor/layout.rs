@@ -19,6 +19,8 @@ pub(crate) const TILE_GAP: f32 = 6.0;
 pub(crate) const ROW_PITCH: f32 = TILE_HEIGHT + TILE_GAP;
 /// Tile icon edge.
 pub(crate) const TILE_ICON: f32 = 40.0;
+/// Minimum useful width for an app name and its selection marker.
+const MIN_TILE_WIDTH: f32 = 110.0;
 /// Grid height on a roomy work area.
 pub(crate) const GRID_MAX_HEIGHT: f32 = 320.0;
 /// Grid height floor on a short work area.
@@ -40,7 +42,13 @@ pub(crate) fn dialog_width(area_width: f32) -> f32 {
 
 /// Grid columns for a dialog `width` wide (prototype breakpoints).
 pub(crate) fn grid_columns(width: f32) -> usize {
-    if width < 450.0 {
+    let two_columns = PAD * 2.0 + MIN_TILE_WIDTH * 2.0 + TILE_GAP;
+    let three_columns = PAD * 2.0 + MIN_TILE_WIDTH * 3.0 + TILE_GAP * 2.0;
+    if !width.is_finite() || width < two_columns {
+        1
+    } else if width < three_columns {
+        2
+    } else if width < 450.0 {
         3
     } else if width < 620.0 {
         4
