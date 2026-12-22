@@ -194,7 +194,7 @@ De ingebouwde catalogus wordt gegenereerd uit `crates/opentaskbar-app/src/widget
 | `opentaskbar-shell` | Taakbalkjournal, AppBar-reservering, flyoutherpositionering, watchdog |
 | `opentaskbar-app` | DirectComposition-dock en GPUI-Instellingen-UI, widgetcatalogus, Win32-platformlaag |
 
-Gebundelde bronnen leven in `resources/fonts/`, `resources/assets/` en `resources/themes/`; de root bevat ook `packaging/msix/`, en `tools/watchdog/`. Gebruikershandleidingen staan in `docs/guides/`, engineeringnotities in `docs/development/`. CI leeft in `.github/workflows/`: `ci.yml` (fmt, clippy, tests, releasebuild), `rust-ci.yml` (watchdog/x86 en locale-gates) en `release.yml` (packaging met SLSA-attestatie en optionele VirusTotal-scan).
+Gebundelde bronnen leven in `resources/fonts/`, `resources/assets/` en `resources/themes/`; de root bevat ook `packaging/msix/`, en `tools/watchdog/`. Gebruikershandleidingen staan in `docs/guides/`, engineeringnotities in `docs/development/`. CI leeft in `.github/workflows/`: `ci.yml` (fmt, clippy, tests, debugbuild, x86-controle, MSRV, afhankelijkheidsbeleid, bron- en localegates) en `release.yml` (packaging met SLSA-attestatie en optionele VirusTotal-scan).
 
 ### Featureflags
 

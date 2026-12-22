@@ -194,7 +194,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | Журнал панели задач, резервирование AppBar, перепозиционирование всплывающих окон, watchdog |
 | `opentaskbar-app` | DirectComposition-док и UI настроек GPUI, каталог виджетов, платформенный слой Win32 |
 
-Включённые ресурсы находятся в `resources/fonts/`, `resources/assets/` и `resources/themes/`; в корне также `packaging/msix/`, и `tools/watchdog/`. Пользовательские руководства — в `docs/guides/`, инженерные заметки — в `docs/development/`. CI находится в `.github/workflows/`: `ci.yml` (fmt, clippy, тесты, сборка релиза), `rust-ci.yml` (watchdog/x86 и гейты локали) и `release.yml` (упаковка с аттестацией SLSA и необязательным сканированием VirusTotal).
+Включённые ресурсы находятся в `resources/fonts/`, `resources/assets/` и `resources/themes/`; в корне также `packaging/msix/`, и `tools/watchdog/`. Пользовательские руководства — в `docs/guides/`, инженерные заметки — в `docs/development/`. CI находится в `.github/workflows/`: `ci.yml` (fmt, clippy, тесты, отладочная сборка, проверка x86, MSRV, политика зависимостей, гейты исходного кода и локали) и `release.yml` (упаковка с аттестацией SLSA и необязательным сканированием VirusTotal).
 
 ### Флаги возможностей
 

@@ -194,7 +194,7 @@ Wbudowany katalog jest generowany z `crates/opentaskbar-app/src/widgets/registry
 | `opentaskbar-shell` | Dziennik paska zadań, rezerwacja AppBar, repozycjonowanie flyoutów, watchdog |
 | `opentaskbar-app` | Dok DirectComposition i UI Ustawień GPUI, katalog widżetów, warstwa platformy Win32 |
 
-Dołączone zasoby znajdują się w `resources/fonts/`, `resources/assets/` i `resources/themes/`; korzeń zawiera także `packaging/msix/`, i `tools/watchdog/`. Przewodniki użytkownika znajdują się w `docs/guides/`, notatki inżynieryjne w `docs/development/`. CI znajduje się w `.github/workflows/`: `ci.yml` (fmt, clippy, testy, budowanie wydania), `rust-ci.yml` (watchdog/x86 i bramki locale) i `release.yml` (pakowanie z atestacją SLSA i opcjonalnym skanowaniem VirusTotal).
+Dołączone zasoby znajdują się w `resources/fonts/`, `resources/assets/` i `resources/themes/`; korzeń zawiera także `packaging/msix/`, i `tools/watchdog/`. Przewodniki użytkownika znajdują się w `docs/guides/`, notatki inżynieryjne w `docs/development/`. CI znajduje się w `.github/workflows/`: `ci.yml` (fmt, clippy, testy, kompilacja debug, kontrola x86, MSRV, polityka zależności, bramki źródłowe i locale) i `release.yml` (pakowanie z atestacją SLSA i opcjonalnym skanowaniem VirusTotal).
 
 ### Flagi funkcji
 

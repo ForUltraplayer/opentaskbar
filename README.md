@@ -202,7 +202,7 @@ The built-in catalog is generated from `crates/opentaskbar-widgets-ui/src/regist
 
 | Crate | Responsibility |
 | :--- | :--- |
-| `opentaskbar-core` | Settings schema, i18n (25 OTL3 catalogs), paths, logging, deterministic logic |
+| `opentaskbar-core` | Settings schema, i18n (25 OTL4 catalogs), paths, logging, deterministic logic |
 | `opentaskbar-design` | Design tokens, palettes, theme packs, typography, icons, Clear Crystal glass |
 | `opentaskbar-shell` | Taskbar journal, AppBar reservation, flyout repositioning, watchdog |
 | `opentaskbar-platform` | Win32/WinRT platform helpers, icons, monitors, updater, tray, wireless battery |
@@ -213,7 +213,7 @@ The built-in catalog is generated from `crates/opentaskbar-widgets-ui/src/regist
 | `opentaskbar-app` | DirectComposition dock, Dynamic Island, Alt+Tab, executable entry point |
 | `tools/xtask` | Build, locale/source/version gates, and native release packaging CLI |
 
-Bundled resources live in `resources/fonts/`, `resources/assets/` and `resources/themes/`; the root also holds `packaging/msix/`, and `tools/watchdog/`. User guides are in `docs/guides/`, engineering notes in `docs/development/`. CI lives in `.github/workflows/`: `ci.yml` (fmt, clippy, tests, debug build, x86 check, MSRV, dependency policy, source gates), `rust-ci.yml` (locale parity gate) and `release.yml` (packaging with SLSA attestation and an optional VirusTotal scan).
+Bundled resources live in `resources/fonts/`, `resources/assets/` and `resources/themes/`; the root also holds `packaging/msix/`, and `tools/watchdog/`. User guides are in `docs/guides/`, engineering notes in `docs/development/`. CI lives in `.github/workflows/`: `ci.yml` (fmt, clippy, tests, debug build, x86 check, MSRV, dependency policy, source and locale gates) and `release.yml` (packaging with SLSA attestation and an optional VirusTotal scan).
 
 ### Feature flags
 

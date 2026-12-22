@@ -193,7 +193,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | 任务栏日志、AppBar 预留、浮出窗重新定位、看门狗 |
 | `opentaskbar-app` | DirectComposition 程序坞与 GPUI 设置界面、小组件目录、Win32 平台层 |
 
-捆绑资源位于 `resources/fonts/`、`resources/assets/` 和 `resources/themes/`；根目录还包含 `packaging/msix/`和 `tools/watchdog/`。用户指南位于 `docs/guides/`，工程说明位于 `docs/development/`。CI 位于 `.github/workflows/`：`ci.yml`（fmt、clippy、测试、发行构建）、`rust-ci.yml`（看门狗/x86 与语言门禁）和 `release.yml`（带 SLSA 证明的打包以及可选的 VirusTotal 扫描）。
+捆绑资源位于 `resources/fonts/`、`resources/assets/` 和 `resources/themes/`；根目录还包含 `packaging/msix/`和 `tools/watchdog/`。用户指南位于 `docs/guides/`，工程说明位于 `docs/development/`。CI 位于 `.github/workflows/`：`ci.yml`（fmt、clippy、测试、调试构建、x86 检查、MSRV、依赖策略、源码与语言门禁）和 `release.yml`（带 SLSA 证明的打包以及可选的 VirusTotal 扫描）。
 
 ### 功能标志
 
