@@ -240,7 +240,10 @@ const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
     // The updater transport module is compiled only for the direct distribution
     // channel. Store builds retain their existing update-watcher exclusion.
-    ("crates/opentaskbar-platform/src/update.rs", 33),
+    // 32 (was 33): the signed-manifest work made `MAX_PAYLOAD_BYTES` shared with
+    // the manifest size bound, so its `not(feature = "store")` gate was removed.
+    // No updater transport code became reachable in Store builds.
+    ("crates/opentaskbar-platform/src/update.rs", 32),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
         1,
