@@ -32,8 +32,16 @@ const WM_SYNC_SLIDER_VALUE: u32 = WM_APP + 0x0D;
 // TBM_GETPOS is defined as WM_USER in Commctrl.h.
 const TBM_GET_POSITION: u32 = WM_USER;
 
-/// Four header controls, nine page dots and up to 31 calendar days.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 44;
+/// Four header controls, nine page dots, the clock action, 31 days and six drawer controls.
+pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 51;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccessibleClockAction {
+    Close,
+    Input,
+    Add,
+    Delete(u64),
+}
 
 /// What an element activates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +52,7 @@ pub(crate) enum AccessibleTarget {
     Slider(SystemSlider),
     MediaSeek,
     ClockDay(i32, u32, u32),
+    ClockDrawer((i32, u32, u32), AccessibleClockAction),
 }
 
 /// Stable token of `target`. Tokens never change meaning, so a queued invocation
@@ -62,7 +71,8 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
         AccessibleTarget::Detail(_)
         | AccessibleTarget::Slider(_)
         | AccessibleTarget::MediaSeek
-        | AccessibleTarget::ClockDay(..) => 0,
+        | AccessibleTarget::ClockDay(..)
+        | AccessibleTarget::ClockDrawer(..) => 0,
     }
 }
 
@@ -78,6 +88,10 @@ pub(crate) enum AccessibleName {
     Page { index: usize, count: usize },
     Dismiss,
     Date(i32, u32, u32),
+    ClockClose,
+    ClockInput,
+    ClockAdd,
+    ClockDelete,
     Detail,
 }
 
@@ -102,6 +116,10 @@ impl AccessibleName {
                 month,
                 day,
             )),
+            Self::ClockClose => Cow::Borrowed(loc::t(loc::Key::Close)),
+            Self::ClockInput => Cow::Borrowed(loc::t(loc::Key::CalendarAddNote)),
+            Self::ClockAdd => Cow::Borrowed(loc::t(loc::Key::ReminderSave)),
+            Self::ClockDelete => Cow::Borrowed(loc::t(loc::Key::StickyNoteDelete)),
             Self::Detail => Cow::Borrowed(""),
         }
     }
@@ -575,7 +593,12 @@ impl AccessibleElements {
         // Retire detail buttons when their page or action disappears. A queued
         // invocation for an old token must never activate a replacement action.
         self.items.retain(|item| {
-            if item.detail.is_none() && !matches!(item.target, AccessibleTarget::ClockDay(..)) {
+            if item.detail.is_none()
+                && !matches!(
+                    item.target,
+                    AccessibleTarget::ClockDay(..) | AccessibleTarget::ClockDrawer(..)
+                )
+            {
                 return true;
             }
             let present = elements.iter().any(|element| item.matches(element));
@@ -592,7 +615,10 @@ impl AccessibleElements {
                 self.reserve();
                 let mut element = element;
                 if element.detail.is_some()
-                    || matches!(element.target, AccessibleTarget::ClockDay(..))
+                    || matches!(
+                        element.target,
+                        AccessibleTarget::ClockDay(..) | AccessibleTarget::ClockDrawer(..)
+                    )
                 {
                     let Some(token) = self.allocate_detail_token() else {
                         continue;
@@ -672,7 +698,10 @@ impl AccessibleElements {
 
 impl Item {
     fn matches(&self, element: &AccessibleElement<'_>) -> bool {
-        if matches!(element.target, AccessibleTarget::ClockDay(..)) {
+        if matches!(
+            element.target,
+            AccessibleTarget::ClockDay(..) | AccessibleTarget::ClockDrawer(..)
+        ) {
             return self.target == element.target;
         }
         match element.detail {
@@ -717,6 +746,35 @@ impl DynamicIslandWindow {
         let mut count = self.collect_accessible_elements(&mut elements);
         if self.current_presentation() == Presentation::Full
             && self.island.expanded
+            && let (Some(page), Some(spec), Some(layout)) = (
+                self.detail_page_id.as_deref(),
+                self.detail_spec.as_ref(),
+                self.detail_layout
+                    .as_ref()
+                    .filter(|layout| layout.clock.is_some()),
+            )
+            && let Some(&rect) = layout.buttons.first()
+            && let Some(action) = spec.actions.first()
+            && let Some(slot) = elements.get_mut(count)
+        {
+            *slot = AccessibleElement {
+                token: 0,
+                target: AccessibleTarget::Detail(0),
+                name: AccessibleName::Detail,
+                checked: None,
+                value: None,
+                rect: self.client_rect_px(rect),
+                label_rect: None,
+                detail: Some(DetailIdentity {
+                    page,
+                    action: &action.id,
+                    label: &action.label,
+                }),
+            };
+            count += 1;
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
             && let (Some((year, month, grid)), Some(clock)) = (
                 self.clock_calendar,
                 self.detail_layout
@@ -751,6 +809,62 @@ impl DynamicIslandWindow {
         }
         if self.current_presentation() == Presentation::Full
             && self.island.expanded
+            && let (Some(day), Some(drawer)) = (
+                self.clock_selected_day,
+                self.detail_layout
+                    .as_ref()
+                    .and_then(|layout| layout.clock.as_ref())
+                    .and_then(|clock| clock.notes_drawer.as_ref()),
+            )
+        {
+            let controls = [
+                (
+                    AccessibleClockAction::Close,
+                    AccessibleName::ClockClose,
+                    drawer.close_btn,
+                ),
+                (
+                    AccessibleClockAction::Input,
+                    AccessibleName::ClockInput,
+                    drawer.input_rect,
+                ),
+                (
+                    AccessibleClockAction::Add,
+                    AccessibleName::ClockAdd,
+                    drawer.add_btn,
+                ),
+            ];
+            let deletes =
+                drawer
+                    .note_chips
+                    .iter()
+                    .zip(&self.clock_note_ids)
+                    .map(|((_, rect), &id)| {
+                        (
+                            AccessibleClockAction::Delete(id),
+                            AccessibleName::ClockDelete,
+                            *rect,
+                        )
+                    });
+            for (action, name, rect) in controls.into_iter().chain(deletes) {
+                let Some(slot) = elements.get_mut(count) else {
+                    break;
+                };
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::ClockDrawer(day, action),
+                    name,
+                    checked: None,
+                    value: None,
+                    rect: self.client_rect_px(rect),
+                    label_rect: None,
+                    detail: None,
+                };
+                count += 1;
+            }
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
             && let (Some(page), Some(spec), Some(layout)) = (
                 self.detail_page_id.as_deref(),
                 self.detail_spec.as_ref(),
@@ -760,7 +874,6 @@ impl DynamicIslandWindow {
             && spec.dev.is_none()
             && spec.live.is_none()
             && layout.clock.is_none()
-            && layout.weather.is_none()
             && layout.pack7.is_none()
             && layout.notch_stats.is_none()
         {
@@ -1063,6 +1176,34 @@ impl DynamicIslandWindow {
                     self.toggle_clock_selected_day((year, month, day));
                 }
             }
+            AccessibleTarget::ClockDrawer(day, action) => {
+                if self.current_presentation() != Presentation::Full
+                    || !self.island.expanded
+                    || self.clock_selected_day != Some(day)
+                    || self
+                        .detail_layout
+                        .as_ref()
+                        .and_then(|layout| layout.clock.as_ref())
+                        .and_then(|clock| clock.notes_drawer.as_ref())
+                        .is_none()
+                {
+                    return;
+                }
+                match action {
+                    AccessibleClockAction::Close => self.close_clock_notes_drawer(),
+                    AccessibleClockAction::Input => {
+                        self.set_clock_note_input_focused(true);
+                        self.render_all();
+                    }
+                    AccessibleClockAction::Add => self.commit_clock_note(),
+                    AccessibleClockAction::Delete(id) => {
+                        if let Some(index) = self.clock_note_ids.iter().position(|&note| note == id)
+                        {
+                            self.delete_clock_note(index);
+                        }
+                    }
+                }
+            }
             AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek => {}
         }
     }
@@ -1290,6 +1431,23 @@ mod tests {
         assert_ne!(
             controls.items.first().expect("new calendar control").token,
             token
+        );
+        let delete = |id| AccessibleElement {
+            target: AccessibleTarget::ClockDrawer((2026, 1, 12), AccessibleClockAction::Delete(id)),
+            name: AccessibleName::ClockDelete,
+            ..date(1, false)
+        };
+        controls.sync(parent.0, &[delete(42)], true);
+        let old_delete = controls.items.first().expect("delete control").token;
+        controls.sync(parent.0, &[delete(43)], true);
+        assert_eq!(controls.target(old_delete), None);
+        assert_eq!(
+            controls
+                .items
+                .first()
+                .expect("replacement delete control")
+                .target,
+            AccessibleTarget::ClockDrawer((2026, 1, 12), AccessibleClockAction::Delete(43))
         );
         for item in controls.items.drain(..) {
             item.destroy();

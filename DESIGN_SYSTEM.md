@@ -396,8 +396,12 @@ geometry as pointer hit testing. Tab traverses the days, arrow keys follow the
 layout direction, and Home/End select the first or last day. Calendar headers,
 painted cells, pointer targets and accessible bounds share the same RTL column
 mapping. Changing the month
-retires the old day tokens. The notes drawer and other specialized card controls
-still need accessibility coverage.
+retires the old day tokens. The notes drawer exposes close, edit-focus, save and
+delete actions. Delete tokens identify the underlying note, so replacing a note
+cannot redirect a queued action. The edit-focus action activates the painted
+input; its text editing remains on the Island window and needs screen-reader
+verification. The clock gear and weather refresh action also use the native
+action bridge. Other specialized card controls still need accessibility coverage.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
 edit mode also require further native accessibility verification and coverage.
 Windows screen-reader behavior requires a live test.

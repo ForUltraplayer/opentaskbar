@@ -2090,7 +2090,9 @@ impl DynamicIslandWindow {
                 hovered_day: self
                     .clock_hovered_day
                     .or_else(|| self.focused_clock_day().map(|(_, _, day)| day)),
-                hovered_drawer_target: self.clock_hovered_drawer_target,
+                hovered_drawer_target: self
+                    .clock_hovered_drawer_target
+                    .or_else(|| self.focused_clock_drawer()),
             },
         }
     }

@@ -47,6 +47,7 @@ impl DynamicIslandWindow {
         let view_mode = self.view_mode();
         let pinned = self.pinned;
         let overlay_button = self.hovered_action;
+        let input_focused = self.clock_note_input_focused;
         self.handle_key_inner(vk);
         if self.current_page != page
             && let Ok(page) = u8::try_from(self.current_page)
@@ -94,6 +95,17 @@ impl DynamicIslandWindow {
                 AccessibleTarget::ClockDay(year, month, day),
             );
         }
+        let drawer_focus = if self.clock_note_input_focused && !input_focused {
+            self.clock_selected_day
+                .map(|day| AccessibleTarget::ClockDrawer(day, AccessibleClockAction::Input))
+        } else if self.hovered_action != overlay_button {
+            self.focused_clock_drawer_accessible()
+        } else {
+            None
+        };
+        if let Some(target) = drawer_focus {
+            self.accessible.announce_focus(self.hwnd as HWND, target);
+        }
         if self.island.expanded
             && self.current_presentation() == Presentation::Full
             && self.hovered_action != overlay_button
@@ -114,6 +126,11 @@ impl DynamicIslandWindow {
                 self.close_clock_notes_drawer();
             } else if vk == VK_TAB {
                 self.set_clock_note_input_focused(false);
+                if let Some(start) = self.clock_drawer_start() {
+                    // SAFETY: plain key state query on the UI thread.
+                    let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
+                    self.hovered_action = Some(start + if shift { 0 } else { 2 });
+                }
                 self.render_all();
             } else if vk == VK_RETURN {
                 self.commit_clock_note();
@@ -214,7 +231,8 @@ impl DynamicIslandWindow {
                         + usize::from(self.media_seek_value().is_some())
                         + self
                             .clock_calendar
-                            .map_or(0, |(_, _, grid)| grid.days_in_month as usize);
+                            .map_or(0, |(_, _, grid)| grid.days_in_month as usize)
+                        + self.clock_drawer_control_count();
                     if self.island.expanded && detail_btn_count > 0 {
                         self.hovered_action =
                             island_key_cycle_index(self.hovered_action, detail_btn_count, shift);
@@ -233,6 +251,23 @@ impl DynamicIslandWindow {
                         self.move_page(if shift { -1 } else { 1 });
                     }
                 } else if vk == VK_RETURN || vk == VK_SPACE {
+                    if let Some(target) = self.focused_clock_drawer() {
+                        match target {
+                            ClockDrawerTarget::Close => self.close_clock_notes_drawer(),
+                            ClockDrawerTarget::Input => {
+                                self.set_clock_note_input_focused(true);
+                                self.render_all();
+                            }
+                            ClockDrawerTarget::Add => self.commit_clock_note(),
+                            ClockDrawerTarget::DeleteNote(index) => {
+                                if let Some(start) = self.clock_drawer_start() {
+                                    self.hovered_action = Some(start + 2);
+                                }
+                                self.delete_clock_note(index);
+                            }
+                        }
+                        return;
+                    }
                     if let Some(day) = self.focused_clock_day() {
                         self.toggle_clock_selected_day(day);
                         return;
@@ -268,6 +303,60 @@ impl DynamicIslandWindow {
         let index = self.hovered_action?.checked_sub(first)?;
         let day = u32::try_from(index).ok()?.checked_add(1)?;
         (day <= grid.days_in_month).then_some((year, month, day))
+    }
+
+    fn clock_drawer_start(&self) -> Option<usize> {
+        if !self.island.expanded || self.current_presentation() != Presentation::Full {
+            return None;
+        }
+        self.clock_selected_day?;
+        let (_, _, grid) = self.clock_calendar?;
+        let layout = self.detail_layout.as_ref()?;
+        layout.clock.as_ref()?.notes_drawer.as_ref()?;
+        Some(layout.buttons.len() + grid.days_in_month as usize)
+    }
+
+    fn clock_drawer_control_count(&self) -> usize {
+        if self.clock_drawer_start().is_none() {
+            return 0;
+        }
+        let visible = self
+            .detail_layout
+            .as_ref()
+            .and_then(|layout| layout.clock.as_ref())
+            .and_then(|clock| clock.notes_drawer.as_ref())
+            .map_or(0, |drawer| {
+                drawer.note_chips.len().min(self.clock_note_ids.len())
+            });
+        3 + visible
+    }
+
+    pub(crate) fn focused_clock_drawer(&self) -> Option<ClockDrawerTarget> {
+        let index = self
+            .hovered_action?
+            .checked_sub(self.clock_drawer_start()?)?;
+        if index >= self.clock_drawer_control_count() {
+            return None;
+        }
+        Some(match index {
+            0 => ClockDrawerTarget::Close,
+            1 => ClockDrawerTarget::Input,
+            2 => ClockDrawerTarget::Add,
+            _ => ClockDrawerTarget::DeleteNote(index - 3),
+        })
+    }
+
+    fn focused_clock_drawer_accessible(&self) -> Option<AccessibleTarget> {
+        let day = self.clock_selected_day?;
+        let action = match self.focused_clock_drawer()? {
+            ClockDrawerTarget::Close => AccessibleClockAction::Close,
+            ClockDrawerTarget::Input => AccessibleClockAction::Input,
+            ClockDrawerTarget::Add => AccessibleClockAction::Add,
+            ClockDrawerTarget::DeleteNote(index) => {
+                AccessibleClockAction::Delete(*self.clock_note_ids.get(index)?)
+            }
+        };
+        Some(AccessibleTarget::ClockDrawer(day, action))
     }
 
     fn adjust_focused_clock_day(&mut self, key: u16) -> bool {
