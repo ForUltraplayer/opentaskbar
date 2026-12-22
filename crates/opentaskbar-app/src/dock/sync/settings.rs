@@ -93,6 +93,7 @@ fn maximized_monitor_frame(monitor: usize) -> Option<(usize, RECT)> {
 
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
+        let previous_show_desktop_mode = self.settings.show_desktop_mode;
         if self.settings != next {
             self.cancel_genie(true);
             self.invalidate_layout();
@@ -108,6 +109,14 @@ impl DockState {
         self.release_genie_snapshots_if_disabled();
         if had_widgets && self.renders_no_widgets() {
             self.release_widget_runtime_state();
+        }
+        // Turning `Win+D` interception off hands the shortcut back to Windows,
+        // which cannot restore windows this engine minimized: put them back first.
+        if crate::dock::layout::show_desktop_mode_change_needs_restore(
+            previous_show_desktop_mode,
+            self.settings.show_desktop_mode,
+        ) {
+            self.restore_show_desktop_after_mode_change();
         }
     }
 

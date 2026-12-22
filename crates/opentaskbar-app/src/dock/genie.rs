@@ -874,6 +874,13 @@ pub(crate) fn restore_show_desktop_on_exit() {
             );
         }
     }
+    release_stashed_show_desktop_states();
+}
+
+/// Restores every session preserved for a dock rebuild or another dock and
+/// empties the registry. Only called when no session can still adopt them:
+/// a normal exit, or when `Win+D` interception is turned off.
+fn release_stashed_show_desktop_states() {
     let states = {
         let mut states = SHOW_DESKTOP_RESTORE_STATES
             .lock()
@@ -2569,7 +2576,43 @@ impl DockState {
     /// `Win+D`: always monitor-local and limited to the current virtual
     /// desktop, independent of the dock button's all-monitor option.
     pub(crate) fn toggle_show_desktop_from_shortcut(&mut self, target_monitor: usize) {
+        // A light strip has no engine of its own; it forwards to the main dock.
+        // Keep the shortcut scope there instead of replaying the dock-button
+        // message, which would apply the all-monitor / cross-desktop settings.
+        if self.is_secondary && self.light_strip {
+            let target = if target_monitor == 0 {
+                self.monitor.handle
+            } else {
+                target_monitor
+            };
+            if !super::run::post_show_desktop_shortcut_to_main(target, self.hwnd) {
+                opentaskbar_core::log::warn(
+                    "Could not route the light-strip Win+D Show Desktop to the main dock",
+                );
+            }
+            return;
+        }
         self.toggle_show_desktop_scoped(target_monitor, ShowDesktopScope::shortcut());
+    }
+
+    /// Restores every outstanding session when `Win+D` stops being intercepted
+    /// (the mode switched back to the Windows default). Native Show Desktop
+    /// does not know about the windows this engine minimized, so leaving them
+    /// hidden would strand them behind a shortcut that can no longer restore
+    /// them.
+    pub(crate) fn restore_show_desktop_after_mode_change(&mut self) {
+        // Settles the in-flight animation: a minimizing window finishes
+        // minimizing into the hidden set, a restoring one goes back to it.
+        self.cancel_genie(true);
+        let hidden = std::mem::take(&mut self.show_desktop_hidden);
+        self.show_desktop_pending.clear();
+        self.show_desktop_current = None;
+        self.show_desktop_restoring = false;
+        self.show_desktop_foreground = None;
+        for window in hidden {
+            release_hidden_window(window);
+        }
+        release_stashed_show_desktop_states();
     }
 
     fn toggle_show_desktop_scoped(&mut self, target_monitor: usize, scope: ShowDesktopScope) {

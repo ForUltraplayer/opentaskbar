@@ -895,6 +895,20 @@ pub fn show_desktop_shortcut_target(
     }
 }
 
+/// Whether a settings change stops `Win+D` interception. Such a transition
+/// must restore the outstanding Show Desktop sessions first: Windows' native
+/// Show Desktop keeps no record of the windows this engine minimized, so they
+/// would otherwise stay minimized behind a key that can no longer restore
+/// them. Moving between interception modes (or into interception) keeps the
+/// sessions reachable and changes nothing.
+#[must_use]
+pub fn show_desktop_mode_change_needs_restore(
+    previous: ShowDesktopMode,
+    next: ShowDesktopMode,
+) -> bool {
+    previous.intercepts_win_d() && !next.intercepts_win_d()
+}
+
 /// Single decision table for the Win-key reveal and its grace window: a Win tap
 /// reveals the dock whenever the option is on. Fullscreen apps suppress the dock
 /// in *every* `AutoHideMode` — including the default `AutoHideMode::Disabled` —

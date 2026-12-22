@@ -364,6 +364,40 @@ fn show_desktop_win_d_targets_the_configured_monitor() {
 }
 
 #[test]
+fn show_desktop_sessions_are_restored_only_when_interception_stops() {
+    use opentaskbar_core::settings::ShowDesktopMode::{
+        ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault,
+    };
+
+    // Leaving interception strands our minimized windows behind native Win+D.
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        ActiveWindowMonitor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        Unknown
+    ));
+    // Sessions stay reachable while interception continues.
+    assert!(!show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        ActiveWindowMonitor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        MonitorUnderCursor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        WindowsDefault
+    ));
+}
+
+#[test]
 fn win_tap_buffered_key_decision_table() {
     const LWIN: u32 = 0x5B;
     const RWIN: u32 = 0x5C;

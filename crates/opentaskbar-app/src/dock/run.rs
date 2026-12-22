@@ -549,17 +549,30 @@ pub(super) fn take_genie_action(hwnd: usize) -> Option<QueuedGenieAction> {
 /// main dock. The main dock owns the process-wide toggle state, while the
 /// default mode remains local to the clicked monitor.
 pub(crate) fn post_show_desktop_to_main(target_monitor: usize) -> bool {
+    post_show_desktop_message_to_main(WM_APP_SHOW_DESKTOP, target_monitor, 0)
+}
+
+/// Redirects a `Win+D` handled by a light-strip dock to the main dock without
+/// losing the shortcut scope: the main dock must not fall back to the
+/// dock-button all-monitor / cross-desktop settings.
+pub(crate) fn post_show_desktop_shortcut_to_main(target_monitor: usize, exclude: usize) -> bool {
+    post_show_desktop_message_to_main(WM_APP_SHOW_DESKTOP_SHORTCUT, target_monitor, exclude)
+}
+
+fn post_show_desktop_message_to_main(message: u32, target_monitor: usize, exclude: usize) -> bool {
     let dock_hwnd = {
         let guard = ACTIVE_DOCK_HWNDS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        collect_live_dock_hwnds(&guard).into_iter().next()
+        collect_live_dock_hwnds(&guard)
+            .into_iter()
+            .find(|hwnd| *hwnd != exclude)
     };
     let Some(dock_hwnd) = dock_hwnd else {
         return false;
     };
     // SAFETY: the message carries no pointers or owned data.
-    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+    unsafe { PostMessageW(dock_hwnd as HWND, message, target_monitor, 0) != 0 }
 }
 
 /// Live Dock hosted by the monitor that owns `hwnd` (0 when that display has no
@@ -1535,6 +1548,21 @@ fn drain_replayed_win_down() {
     release_replayed_win_down(VK_RWIN);
 }
 
+/// Clears the per-key state owned by `win_key_hook`. Only an actual hook
+/// install or removal may do this: clearing the Win+D latch while `D` is held
+/// would let the next auto-repeat dispatch a second toggle, and clearing the
+/// consumed flag before the Win key-up could open the Start menu.
+fn reset_win_key_hook_state() {
+    drain_replayed_win_down();
+    WIN_KEY_ALONE.with(|flag| flag.set(false));
+    WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+    SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
+    SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
+    // A buffered press whose keyup will now pass unanswered must not leak into
+    // the next press after the hook is reinstalled.
+    BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+}
+
 /// Injects a complete Win tap in one `SendInput` batch, so the down and up stay
 /// adjacent in the input stream and the down can never be split from its up.
 fn inject_win_tap(vk_code: u16) {
@@ -2352,16 +2380,9 @@ impl DockHookThread {
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                         if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_KEYBOARD {
                             let enabled = msg.wParam != 0;
-                            drain_replayed_win_down();
-                            WIN_KEY_ALONE.with(|flag| flag.set(false));
-                            WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                            SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
-                            SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
-                            // A buffered press whose keyup will now pass unanswered must not
-                            // leak into the next press after the hook is reinstalled.
-                            BUFFERED_WIN_KEY.with(|slot| slot.set(None));
                             if enabled {
                                 if keyboard_hook.is_null() {
+                                    reset_win_key_hook_state();
                                     keyboard_hook = SetWindowsHookExW(
                                         WH_KEYBOARD_LL,
                                         Some(win_key_hook),
@@ -2377,6 +2398,7 @@ impl DockHookThread {
                                     }
                                 }
                             } else if !keyboard_hook.is_null() {
+                                reset_win_key_hook_state();
                                 let _ = UnhookWindowsHookEx(keyboard_hook);
                                 keyboard_hook = std::ptr::null_mut();
                             }
