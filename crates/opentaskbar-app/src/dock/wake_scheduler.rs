@@ -115,6 +115,16 @@ pub(crate) struct ArmPlan {
 pub(crate) struct WakeScheduler {
     entries: Vec<Wake>,
     armed: Option<(Instant, u32)>,
+    arm_failures: u8,
+    next_recovery_at: Option<Instant>,
+}
+
+const MAX_ARM_RETRIES: u8 = 5;
+
+const fn recovery_backoff(attempt: u8) -> Duration {
+    let raw = attempt.saturating_sub(1);
+    let shift = if raw > 4 { 4 } else { raw };
+    Duration::from_millis(250u64 << shift)
 }
 
 impl WakeScheduler {
@@ -138,6 +148,16 @@ impl WakeScheduler {
     pub(crate) fn cancel_all(&mut self) {
         self.entries.clear();
         self.armed = None;
+        self.next_recovery_at = None;
+    }
+
+    pub(crate) fn recovery_due(&self, now: Instant) -> bool {
+        !self.entries.is_empty() && self.next_recovery_at.is_some_and(|at| now >= at)
+    }
+
+    pub(crate) fn reset_recovery(&mut self) {
+        self.arm_failures = 0;
+        self.next_recovery_at = None;
     }
 
     pub(crate) fn contains(&self, source: WakeSource) -> bool {
@@ -225,17 +245,59 @@ impl WakeScheduler {
     /// deadlines stay queued for the main loop.
     pub(crate) fn arm_allowing(&mut self, hwnd: HWND, timer_id: usize, allowed: WakeBatch) -> bool {
         let now = Instant::now();
+        if self.entries.iter().all(|wake| !allowed.allows(wake.source)) {
+            if self.entries.is_empty() {
+                // SAFETY: stopping this window's own scheduler timer.
+                unsafe { KillTimer(hwnd, timer_id) };
+                self.armed = None;
+                self.arm_failures = 0;
+                self.next_recovery_at = None;
+            }
+            return true;
+        }
+        let mut last_plan = None;
+        let ok = self.arm_with_fn(now, allowed, |plan| {
+            last_plan = Some(plan);
+            // SAFETY: arming this window's own timer; the id is owned by the dock.
+            unsafe {
+                let result = if plan.tolerance_ms == 0 {
+                    SetTimer(hwnd, timer_id, plan.delay_ms, None)
+                } else {
+                    let coalesced =
+                        SetCoalescableTimer(hwnd, timer_id, plan.delay_ms, None, plan.tolerance_ms);
+                    if coalesced != 0 {
+                        coalesced
+                    } else {
+                        SetTimer(hwnd, timer_id, plan.delay_ms, None)
+                    }
+                };
+                result != 0
+            }
+        });
+        if !ok && let Some(plan) = last_plan {
+            let n = self.arm_failures;
+            if n <= MAX_ARM_RETRIES {
+                opentaskbar_core::log::warn(format!(
+                    "WakeScheduler failed to arm timer {timer_id} (delay={}ms, tol={}ms, attempt={n}/{MAX_ARM_RETRIES})",
+                    plan.delay_ms, plan.tolerance_ms
+                ));
+            }
+        }
+        ok
+    }
+
+    fn arm_with_fn(
+        &mut self,
+        now: Instant,
+        allowed: WakeBatch,
+        try_arm: impl FnOnce(ArmPlan) -> bool,
+    ) -> bool {
         let Some(next) = self
             .entries
             .iter()
             .find(|wake| allowed.allows(wake.source))
             .copied()
         else {
-            if self.entries.is_empty() {
-                // SAFETY: stopping this window's own scheduler timer.
-                unsafe { KillTimer(hwnd, timer_id) };
-                self.armed = None;
-            }
             return true;
         };
         let Some(plan) = self.arm_plan(now, allowed) else {
@@ -250,36 +312,21 @@ impl WakeScheduler {
         {
             return true;
         }
-        // SAFETY: arming this window's own timer; the id is owned by the dock.
-        let ok = unsafe {
-            let result = if plan.tolerance_ms == 0 {
-                SetTimer(hwnd, timer_id, plan.delay_ms, None)
-            } else {
-                let coalesced =
-                    SetCoalescableTimer(hwnd, timer_id, plan.delay_ms, None, plan.tolerance_ms);
-                if coalesced != 0 {
-                    coalesced
-                } else {
-                    SetTimer(hwnd, timer_id, plan.delay_ms, None)
-                }
-            };
-            result != 0
-        };
-        if ok {
+        if try_arm(plan) {
             self.armed = Some((next.deadline, plan.tolerance_ms));
+            self.arm_failures = 0;
+            self.next_recovery_at = None;
+            true
         } else {
             self.armed = None;
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static FAIL_COUNT: AtomicU32 = AtomicU32::new(0);
-            let n = FAIL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 4 || n.is_power_of_two() {
-                opentaskbar_core::log::warn(format!(
-                    "WakeScheduler failed to arm timer {timer_id} (delay={}ms, tol={}ms, count={n})",
-                    plan.delay_ms, plan.tolerance_ms
-                ));
-            }
+            self.arm_failures = self.arm_failures.saturating_add(1);
+            self.next_recovery_at = if self.arm_failures <= MAX_ARM_RETRIES {
+                Some(now + recovery_backoff(self.arm_failures))
+            } else {
+                None
+            };
+            false
         }
-        ok
     }
 
     /// Stops the timer without dropping the deadlines (suspension, teardown).
@@ -392,5 +439,30 @@ mod tests {
         assert!(!batch.contains(WakeSource::Widgets));
         assert!(wakes.contains(WakeSource::Widgets));
         assert!(!wakes.contains(WakeSource::Poll));
+    }
+
+    #[test]
+    fn arm_failure_uses_bounded_backoff_and_recovers_on_success() {
+        let now = Instant::now();
+        let mut wakes = WakeScheduler::default();
+        wakes.set_at(WakeSource::Poll, now + Duration::from_millis(100));
+
+        for attempt in 1..=MAX_ARM_RETRIES {
+            assert!(!wakes.arm_with_fn(now, WakeBatch::all(), |_| false));
+            assert_eq!(wakes.arm_failures, attempt);
+            let expected = now + recovery_backoff(attempt);
+            assert_eq!(wakes.next_recovery_at, Some(expected));
+            assert!(!wakes.recovery_due(expected.checked_sub(Duration::from_millis(1)).unwrap()));
+            assert!(wakes.recovery_due(expected));
+        }
+        // After exhausting bounded retries, automatic recovery stops until reset.
+        assert!(!wakes.arm_with_fn(now, WakeBatch::all(), |_| false));
+        assert_eq!(wakes.next_recovery_at, None);
+        assert!(!wakes.recovery_due(now + Duration::from_secs(60)));
+
+        wakes.reset_recovery();
+        assert!(wakes.arm_with_fn(now, WakeBatch::all(), |_| true));
+        assert_eq!(wakes.arm_failures, 0);
+        assert_eq!(wakes.next_recovery_at, None);
     }
 }

@@ -144,11 +144,11 @@ impl DockState {
     }
 
     /// Arms the single coalesced UI timer at the earliest scheduled deadline.
-    pub(crate) fn arm_wake_timer(&mut self) {
+    pub(crate) fn arm_wake_timer(&mut self) -> bool {
         if self.is_suspended() {
-            return;
+            return true;
         }
-        self.wakes.arm(self.hwnd as HWND, TIMER_SCHEDULER);
+        self.wakes.arm(self.hwnd as HWND, TIMER_SCHEDULER)
     }
 
     /// Registers this dock with the process-wide VSync producer, which serves
@@ -299,6 +299,7 @@ impl DockState {
         // A display-off transition can invalidate the D3D device silently;
         // rebuild the Genie renderer so it does not stay half-dead.
         super::genie::reset_renderer(&self.settings);
+        self.wakes.reset_recovery();
         self.wakes.set_at(
             super::wake_scheduler::WakeSource::Poll,
             Instant::now() + super::poll_interval(self.target_hidden),
