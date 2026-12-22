@@ -97,7 +97,7 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 | Watchdog (2. süreç) | `crates/opentaskbar-shell/src/watchdog.rs`, `tools/watchdog/watchdog.c`, `build.rs` | Yerleşik C PE, `--watchdog=<pid>:<token>`, 1 sn heartbeat, 4 sn × 3 kaçırma, clean-exit event'i, x64 `0x8664` / x86 `0x014C` |
 | Shell oturumu / `TaskbarCreated` | `crates/opentaskbar-shell/src/session.rs` | Kayıtlı mesaj, `wParam` kaynak etiketi (self/restore), idempotent yeniden kurulum |
 | Pencere takibi ve kuralları | `crates/opentaskbar-shell/src/tracker.rs`, `window_rules.rs` | Taskbar düğmesi olan gerçek uygulama pencereleri, cloak/hidden/sahip filtreleri |
-| Auto-hide / fullscreen | `crates/opentaskbar-app/src/dock/{mod,autohide,shell_buttons,messages,run}.rs`, `dock/layout.rs`, `platform/win32.rs` | Per-monitör 500 ms fullscreen taraması, shell overlay filtresi, flyout açıkken görünür kalma |
+| Auto-hide / fullscreen | `crates/opentaskbar-app/src/dock/{mod,autohide,shell_buttons,messages,run}.rs`, `dock/layout.rs`, `crates/opentaskbar-platform/src/monitors.rs` | Per-monitör 500 ms fullscreen taraması, shell overlay filtresi, flyout açıkken görünür kalma |
 | DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `crates/opentaskbar-widgets-ui/src/` | Fisheye, sürükle-bırak, 62 katalog widget'ı, on-demand GPUI Settings penceresi |
 | Paylaşılan veri | `crates/opentaskbar-core/src/paths.rs` | `%LOCALAPPDATA%\OpenTaskbar`: `settings.json`, `widget-data.json`, `log.txt`, `Themes\`, `secrets\`, journal'lar |
 | Deterministik kontroller | `crates/opentaskbar-core/tests/` | `shell_recovery.rs`, `production_seams.rs`, `i18n_parity.rs`, `dock_layout_extra.rs`, diğer sözleşme testleri |
