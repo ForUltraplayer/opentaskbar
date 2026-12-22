@@ -96,6 +96,38 @@ fn dialog_palette_follows_the_active_palette() {
     assert_ne!(light, dark);
 }
 
+#[test]
+fn accent_foreground_matches_settings_and_rejects_low_contrast_overrides() {
+    use opentaskbar_design::tokens::{Rgba, TokenMap, TokenValue};
+
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    let mut tokens = TokenMap::new();
+    tokens.insert(
+        "AccentBrush".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0x76, 0x76, 0x76)),
+    );
+    tokens.insert(
+        "AccentText".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(255, 255, 255)),
+    );
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(&tokens);
+    let preferred = Palette::for_dark(true).on_accent;
+    let settings = crate::components::UiTheme::new(true);
+    assert_eq!(preferred, 0xffff_ffff);
+    assert_eq!(preferred, settings.accent_fg);
+
+    tokens.insert(
+        "AccentText".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0x76, 0x76, 0x76)),
+    );
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(&tokens);
+    let readable = Palette::for_dark(true).on_accent;
+    assert_eq!(readable, crate::components::UiTheme::new(true).accent_fg);
+    assert!(contrast(readable, 0x7676_76ff) >= 4.5);
+    assert_ne!(readable, 0x7676_76ff);
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(TokenMap::new());
+}
+
 fn luminance(color: u32) -> f64 {
     let channel = |shift: u32| {
         let value = f64::from((color >> shift) & 0xff) / 255.0;

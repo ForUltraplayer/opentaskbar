@@ -144,7 +144,7 @@ impl Palette {
         let overlay = |alpha: u8| packed(p.text_primary, alpha);
 
         let accent = Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
-        let on_accent = accent.best_foreground(None, 4.5);
+        let on_accent = accent.best_foreground(opentaskbar_design::active_accent_text(), 4.5);
         let selected = Rgba::from_rgb(p.selected_fill.0, p.selected_fill.1, p.selected_fill.2);
         let selected_hover = selected.mix(
             Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),
