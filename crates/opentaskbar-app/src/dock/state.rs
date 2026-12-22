@@ -1758,6 +1758,8 @@ pub struct DockState {
     pub(crate) window_close_timer_ms: Option<u32>,
     /// Coalesced timer deadlines for the periodic UI wake sources.
     pub(crate) wakes: super::wake_scheduler::WakeScheduler,
+    /// Threadpool-timer delivery used only while the USER timer cannot be armed.
+    pub(crate) wake_fallback: Option<super::wake_scheduler::WakeFallback>,
     /// Deadline until which the close watcher stays at `WINDOW_CLOSE_FAST_MS`.
     pub(crate) window_close_fast_until: Option<Instant>,
     /// When each living tracked window was first seen hidden.
@@ -2556,6 +2558,7 @@ impl DockState {
             last_scroll_clip_inset: (false, false),
             window_close_timer_ms: None,
             wakes: super::wake_scheduler::WakeScheduler::default(),
+            wake_fallback: None,
             window_close_fast_until: None,
             window_hidden_since: HashMap::new(),
             recently_closed_keys: Vec::new(),
