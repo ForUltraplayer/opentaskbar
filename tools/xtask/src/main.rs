@@ -86,7 +86,9 @@ fn usage() {
         "Usage: cargo xtask gate <source|all|locale|i18n|docs|version|portable|manifests|msi|policy|readiness> [options]"
     );
     eprintln!("  locale     parity of the 25 Rust locale catalogs");
-    eprintln!("  docs       README editions, source-derived counts and local documentation links");
+    eprintln!(
+        "  docs       README editions, source-derived counts and local documentation links (--fix syncs the switcher and version tags)"
+    );
     eprintln!("  i18n       literal key validity and localized UI text arguments");
     eprintln!("  version    tag <-> Cargo workspace version <-> MSIX identity");
     eprintln!("  portable   PE architecture, sidecar DLLs and icon-worker smoke test");
@@ -111,6 +113,7 @@ fn run_gate(args: &[String]) -> Result<String, Vec<String>> {
         Some("all") => gate_batch::run(true, args),
         Some("locale") => locale::run(),
         Some("i18n") => i18n_lint::run(),
+        Some("docs") if args.iter().any(|arg| arg == "--fix") => docs::sync(),
         Some("docs") => docs::run(),
         Some("version") => version::run(option(args, "tag").as_deref()),
         Some("portable") => portable::run(

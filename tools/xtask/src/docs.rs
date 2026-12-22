@@ -571,6 +571,60 @@ pub(crate) fn run() -> Result<String, Vec<String>> {
     }
 }
 
+/// Rewrites only machine-owned, language-independent spans: the canonical
+/// language switcher line (copied verbatim from the English README) and stale
+/// stable version tags. Translated prose is never edited.
+pub(crate) fn sync() -> Result<String, Vec<String>> {
+    let root = repo_root();
+    let cargo = read(&root.join("Cargo.toml")).map_err(|error| vec![error])?;
+    let (version, _, _) = workspace_facts(&cargo).map_err(|error| vec![error])?;
+    let english = read(&root.join("README.md")).map_err(|error| vec![error])?;
+    let switcher = english
+        .lines()
+        .find(|line| line.starts_with("[English](README.md)"));
+    let readmes = readme_files(&root).map_err(|error| vec![error])?;
+    let mut changed = Vec::new();
+    for path in readmes {
+        let text = read(&path).map_err(|error| vec![error])?;
+        let updated = sync_text(&text, switcher, &version);
+        if updated != text {
+            fs::write(&path, &updated)
+                .map_err(|error| vec![format!("Cannot write {}: {error}", path.display())])?;
+            changed.push(path.display().to_string());
+        }
+    }
+    Ok(if changed.is_empty() {
+        "Docs sync: all README editions already current".to_owned()
+    } else {
+        format!("Docs sync: updated {}", changed.join(", "))
+    })
+}
+
+fn sync_text(text: &str, switcher: Option<&str>, version: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for chunk in text.split_inclusive('\n') {
+        let (body, ending) = match chunk.strip_suffix('\n') {
+            Some(rest) => match rest.strip_suffix('\r') {
+                Some(body) => (body, "\r\n"),
+                None => (rest, "\n"),
+            },
+            None => (chunk, ""),
+        };
+        let mut line = body.to_owned();
+        if let Some(switcher) = switcher
+            && line.starts_with("[English](README.md)")
+        {
+            switcher.clone_into(&mut line);
+        }
+        for stale in stale_stable_tags(&line, version) {
+            line = line.replacen(&stale, &format!("v{version}"), 1);
+        }
+        out.push_str(&line);
+        out.push_str(ending);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,5 +725,37 @@ mod tests {
                 vec!["crates/a".to_owned(), "tools/b".to_owned()]
             ))
         );
+    }
+
+    #[test]
+    fn sync_rewrites_only_machine_owned_spans() {
+        let switcher = "[English](README.md) · [Deutsch](README.de-DE.md)";
+        let text = format!(
+            "# Başlık\n\n{switcher}\n\nSürüm v0.3.5-stable kullanın; örnek v0.3.5-0123abcd.\n"
+        );
+        let updated = sync_text(&text, Some(switcher), "0.3.6-stable");
+        assert!(updated.contains("Sürüm v0.3.6-stable kullanın; örnek v0.3.5-0123abcd."));
+        assert!(updated.contains("# Başlık"));
+        assert_eq!(updated, sync_text(&updated, Some(switcher), "0.3.6-stable"));
+    }
+
+    #[test]
+    fn sync_copies_the_english_switcher_and_keeps_line_endings() {
+        let text = "[English](README.md) · [Eski](README.old.md)\r\nv0.3.5-stable\r\n";
+        let updated = sync_text(
+            text,
+            Some("[English](README.md) · [Deutsch](README.de-DE.md)"),
+            "0.3.6-stable",
+        );
+        assert_eq!(
+            updated,
+            "[English](README.md) · [Deutsch](README.de-DE.md)\r\nv0.3.6-stable\r\n"
+        );
+    }
+
+    #[test]
+    fn sync_leaves_non_stable_tags_alone() {
+        let text = "v0.3.5-0123abcd\nvX.Y.Z-stable\nv0.3.6-stable\n";
+        assert_eq!(sync_text(text, None, "0.3.6-stable"), text);
     }
 }
