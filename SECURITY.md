@@ -2,12 +2,19 @@
 
 ## Supported Versions
 
-Only the current release line of the Rust workspace receives security fixes.
+Security fixes are provided for the latest stable release only. Development
+builds and older releases are not supported; please reproduce the issue on the
+latest stable release before reporting it.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.3.6-stable (current 0.3.x line) | :white_check_mark: |
-| < 0.3.6 | :x: |
+| Latest stable release (currently 0.3.6-stable) | :white_check_mark: |
+| Older stable releases | :x: |
+| Development builds (`vX.Y.Z-<8-character SHA>`) | :x: |
+
+Microsoft Store installations are an official distribution channel and receive
+updates through the Store. GitHub Releases and portable builds can update from
+the in-app update check or by downloading the latest release.
 
 ## Reporting a Vulnerability
 
@@ -42,6 +49,6 @@ Please do not include live credentials, tokens or personal data in a report.
 - Provider credentials live only in local CLI/keyring stores or DPAPI-protected files under `%LOCALAPPDATA%\OpenTaskbar\secrets\`. They are never logged, passed on a command line or exported in backups.
 - Approved custom widgets can only request DPAPI-encrypted secrets in their own `widget:<slug>:<key>` namespace that are explicitly declared in that widget's `widget.json` `"secrets"` allowlist (omitting `"secrets"` grants none); requests for other or undeclared names are refused. Re-approving an edited manifest restarts the sidecar with the new code.
 - Theme/backup imports reject path traversal, absolute paths and unexpected entries; widget token overrides are capped and typed.
-- New release artifacts (`OpenTaskbar-{x64,x86}.exe/.msi`, `OpenTaskbar-{x64,x86}-portable.zip`) are covered by generated `checksums.txt`, a schemaVersion 4 `release-manifest.json` (retained as a CI technical artifact, not a published asset), SLSA provenance via `actions/attest` and an optional report-only VirusTotal scan. Each architecture ships one app EXE with its watchdog embedded. Only downloads from the official [Releases page](https://github.com/alztrk/opentaskbar/releases) are supported.
+- New release artifacts (`OpenTaskbar-{x64,x86}.exe/.msi`, `OpenTaskbar-{x64,x86}-portable.zip`) are covered by generated `checksums.txt`, a schemaVersion 4 `release-manifest.json` (retained as a CI technical artifact, not a published asset), SLSA provenance via `actions/attest` and an optional report-only VirusTotal scan. Each architecture ships one app EXE with its watchdog embedded. Only downloads from the official [Releases page](https://github.com/alztrk/opentaskbar/releases) or the [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8) are supported.
 
 General bug reports that are not security-sensitive belong in the [issue tracker](https://github.com/alztrk/opentaskbar/issues).

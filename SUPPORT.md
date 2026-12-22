@@ -5,6 +5,8 @@ Thank you for using OpenTaskbar. Use the channels below to get help, report bugs
 ## Where to Get Help
 
 - **Installation & setup:** Read [`docs/guides/installing.md`](docs/guides/installing.md) for MSI, portable EXE/ZIP, silent deployment, and package-manager instructions.
+- **Distribution channels & download verification:** See [`docs/guides/distribution.md`](docs/guides/distribution.md) for the official Microsoft Store, GitHub Releases and WinGet sources, plus the status of third-party catalogs.
+- **Troubleshooting:** See [`docs/guides/troubleshooting.md`](docs/guides/troubleshooting.md) for taskbar recovery, rendering problems and log locations.
 - **Themes & custom widgets:** Check [`docs/guides/themes.md`](docs/guides/themes.md) and [`docs/guides/custom-widgets.md`](docs/guides/custom-widgets.md).
 - **Bug reports:** Open an issue using the [Bug Report](https://github.com/alztrk/opentaskbar/issues/new?template=bug_report.yml) form.
 - **Feature requests:** Open an issue using the [Feature Request](https://github.com/alztrk/opentaskbar/issues/new?template=feature_request.yml) form.
@@ -27,13 +29,13 @@ Please review your logs and screenshots before posting and remove any personal t
 
 ## Restoring the Native Windows Taskbar
 
-If the Windows taskbar does not reappear after an unexpected exit, run this command in PowerShell from the folder containing the OpenTaskbar executable:
+If the Windows taskbar does not reappear after an unexpected exit, run this command in PowerShell. The MSI installs to `%LOCALAPPDATA%\Programs\OpenTaskbar` by default:
 
 ```powershell
-.\OpenTaskBar.exe --restore
+& "$env:LOCALAPPDATA\Programs\OpenTaskbar\OpenTaskBar.exe" --restore
 ```
 
-If the executable is located in another folder, provide the full path (for example, `& "C:\path\to\OpenTaskBar.exe" --restore`). You can also restart Windows Explorer from Task Manager or disable taskbar replacement in Settings (`ReplaceWindowsTaskbar`).
+For a portable copy or a custom install folder, use that path instead (for example, `.\OpenTaskBar.exe --restore` from the executable's folder, or `& "C:\path\to\OpenTaskBar.exe" --restore`). You can also restart Windows Explorer from Task Manager or disable taskbar replacement in Settings (`ReplaceWindowsTaskbar`).
 
 ## Safety Notice for GitHub Issues
 
