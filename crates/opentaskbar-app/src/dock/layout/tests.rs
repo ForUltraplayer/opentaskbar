@@ -577,6 +577,25 @@ fn no_overlap_max_scale_handles_small_peaks_and_non_finite_values() {
 }
 
 #[test]
+fn no_overlap_max_scale_survives_a_peak_below_the_default_floor() {
+    // #653: `(1.0 + delta).clamp(1.08, configured_max)` ters sınırlarla
+    // panikliyordu: configured_max 1.0..1.08 aralığındayken min > max olur
+    // (MagnifySize 101..107). Her değer sonlu ve [1.0, configured_max]
+    // içinde kalmalı.
+    for configured in [1.001, 1.01, 1.05, 1.079, 1.08] {
+        let max = compute_no_overlap_max_scale(45.0, 38.0, configured);
+        assert!(max.is_finite(), "{configured} -> {max}");
+        assert!((1.0..=configured).contains(&max), "{configured} -> {max}");
+        // Aynı tepe değeri hover bütçesi yolundan (capture_expansion_budget ->
+        // compute_effective_max_scale -> compute_no_overlap_max_scale) da
+        // paniklememeli.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(budget.effective_max_scale.is_finite());
+        assert!(budget.effective_max_scale <= configured);
+    }
+}
+
+#[test]
 fn expansion_budget_is_continuous_under_overflow() {
     assert_eq!(free_expansion(100.0, 20.0, 0.0), 80.0);
     assert!((free_expansion(100.0, 20.0, 10.0) - 70.5).abs() < 0.001);
