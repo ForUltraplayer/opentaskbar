@@ -1465,6 +1465,20 @@ fn drain_replayed_win_down() {
     release_replayed_win_down(VK_RWIN);
 }
 
+/// Clears the per-key state owned by `win_key_hook`. Only an actual hook
+/// install or removal may do this: resetting on every settings sync would drop
+/// a swallowed Win press mid-chord and lose the Win+D/digit latch while the key
+/// is still held.
+fn reset_win_key_hook_state() {
+    drain_replayed_win_down();
+    WIN_KEY_ALONE.with(|flag| flag.set(false));
+    WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+    WIN_SLOT_KEY_LATCH.with(|latch| latch.set(0));
+    // A buffered press whose keyup will now pass unanswered must not leak into
+    // the next press after the hook is reinstalled.
+    BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+}
+
 /// Injects a complete Win tap in one `SendInput` batch, so the down and up stay
 /// adjacent in the input stream and the down can never be split from its up.
 fn inject_win_tap(vk_code: u16) {
@@ -2258,14 +2272,9 @@ impl DockHookThread {
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                         if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_KEYBOARD {
                             let enabled = msg.wParam != 0;
-                            drain_replayed_win_down();
-                            WIN_KEY_ALONE.with(|flag| flag.set(false));
-                            WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                            // A buffered press whose keyup will now pass unanswered must not
-                            // leak into the next press after the hook is reinstalled.
-                            BUFFERED_WIN_KEY.with(|slot| slot.set(None));
                             if enabled {
                                 if keyboard_hook.is_null() {
+                                    reset_win_key_hook_state();
                                     keyboard_hook = SetWindowsHookExW(
                                         WH_KEYBOARD_LL,
                                         Some(win_key_hook),
@@ -2281,6 +2290,7 @@ impl DockHookThread {
                                     }
                                 }
                             } else if !keyboard_hook.is_null() {
+                                reset_win_key_hook_state();
                                 let _ = UnhookWindowsHookEx(keyboard_hook);
                                 keyboard_hook = std::ptr::null_mut();
                             }
