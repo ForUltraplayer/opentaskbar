@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, POINT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, POINT,
+};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -703,15 +705,21 @@ pub(crate) fn process_image_path(pid: u32) -> String {
         if handle.is_null() {
             return String::new();
         }
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut len);
+        let path = process_image_path_from_handle(handle);
         CloseHandle(handle);
-        if ok != 0 && len > 0 {
-            String::from_utf16_lossy(&buf[..len as usize])
-        } else {
-            String::new()
-        }
+        path
+    }
+}
+
+fn process_image_path_from_handle(handle: HANDLE) -> String {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: the caller keeps the query handle open and both outputs are local.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut len) };
+    if ok != 0 && len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
     }
 }
 

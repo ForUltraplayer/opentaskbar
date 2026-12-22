@@ -20,14 +20,21 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use opentaskbar_shell::native_tray;
-use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_TIMEOUT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM,
@@ -42,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{
     LiveTrayIcon, LiveTrayKey, LiveTrayStore, MAX_LIVE_TRAY_ICONS, NIM_DELETE, ParsedTrayEvent,
     SHELL_TRAY_MIN_BYTES, TrayValidationCandidate, parse_shell_tray_data, process_image_path,
-    tray_icon_may_have_changed, validated_visible_icons,
+    process_image_path_from_handle, tray_icon_may_have_changed, validated_visible_icons,
 };
 use crate::win32_helpers::wide;
 
@@ -52,6 +59,44 @@ thread_local! {
     /// dock surface that already shows it.
     static LAST_DECODED_HANDLES: RefCell<HashMap<LiveTrayKey, usize>> =
         RefCell::new(HashMap::new());
+    /// The latest sender often submits animated icons at frame cadence.
+    static LAST_PROCESS_IMAGE: RefCell<Option<(u32, OwnedHandle, String)>> =
+        const { RefCell::new(None) };
+}
+
+fn tray_process_image_path(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    LAST_PROCESS_IMAGE.with(|cached| {
+        let mut cached = cached.borrow_mut();
+        if let Some((owner, handle, path)) = cached.as_ref()
+            && *owner == pid
+            // SAFETY: the owned handle remains open during the nonblocking wait.
+            && unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_TIMEOUT
+        {
+            return path.clone();
+        }
+        *cached = None;
+        // SAFETY: the returned handle is owned on success and only grants query and wait access.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZATION_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            return process_image_path(pid);
+        }
+        // SAFETY: OpenProcess returned a new handle whose ownership is transferred here.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let path = process_image_path_from_handle(handle.as_raw_handle());
+        if !path.is_empty() {
+            *cached = Some((pid, handle, path.clone()));
+        }
+        path
+    })
 }
 
 fn tray_event_identity(event: &ParsedTrayEvent) -> LiveTrayKey {
@@ -610,9 +655,18 @@ unsafe extern "system" fn spy_wnd_proc(
                     // Skip our own hosted pinned-tray mirror icons so we never
                     // list OpenTaskbar's own duplicate icons.
                     if pid != std::process::id() && (pid != 0 || event.guid.is_some()) {
-                        let exe_path = process_image_path(pid);
+                        let exe_path = tray_process_image_path(pid);
                         let identity = tray_event_identity(&event);
                         if event.message == NIM_DELETE {
+                            LAST_PROCESS_IMAGE.with(|cached| {
+                                if cached
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|(owner, _, _)| *owner == pid)
+                                {
+                                    *cached.borrow_mut() = None;
+                                }
+                            });
                             // A later registration may reuse the handle number.
                             LAST_DECODED_HANDLES.with(|slot| {
                                 slot.borrow_mut().remove(&identity);
@@ -1020,15 +1074,5 @@ pub fn cached_snapshot() -> Vec<LiveTrayIcon> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_tray_payload_size_is_bounded() {
-        let min = SHELL_TRAY_MIN_BYTES as u32;
-        assert!(!shell_tray_payload_size_supported(min - 1));
-        assert!(shell_tray_payload_size_supported(min));
-        assert!(shell_tray_payload_size_supported(SHELL_TRAY_MAX_BYTES));
-        assert!(!shell_tray_payload_size_supported(SHELL_TRAY_MAX_BYTES + 1));
-    }
-}
+#[path = "../../tests/unit/live_tray_spy_tests.rs"]
+mod tests;
