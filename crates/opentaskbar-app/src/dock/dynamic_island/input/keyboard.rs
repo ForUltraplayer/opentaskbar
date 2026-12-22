@@ -4,6 +4,24 @@
 use crate::dock::dynamic_island::*;
 use crate::dock::{hiword_i16, loword_i16};
 
+pub(crate) fn clock_day_key(day: u32, days: u32, key: u16, rtl: bool) -> Option<u32> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_UP};
+    if !(1..=days).contains(&day) {
+        return None;
+    }
+    let next = match key {
+        VK_LEFT if rtl => day.saturating_add(1),
+        VK_RIGHT if !rtl => day.saturating_add(1),
+        VK_LEFT | VK_RIGHT => day.saturating_sub(1),
+        VK_UP => day.saturating_sub(7),
+        VK_DOWN => day.saturating_add(7),
+        VK_HOME => 1,
+        VK_END => days,
+        _ => return None,
+    };
+    Some(next.clamp(1, days))
+}
+
 impl DynamicIslandWindow {
     pub(crate) fn move_widget_order(&mut self, wid: &str, offset: i32) {
         let moved = policy::move_widget(&self.page_ids, wid, offset);
@@ -68,6 +86,14 @@ impl DynamicIslandWindow {
             self.accessible
                 .announce_focus(self.hwnd as HWND, AccessibleTarget::MediaSeek);
         }
+        if self.hovered_action != overlay_button
+            && let Some((year, month, day)) = self.focused_clock_day()
+        {
+            self.accessible.announce_focus(
+                self.hwnd as HWND,
+                AccessibleTarget::ClockDay(year, month, day),
+            );
+        }
         if self.island.expanded
             && self.current_presentation() == Presentation::Full
             && self.hovered_action != overlay_button
@@ -86,6 +112,9 @@ impl DynamicIslandWindow {
         if self.clock_note_input_focused {
             if vk == VK_ESCAPE {
                 self.close_clock_notes_drawer();
+            } else if vk == VK_TAB {
+                self.set_clock_note_input_focused(false);
+                self.render_all();
             } else if vk == VK_RETURN {
                 self.commit_clock_note();
             } else if vk == VK_BACK && self.clock_note_draft.pop().is_some() {
@@ -123,7 +152,9 @@ impl DynamicIslandWindow {
             return;
         }
         if self.current_presentation() == Presentation::Full
-            && (self.adjust_focused_system_slider(vk) || self.adjust_focused_media_seek(vk))
+            && (self.adjust_focused_system_slider(vk)
+                || self.adjust_focused_media_seek(vk)
+                || self.adjust_focused_clock_day(vk))
         {
             return;
         }
@@ -179,8 +210,11 @@ impl DynamicIslandWindow {
                                 .as_ref()
                                 .map_or(0, |system| system.sliders.len())
                     });
-                    let detail_btn_count =
-                        detail_btn_count + usize::from(self.media_seek_value().is_some());
+                    let detail_btn_count = detail_btn_count
+                        + usize::from(self.media_seek_value().is_some())
+                        + self
+                            .clock_calendar
+                            .map_or(0, |(_, _, grid)| grid.days_in_month as usize);
                     if self.island.expanded && detail_btn_count > 0 {
                         self.hovered_action =
                             island_key_cycle_index(self.hovered_action, detail_btn_count, shift);
@@ -199,6 +233,10 @@ impl DynamicIslandWindow {
                         self.move_page(if shift { -1 } else { 1 });
                     }
                 } else if vk == VK_RETURN || vk == VK_SPACE {
+                    if let Some(day) = self.focused_clock_day() {
+                        self.toggle_clock_selected_day(day);
+                        return;
+                    }
                     if self.focused_system_slider().is_some() || self.focused_media_seek().is_some()
                     {
                         return;
@@ -219,6 +257,41 @@ impl DynamicIslandWindow {
                 }
             }
         }
+    }
+
+    pub(crate) fn focused_clock_day(&self) -> Option<(i32, u32, u32)> {
+        if !self.island.expanded || self.current_presentation() != Presentation::Full {
+            return None;
+        }
+        let (year, month, grid) = self.clock_calendar?;
+        let first = self.detail_layout.as_ref()?.buttons.len();
+        let index = self.hovered_action?.checked_sub(first)?;
+        let day = u32::try_from(index).ok()?.checked_add(1)?;
+        (day <= grid.days_in_month).then_some((year, month, day))
+    }
+
+    fn adjust_focused_clock_day(&mut self, key: u16) -> bool {
+        let Some((_, _, day)) = self.focused_clock_day() else {
+            return false;
+        };
+        let Some((_, _, grid)) = self.clock_calendar else {
+            return false;
+        };
+        let Some(next) = clock_day_key(
+            day,
+            grid.days_in_month,
+            key,
+            opentaskbar_ui::direction::direction().is_rtl(),
+        ) else {
+            return false;
+        };
+        if next != day
+            && let Some(layout) = self.detail_layout.as_ref()
+        {
+            self.hovered_action = Some(layout.buttons.len() + (next - 1) as usize);
+            self.render_all();
+        }
+        true
     }
 
     fn focused_media_seek(&mut self) -> Option<u8> {

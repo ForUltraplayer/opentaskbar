@@ -219,6 +219,7 @@ impl DynamicIslandWindow {
             hovered_action: None,
             pressed_action: None,
             clock_selected_day: None,
+            clock_calendar: None,
             clock_hovered_day: None,
             clock_note_draft: String::new(),
             clock_note_input_focused: false,
@@ -1996,6 +1997,7 @@ impl DynamicIslandWindow {
         spec: widgets::IslandDetailSpec,
         card: &widgets::island_system::SystemCard,
     ) -> bool {
+        self.clock_calendar = None;
         let dpi = self.dpi();
         let bottom_inset = if self.groups.len() > 1 {
             DETAILS_BOTTOM_WITH_DOTS_DIPS
@@ -2085,7 +2087,9 @@ impl DynamicIslandWindow {
                 selected_day: self.clock_selected_day,
                 note_draft: &self.clock_note_draft,
                 note_input_focused: self.clock_note_input_focused,
-                hovered_day: self.clock_hovered_day,
+                hovered_day: self
+                    .clock_hovered_day
+                    .or_else(|| self.focused_clock_day().map(|(_, _, day)| day)),
                 hovered_drawer_target: self.clock_hovered_drawer_target,
             },
         }
@@ -2114,6 +2118,17 @@ impl DynamicIslandWindow {
             let inputs = self.detail_inputs(self.height_dips());
             let mut runtime = self.runtime;
             let model = build_detail_model(runtime.get(), &id, &inputs);
+            self.clock_calendar = model.clock.as_ref().map(|clock| {
+                (
+                    clock.year,
+                    clock.month,
+                    widgets::telemetry::CalendarGridInfo::new(
+                        clock.year,
+                        clock.month,
+                        clock.first_day_of_week,
+                    ),
+                )
+            });
             if model.clock.is_some() {
                 self.clock_note_ids.clone_from(&model.clock_note_ids);
             }
@@ -2178,6 +2193,7 @@ impl DynamicIslandWindow {
         }
 
         self.detail_page_id = None;
+        self.clock_calendar = None;
         self.detail_spec = None;
         self.detail_layout = None;
         if self.page_ids.is_empty() {

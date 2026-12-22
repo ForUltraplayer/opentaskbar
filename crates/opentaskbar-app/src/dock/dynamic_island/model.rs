@@ -518,6 +518,8 @@ pub struct DynamicIslandWindow {
     pub(crate) pressed_action: Option<usize>,
     /// Selected calendar day `(year, month, day)` for the Dynamic Island Clock bottom note drawer.
     pub(crate) clock_selected_day: Option<(i32, u32, u32)>,
+    /// Calendar geometry from the last painted clock detail.
+    pub(crate) clock_calendar: Option<(i32, u32, widgets::telemetry::CalendarGridInfo)>,
     pub(crate) clock_hovered_day: Option<u32>,
     pub(crate) clock_note_draft: String,
     pub(crate) clock_note_input_focused: bool,

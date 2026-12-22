@@ -2551,6 +2551,23 @@ pub fn island_clock_detail_layout_with_notes(
     }
 }
 
+/// Bounds of an in-month calendar cell, using the same grid as painting and hit testing.
+pub(crate) fn clock_calendar_day_rect(
+    cal_grid: DipRect,
+    grid: crate::widgets::telemetry::CalendarGridInfo,
+    day: u32,
+) -> Option<DipRect> {
+    if !(1..=grid.days_in_month).contains(&day) {
+        return None;
+    }
+    let cell = grid.leading_blanks + day - 1;
+    let width = (cal_grid.2 - cal_grid.0) / 7.0;
+    let height = (cal_grid.3 - cal_grid.1) / grid.week_rows as f32;
+    let left = cal_grid.0 + (cell % 7) as f32 * width;
+    let top = cal_grid.1 + (cell / 7) as f32 * height;
+    Some((left, top, left + width, top + height))
+}
+
 /// Maps a DIP point inside `cal_grid` to the in-month day (`1..=days_in_month`),
 /// or `None` when the pointer is outside the grid or over an adjacent-month cell.
 #[must_use]

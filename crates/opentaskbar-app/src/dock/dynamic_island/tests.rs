@@ -66,6 +66,54 @@ fn island_key_cycle_index_wraps_forward_and_backward() {
     assert_eq!(island_key_cycle_index(Some(usize::MAX), 0, true), None);
 }
 
+#[test]
+fn clock_day_navigation_respects_month_boundaries_and_direction() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
+    };
+    assert_eq!(clock_day_key(1, 29, VK_LEFT, false), Some(1));
+    assert_eq!(clock_day_key(29, 29, VK_RIGHT, false), Some(29));
+    assert_eq!(clock_day_key(10, 29, VK_LEFT, true), Some(11));
+    assert_eq!(clock_day_key(10, 29, VK_RIGHT, true), Some(9));
+    assert_eq!(clock_day_key(10, 29, VK_UP, false), Some(3));
+    assert_eq!(clock_day_key(25, 29, VK_DOWN, false), Some(29));
+    assert_eq!(clock_day_key(12, 29, VK_HOME, false), Some(1));
+    assert_eq!(clock_day_key(12, 29, VK_END, false), Some(29));
+    assert_eq!(clock_day_key(0, 29, VK_RIGHT, false), None);
+    assert_eq!(clock_day_key(30, 29, VK_RIGHT, false), None);
+    assert_eq!(clock_day_key(1, 29, 0, false), None);
+}
+
+#[test]
+fn clock_day_accessible_rects_match_pointer_hit_testing() {
+    let rect = (13.0, 27.0, 248.0, 173.0);
+    for year in [2024, 2025, 2026] {
+        for month in 1..=12 {
+            for first in 0..7 {
+                let grid = widgets::telemetry::CalendarGridInfo::new(year, month, first);
+                assert!(clock_calendar_day_rect(rect, grid, 0).is_none());
+                assert!(clock_calendar_day_rect(rect, grid, grid.days_in_month + 1).is_none());
+                for day in 1..=grid.days_in_month {
+                    let (left, top, right, bottom) =
+                        clock_calendar_day_rect(rect, grid, day).expect("valid day");
+                    assert_eq!(
+                        hit_clock_calendar_day(
+                            rect,
+                            year,
+                            month,
+                            first,
+                            (left + right) / 2.0,
+                            (top + bottom) / 2.0
+                        ),
+                        Some(day),
+                        "{year}-{month}-{day}, first weekday {first}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn pages() -> Vec<String> {
     ["clock", "focus", "media"].map(str::to_owned).to_vec()
 }

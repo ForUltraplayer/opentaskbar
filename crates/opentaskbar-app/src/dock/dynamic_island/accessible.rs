@@ -32,8 +32,8 @@ const WM_SYNC_SLIDER_VALUE: u32 = WM_APP + 0x0D;
 // TBM_GETPOS is defined as WM_USER in Commctrl.h.
 const TBM_GET_POSITION: u32 = WM_USER;
 
-/// Four header controls, nine page dots, six system actions and two sliders.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 21;
+/// Four header controls, nine page dots and up to 31 calendar days.
+pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 44;
 
 /// What an element activates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,7 @@ pub(crate) enum AccessibleTarget {
     Detail(usize),
     Slider(SystemSlider),
     MediaSeek,
+    ClockDay(i32, u32, u32),
 }
 
 /// Stable token of `target`. Tokens never change meaning, so a queued invocation
@@ -58,9 +59,10 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
         },
         AccessibleTarget::Overlay(IslandOverlayButton::Dismiss) => 5,
         // Detail tokens are allocated per action lifetime and never reused.
-        AccessibleTarget::Detail(_) | AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek => {
-            0
-        }
+        AccessibleTarget::Detail(_)
+        | AccessibleTarget::Slider(_)
+        | AccessibleTarget::MediaSeek
+        | AccessibleTarget::ClockDay(..) => 0,
     }
 }
 
@@ -75,6 +77,7 @@ pub(crate) enum AccessibleName {
     Next,
     Page { index: usize, count: usize },
     Dismiss,
+    Date(i32, u32, u32),
     Detail,
 }
 
@@ -93,6 +96,12 @@ impl AccessibleName {
                 Cow::Owned(loc::t(loc::Key::WindowPickerPage.args(&[&page, &pages])))
             }
             Self::Dismiss => Cow::Borrowed(loc::t(loc::Key::Close)),
+            Self::Date(year, month, day) => Cow::Owned(widgets::telemetry::format_long_date(
+                loc::language(),
+                year,
+                month,
+                day,
+            )),
             Self::Detail => Cow::Borrowed(""),
         }
     }
@@ -566,7 +575,7 @@ impl AccessibleElements {
         // Retire detail buttons when their page or action disappears. A queued
         // invocation for an old token must never activate a replacement action.
         self.items.retain(|item| {
-            if item.detail.is_none() {
+            if item.detail.is_none() && !matches!(item.target, AccessibleTarget::ClockDay(..)) {
                 return true;
             }
             let present = elements.iter().any(|element| item.matches(element));
@@ -582,7 +591,9 @@ impl AccessibleElements {
             } else {
                 self.reserve();
                 let mut element = element;
-                if element.detail.is_some() {
+                if element.detail.is_some()
+                    || matches!(element.target, AccessibleTarget::ClockDay(..))
+                {
                     let Some(token) = self.allocate_detail_token() else {
                         continue;
                     };
@@ -661,6 +672,9 @@ impl AccessibleElements {
 
 impl Item {
     fn matches(&self, element: &AccessibleElement<'_>) -> bool {
+        if matches!(element.target, AccessibleTarget::ClockDay(..)) {
+            return self.target == element.target;
+        }
         match element.detail {
             Some(detail) => {
                 self.target == element.target
@@ -701,6 +715,35 @@ impl DynamicIslandWindow {
         }
         let mut elements = [AccessibleElement::EMPTY; MAX_ACCESSIBLE_ELEMENTS];
         let mut count = self.collect_accessible_elements(&mut elements);
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
+            && let (Some((year, month, grid)), Some(clock)) = (
+                self.clock_calendar,
+                self.detail_layout
+                    .as_ref()
+                    .and_then(|layout| layout.clock.as_ref()),
+            )
+        {
+            for day in 1..=grid.days_in_month {
+                let Some(rect) = clock_calendar_day_rect(clock.cal_grid, grid, day) else {
+                    continue;
+                };
+                let Some(slot) = elements.get_mut(count) else {
+                    break;
+                };
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::ClockDay(year, month, day),
+                    name: AccessibleName::Date(year, month, day),
+                    checked: Some(self.clock_selected_day == Some((year, month, day))),
+                    value: None,
+                    rect: self.client_rect_px(rect),
+                    label_rect: None,
+                    detail: None,
+                };
+                count += 1;
+            }
+        }
         if self.current_presentation() == Presentation::Full
             && self.island.expanded
             && let (Some(page), Some(spec), Some(layout)) = (
@@ -1005,6 +1048,16 @@ impl DynamicIslandWindow {
                     self.dispatch_detail_button(index);
                 }
             }
+            AccessibleTarget::ClockDay(year, month, day) => {
+                if self.current_presentation() == Presentation::Full
+                    && self.island.expanded
+                    && self.clock_calendar.is_some_and(|(y, m, grid)| {
+                        y == year && m == month && (1..=grid.days_in_month).contains(&day)
+                    })
+                {
+                    self.toggle_clock_selected_day((year, month, day));
+                }
+            }
             AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek => {}
         }
     }
@@ -1157,6 +1210,86 @@ unsafe extern "system" fn element_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_controls_keep_tokens_until_the_date_disappears() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BM_GETCHECK, CreateWindowExW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
+        };
+
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                destroy_child(self.0);
+            }
+        }
+
+        let class = wide("STATIC");
+        // SAFETY: the hidden parent belongs to this test thread and is released by `Parent`.
+        let parent = Parent(unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                30,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        });
+        assert!(!parent.0.is_null());
+        let date = |month, checked| AccessibleElement {
+            token: 0,
+            target: AccessibleTarget::ClockDay(2026, month, 12),
+            name: AccessibleName::Date(2026, month, 12),
+            checked: Some(checked),
+            value: None,
+            rect: (0, 0, 24, 24),
+            label_rect: None,
+            detail: None,
+        };
+        let mut controls = AccessibleElements::default();
+        controls.sync(parent.0, &[date(12, false)], true);
+        let first = controls.items.first().expect("calendar control");
+        let token = first.token;
+        let child = first.hwnd as HWND;
+        controls.sync(parent.0, &[date(12, true)], true);
+        assert_eq!(
+            controls.target(token),
+            Some(AccessibleTarget::ClockDay(2026, 12, 12))
+        );
+        // SAFETY: the child is still live and owned by this thread.
+        unsafe {
+            assert_eq!(SendMessageW(child, BM_GETCHECK, 0, 0), 1);
+            SendMessageW(child, BM_CLICK, 0, 0);
+            let mut message = std::mem::MaybeUninit::<MSG>::uninit();
+            assert_ne!(
+                PeekMessageW(
+                    message.as_mut_ptr(),
+                    parent.0,
+                    WM_APP_ISLAND_ACCESSIBLE_INVOKE,
+                    WM_APP_ISLAND_ACCESSIBLE_INVOKE,
+                    PM_REMOVE
+                ),
+                0
+            );
+            assert_eq!(message.assume_init().wParam, token);
+        }
+        controls.sync(parent.0, &[date(1, false)], true);
+        assert_eq!(controls.target(token), None);
+        assert_ne!(
+            controls.items.first().expect("new calendar control").token,
+            token
+        );
+        for item in controls.items.drain(..) {
+            item.destroy();
+        }
+    }
 
     #[test]
     fn media_seek_requires_a_track_and_a_valid_seekable_timeline() {

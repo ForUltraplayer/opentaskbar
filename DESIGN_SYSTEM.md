@@ -391,7 +391,11 @@ for its page and action lifetime. Removing the action retires the token so a
 queued invocation cannot activate a replacement. Keyboard traversal announces
 the focused action through the same bridge. System sliders and the seekable
 media timeline use native trackbars.
-Other specialized card controls, including calendar cells, still need accessibility coverage.
+Clock calendar days are exposed as named native controls using the same cell
+geometry as pointer hit testing. Tab traverses the days, arrow keys follow the
+layout direction, and Home/End select the first or last day. Changing the month
+retires the old day tokens. The notes drawer and other specialized card controls
+still need accessibility coverage.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
 edit mode also require further native accessibility verification and coverage.
 Windows screen-reader behavior requires a live test.
