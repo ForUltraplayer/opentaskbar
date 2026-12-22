@@ -11,6 +11,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
 
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows::ApplicationModel::{StartupTask, StartupTaskState};
@@ -94,6 +95,45 @@ pub fn startup_policy() -> StartupPolicy {
 /// in-app update checker.
 pub fn supports_in_app_updates() -> bool {
     !is_packaged()
+}
+
+/// How this executable was installed, reported in diagnostic packages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstallChannel {
+    Store,
+    Msi,
+    Portable,
+}
+
+fn path_under(path: &Path, root: &Path) -> bool {
+    let path = path.to_string_lossy().to_lowercase();
+    let root = root.to_string_lossy().to_lowercase();
+    !root.is_empty() && path.starts_with(&root)
+}
+
+/// Installation channel from package identity and executable location.
+#[must_use]
+pub fn detect_install_channel(
+    packaged: bool,
+    exe: &Path,
+    program_files: Option<&Path>,
+) -> InstallChannel {
+    if packaged {
+        InstallChannel::Store
+    } else if program_files.is_some_and(|root| path_under(exe, root)) {
+        InstallChannel::Msi
+    } else {
+        InstallChannel::Portable
+    }
+}
+
+/// Installation channel of the running process.
+#[must_use]
+pub fn install_channel() -> InstallChannel {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    detect_install_channel(is_packaged(), &exe, program_files.as_deref())
 }
 
 // ---------------------------------------------------------------------------
