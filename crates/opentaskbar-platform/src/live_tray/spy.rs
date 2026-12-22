@@ -70,6 +70,16 @@ pub use cache::recovered_callback;
 /// `COPYDATASTRUCT.dwData` value for `Shell_NotifyIconW` packets.
 const COPYDATA_TRAY_NOTIFY: usize = 1;
 
+/// Upper bound for a `SHELLTRAYDATA` payload. The largest documented
+/// `NOTIFYICONDATAW` (Vista+, 64-bit) is under 1 KiB; 4 KiB leaves room for
+/// layout growth while keeping a hostile sender from driving large parse work.
+const SHELL_TRAY_MAX_BYTES: u32 = 4 * 1024;
+
+/// Whether `size` can describe a real `SHELLTRAYDATA` notification packet.
+fn shell_tray_payload_size_supported(size: u32) -> bool {
+    (SHELL_TRAY_MIN_BYTES as u32..=SHELL_TRAY_MAX_BYTES).contains(&size)
+}
+
 /// Matches `opentaskbar_shell::taskbar::broadcast_wparam("self")`.
 const SELF_BROADCAST_WPARAM: usize = 1;
 
@@ -538,11 +548,9 @@ unsafe extern "system" fn spy_wnd_proc(
             let cds = unsafe { &*(lparam as *const CopyDataStruct) };
             // Cap WM_COPYDATA payload before forming a slice (max valid
             // SHELLTRAYDATA layout is < 1 KiB; avoids UB on x86 and huge reads).
-            const MAX_SHELL_TRAY_BYTES: u32 = 4096;
             if cds.tag == COPYDATA_TRAY_NOTIFY
                 && !cds.payload.is_null()
-                && cds.size >= SHELL_TRAY_MIN_BYTES as u32
-                && cds.size <= MAX_SHELL_TRAY_BYTES
+                && shell_tray_payload_size_supported(cds.size)
             {
                 // SAFETY: `payload` holds `size` readable bytes for `WM_COPYDATA`.
                 let bytes = unsafe {
@@ -943,4 +951,18 @@ pub fn cached_snapshot() -> Vec<LiveTrayIcon> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .visible_icons()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_tray_payload_size_is_bounded() {
+        let min = SHELL_TRAY_MIN_BYTES as u32;
+        assert!(!shell_tray_payload_size_supported(min - 1));
+        assert!(shell_tray_payload_size_supported(min));
+        assert!(shell_tray_payload_size_supported(SHELL_TRAY_MAX_BYTES));
+        assert!(!shell_tray_payload_size_supported(SHELL_TRAY_MAX_BYTES + 1));
+    }
 }
