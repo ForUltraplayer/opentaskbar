@@ -134,7 +134,9 @@ impl SettingsView {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::Compact,
+                            )))
                             .line_height(px(fonts::scaled_size(15.0)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.text_primary))
@@ -144,7 +146,9 @@ impl SettingsView {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(fonts::scaled_size(11.0)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::Metadata,
+                            )))
                             .line_height(px(fonts::scaled_size(14.0)))
                             .text_color(rgba(t.text_secondary))
                             .child(*description),

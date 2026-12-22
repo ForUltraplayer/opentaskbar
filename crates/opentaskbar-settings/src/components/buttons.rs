@@ -1,5 +1,6 @@
 #![allow(clippy::unreadable_literal)]
 use gpui::CursorStyle;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{
     Button, ButtonStyleOverride, ButtonVariant as PlainButtonVariant, SegmentedControl, Tooltip,
 };
@@ -661,7 +662,7 @@ fn hold_stepper_button(
             .rounded(px(CONTROL_INNER_RADIUS))
             .border_1()
             .border_color(rgba(0))
-            .text_size(px(fonts::scaled_size(13.0)))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
             .text_color(rgba(theme.text_primary))
             .child(label);
         if enabled {
@@ -832,7 +833,7 @@ pub(crate) fn sidebar_nav_item(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(fonts::scaled_size(13.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
                                 .font_weight(if active {
                                     gpui::FontWeight::SEMIBOLD
                                 } else {

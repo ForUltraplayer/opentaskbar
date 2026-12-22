@@ -1740,7 +1740,9 @@ impl SettingsView {
                             .child(icon_glyph("\u{E7F4}", 15.0, t.accent))
                             .child(
                                 div()
-                                    .text_size(px(fonts::scaled_size(13.0)))
+                                    .text_size(px(fonts::scaled_role_size(
+                                        opentaskbar_design::tokens::TypeRole::RowTitle,
+                                    )))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgba(t.text_primary))
                                     .child(sel_summary),
