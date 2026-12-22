@@ -1091,4 +1091,9 @@ fn entry_file_hash_fails_closed_past_limit_and_quotes_windows_args() {
     let mut plain = String::new();
     quote_windows_arg("widget.py", &mut plain);
     assert_eq!(plain, "widget.py");
+
+    assert!(build_windows_command_line(Path::new("tool.exe"), &["a\0b".to_owned()]).is_err());
+    let nul_manifest = r#"{"name":"Bad","exec":["tool.exe","a\u0000b"]}"#;
+    let nul_val = parse_json_lenient(nul_manifest).expect("parse json");
+    assert!(parse_manifest(&nul_val, nul_manifest, "bad", dir.path(), "h").is_none());
 }

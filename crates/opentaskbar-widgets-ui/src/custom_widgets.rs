@@ -93,8 +93,10 @@ const MAX_POLL_SECS: u32 = 86_400;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
 const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 const WAIT_OBJECT_0: u32 = 0;
 const WAIT_TIMEOUT: u32 = 0x0000_0102;
@@ -194,6 +196,11 @@ struct StartupInfoW {
     h_std_error: HANDLE,
 }
 #[repr(C)]
+struct StartupInfoExW {
+    startup_info: StartupInfoW,
+    lp_attribute_list: *mut c_void,
+}
+#[repr(C)]
 struct ProcessInformation {
     h_process: HANDLE,
     h_thread: HANDLE,
@@ -204,12 +211,14 @@ struct ProcessInformation {
 const _: () = {
     assert!(size_of::<SecurityAttributes>() == 24);
     assert!(size_of::<StartupInfoW>() == 104);
+    assert!(size_of::<StartupInfoExW>() == 112);
     assert!(size_of::<ProcessInformation>() == 24);
 };
 #[cfg(target_arch = "x86")]
 const _: () = {
     assert!(size_of::<SecurityAttributes>() == 12);
     assert!(size_of::<StartupInfoW>() == 68);
+    assert!(size_of::<StartupInfoExW>() == 72);
     assert!(size_of::<ProcessInformation>() == 16);
 };
 unsafe extern "system" {
@@ -224,6 +233,22 @@ unsafe extern "system" {
         size: u32,
     ) -> i32;
     fn SetHandleInformation(handle: HANDLE, mask: u32, flags: u32) -> i32;
+    fn InitializeProcThreadAttributeList(
+        attribute_list: *mut c_void,
+        attribute_count: u32,
+        flags: u32,
+        size: *mut usize,
+    ) -> i32;
+    fn UpdateProcThreadAttribute(
+        attribute_list: *mut c_void,
+        flags: u32,
+        attribute: usize,
+        value: *const c_void,
+        size: usize,
+        previous_value: *mut c_void,
+        return_size: *mut usize,
+    ) -> i32;
+    fn DeleteProcThreadAttributeList(attribute_list: *mut c_void);
     fn CreateProcessW(
         application_name: *const u16,
         command_line: *mut u16,
@@ -233,7 +258,7 @@ unsafe extern "system" {
         creation_flags: u32,
         environment: *const c_void,
         current_directory: *const u16,
-        startup_info: *const StartupInfoW,
+        startup_info: *const StartupInfoExW,
         process_information: *mut ProcessInformation,
     ) -> i32;
     fn ResumeThread(thread: HANDLE) -> u32;
@@ -844,7 +869,11 @@ fn parse_manifest(
             .collect(),
         _ => return None,
     };
-    if exec.is_empty() || exec.iter().any(|part| part.is_empty() || part.len() > 512) {
+    if exec.is_empty()
+        || exec
+            .iter()
+            .any(|part| part.is_empty() || part.len() > 512 || part.contains('\0'))
+    {
         return None;
     }
     // Bind the user's one-time approval to the entry files as well as the
@@ -1333,14 +1362,81 @@ fn quote_windows_arg(arg: &str, out: &mut String) {
     out.push('"');
 }
 
-fn build_windows_command_line(program: &Path, args: &[String]) -> Vec<u16> {
+fn build_windows_command_line(program: &Path, args: &[String]) -> Result<Vec<u16>, String> {
+    let program_str = program.to_string_lossy();
+    if program_str.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
+        return Err("custom widget command contains interior NUL byte".to_owned());
+    }
     let mut cmdline = String::new();
-    quote_windows_arg(&program.to_string_lossy(), &mut cmdline);
+    quote_windows_arg(&program_str, &mut cmdline);
     for arg in args {
         cmdline.push(' ');
         quote_windows_arg(arg, &mut cmdline);
     }
-    cmdline.encode_utf16().chain(std::iter::once(0)).collect()
+    Ok(cmdline.encode_utf16().chain(std::iter::once(0)).collect())
+}
+
+/// RAII wrapper for a single-attribute `PROC_THREAD_ATTRIBUTE_LIST` restricting
+/// child handle inheritance to the sidecar's own stdio pipes.
+struct ProcThreadHandleList {
+    buffer: Vec<usize>,
+    initialized: bool,
+}
+
+impl ProcThreadHandleList {
+    fn new(handles: &[HANDLE]) -> Result<Self, String> {
+        let mut bytes: usize = 0;
+        // SAFETY: querying the required attribute list byte size with a null buffer.
+        unsafe {
+            let _ = InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut bytes);
+        }
+        if bytes == 0 {
+            return Err("failed to size process attribute list".to_owned());
+        }
+        let words = bytes.div_ceil(size_of::<usize>());
+        let mut buffer = vec![0usize; words];
+        // SAFETY: `buffer` is pointer-aligned and holds at least `bytes` bytes.
+        if unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &raw mut bytes)
+        } == 0
+        {
+            return Err("failed to initialize process attribute list".to_owned());
+        }
+        let list = Self {
+            buffer,
+            initialized: true,
+        };
+        // SAFETY: `handles` outlives the `CreateProcessW` call in the caller.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                list.buffer.as_ptr().cast_mut().cast(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                handles.as_ptr().cast(),
+                size_of_val(handles),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err("failed to set process handle inherit list".to_owned());
+        }
+        Ok(list)
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut c_void {
+        self.buffer.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for ProcThreadHandleList {
+    fn drop(&mut self) {
+        if self.initialized {
+            // SAFETY: initialized by `InitializeProcThreadAttributeList` once.
+            unsafe { DeleteProcThreadAttributeList(self.buffer.as_mut_ptr().cast()) };
+            self.initialized = false;
+        }
+    }
 }
 
 fn create_pipe_pair(parent_is_write: bool) -> Result<(OwnedHandle, OwnedHandle), String> {
@@ -1384,31 +1480,41 @@ fn spawn_suspended_in_job(
     let (stdout_r, stdout_w) = create_pipe_pair(false).inspect_err(|_| close_job(job.0))?;
     let (stderr_r, stderr_w) = create_pipe_pair(false).inspect_err(|_| close_job(job.0))?;
 
-    let mut cmdline = build_windows_command_line(program, args);
-    let cwd: Vec<u16> = current_dir
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let startup = StartupInfoW {
-        cb: size_of::<StartupInfoW>() as u32,
-        lp_reserved: std::ptr::null_mut(),
-        lp_desktop: std::ptr::null_mut(),
-        lp_title: std::ptr::null_mut(),
-        dw_x: 0,
-        dw_y: 0,
-        dw_x_size: 0,
-        dw_y_size: 0,
-        dw_x_count_chars: 0,
-        dw_y_count_chars: 0,
-        dw_fill_attribute: 0,
-        dw_flags: STARTF_USESTDHANDLES,
-        w_show_window: 0,
-        cb_reserved2: 0,
-        lp_reserved2: std::ptr::null_mut(),
-        h_std_input: stdin_r.0,
-        h_std_output: stdout_w.0,
-        h_std_error: stderr_w.0,
+    let mut cmdline =
+        build_windows_command_line(program, args).inspect_err(|_| close_job(job.0))?;
+    let cwd_str = current_dir.to_string_lossy();
+    if cwd_str.contains('\0') {
+        close_job(job.0);
+        return Err("custom widget working directory contains interior NUL byte".to_owned());
+    }
+    let cwd: Vec<u16> = cwd_str.encode_utf16().chain(std::iter::once(0)).collect();
+    // Restrict inherited handles to exactly this sidecar's three child stdio pipes
+    // so concurrent spawns never leak sibling stdin pipes (which carry secrets).
+    let inherit_handles = [stdin_r.0, stdout_w.0, stderr_w.0];
+    let mut attr_list =
+        ProcThreadHandleList::new(&inherit_handles).inspect_err(|_| close_job(job.0))?;
+    let startup = StartupInfoExW {
+        startup_info: StartupInfoW {
+            cb: size_of::<StartupInfoExW>() as u32,
+            lp_reserved: std::ptr::null_mut(),
+            lp_desktop: std::ptr::null_mut(),
+            lp_title: std::ptr::null_mut(),
+            dw_x: 0,
+            dw_y: 0,
+            dw_x_size: 0,
+            dw_y_size: 0,
+            dw_x_count_chars: 0,
+            dw_y_count_chars: 0,
+            dw_fill_attribute: 0,
+            dw_flags: STARTF_USESTDHANDLES,
+            w_show_window: 0,
+            cb_reserved2: 0,
+            lp_reserved2: std::ptr::null_mut(),
+            h_std_input: stdin_r.0,
+            h_std_output: stdout_w.0,
+            h_std_error: stderr_w.0,
+        },
+        lp_attribute_list: attr_list.as_mut_ptr(),
     };
     let mut pi = ProcessInformation {
         h_process: std::ptr::null_mut(),
@@ -1416,8 +1522,9 @@ fn spawn_suspended_in_job(
         dw_process_id: 0,
         dw_thread_id: 0,
     };
-    // SAFETY: valid NUL-terminated UTF-16 buffers, inheritable child stdio handles,
-    // and `CREATE_SUSPENDED` ensures no widget code runs before job assignment.
+    // SAFETY: valid NUL-terminated UTF-16 buffers, explicit handle-list attribute
+    // restricting inheritance to `[stdin_r, stdout_w, stderr_w]`, and
+    // `CREATE_SUSPENDED` ensures no widget code runs before job assignment.
     let created = unsafe {
         CreateProcessW(
             std::ptr::null(),
@@ -1425,13 +1532,14 @@ fn spawn_suspended_in_job(
             std::ptr::null(),
             std::ptr::null(),
             1,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
             std::ptr::null(),
             cwd.as_ptr(),
             &raw const startup,
             &raw mut pi,
         )
     };
+    drop(attr_list);
     // Close child-side pipe ends in the parent immediately so EOF propagates properly.
     drop(stdin_r);
     drop(stdout_w);
