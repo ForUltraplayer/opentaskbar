@@ -835,17 +835,16 @@ impl ComPtr {
         if self.0.is_null() {
             return None;
         }
-        let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
-            unsafe { com_method(self.0, 0) };
-        let mut raw = null_mut();
         // SAFETY: `self.0` is a live COM object for the duration of this call.
+        let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
+            unsafe { com_method(self.0, 0)? };
+        let mut raw = null_mut();
+        // On `FAILED(hr)`, COM does not transfer ownership and `raw` must not be released
+        // (matching `windows_core::Interface::cast`).
         let hr = unsafe { query(self.0, interface_id as *const GUID, &mut raw) };
         if hr >= 0 && !raw.is_null() {
             Some(Self(raw))
         } else {
-            if !raw.is_null() {
-                release(raw);
-            }
             None
         }
     }
@@ -854,8 +853,10 @@ impl ComPtr {
 impl Drop for ComPtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            release(self.0);
+            let ptr = self.0;
             self.0 = null_mut();
+            // SAFETY: `ptr` owns one COM reference and is released exactly once.
+            unsafe { release(ptr) };
         }
     }
 }
@@ -889,26 +890,44 @@ impl Drop for OwnedPidl {
     }
 }
 
-fn release(ptr: *mut c_void) {
+/// # Safety
+/// `ptr` must be null or own one live COM reference to release.
+unsafe fn release(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
     }
-    let release_fn: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { com_method(ptr, 2) };
+    let Some(release_fn): Option<unsafe extern "system" fn(*mut c_void) -> u32> =
+        (unsafe { com_method(ptr, 2) })
+    else {
+        return;
+    };
     // SAFETY: `ptr` is a live COM object; Release is slot 2 on all interfaces.
     let _ = unsafe { release_fn(ptr) };
 }
 
 /// Reads a function pointer from a COM vtable slot. Shell vtables are stable
 /// ABI tables; the function type must match the slot exactly.
-unsafe fn com_method<F: Copy>(ptr: *mut c_void, slot: usize) -> F {
+///
+/// Null and alignment checks guard against malformed pointers without panicking;
+/// they do not by themselves prove mapped memory or ABI compatibility.
+unsafe fn com_method<F: Copy>(ptr: *mut c_void, slot: usize) -> Option<F> {
+    if ptr.is_null() || size_of::<F>() != size_of::<*const c_void>() {
+        return None;
+    }
     unsafe {
-        assert!(!ptr.is_null(), "COM interface pointer is null");
-        let vtable = ptr.cast::<*const *const c_void>().read();
-        assert!(!vtable.is_null(), "COM vtable is null");
-        assert_eq!(size_of::<F>(), size_of::<*const c_void>());
+        let vtable_ptr = ptr.cast::<*const *const c_void>();
+        if !vtable_ptr.is_aligned() {
+            return None;
+        }
+        let vtable = vtable_ptr.read();
+        if vtable.is_null() || !vtable.is_aligned() {
+            return None;
+        }
         let method = vtable.add(slot).read();
-        assert!(!method.is_null(), "COM method pointer is null");
-        std::mem::transmute_copy::<*const c_void, F>(&method)
+        if method.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute_copy::<*const c_void, F>(&method))
     }
 }
 
@@ -1089,7 +1108,7 @@ unsafe fn read_prop_string(store: &ComPtr, key: &PropertyKey) -> Option<String> 
         *mut c_void,
         *const PropertyKey,
         *mut PropVariant,
-    ) -> i32 = unsafe { com_method(store.as_ptr(), 5) };
+    ) -> i32 = unsafe { com_method(store.as_ptr(), 5)? };
     let mut value: PropVariant = unsafe { zeroed() };
     // SAFETY: `value` is correctly laid out and cleared below.
     if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
@@ -1111,7 +1130,7 @@ unsafe fn read_prop_bool(store: &ComPtr, key: &PropertyKey) -> Option<bool> {
         *mut c_void,
         *const PropertyKey,
         *mut PropVariant,
-    ) -> i32 = unsafe { com_method(store.as_ptr(), 5) };
+    ) -> i32 = unsafe { com_method(store.as_ptr(), 5)? };
     let mut value: PropVariant = unsafe { zeroed() };
     // SAFETY: `value` is correctly laid out and cleared below.
     if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
@@ -1159,7 +1178,7 @@ fn resolve_identity(window: usize, shortcut: Option<&str>) -> Option<String> {
                 isize,
                 isize,
                 isize,
-            ) -> i32 = com_method(resolver.as_ptr(), 5);
+            ) -> i32 = com_method(resolver.as_ptr(), 5)?;
             hr_ok(resolve(
                 resolver.as_ptr(),
                 window as *mut c_void,
@@ -1186,7 +1205,7 @@ fn resolve_identity(window: usize, shortcut: Option<&str>) -> Option<String> {
             }
             let item = ComPtr::from_raw(item);
             let resolve: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut u16) -> i32 =
-                com_method(resolver.as_ptr(), 3);
+                com_method(resolver.as_ptr(), 3)?;
             hr_ok(resolve(resolver.as_ptr(), item.as_ptr(), &mut id_ptr)).ok()?;
         }
 
@@ -1242,7 +1261,7 @@ fn read_inner(
     // SetAppID (private destination interface, slot 4). Note: the documented
     // ICustomDestinationList has the same slot, but no read-side methods.
     let set_app_id: unsafe extern "system" fn(*mut c_void, *const u16) -> i32 =
-        unsafe { com_method(destination.as_ptr(), 4) };
+        unsafe { com_method(destination.as_ptr(), 4) }.ok_or(E_UNEXPECTED)?;
     hr_ok(unsafe { set_app_id(destination.as_ptr(), app_id_wide.as_ptr()) })?;
 
     let fallback_app_id = if app_id.contains('!') {
@@ -1257,28 +1276,28 @@ fn read_inner(
     let automatic = unsafe { ComPtr::create(&CLSID_AUTOMATIC, &IID_AUTOMATIC_LIST) }.ok();
     if let Some(auto) = automatic.as_ref() {
         // InitializeAutomatic (slot 3).
-        let initialize: unsafe extern "system" fn(
-            *mut c_void,
-            *const u16,
-            *mut c_void,
-            *mut c_void,
-        ) -> i32 = unsafe { com_method(auto.as_ptr(), 3) };
-        let _ = unsafe { initialize(auto.as_ptr(), app_id_wide.as_ptr(), null_mut(), null_mut()) };
-        let pinned_title = loc::t(loc::Key::JumpListPinnedDestinations);
-        add_automatic(
-            auto,
-            0,
-            pinned_title,
-            &fallback_app_id,
-            groups,
-            commands,
-            &mut next_command,
-        );
+        let initialize: Option<
+            unsafe extern "system" fn(*mut c_void, *const u16, *mut c_void, *mut c_void) -> i32,
+        > = unsafe { com_method(auto.as_ptr(), 3) };
+        if let Some(initialize) = initialize {
+            let _ =
+                unsafe { initialize(auto.as_ptr(), app_id_wide.as_ptr(), null_mut(), null_mut()) };
+            let pinned_title = loc::t(loc::Key::JumpListPinnedDestinations);
+            add_automatic(
+                auto,
+                0,
+                pinned_title,
+                &fallback_app_id,
+                groups,
+                commands,
+                &mut next_command,
+            );
+        }
     }
 
     // GetCount (slot 6).
     let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
-        unsafe { com_method(destination.as_ptr(), 6) };
+        unsafe { com_method(destination.as_ptr(), 6) }.ok_or(E_UNEXPECTED)?;
     let mut count = 0u32;
     let hr = unsafe { get_count(destination.as_ptr(), &mut count) };
     if missing_list(hr) {
@@ -1300,7 +1319,7 @@ fn read_inner(
         // categories `name_or_kind` holds an integer kind, otherwise a
         // taskbar-allocated wide string that must be freed.
         let get_category: unsafe extern "system" fn(*mut c_void, u32, i32, *mut Category) -> i32 =
-            unsafe { com_method(destination.as_ptr(), 7) };
+            unsafe { com_method(destination.as_ptr(), 7) }.ok_or(E_UNEXPECTED)?;
         let mut category: Category = unsafe { zeroed() };
         hr_ok(unsafe { get_category(destination.as_ptr(), index, 1, &mut category) })?;
 
@@ -1354,7 +1373,7 @@ fn read_inner(
                     u32,
                     *const GUID,
                     *mut *mut c_void,
-                ) -> i32 = unsafe { com_method(destination.as_ptr(), 9) };
+                ) -> i32 = unsafe { com_method(destination.as_ptr(), 9) }.ok_or(E_UNEXPECTED)?;
                 let mut array_ptr = null_mut();
                 hr_ok(unsafe {
                     enumerate(
@@ -1574,14 +1593,11 @@ fn add_automatic(
     next_command: &mut i32,
 ) {
     // GetAutomaticList (slot 5).
-    let get_list: unsafe extern "system" fn(
-        *mut c_void,
-        i32,
-        u32,
-        u32,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> i32 = unsafe { com_method(automatic.as_ptr(), 5) };
+    let Some(get_list): Option<
+        unsafe extern "system" fn(*mut c_void, i32, u32, u32, *const GUID, *mut *mut c_void) -> i32,
+    > = (unsafe { com_method(automatic.as_ptr(), 5) }) else {
+        return;
+    };
     let mut array_ptr = null_mut();
     let hr = unsafe {
         get_list(
@@ -1642,7 +1658,7 @@ fn add_group(
 ) -> Result<(), i32> {
     // IObjectArray::GetCount (slot 3).
     let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
-        unsafe { com_method(array.as_ptr(), 3) };
+        unsafe { com_method(array.as_ptr(), 3) }.ok_or(E_UNEXPECTED)?;
     let mut count = 0u32;
     hr_ok(unsafe { get_count(array.as_ptr(), &mut count) })?;
     let limit = (count as usize).min(MAX_GROUP_ENTRIES);
@@ -1658,7 +1674,7 @@ fn add_group(
             u32,
             *const GUID,
             *mut *mut c_void,
-        ) -> i32 = unsafe { com_method(array.as_ptr(), 4) };
+        ) -> i32 = unsafe { com_method(array.as_ptr(), 4) }.ok_or(E_UNEXPECTED)?;
         let mut item_ptr = null_mut();
         hr_ok(unsafe {
             get_at(

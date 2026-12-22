@@ -99,7 +99,8 @@ pub fn try_build(spec: &Spec<'_>) -> Result<PathBuf, String> {
             .arg(src_name)
             .args(spec.libs.iter().map(|lib| format!("{lib}.lib")))
             .arg("/link")
-            .arg("/subsystem:windows");
+            .arg("/subsystem:windows")
+            .arg("/DEPENDENTLOADFLAG:0x800");
     } else if tool.is_like_gnu() || tool.is_like_clang() {
         cmd.arg("-O2")
             .arg("-s")
