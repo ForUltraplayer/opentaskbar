@@ -1,13 +1,2 @@
-# Default owner for repository reviews
+# Default owner for all repository reviews
 * @alztrk
-
-# Workflows, automation, and security policies
-/.github/ @alztrk
-/SECURITY.md @alztrk
-/PRIVACY.md @alztrk
-/deny.toml @alztrk
-
-# Packaging and release assets
-/packaging/ @alztrk
-/tools/updater/ @alztrk
-/tools/watchdog/ @alztrk
