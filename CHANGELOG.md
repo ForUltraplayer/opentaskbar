@@ -8,6 +8,9 @@ gated against it by `cargo xtask gate version`.
 
 ### Windows taskbar recovery
 
+- Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.
+- Wait for the taskbar content on the logon launch instead of only a responsive `Shell_TrayWnd`.
+- Record monotonic startup marks for the logon wait, tray spy start, replacement start and process start.
 - Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.
 - Retain recovery state through failed shell operations and recheck it after final process exit.
 - Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
