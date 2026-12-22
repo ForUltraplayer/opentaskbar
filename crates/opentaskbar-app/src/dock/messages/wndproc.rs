@@ -3726,7 +3726,9 @@ impl DockState {
             self.hidden_refresh_at = None;
             if !self.is_animating() {
                 if self.refresh_widgets() || alerts_changed {
-                    self.update_visuals();
+                    // Widget size and structure changes already invalidate layout
+                    // during refresh. A changed chip surface alone keeps hit testing valid.
+                    self.draw_frame(None);
                 }
                 deadlines_fresh = self.polls_widget_telemetry();
             }
