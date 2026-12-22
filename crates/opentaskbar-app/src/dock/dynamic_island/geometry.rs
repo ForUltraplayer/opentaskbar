@@ -1017,6 +1017,8 @@ pub fn island_key_cycle_index(
     if count == 0 {
         return None;
     }
+    // The focused item may have disappeared when the card or overlay changed.
+    let current = current.filter(|&index| index < count);
     Some(match (current, backwards) {
         (None, false) => 0,
         (None, true) => count - 1,

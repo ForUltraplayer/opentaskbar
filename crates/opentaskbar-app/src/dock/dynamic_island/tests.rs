@@ -60,6 +60,10 @@ fn island_key_cycle_index_wraps_forward_and_backward() {
     assert_eq!(island_key_cycle_index(None, 3, true), Some(2));
     assert_eq!(island_key_cycle_index(Some(2), 3, false), Some(0));
     assert_eq!(island_key_cycle_index(Some(0), 3, true), Some(2));
+    assert_eq!(island_key_cycle_index(Some(3), 3, false), Some(0));
+    assert_eq!(island_key_cycle_index(Some(3), 3, true), Some(2));
+    assert_eq!(island_key_cycle_index(Some(usize::MAX), 3, false), Some(0));
+    assert_eq!(island_key_cycle_index(Some(usize::MAX), 0, true), None);
 }
 
 fn pages() -> Vec<String> {
