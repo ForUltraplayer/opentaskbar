@@ -49,11 +49,9 @@ on:
         required: false
         type: boolean
         default: false
-    secrets:
-      VIRUSTOTAL_API_KEY:
-        required: false
-  release:
-    types: [published]
+  # Invoked explicitly via workflow_call from release.yml (and manually via
+  # workflow_dispatch); omitting `on: release: published` prevents duplicate
+  # sequential VirusTotal scans per release.
 
 permissions:
   contents: read

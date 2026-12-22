@@ -10,7 +10,7 @@
 </picture>
 
 [![平台](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
-[![執行環境](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
+[![執行環境](https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
 [![架構](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![授權條款](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![測試](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
@@ -92,7 +92,7 @@ OpenTaskbar 不會蒐集任何個人資訊。免安裝版預設會檢查更新�
 <details>
 <summary><strong>技術資訊（開發者）</strong></summary>
 
-版本為 **v0.3.5-dev**（開發通道；正式穩定版使用 <code>vX.Y.Z-stable</code> 標籤）。儲存庫根目錄是 Cargo 工作區，以下指令都請在根目錄執行。
+版本為 **v0.3.6-stable**（開發通道；正式穩定版使用 <code>vX.Y.Z-stable</code> 標籤）。儲存庫根目錄是 Cargo 工作區，以下指令都請在根目錄執行。
 
 ### 建置與檢查
 
@@ -117,7 +117,7 @@ cargo xtask gate locale
 cargo xtask gate version
 ~~~
 
-建置需要 Rust 1.95 以上版本（Edition 2024；Windows 上需 MSVC）以及 WiX 5.0.2 / Windows SDK。建置和封裝檔案都存放在 <code>artifacts/</code>：Cargo 中間檔位於 <code>artifacts/cargo/</code>，免安裝程式和版本化發行檔位於 <code>artifacts/release/</code>，MSI 套件位於 <code>artifacts/msi-rust/</code>，MSIX 工作檔和套件位於 <code>artifacts/msix-rust/</code>。
+建置需要 Rust 1.100 以上版本（Edition 2024；Windows 上需 MSVC）以及 WiX 5.0.2 / Windows SDK。建置和封裝檔案都存放在 <code>artifacts/</code>：Cargo 中間檔位於 <code>artifacts/cargo/</code>，免安裝程式和版本化發行檔位於 <code>artifacts/release/</code>，MSI 套件位於 <code>artifacts/msi-rust/</code>，MSIX 工作檔和套件位於 <code>artifacts/msix-rust/</code>。
 
 ~~~bash
 cargo xtask release --help
@@ -142,7 +142,7 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 ~~~
 
-開發版本會自動使用 <code>vX.Y.Z-&lt;8-character Git HEAD SHA&gt;</code> 標籤（例如 <code>v0.3.5-0123abcd</code>）；穩定版本則使用 <code>vX.Y.Z-stable</code>。工作區版本使用 <code>X.Y.Z-dev</code> 或 <code>X.Y.Z-stable</code>；為相容性仍接受舊的 <code>dev.N</code> 標籤。Release 工作流程可不指定標籤輸入值；明確指定的標籤必須符合工作區數字版本、通道、MSIX 識別碼；若標籤包含 commit，則也必須符合 Git HEAD。系統不會自動遞增來源版本。應用程式會嵌入發行標籤，並根據 GitHub 發布時間（而非 SHA 順序）比較同一基礎版本的開發版更新。外部封裝工具使用前會先正規化 Windows 路徑；UPX 使用相對暫存檔名，並在更新前驗證壓縮後的執行檔。原生發行 CLI 會在錯誤時立即停止，並將輸出寫入 <code>artifacts/</code>。所有發行作業都會建置兩種架構。每種架構的 MSI 都包含 13 種語言轉換；MSIX 未簽署，供提交至 Microsoft Store。免安裝 EXE 和 MSI 安裝程式也未簽署。套件資訊清單產生器會使用已驗證的發行檢查碼計算套件管理員所需的雜湊值。
+開發版本會自動使用 <code>vX.Y.Z-&lt;8-character Git HEAD SHA&gt;</code> 標籤（例如 <code>v0.3.5-0123abcd</code>）；穩定版本則使用 <code>vX.Y.Z-stable</code>。工作區版本使用 <code>X.Y.Z-dev</code> 或 <code>X.Y.Z-stable</code>；為相容性仍接受舊的 <code>dev.N</code> 標籤。Release 工作流程可不指定標籤輸入值；明確指定的標籤必須符合工作區數字版本、通道、MSIX 識別碼；若標籤包含 commit，則也必須符合 Git HEAD。系統不會自動遞增來源版本。應用程式會嵌入發行標籤，並根據 GitHub 發布時間（而非 SHA 順序）比較同一基礎版本的開發版更新。外部封裝工具使用前會先正規化 Windows 路徑；UPX 使用相對暫存檔名，並在更新前驗證壓縮後的執行檔。原生發行 CLI 會在錯誤時立即停止，並將輸出寫入 <code>artifacts/</code>。所有發行作業都會建置兩種架構。每種架構的 MSI 都包含 24 種語言轉換；MSIX 未簽署，供提交至 Microsoft Store。免安裝 EXE 和 MSI 安裝程式也未簽署。套件資訊清單產生器會使用已驗證的發行檢查碼計算套件管理員所需的雜湊值。
 
 發布仍須由專案擁有者授權執行 GitHub Actions；CLI 不會發布版本。Git 會從 PATH、Git for Windows 登錄資料、標準安裝目錄和常見的免安裝版／套件管理員路徑（包含 GitHub Desktop）自動尋找。若 Git 安裝在特殊位置，請將 <code>OPENTASKBAR_GIT</code> 設為執行檔的絕對路徑。<code>cargo xtask release doctor</code> 會顯示找到的執行檔及其版本。工作目錄必須是乾淨的 Git 儲存庫：發行資訊清單會記錄來源 commit、標籤和每個成品的 SHA-256。封裝會驗證所有成品，並將已驗證的暫存目錄移至正式位置；若失敗，先前標籤版本的發行檔會保留。請勿同時執行多個發行作業。若中斷的執行留下 <code>artifacts/release.backup</code> 或 <code>artifacts/release.lock</code>，請先確認沒有發行程序正在執行，再復原備份或移除過期的鎖定檔。若要在不發布的情況下測試完整流程，請在待審查分支執行 Actions → Manual Packaging → <code>full_release</code>。CI 上若沒有 winget 用戶端，請在本機執行 <code>validate-manifests</code>。舊版 PowerShell 封裝指令碼已停止使用。
 

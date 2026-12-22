@@ -10,7 +10,7 @@
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
-[![Runtime](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
+[![Runtime](https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
 [![Architecture](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
@@ -93,7 +93,7 @@ OpenTaskbar はあなたに関する情報を一切収集しません。ポー�
 <details>
 <summary><strong>技術詳細（開発者向け）</strong></summary>
 
-バージョン **v0.3.5-dev**（開発チャネル。安定版リリースは `vX.Y.Z-stable` として出荷されます）。リポジトリのルートは Cargo ワークスペースです。以下のすべてのコマンドはそこから実行してください。
+バージョン **v0.3.6-stable**（開発チャネル。安定版リリースは `vX.Y.Z-stable` として出荷されます）。リポジトリのルートは Cargo ワークスペースです。以下のすべてのコマンドはそこから実行してください。
 
 ### ビルドと確認
 
@@ -119,7 +119,7 @@ cargo xtask gate locale
 cargo xtask gate version
 ```
 
-ビルドには Rust 1.95+（edition 2024、Windows では MSVC）と、インストーラー用の WiX 5.0.2 / Windows SDK が必要です。生成されるビルド／パッケージ ファイルは `artifacts/` の下に保持されます：Cargo 中間ファイルは `artifacts/cargo/`、ポータブルおよびバージョン付きリリース ファイルは `artifacts/release/`、MSI パッケージは `artifacts/msi-rust/`、MSIX の作業とパッケージは `artifacts/msix-rust/` です。
+ビルドには Rust 1.100+（edition 2024、Windows では MSVC）と、インストーラー用の WiX 5.0.2 / Windows SDK が必要です。生成されるビルド／パッケージ ファイルは `artifacts/` の下に保持されます：Cargo 中間ファイルは `artifacts/cargo/`、ポータブルおよびバージョン付きリリース ファイルは `artifacts/release/`、MSI パッケージは `artifacts/msi-rust/`、MSIX の作業とパッケージは `artifacts/msix-rust/` です。
 
 ```bash
 cargo xtask release --help
@@ -144,7 +144,7 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 ```
 
-開発リリースは自動的に `vX.Y.Z-<8 文字の Git HEAD SHA>` を使用します（例：`v0.3.5-0123abcd`）。安定版リリースは `vX.Y.Z-stable` を保持します。ワークスペースは `X.Y.Z-dev` または `X.Y.Z-stable` を使用します。旧式の `dev.N` タグは互換性のため引き続き受け付けられます。Release ワークフローは空のタグ入力を受け付けます。明示的なタグは、数値のワークスペース バージョン、チャネル、MSIX ID、およびコミット タグの場合は Git HEAD と一致しなければなりません。ソース バージョンが自動でインクリメントされることはありません。出荷されるアプリはリリース タグを埋め込み、同一ベースの開発アップデートを SHA 順ではなく GitHub 公開時刻で比較します。Windows パスは外部パッケージング ツール向けに正規化されます。UPX は相対的なステージング ファイル名で動作し、昇格前にパック済み EXE を検証します。ネイティブ リリース CLI は素早く失敗し、出力を `artifacts/` 配下に書き込みます。`all` は両アーキテクチャをビルドします。MSI にはアーキテクチャごとに 13 の言語変換が含まれます。MSIX は Microsoft Store 提出用に未署名です。ポータブル EXE と MSI インストーラーは未署名です。マニフェスト生成器は、検証済みのリリース チェックサムからパッケージ マネージャー用ハッシュを導出します。リリース マニフェストと WinGet/Scoop ディスクリプターは、リリース アセットとして公開されるのではなく、90 日間の CI 技術アーティファクトに保持されます（ディスクリプターは `checksums.txt` とタグから決定的に再生成できます）。公開は引き続き所有者に承認された GitHub Actions 操作です。CLI 自体は公開しません。Git は PATH、Git for Windows レジストリ、標準のインストール ディレクトリ、一般的なポータブル／パッケージ マネージャーの場所（GitHub Desktop を含む）から自動で検索されます。通常と異なるインストールの場合、`OPENTASKBAR_GIT` に実行可能ファイルの絶対パスを設定してください。`cargo xtask release doctor` は解決されたパスとバージョンを報告します。クリーンな Git チェックアウトが必要です。リリース マニフェストにはソース コミット、タグ、各アーティファクトの SHA-256 が記録されます。パッケージングは全アーティファクトを検証し、検証済みのステージング ディレクトリを昇格させます。失敗した場合は、以前のタグ付きリリース バンドルが保持されます。リリース コマンドを並行して実行しないでください。中断された実行で `artifacts/release.backup` や `artifacts/release.lock` が残った場合は、復旧や古いロックの削除の前にアクティブなリリース プロセスがないことを確認してください。公開せずに全パイプラインをテストするには、Actions → Manual Packaging → full_release を、レビュー対象のブランチで実行してください。WinGet の検証にはインストール済みの winget クライアントを使用します。CI で利用できない場合は、validate-manifests をローカルで実行してください。旧来の PowerShell パッケージング スクリプトは廃止されました。
+開発リリースは自動的に `vX.Y.Z-<8 文字の Git HEAD SHA>` を使用します（例：`v0.3.5-0123abcd`）。安定版リリースは `vX.Y.Z-stable` を保持します。ワークスペースは `X.Y.Z-dev` または `X.Y.Z-stable` を使用します。旧式の `dev.N` タグは互換性のため引き続き受け付けられます。Release ワークフローは空のタグ入力を受け付けます。明示的なタグは、数値のワークスペース バージョン、チャネル、MSIX ID、およびコミット タグの場合は Git HEAD と一致しなければなりません。ソース バージョンが自動でインクリメントされることはありません。出荷されるアプリはリリース タグを埋め込み、同一ベースの開発アップデートを SHA 順ではなく GitHub 公開時刻で比較します。Windows パスは外部パッケージング ツール向けに正規化されます。UPX は相対的なステージング ファイル名で動作し、昇格前にパック済み EXE を検証します。ネイティブ リリース CLI は素早く失敗し、出力を `artifacts/` 配下に書き込みます。`all` は両アーキテクチャをビルドします。MSI にはアーキテクチャごとに 24 の言語変換が含まれます。MSIX は Microsoft Store 提出用に未署名です。ポータブル EXE と MSI インストーラーは未署名です。マニフェスト生成器は、検証済みのリリース チェックサムからパッケージ マネージャー用ハッシュを導出します。リリース マニフェストと WinGet/Scoop ディスクリプターは、リリース アセットとして公開されるのではなく、90 日間の CI 技術アーティファクトに保持されます（ディスクリプターは `checksums.txt` とタグから決定的に再生成できます）。公開は引き続き所有者に承認された GitHub Actions 操作です。CLI 自体は公開しません。Git は PATH、Git for Windows レジストリ、標準のインストール ディレクトリ、一般的なポータブル／パッケージ マネージャーの場所（GitHub Desktop を含む）から自動で検索されます。通常と異なるインストールの場合、`OPENTASKBAR_GIT` に実行可能ファイルの絶対パスを設定してください。`cargo xtask release doctor` は解決されたパスとバージョンを報告します。クリーンな Git チェックアウトが必要です。リリース マニフェストにはソース コミット、タグ、各アーティファクトの SHA-256 が記録されます。パッケージングは全アーティファクトを検証し、検証済みのステージング ディレクトリを昇格させます。失敗した場合は、以前のタグ付きリリース バンドルが保持されます。リリース コマンドを並行して実行しないでください。中断された実行で `artifacts/release.backup` や `artifacts/release.lock` が残った場合は、復旧や古いロックの削除の前にアクティブなリリース プロセスがないことを確認してください。公開せずに全パイプラインをテストするには、Actions → Manual Packaging → full_release を、レビュー対象のブランチで実行してください。WinGet の検証にはインストール済みの winget クライアントを使用します。CI で利用できない場合は、validate-manifests をローカルで実行してください。旧来の PowerShell パッケージング スクリプトは廃止されました。
 
 テストは、決定論的な設定／i18n／シェル復旧ロジックをカバーします。実際の Windows の動作については、[docs/development/windows-reliability-audit.md](docs/development/windows-reliability-audit.md) の手動チェックが必要です。設計ノート：[docs/development/windows-taskbar-model.md](docs/development/windows-taskbar-model.md)。
 

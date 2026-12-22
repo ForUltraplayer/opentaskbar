@@ -7,6 +7,7 @@ jobs:
   verify:
     if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Check WinGet fork access
         env:

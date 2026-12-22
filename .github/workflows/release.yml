@@ -476,5 +476,3 @@ jobs:
       wait_for_analysis: true
       update_release_notes: true
       fail_on_error: false
-    secrets:
-      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
