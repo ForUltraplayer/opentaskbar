@@ -157,7 +157,10 @@ pub(crate) fn acknowledge_update_startup() {
     unsafe {
         let handle = event as windows_sys::Win32::Foundation::HANDLE;
         let signalled = SetEvent(handle) != 0;
-        CloseHandle(handle);
+        // This process owns the inherited handle whether or not the signal
+        // succeeded; leaving it open would leak it for the process lifetime.
+        // Closing an invalid handle fails harmlessly.
+        let _ = CloseHandle(handle);
         if !signalled {
             opentaskbar_core::log::warn("Could not acknowledge update startup.");
         }
