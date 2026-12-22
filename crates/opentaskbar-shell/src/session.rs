@@ -17,7 +17,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -40,6 +40,13 @@ pub const RESTORE_ATTEMPTS: u32 = 3;
 pub const RESTORE_REQUIRED_CLEAN_PASSES: u32 = 2;
 pub const RECONCILE_PASS_COUNT: u32 = 2;
 pub const HIDE_RETRY_SETTLE_SLEEP_MS: u64 = 60;
+/// Restore settle re-check after a successful verification: at most this many
+/// reveal-free samples, one [`HIDE_RETRY_SETTLE_SLEEP_MS`] apart, still
+/// requiring [`RESTORE_REQUIRED_CLEAN_PASSES`] consecutive clean samples.
+pub const RESTORE_SETTLE_ATTEMPTS: u32 = 3;
+/// Total budget for the settle re-check. One sample can block up to ~900 ms in
+/// the XAML UIA path, so the deadline is only checked between samples.
+pub const RESTORE_SETTLE_BUDGET_MS: u64 = 1500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HideObservation {
@@ -245,6 +252,38 @@ pub fn compute_side_reservation(edge: i32, screen_width: i32, dock_width: i32) -
 pub const fn restore_observation(visible: bool, consecutive: u32) -> (u32, bool) {
     let next = if visible { consecutive + 1 } else { 0 };
     (next, next >= RESTORE_REQUIRED_CLEAN_PASSES)
+}
+
+/// Bounded, reveal-free settle re-check after [`verify_restored_with`] has
+/// reported success.
+///
+/// Explorer can re-hide the content right after the final reveal, so one
+/// positive sample must not authorize deleting the recovery journal or
+/// releasing the watchdog. Samples are taken one `interval` apart (the first
+/// one after the final reveal) and a non-clean sample resets the streak.
+/// `observe` returns `None` when the tray lease died, which counts as
+/// non-clean. Stops on two consecutive clean samples or once `deadline` has
+/// passed; nothing is slept after the final sample.
+pub fn verify_settled(
+    attempts: u32,
+    interval: Duration,
+    deadline: Instant,
+    mut observe: impl FnMut() -> Option<bool>,
+) -> bool {
+    let total = attempts.max(1);
+    let mut consecutive = 0u32;
+    for _ in 0..total {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(interval);
+        let (next, settled) = restore_observation(observe() == Some(true), consecutive);
+        consecutive = next;
+        if settled {
+            return true;
+        }
+    }
+    false
 }
 
 /// Reveals the primary tray and asks for verification in one bounded pass.

@@ -227,6 +227,43 @@ fn end_replacement_order_tears_down_session_before_restore() {
 }
 
 #[test]
+fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
+    let src = include_str!("../../src/taskbar.rs");
+    let start = src
+        .find("pub(crate) fn restore_from_journal_owned(")
+        .expect("restore entry point");
+    let end = src[start..]
+        .find("fn broadcast_taskbar_created(")
+        .map_or(src.len(), |offset| start + offset);
+    let body = &src[start..end];
+    let settle = body.find("let settle_started").expect("settle gate");
+    let unstable = body
+        .find("\"Restore/Unstable\"")
+        .expect("unstable diagnostic");
+    let clear = body.find("journal::clear()").expect("journal clear");
+    let authorize = body
+        .find("LAST_RESTORE_VERIFIED.store(flyouts_restored")
+        .expect("clean/final exit authorization");
+    assert!(settle < unstable);
+    assert!(
+        unstable < clear,
+        "ambiguity must return before the journal is cleared"
+    );
+    assert!(
+        unstable < authorize,
+        "ambiguity must not authorize the watchdog clean/final exit"
+    );
+
+    // The settle gate re-observes without revealing and re-checks presented state.
+    let settle_end = body.find("if !settled").expect("settle failure branch");
+    let gate = &body[settle..settle_end];
+    assert!(gate.contains("primary_content(&lease, 0)"));
+    assert!(!gate.contains("primary_content(&lease, content)"));
+    assert!(gate.contains("tray_is_presented(&lease)"));
+    assert!(gate.contains("content_is_restored(content, Some(bits))"));
+}
+
+#[test]
 fn intermediate_teardown_keeps_shell_hooks_for_next_begin() {
     // Regression: an intermediate end (height-0 transition or a failed
     // begin/apply rollback) uninstalled the WinEvent watcher and
