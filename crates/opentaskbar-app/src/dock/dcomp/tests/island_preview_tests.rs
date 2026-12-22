@@ -117,6 +117,81 @@ fn island_detail_painter_renders_both_layouts_in_both_modes() {
 }
 
 #[test]
+fn clock_keyboard_focus_changes_only_the_focused_cell() {
+    use crate::dock::dynamic_island::{
+        ClockDetailInputs, DetailInputs, build_detail_model, clock_calendar_day_rect,
+    };
+    use crate::widgets::{self, WidgetRuntime};
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    for is_dark in [false, true] {
+        let inputs = DetailInputs {
+            settings: &settings,
+            is_dark,
+            width_dips: 440.0,
+            height_dips: 320.0,
+            header_height_dips: 34.0,
+            bottom_inset: 16.0,
+            scroll_offset: 0.0,
+            notch_stats: false,
+            allow_open_full: false,
+            copied_clip: None,
+            media_scrub_ratio: None,
+            hovered_media_bar: false,
+            clock: ClockDetailInputs::default(),
+        };
+        let mut model = build_detail_model(&mut runtime, "clock", &inputs);
+        let clock = model.clock.as_ref().expect("clock detail");
+        let grid = widgets::telemetry::CalendarGridInfo::new(
+            clock.year,
+            clock.month,
+            clock.first_day_of_week,
+        );
+        let cell = clock_calendar_day_rect(
+            model.layout.clock.as_ref().expect("clock layout").cal_grid,
+            grid,
+            12,
+            opentaskbar_ui::direction::direction().is_rtl(),
+        )
+        .expect("day cell");
+        let panel = model.layout.panel;
+        for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let render_pixels = |model: &crate::dock::dynamic_island::DetailModel| {
+                let spec = model.shown_spec();
+                let render = model.render(&spec, "", dpi, is_dark, None, None);
+                engine
+                    .with_island_detail_paint(&render, |width, height, paint| {
+                        engine.preview_pixels(width, height, paint)
+                    })
+                    .expect("render clock")
+            };
+            model.clock.as_mut().expect("clock detail").focused_day = None;
+            let resting = render_pixels(&model);
+            model.clock.as_mut().expect("clock detail").focused_day = Some(12);
+            let focused = render_pixels(&model);
+            let left = ((cell.0 - panel.0) * dpi).floor().max(0.0) as u32;
+            let top = ((cell.1 - panel.1) * dpi).floor().max(0.0) as u32;
+            let right = ((cell.2 - panel.0) * dpi).ceil() as u32;
+            let bottom = ((cell.3 - panel.1) * dpi).ceil() as u32;
+            let mut changed = 0;
+            for (x, y, pixel) in focused.enumerate_pixels() {
+                if pixel != resting.get_pixel(x, y) {
+                    assert!(
+                        x + 2 >= left && x < right + 2 && y + 2 >= top && y < bottom + 2,
+                        "focus changed a pixel outside the day cell at {x},{y}"
+                    );
+                    changed += 1;
+                }
+            }
+            assert!(changed > 0, "keyboard focus must be visible");
+        }
+    }
+}
+
+#[test]
 fn primary_island_action_uses_readable_text_on_a_light_accent() {
     use design::tokens::{Rgba, TokenMap, TokenValue};
 
