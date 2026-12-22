@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Bureaublad op alle schermen tonen",
+    "SettingShowDesktopMode": "Win + D-actie",
+    "SettingDescShowDesktopMode": "Kies wat Win + D doet. De standaardwaarde behoudt het Windows-gedrag voor bureaublad tonen.",
+    "SettingShowDesktopModeWindowsDefault": "Windows-standaard",
+    "SettingShowDesktopModeMonitorUnderCursor": "Beeldscherm onder de cursor",
+    "SettingShowDesktopModeActiveWindowMonitor": "Beeldscherm van het actieve venster",
     "SettingDescReplaceWindowsTaskbar": "Verberg de Windows-taakbalk terwijl OpenTaskbar actief is. Wijzigingen worden toegepast nadat OpenTaskbar opnieuw is gestart.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Gebruik de volume-indicator van Dynamic Island wanneer u op de volumetoetsen drukt.",
     "SettingDescTrayPinsInFlyoutOnly": "Vastgemaakte achtergrond-apps verschijnen bovenaan het menu met achtergrond-apps in plaats van op de taakbalk.",

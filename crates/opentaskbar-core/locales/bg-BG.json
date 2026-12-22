@@ -1,6 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "Покажи работния плот на всички екрани",
+        "SettingShowDesktopMode": "Действие на Win + D",
+        "SettingDescShowDesktopMode": "Изберете какво прави натискането на Win + D. По подразбиране се запазва поведението на Windows за показване на работния плот.",
+        "SettingShowDesktopModeWindowsDefault": "По подразбиране в Windows",
+        "SettingShowDesktopModeMonitorUnderCursor": "Монитор под курсора",
+        "SettingShowDesktopModeActiveWindowMonitor": "Монитор на активния прозорец",
         "SettingDescReplaceWindowsTaskbar": "Скрива лентата на задачите на Windows, докато OpenTaskbar работи. Промените влизат в сила след рестартиране на OpenTaskbar.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "Използва наслагването за сила на звука на Dynamic Island, когато натиснете клавишите за звука.",
         "SettingDescTrayPinsInFlyoutOnly": "Закачените фонови приложения се показват в горната част на менюто с фонови приложения, вместо в лентата на задачите.",

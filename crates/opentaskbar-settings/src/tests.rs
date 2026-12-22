@@ -681,7 +681,12 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         assert_eq!(hits[0].title, loc::t(row_id));
         assert_eq!(hits[0].section, loc::t(loc::Key::SectionInteractions));
     }
-    for row_id in ["LauncherHotkey", "DockHotkey", "HotkeyIslandToggle"] {
+    for row_id in [
+        "LauncherHotkey",
+        "DockHotkey",
+        "HotkeyIslandToggle",
+        "SettingShowDesktopMode",
+    ] {
         assert!(
             rendered_ids.contains(&row_id),
             "{row_id} is not a rendered setting_row id"

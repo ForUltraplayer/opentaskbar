@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Показывать рабочий стол на всех экранах",
+    "SettingShowDesktopMode": "Действие Win + D",
+    "SettingDescShowDesktopMode": "Выберите, что делает Win + D. По умолчанию сохраняется поведение Windows «Показать рабочий стол».",
+    "SettingShowDesktopModeWindowsDefault": "По умолчанию в Windows",
+    "SettingShowDesktopModeMonitorUnderCursor": "Монитор под курсором",
+    "SettingShowDesktopModeActiveWindowMonitor": "Монитор активного окна",
     "SettingDescReplaceWindowsTaskbar": "Скрывать панель задач Windows во время работы OpenTaskbar. Изменения вступят в силу после перезапуска OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показывать индикатор громкости Dynamic Island при нажатии клавиш громкости.",
     "SettingDescTrayPinsInFlyoutOnly": "Закреплённые фоновые приложения показываются вверху меню фоновых приложений, а не на панели задач.",

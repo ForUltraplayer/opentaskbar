@@ -321,6 +321,122 @@ fn win_slot_latch_suppresses_only_the_held_digit() {
 }
 
 #[test]
+fn show_desktop_win_d_interception_policy() {
+    const D: u32 = 0x44;
+    let event = |mode, vk: u32, phase, injected, win_held, modifier| ShowDesktopShortcutEvent {
+        mode,
+        vk,
+        d_vk: D,
+        phase,
+        injected,
+        win_held,
+        modifier,
+    };
+    use ShowDesktopKeyPhase::{Down, Repeat, Up};
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, WindowsDefault};
+    use ShowDesktopShortcutAction::{Dispatch, Pass, SwallowRepeat};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    // Native mode never owns the key.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(WindowsDefault, D, Down, false, true, false)),
+        Pass
+    );
+    // Both Win sides are equivalent: only the held modifier matters.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, false)),
+        Dispatch
+    );
+    // Other keys, key-ups, injected events and chords with a modifier pass.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, 0x45, Down, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Up, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, true, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, true)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, false, false)),
+        Pass
+    );
+    // Auto-repeat of an owned press is swallowed without dispatching again.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(ActiveWindowMonitor, D, Repeat, false, true, false)),
+        SwallowRepeat
+    );
+}
+
+#[test]
+fn show_desktop_win_d_targets_the_configured_monitor() {
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    assert_eq!(show_desktop_shortcut_target(WindowsDefault, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(Unknown, 1, 2), None);
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 1, 2),
+        Some(1)
+    );
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 2),
+        Some(2)
+    );
+    // No eligible active window: the cursor monitor is the fallback.
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 0),
+        Some(1)
+    );
+    // Unresolvable positions stay 0: the receiving dock uses its own monitor.
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 0, 0),
+        Some(0)
+    );
+}
+
+#[test]
+fn show_desktop_sessions_are_restored_only_when_interception_stops() {
+    use opentaskbar_core::settings::ShowDesktopMode::{
+        ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault,
+    };
+
+    // Leaving interception strands our minimized windows behind native Win+D.
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        ActiveWindowMonitor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        Unknown
+    ));
+    // Sessions stay reachable while interception continues.
+    assert!(!show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        ActiveWindowMonitor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        MonitorUnderCursor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        WindowsDefault
+    ));
+}
+
+#[test]
 fn win_tap_buffered_key_decision_table() {
     const LWIN: u32 = 0x5B;
     const RWIN: u32 = 0x5C;
