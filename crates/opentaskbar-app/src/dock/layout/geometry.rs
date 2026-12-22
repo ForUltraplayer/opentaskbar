@@ -817,6 +817,15 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
     WinTapAction::Pass
 }
 
+/// Phase of one `D` press seen by the hook. `Repeat` is an auto-repeat of a
+/// press the hook already owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowDesktopKeyPhase {
+    Down,
+    Repeat,
+    Up,
+}
+
 /// One keyboard event considered by the `Win+D` interception in
 /// [`crate::dock::run::win_key_hook`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -824,7 +833,7 @@ pub struct ShowDesktopShortcutEvent {
     pub mode: ShowDesktopMode,
     pub vk: u32,
     pub d_vk: u32,
-    pub is_key_down: bool,
+    pub phase: ShowDesktopKeyPhase,
     /// The event was produced by software (`LLKHF_INJECTED`), including our own
     /// replayed Win key and mask key.
     pub injected: bool,
@@ -832,8 +841,6 @@ pub struct ShowDesktopShortcutEvent {
     pub win_held: bool,
     /// Ctrl, Shift or Alt is held: the chord belongs to the shell or the app.
     pub modifier: bool,
-    /// This is an auto-repeat of a press the hook already handled.
-    pub repeat: bool,
 }
 
 /// What `win_key_hook` does with one `Win+D` event.
@@ -852,22 +859,18 @@ pub enum ShowDesktopShortcutAction {
 /// pass. In the native mode nothing is ever owned, so Windows keeps handling
 /// its global Show Desktop.
 #[must_use]
-pub fn show_desktop_shortcut_decide(
-    event: ShowDesktopShortcutEvent,
-) -> ShowDesktopShortcutAction {
+pub fn show_desktop_shortcut_decide(event: ShowDesktopShortcutEvent) -> ShowDesktopShortcutAction {
     if event.injected || event.vk != event.d_vk || !event.mode.intercepts_win_d() {
         return ShowDesktopShortcutAction::Pass;
     }
-    if !event.is_key_down {
-        return ShowDesktopShortcutAction::Pass;
+    match event.phase {
+        ShowDesktopKeyPhase::Up => ShowDesktopShortcutAction::Pass,
+        ShowDesktopKeyPhase::Repeat => ShowDesktopShortcutAction::SwallowRepeat,
+        ShowDesktopKeyPhase::Down if !event.win_held || event.modifier => {
+            ShowDesktopShortcutAction::Pass
+        }
+        ShowDesktopKeyPhase::Down => ShowDesktopShortcutAction::Dispatch,
     }
-    if event.repeat {
-        return ShowDesktopShortcutAction::SwallowRepeat;
-    }
-    if !event.win_held || event.modifier {
-        return ShowDesktopShortcutAction::Pass;
-    }
-    ShowDesktopShortcutAction::Dispatch
 }
 
 /// Monitor a `Win+D` press targets. `None` means the press is not owned by

@@ -31,7 +31,10 @@ fn show_desktop_mode_defaults_to_native_and_round_trips() {
         let json = serde_json::to_string(&settings).unwrap();
         let restored: DockSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.show_desktop_mode, mode);
-        assert_eq!(mode.intercepts_win_d(), !matches!(mode, ShowDesktopMode::WindowsDefault));
+        assert_eq!(
+            mode.intercepts_win_d(),
+            !matches!(mode, ShowDesktopMode::WindowsDefault)
+        );
     }
     // A missing or unrecognised value keeps the native Windows behavior.
     let missing: DockSettings = serde_json::from_str("{}").unwrap();

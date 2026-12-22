@@ -2,11 +2,11 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless)]
-use crate::dock::*;
 use crate::dock::layout::{
-    ShowDesktopShortcutAction, ShowDesktopShortcutEvent, show_desktop_shortcut_decide,
-    show_desktop_shortcut_target,
+    ShowDesktopKeyPhase, ShowDesktopShortcutAction, ShowDesktopShortcutEvent,
+    show_desktop_shortcut_decide, show_desktop_shortcut_target,
 };
+use crate::dock::*;
 pub use opentaskbar_widgets_ui::GenieWindowAction;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
@@ -745,7 +745,9 @@ pub(crate) fn sync_show_desktop_shortcut(settings: &DockSettings) {
         match settings.show_desktop_mode {
             ShowDesktopMode::MonitorUnderCursor => SHOW_DESKTOP_INTERCEPT_CURSOR,
             ShowDesktopMode::ActiveWindowMonitor => SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW,
-            ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => SHOW_DESKTOP_INTERCEPT_OFF,
+            ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => {
+                SHOW_DESKTOP_INTERCEPT_OFF
+            }
         },
         Ordering::Relaxed,
     );
@@ -930,6 +932,10 @@ pub(crate) fn sync_replace_volume_osd(settings: &DockSettings) {
 
 /// Pure gate for the global `WH_KEYBOARD_LL` hook ([`win_key_hook`]): it is
 /// installed only while at least one of its consumers is enabled.
+// One explicit flag per consumer keeps the gate readable and each feature's
+// contribution testable; a bitmask or struct would obscure four independent
+// settings checks.
+#[allow(clippy::fn_params_excessive_bools)]
 #[must_use]
 pub(crate) const fn keyboard_hook_required(
     win_key_reveal: bool,
@@ -1831,20 +1837,26 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         // global Show Desktop. One press is latched until the D key-up so
         // auto-repeat toggles exactly once.
         let d_vk = u32::from(b'D');
+        let phase = if !is_key_down {
+            ShowDesktopKeyPhase::Up
+        } else if SHOW_DESKTOP_KEY_LATCH.with(std::cell::Cell::get) {
+            ShowDesktopKeyPhase::Repeat
+        } else {
+            ShowDesktopKeyPhase::Down
+        };
+        let action = show_desktop_shortcut_decide(ShowDesktopShortcutEvent {
+            mode: show_desktop_intercept_mode(),
+            vk: info.vk_code,
+            d_vk,
+            phase,
+            injected,
+            win_held: win_down || buffered_at_entry.is_some(),
+            modifier: win_key_modifier_pressed(info.flags, ctrl_down, shift_down),
+        });
         if info.vk_code == d_vk && !is_key_down {
             SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
             SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
         } else {
-            let action = show_desktop_shortcut_decide(ShowDesktopShortcutEvent {
-                mode: show_desktop_intercept_mode(),
-                vk: info.vk_code,
-                d_vk,
-                is_key_down,
-                injected,
-                win_held: win_down || buffered_at_entry.is_some(),
-                modifier: win_key_modifier_pressed(info.flags, ctrl_down, shift_down),
-                repeat: SHOW_DESKTOP_KEY_LATCH.with(std::cell::Cell::get),
-            });
             match action {
                 ShowDesktopShortcutAction::SwallowRepeat => return 1,
                 ShowDesktopShortcutAction::Dispatch => {
@@ -2356,6 +2368,13 @@ impl DockHookThread {
                                         hinstance,
                                         0,
                                     );
+                                    if keyboard_hook.is_null() {
+                                        let error =
+                                            windows_sys::Win32::Foundation::GetLastError();
+                                        opentaskbar_core::log::warn(format!(
+                                            "Keyboard hook install failed (0x{error:08X}); Win-key shortcuts, the volume HUD and per-monitor Win+D keep their native behavior."
+                                        ));
+                                    }
                                 }
                             } else if !keyboard_hook.is_null() {
                                 let _ = UnhookWindowsHookEx(keyboard_hook);

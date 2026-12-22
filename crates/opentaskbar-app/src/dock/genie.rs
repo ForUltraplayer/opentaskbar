@@ -191,6 +191,20 @@ fn foreground_hwnd() -> usize {
     unsafe { GetForegroundWindow() as usize }
 }
 
+/// Foreground application window captured before a Show Desktop operation,
+/// excluding OpenTaskbar's own surfaces (dock, island, flyouts). Restored last
+/// so focus returns where the user left it.
+fn foreground_window_identity() -> Option<(usize, u32)> {
+    let hwnd = foreground_hwnd();
+    if hwnd == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: Win32 validates the handle and writes into a local PID.
+    unsafe { GetWindowThreadProcessId(hwnd as _, &raw mut pid) };
+    (pid != 0 && pid != std::process::id()).then_some((hwnd, pid))
+}
+
 fn is_own_process_window(hwnd: usize) -> bool {
     if hwnd == 0 {
         return false;
@@ -620,6 +634,58 @@ pub(crate) struct ShowDesktopRequest {
     pub(crate) scope: ShowDesktopScope,
 }
 
+/// Identity of one window hidden by Show Desktop. The PID alone cannot rule
+/// out a recycled HWND inside a still-running process, so the window class is
+/// revalidated before a record is ever restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HiddenWindow {
+    pub(crate) hwnd: usize,
+    pub(crate) pid: u32,
+    class: u64,
+}
+
+impl HiddenWindow {
+    pub(crate) fn capture(hwnd: usize, pid: u32) -> Self {
+        Self {
+            hwnd,
+            pid,
+            class: window_class_digest(hwnd),
+        }
+    }
+
+    pub(crate) fn matches(self, hwnd: usize, pid: u32) -> bool {
+        self.hwnd == hwnd && self.pid == pid
+    }
+
+    /// The HWND still belongs to the recorded process and window class.
+    pub(crate) fn live(self) -> bool {
+        let mut pid = 0u32;
+        // SAFETY: the OS validates the handle and writes into a local PID.
+        let thread = unsafe { GetWindowThreadProcessId(self.hwnd as _, &raw mut pid) };
+        thread != 0
+            && pid == self.pid
+            && unsafe { IsWindow(self.hwnd as _) != 0 }
+            && window_class_digest(self.hwnd) == self.class
+    }
+
+    pub(crate) fn minimized(self) -> bool {
+        // SAFETY: Win32 accepts invalid handles and reports a false result.
+        unsafe { IsIconic(self.hwnd as _) != 0 }
+    }
+}
+
+/// Class-name digest used only for in-process identity comparisons.
+fn window_class_digest(hwnd: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut buffer = [0u16; 64];
+    // SAFETY: bounded UTF-16 buffer written by the OS for the given handle.
+    let length = unsafe { GetClassNameW(hwnd as _, buffer.as_mut_ptr(), buffer.len() as i32) };
+    let class = &buffer[..usize::try_from(length).unwrap_or(0).min(buffer.len())];
+    let mut hasher = std::hash::DefaultHasher::new();
+    class.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Show Desktop restore ownership that survives a dock window rebuild. The
 /// state is process-local: a normal application exit intentionally does not
 /// persist a stale restore list to disk.
@@ -627,7 +693,10 @@ pub(crate) struct ShowDesktopRequest {
 pub(crate) struct ShowDesktopRestoreState {
     pub(crate) monitor_key: String,
     pub(crate) all_monitors: bool,
-    pub(crate) windows: Vec<(usize, u32)>,
+    pub(crate) windows: Vec<HiddenWindow>,
+    /// Window that was foreground before the operation; restored last so it
+    /// takes the foreground back.
+    pub(crate) foreground: Option<(usize, u32)>,
 }
 
 static SHOW_DESKTOP_RESTORE_STATES: Mutex<Vec<ShowDesktopRestoreState>> = Mutex::new(Vec::new());
@@ -657,7 +726,8 @@ pub(crate) fn unregister_live_show_desktop_state(state: &DockState) {
 pub(crate) fn preserve_show_desktop_restore_state(
     monitor_key: &str,
     all_monitors: bool,
-    windows: &[(usize, u32)],
+    windows: &[HiddenWindow],
+    foreground: Option<(usize, u32)>,
 ) {
     if windows.is_empty() {
         return;
@@ -670,11 +740,13 @@ pub(crate) fn preserve_show_desktop_restore_state(
         .find(|state| state.monitor_key == monitor_key && state.all_monitors == all_monitors)
     {
         existing.windows = windows.to_vec();
+        existing.foreground = foreground;
     } else {
         states.push(ShowDesktopRestoreState {
             monitor_key: monitor_key.to_owned(),
             all_monitors,
             windows: windows.to_vec(),
+            foreground,
         });
     }
 }
@@ -695,18 +767,83 @@ pub(crate) fn take_show_desktop_restore_state(
     let mut states = SHOW_DESKTOP_RESTORE_STATES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Exact monitor + scope first, then the same monitor under the other
-    // scope, then the main dock's all-monitor session.
-    let index = states
+    let index = show_desktop_state_index(
+        &states,
+        monitor_key,
+        all_monitors,
+        is_main,
+        allow_all_monitor_fallback,
+    )?;
+    Some(states.swap_remove(index))
+}
+
+/// Which stashed session a Dock adopts for `(monitor_key, scope)`: the exact
+/// monitor + scope first, then the same monitor under the other scope, then
+/// (main dock only) any all-monitor session. Never crosses monitors otherwise.
+fn show_desktop_state_index(
+    states: &[ShowDesktopRestoreState],
+    monitor_key: &str,
+    all_monitors: bool,
+    is_main: bool,
+    allow_all_monitor_fallback: bool,
+) -> Option<usize> {
+    states
         .iter()
         .position(|state| state.monitor_key == monitor_key && state.all_monitors == all_monitors)
-        .or_else(|| states.iter().position(|state| state.monitor_key == monitor_key))
+        .or_else(|| {
+            states
+                .iter()
+                .position(|state| state.monitor_key == monitor_key)
+        })
         .or_else(|| {
             (is_main && allow_all_monitor_fallback)
                 .then(|| states.iter().position(|state| state.all_monitors))
                 .flatten()
-        })?;
-    Some(states.swap_remove(index))
+        })
+}
+
+/// A stashed session still belongs to a connected display when its stable id
+/// (or the GDI device-name fallback) is in the current monitor snapshot.
+fn monitor_id_present(monitor_key: &str, current_ids: &[String]) -> bool {
+    !monitor_key.trim().is_empty()
+        && current_ids
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(monitor_key))
+}
+
+/// Best-effort restore of one hidden window: posted, never blocking on another
+/// application's UI thread, and only while the window identity still matches
+/// and the window is still minimized.
+fn release_hidden_window(hidden: HiddenWindow) {
+    if hidden.live() && hidden.minimized() {
+        // SAFETY: the HWND/PID/class identity was just validated.
+        unsafe { ShowWindowAsync(hidden.hwnd as _, SW_RESTORE) };
+    }
+}
+
+/// Releases sessions whose monitor is no longer connected. The registry is
+/// keyed by stable monitor identity, so a removed display would otherwise
+/// strand its minimized windows until process exit. Restoring is the safe
+/// direction: a still-present window is simply brought back.
+pub(crate) fn release_show_desktop_for_missing_monitors(current_ids: &[String]) {
+    let mut released = Vec::new();
+    {
+        let mut states = SHOW_DESKTOP_RESTORE_STATES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut index = 0;
+        while index < states.len() {
+            if monitor_id_present(&states[index].monitor_key, current_ids) {
+                index += 1;
+            } else {
+                released.extend(states.swap_remove(index).windows);
+            }
+        }
+        drop(states);
+    }
+    for hidden in released {
+        release_hidden_window(hidden);
+    }
 }
 
 /// On a normal process exit, release windows minimized by Show Desktop.
@@ -733,6 +870,7 @@ pub(crate) fn restore_show_desktop_on_exit() {
                 &state.show_desktop_restore_monitor_key,
                 state.show_desktop_restore_all_monitors,
                 &state.show_desktop_hidden,
+                state.show_desktop_foreground,
             );
         }
     }
@@ -742,13 +880,8 @@ pub(crate) fn restore_show_desktop_on_exit() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *states)
     };
-    for (hwnd, pid) in states.into_iter().flat_map(|state| state.windows) {
-        let window = Window { hwnd, pid };
-        if window.live() && window.minimized() {
-            // SAFETY: the HWND/PID pair was validated. Posting the restore
-            // avoids blocking shutdown on another application's UI thread.
-            unsafe { ShowWindowAsync(hwnd as _, SW_RESTORE) };
-        }
+    for hidden in states.into_iter().flat_map(|state| state.windows) {
+        release_hidden_window(hidden);
     }
 }
 
@@ -2017,19 +2150,23 @@ impl DockState {
             self.cancel_genie(true);
         }
         let mut retained = Vec::with_capacity(self.show_desktop_hidden.len());
-        for pair in self.show_desktop_hidden.drain(..) {
-            if retained.contains(&pair) {
+        for hidden in self.show_desktop_hidden.drain(..) {
+            if retained
+                .iter()
+                .any(|kept: &HiddenWindow| kept.matches(hidden.hwnd, hidden.pid))
+            {
                 continue;
             }
-            let window = Window {
-                hwnd: pair.0,
-                pid: pair.1,
-            };
-            if window.live() && window.minimized() {
-                retained.push(pair);
+            if hidden.live() && hidden.minimized() {
+                retained.push(hidden);
             }
         }
         self.show_desktop_hidden = retained;
+        self.show_desktop_foreground = self.show_desktop_foreground.filter(|&(hwnd, pid)| {
+            self.show_desktop_hidden
+                .iter()
+                .any(|h| h.matches(hwnd, pid))
+        });
         self.show_desktop_pending.clear();
         self.show_desktop_current = None;
         self.show_desktop_restoring = false;
@@ -2124,7 +2261,7 @@ impl DockState {
         &self,
         target_monitor: usize,
         scope: ShowDesktopScope,
-    ) -> Vec<(usize, u32)> {
+    ) -> Vec<HiddenWindow> {
         // `window_snapshot_previous` is the unfiltered worker result. Using it
         // here keeps the Show Desktop click off the UI-thread EnumWindows /
         // COM/OpenProcess path while still allowing a local or all-monitor
@@ -2152,11 +2289,11 @@ impl DockState {
                 candidate.live()
                     && candidate.visible()
                     && !candidate.minimized()
-                    && (!scope.current_desktop_only
-                        || tracker::is_on_current_desktop(window.hwnd))
-                    && (scope.all_monitors || win32::is_window_on_monitor(window.hwnd, target_monitor))
+                    && (!scope.current_desktop_only || tracker::is_on_current_desktop(window.hwnd))
+                    && (scope.all_monitors
+                        || win32::is_window_on_monitor(window.hwnd, target_monitor))
             })
-            .map(|window| (window.hwnd, window.pid))
+            .map(|window| HiddenWindow::capture(window.hwnd, window.pid))
             .collect()
     }
 
@@ -2179,29 +2316,32 @@ impl DockState {
     /// existing single-window engine one transition at a time, which bounds GPU
     /// surfaces and keeps the compositor work identical to ordinary dock clicks.
     fn start_show_desktop_next(&mut self) {
-        while let Some((hwnd, pid)) = self.show_desktop_pending.pop() {
-            let window = Window { hwnd, pid };
-            if !window.live() {
+        while let Some(hidden) = self.show_desktop_pending.pop() {
+            let window = Window {
+                hwnd: hidden.hwnd,
+                pid: hidden.pid,
+            };
+            if !hidden.live() {
                 self.show_desktop_hidden
-                    .retain(|entry| *entry != (hwnd, pid));
+                    .retain(|entry| !entry.matches(hidden.hwnd, hidden.pid));
                 continue;
             }
             if self.show_desktop_restoring {
                 if !window.minimized() {
                     self.show_desktop_hidden
-                        .retain(|entry| *entry != (hwnd, pid));
+                        .retain(|entry| !entry.matches(hidden.hwnd, hidden.pid));
                     continue;
                 }
             } else if window.minimized() || !window.visible() {
                 self.show_desktop_hidden
-                    .retain(|entry| *entry != (hwnd, pid));
+                    .retain(|entry| !entry.matches(hidden.hwnd, hidden.pid));
                 continue;
             }
 
-            let (point, edge) = self.show_desktop_anchor(hwnd);
-            self.show_desktop_current = Some((hwnd, pid));
+            let (point, edge) = self.show_desktop_anchor(hidden.hwnd);
+            self.show_desktop_current = Some(hidden);
             if !self.show_desktop_restoring {
-                self.show_desktop_hidden.push((hwnd, pid));
+                self.show_desktop_hidden.push(hidden);
             }
             let started = if self.show_desktop_restoring {
                 self.genie_enabled() && self.try_genie(window, point, edge, false, true)
@@ -2219,21 +2359,29 @@ impl DockState {
             }
 
             if self.show_desktop_restoring {
-                super::tracker::activate_window(hwnd);
-                if window.live()
-                    && window.minimized()
-                    && !self.show_desktop_hidden.contains(&(hwnd, pid))
+                super::tracker::activate_window(hidden.hwnd);
+                if hidden.live()
+                    && hidden.minimized()
+                    && !self
+                        .show_desktop_hidden
+                        .iter()
+                        .any(|entry| entry.matches(hidden.hwnd, hidden.pid))
                 {
-                    self.show_desktop_hidden.push((hwnd, pid));
+                    self.show_desktop_hidden.push(hidden);
                 }
             } else {
                 window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
                 if !window.minimized() {
                     self.show_desktop_hidden
-                        .retain(|entry| *entry != (hwnd, pid));
+                        .retain(|entry| !entry.matches(hidden.hwnd, hidden.pid));
                 }
             }
             self.show_desktop_current = None;
+        }
+        if self.show_desktop_restoring {
+            // The restore batch is complete: every reachable window was
+            // handled (failures stayed in `show_desktop_hidden`).
+            self.show_desktop_foreground = None;
         }
         self.show_desktop_restoring = false;
         self.show_desktop_current = None;
@@ -2242,12 +2390,15 @@ impl DockState {
     /// Completes the current Show Desktop transition after an external state
     /// change. Returns false when another action already owns the transition.
     fn resolve_show_desktop_current(&mut self, window: Window, fallback: bool) -> bool {
-        if self.show_desktop_current != Some((window.hwnd, window.pid)) {
+        let Some(current) = self
+            .show_desktop_current
+            .filter(|current| current.matches(window.hwnd, window.pid))
+        else {
             return false;
-        }
+        };
         if !window.live() {
             self.show_desktop_hidden
-                .retain(|entry| *entry != (window.hwnd, window.pid));
+                .retain(|entry| !entry.matches(window.hwnd, window.pid));
         } else if fallback {
             if self.show_desktop_restoring {
                 if window.minimized() {
@@ -2257,23 +2408,27 @@ impl DockState {
                 window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
                 if !window.minimized() {
                     self.show_desktop_hidden
-                        .retain(|entry| *entry != (window.hwnd, window.pid));
+                        .retain(|entry| !entry.matches(window.hwnd, window.pid));
                 }
             }
         }
         if self.show_desktop_restoring && window.live() {
-            let pair = (window.hwnd, window.pid);
             if window.minimized() {
-                if !self.show_desktop_hidden.contains(&pair) {
-                    self.show_desktop_hidden.push(pair);
+                if !self
+                    .show_desktop_hidden
+                    .iter()
+                    .any(|entry| entry.matches(window.hwnd, window.pid))
+                {
+                    self.show_desktop_hidden.push(current);
                 }
             } else {
-                self.show_desktop_hidden.retain(|entry| *entry != pair);
+                self.show_desktop_hidden
+                    .retain(|entry| !entry.matches(window.hwnd, window.pid));
             }
         }
         if !self.show_desktop_restoring && window.live() && !window.minimized() {
             self.show_desktop_hidden
-                .retain(|entry| *entry != (window.hwnd, window.pid));
+                .retain(|entry| !entry.matches(window.hwnd, window.pid));
         }
         self.show_desktop_current = None;
         true
@@ -2320,6 +2475,7 @@ impl DockState {
         self.show_desktop_restore_monitor_key = state.monitor_key;
         self.show_desktop_restore_all_monitors = state.all_monitors;
         self.show_desktop_hidden = state.windows;
+        self.show_desktop_foreground = state.foreground;
     }
 
     fn stash_show_desktop_restore_state(&mut self) {
@@ -2330,11 +2486,13 @@ impl DockState {
             &self.show_desktop_restore_monitor_key,
             self.show_desktop_restore_all_monitors,
             &self.show_desktop_hidden,
+            self.show_desktop_foreground,
         );
         self.show_desktop_hidden.clear();
         self.show_desktop_pending.clear();
         self.show_desktop_current = None;
         self.show_desktop_restoring = false;
+        self.show_desktop_foreground = None;
     }
 
     pub(crate) fn cancel_pending_show_desktop_snapshot(&mut self) {
@@ -2392,6 +2550,7 @@ impl DockState {
         self.show_desktop_pending = self.show_desktop_candidates(target_monitor, scope);
         self.show_desktop_hidden.clear();
         self.show_desktop_restoring = false;
+        self.show_desktop_foreground = foreground_window_identity();
         self.start_show_desktop_next();
     }
 
@@ -2450,11 +2609,10 @@ impl DockState {
             return;
         }
         self.cancel_genie(true);
-        self.show_desktop_hidden.retain(|&(hwnd, pid)| {
-            let window = Window { hwnd, pid };
-            window.live()
-                && window.minimized()
-                && (!scope.current_desktop_only || tracker::is_on_current_desktop(hwnd))
+        self.show_desktop_hidden.retain(|hidden| {
+            hidden.live()
+                && hidden.minimized()
+                && (!scope.current_desktop_only || tracker::is_on_current_desktop(hidden.hwnd))
         });
         let target_key = self.show_desktop_monitor_key(target_monitor);
         let current_matches_target = !self.show_desktop_hidden.is_empty()
@@ -2467,6 +2625,18 @@ impl DockState {
         if !self.show_desktop_hidden.is_empty() || !self.show_desktop_pending.is_empty() {
             self.show_desktop_pending = std::mem::take(&mut self.show_desktop_hidden);
             self.show_desktop_restoring = true;
+            // `pop()` restores from the end: the window that was foreground
+            // before the operation goes first so it is restored last and takes
+            // the foreground back without activating every other window after it.
+            if let Some(foreground) = self.show_desktop_foreground
+                && let Some(index) = self
+                    .show_desktop_pending
+                    .iter()
+                    .position(|hidden| hidden.matches(foreground.0, foreground.1))
+            {
+                let hidden = self.show_desktop_pending.remove(index);
+                self.show_desktop_pending.insert(0, hidden);
+            }
             self.start_show_desktop_next();
             return;
         }
@@ -2644,7 +2814,9 @@ impl DockState {
                     Stage::Capturing { .. } | Stage::CapturingRestore { .. } => {}
                 }
             }
-            if self.show_desktop_current == Some((transition_window.hwnd, transition_window.pid)) {
+            if self.show_desktop_current.is_some_and(|current| {
+                current.matches(transition_window.hwnd, transition_window.pid)
+            }) {
                 if continue_show_desktop {
                     self.finish_show_desktop_current(transition_window, finish_pending);
                 } else {
@@ -3574,7 +3746,9 @@ impl DockState {
             stage,
             Stage::Restoring { .. } | Stage::CapturingRestore { .. }
         );
-        let show_desktop_current = self.show_desktop_current == Some((window.hwnd, window.pid));
+        let show_desktop_current = self
+            .show_desktop_current
+            .is_some_and(|current| current.matches(window.hwnd, window.pid));
         match step(window, monitor, stage, now, &mut self.genie_overlay) {
             Ok(StepOutcome::ActivationReady {
                 was_minimized,
@@ -3650,7 +3824,7 @@ impl DockState {
                 shared_cache_forget_window(window);
                 if show_desktop_current {
                     self.show_desktop_hidden
-                        .retain(|entry| *entry != (window.hwnd, window.pid));
+                        .retain(|entry| !entry.matches(window.hwnd, window.pid));
                     self.finish_show_desktop_current(window, false);
                 }
             }
@@ -4552,6 +4726,68 @@ mod tests {
             OTHER, false, DOCK, APP, APP, OTHER
         ));
         assert!(!is_foreground_for_toggle(0, false, DOCK, 0, APP, 0));
+    }
+
+    #[test]
+    fn hidden_window_identity_never_matches_a_recycled_handle() {
+        // A dead handle reports no owner, so it can never be "live".
+        let hidden = HiddenWindow::capture(0, 0);
+        assert!(hidden.matches(0, 0));
+        assert!(!hidden.matches(0, 1));
+        assert!(!hidden.matches(1, 0));
+        assert!(!hidden.live());
+        assert!(!hidden.minimized());
+    }
+
+    #[test]
+    fn show_desktop_scope_of_the_shortcut_is_monitor_local_and_desktop_bound() {
+        let shortcut = ShowDesktopScope::shortcut();
+        assert!(!shortcut.all_monitors);
+        assert!(shortcut.current_desktop_only);
+
+        let settings = DockSettings::default();
+        let dock = ShowDesktopScope::for_dock(&settings);
+        assert_eq!(dock.all_monitors, settings.show_desktop_all_monitors);
+        assert_eq!(dock.current_desktop_only, settings.current_desktop_only);
+    }
+
+    #[test]
+    fn restore_state_selection_prefers_exact_monitor_and_scope() {
+        let state = |key: &str, all: bool| ShowDesktopRestoreState {
+            monitor_key: key.to_owned(),
+            all_monitors: all,
+            windows: Vec::new(),
+            foreground: None,
+        };
+        let states = vec![state("A", true), state("B", false)];
+        // Exact monitor + scope wins.
+        assert_eq!(
+            show_desktop_state_index(&states, "B", false, false, false),
+            Some(1)
+        );
+        // Same monitor under the other scope is the next choice.
+        assert_eq!(
+            show_desktop_state_index(&states, "A", false, false, false),
+            Some(0)
+        );
+        // Only the main dock may fall back to an all-monitor session.
+        assert_eq!(
+            show_desktop_state_index(&states, "C", false, true, true),
+            Some(0)
+        );
+        assert_eq!(
+            show_desktop_state_index(&states, "C", false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn only_connected_monitor_ids_match_a_stashed_session() {
+        let ids = vec!["MONITOR_A".to_owned(), r"\\.\DISPLAY1".to_owned()];
+        assert!(monitor_id_present("monitor_a", &ids));
+        assert!(monitor_id_present(r"\\.\DISPLAY1", &ids));
+        assert!(!monitor_id_present("MONITOR_B", &ids));
+        assert!(!monitor_id_present("", &ids));
     }
 
     #[test]

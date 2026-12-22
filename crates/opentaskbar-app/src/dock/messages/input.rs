@@ -2340,6 +2340,7 @@ impl Drop for DockState {
             &self.show_desktop_restore_monitor_key,
             self.show_desktop_restore_all_monitors,
             &self.show_desktop_hidden,
+            self.show_desktop_foreground,
         );
         crate::platform::live_tray::unsubscribe_updates(self.hwnd);
         if self.power_notify != 0 {
