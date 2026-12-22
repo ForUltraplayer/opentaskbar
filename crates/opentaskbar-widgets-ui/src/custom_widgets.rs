@@ -55,9 +55,9 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::fmt::Write as FmtWrite;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::process::CommandExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
@@ -70,7 +70,6 @@ use opentaskbar_core::threads::WorkerSlot;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Threading::OpenProcess;
 
 use opentaskbar_design::widget_pack::parse_json_lenient;
 use opentaskbar_platform::{pins, toast};
@@ -93,6 +92,14 @@ const MIN_POLL_SECS: u32 = 5;
 const MAX_POLL_SECS: u32 = 86_400;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
+const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_TIMEOUT: u32 = 0x0000_0102;
+const INFINITE: u32 = 0xFFFF_FFFF;
+const STILL_ACTIVE: u32 = 259;
 const MAX_BACKOFF_SECS: u64 = 60;
 /// A single NDJSON reply must fit in this budget; oversized lines are rejected.
 const MAX_REPLY_LINE_BYTES: usize = 512 * 1024;
@@ -159,11 +166,159 @@ struct JobExtendedLimitInformation {
     peak_process_memory_used: usize,
     peak_job_memory_used: usize,
 }
+#[repr(C)]
+struct SecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut c_void,
+    b_inherit_handle: i32,
+}
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: HANDLE,
+    h_std_output: HANDLE,
+    h_std_error: HANDLE,
+}
+#[repr(C)]
+struct ProcessInformation {
+    h_process: HANDLE,
+    h_thread: HANDLE,
+    dw_process_id: u32,
+    dw_thread_id: u32,
+}
+#[cfg(target_arch = "x86_64")]
+const _: () = {
+    assert!(size_of::<SecurityAttributes>() == 24);
+    assert!(size_of::<StartupInfoW>() == 104);
+    assert!(size_of::<ProcessInformation>() == 24);
+};
+#[cfg(target_arch = "x86")]
+const _: () = {
+    assert!(size_of::<SecurityAttributes>() == 12);
+    assert!(size_of::<StartupInfoW>() == 68);
+    assert!(size_of::<ProcessInformation>() == 16);
+};
 unsafe extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> HANDLE;
     fn SetInformationJobObject(job: HANDLE, class: u32, info: *const c_void, info_len: u32) -> i32;
     fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
     fn TerminateJobObject(job: HANDLE, exit_code: u32) -> i32;
+    fn CreatePipe(
+        read_pipe: *mut HANDLE,
+        write_pipe: *mut HANDLE,
+        security_attributes: *const SecurityAttributes,
+        size: u32,
+    ) -> i32;
+    fn SetHandleInformation(handle: HANDLE, mask: u32, flags: u32) -> i32;
+    fn CreateProcessW(
+        application_name: *const u16,
+        command_line: *mut u16,
+        process_attributes: *const c_void,
+        thread_attributes: *const c_void,
+        inherit_handles: i32,
+        creation_flags: u32,
+        environment: *const c_void,
+        current_directory: *const u16,
+        startup_info: *const StartupInfoW,
+        process_information: *mut ProcessInformation,
+    ) -> i32;
+    fn ResumeThread(thread: HANDLE) -> u32;
+    fn TerminateProcess(process: HANDLE, exit_code: u32) -> i32;
+    fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+    fn GetExitCodeProcess(process: HANDLE, exit_code: *mut u32) -> i32;
+}
+
+/// RAII wrapper for a raw Win32 handle owned locally during process setup.
+struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    fn into_raw(mut self) -> HANDLE {
+        let handle = self.0;
+        self.0 = std::ptr::null_mut();
+        handle
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        close_job(self.0);
+        self.0 = std::ptr::null_mut();
+    }
+}
+
+/// Direct handle to a spawned sidecar process. Using `CreateProcessW` with
+/// `CREATE_SUSPENDED` lets us assign the process to its Job Object before any
+/// widget instruction executes.
+struct SidecarChild {
+    process: HANDLE,
+}
+
+// SAFETY: `SidecarChild` exclusively owns `process` and is serialized by `Sidecar::state`.
+unsafe impl Send for SidecarChild {}
+
+impl SidecarChild {
+    fn try_wait(&mut self) -> Result<Option<u32>, ()> {
+        if self.process.is_null() {
+            return Ok(Some(0));
+        }
+        // SAFETY: `self.process` is a valid owned process handle.
+        let wait = unsafe { WaitForSingleObject(self.process, 0) };
+        if wait == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if wait != WAIT_OBJECT_0 {
+            return Err(());
+        }
+        let mut code: u32 = 0;
+        // SAFETY: `self.process` is signaled and owned.
+        if unsafe { GetExitCodeProcess(self.process, &raw mut code) } == 0 {
+            return Err(());
+        }
+        if code == STILL_ACTIVE {
+            Ok(None)
+        } else {
+            Ok(Some(code))
+        }
+    }
+
+    fn kill(&mut self) {
+        if !self.process.is_null() {
+            // SAFETY: `self.process` is an owned process handle with terminate rights.
+            unsafe {
+                let _ = TerminateProcess(self.process, 1);
+            }
+        }
+    }
+
+    fn wait(&mut self) {
+        if !self.process.is_null() {
+            // SAFETY: `self.process` is an owned process handle.
+            unsafe {
+                let _ = WaitForSingleObject(self.process, INFINITE);
+            }
+        }
+    }
+}
+
+impl Drop for SidecarChild {
+    fn drop(&mut self) {
+        close_job(self.process);
+        self.process = std::ptr::null_mut();
+    }
 }
 
 /// Job handles are only touched while holding `SidecarState`'s mutex; the newtype exists so
@@ -224,12 +379,12 @@ struct CustomSnapshot {
 }
 
 struct Pipes {
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: std::fs::File,
+    stdout: BufReader<std::fs::File>,
 }
 
 struct SidecarState {
-    child: Option<Child>,
+    child: Option<SidecarChild>,
     job: Option<JobHandle>,
     /// Pipes are taken out while a request is in flight so the UI thread can
     /// never block on a mutex held across a blocking `read_line`.
@@ -497,36 +652,58 @@ fn parse_names(value: &Value, text: &str) -> Option<(String, HashMap<String, Str
     }
 }
 
-/// Upper bound for entry-file hashing; larger files are bound by hash of
-/// their first `MAX_ENTRY_HASH_BYTES` plus an oversize marker (deterministic,
-/// and a size change still changes the marker input length fed below).
+/// Upper bound for entry-file hashing. Files exceeding this limit are rejected
+/// fail-closed instead of hashing only a prefix.
 const MAX_ENTRY_HASH_BYTES: u64 = 512 * 1024 * 1024;
 
-/// SHA-256 hex of a file, streamed. Returns `None` on any read failure.
-fn hash_entry_file(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path).ok()?;
+/// Streams the entire file through SHA-256 while keeping a read-only share handle
+/// open so callers can reduce the TOCTOU window until process creation finishes.
+fn hash_entry_file_with_limit(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(String, std::fs::File), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "entry file {} exceeds {} byte limit",
+            path.display(),
+            max_bytes
+        ));
+    }
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        let read = file.read(&mut buffer).ok()?;
+        let read = file
+            .read(&mut buffer)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         if read == 0 {
             break;
         }
-        total += read as u64;
-        if total <= MAX_ENTRY_HASH_BYTES {
-            hasher.update(&buffer[..read]);
-        } else {
-            hasher.update(b"oversize");
-            break;
+        total = total
+            .checked_add(read as u64)
+            .ok_or_else(|| format!("entry file {} size overflow", path.display()))?;
+        if total > max_bytes {
+            return Err(format!(
+                "entry file {} grew past {} byte limit",
+                path.display(),
+                max_bytes
+            ));
         }
+        hasher.update(&buffer[..read]);
     }
     let mut out = String::with_capacity(64);
     for byte in hasher.finalize() {
         let _ = write!(out, "{byte:02x}");
     }
-    Some(out)
+    Ok((out, file))
 }
 
 /// Canonical path of `candidate` when it is a regular file inside the
@@ -540,29 +717,33 @@ fn in_root_file(root: &Path, candidate: &Path) -> Option<PathBuf> {
 /// Trust suffix appended to the manifest hash: `:<rel>=<sha256>,...` for
 /// every in-folder file the sidecar launch depends on — the resolved entry
 /// program and any script/file arguments that live inside the widget folder.
-/// Empty when nothing in-folder is launched (bare PATH interpreter only).
-fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
-    let Some(root_canonical) = std::fs::canonicalize(root).ok() else {
-        return String::new();
-    };
+/// Fails closed if any in-folder entry file cannot be fully hashed.
+fn entry_trust_suffix(
+    root: &Path,
+    exec: &[String],
+) -> Result<(String, Vec<std::fs::File>), String> {
+    let root_canonical = std::fs::canonicalize(root)
+        .map_err(|e| format!("failed to canonicalize widget root {}: {e}", root.display()))?;
     let mut parts: Vec<String> = Vec::new();
-    let consider = |candidate: PathBuf, parts: &mut Vec<String>| {
+    let mut guards: Vec<std::fs::File> = Vec::new();
+    let mut consider = |candidate: PathBuf| -> Result<(), String> {
         let Some(canonical) = in_root_file(&root_canonical, &candidate) else {
-            return;
+            return Ok(());
         };
         let Ok(relative) = canonical.strip_prefix(&root_canonical) else {
-            return;
+            return Ok(());
         };
         let label = relative.to_string_lossy().replace('\\', "/");
         if parts
             .iter()
             .any(|part| part.starts_with(&format!("{label}=")))
         {
-            return;
+            return Ok(());
         }
-        if let Some(digest) = hash_entry_file(&canonical) {
-            parts.push(format!("{label}={digest}"));
-        }
+        let (digest, file_guard) = hash_entry_file_with_limit(&canonical, MAX_ENTRY_HASH_BYTES)?;
+        parts.push(format!("{label}={digest}"));
+        guards.push(file_guard);
+        Ok(())
     };
     if let Some((program, rest)) = exec.split_first() {
         let program_path = Path::new(program);
@@ -571,7 +752,7 @@ fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
         } else {
             root.join(program_path)
         };
-        consider(candidate, &mut parts);
+        consider(candidate)?;
         for arg in rest {
             if let Some((_, rhs)) = arg.split_once('=') {
                 let rhs = rhs.trim_matches(|c| c == '"' || c == '\'');
@@ -582,7 +763,7 @@ fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
                     } else {
                         root.join(arg_path)
                     };
-                    consider(candidate, &mut parts);
+                    consider(candidate)?;
                 }
                 continue;
             }
@@ -595,28 +776,36 @@ fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
             } else {
                 root.join(arg_path)
             };
-            consider(candidate, &mut parts);
+            consider(candidate)?;
         }
     }
-    if parts.is_empty() {
+    let suffix = if parts.is_empty() {
         String::new()
     } else {
         format!(":{}", parts.join(","))
-    }
+    };
+    Ok((suffix, guards))
 }
 
 /// Re-verifies the entry-file suffix embedded in a production trust hash
-/// (64 hex chars + optional suffix) immediately before spawning. Specs whose
-/// hash is not in production format (unit-test fixtures) skip the check.
-fn entry_files_unchanged(spec: &CustomWidgetSpec) -> bool {
+/// (64 hex chars + optional suffix) immediately before spawning and keeps
+/// read-only share handles open until process creation returns.
+fn verify_entry_files(spec: &CustomWidgetSpec) -> Result<Vec<std::fs::File>, String> {
     let hash = &spec.manifest_hash;
     let is_production_hash =
         hash.len() >= 64 && hash.as_bytes()[..64].iter().all(u8::is_ascii_hexdigit);
     if !is_production_hash {
-        return true;
+        return Ok(Vec::new());
     }
     let expected_suffix = &hash[64..];
-    entry_trust_suffix(&spec.root, &spec.exec) == expected_suffix
+    let (actual_suffix, guards) = entry_trust_suffix(&spec.root, &spec.exec)?;
+    if actual_suffix != expected_suffix {
+        return Err(
+            "Custom widget entry files changed since approval; approve the widget again."
+                .to_owned(),
+        );
+    }
+    Ok(guards)
 }
 
 fn parse_manifest(
@@ -685,7 +874,8 @@ fn parse_manifest(
         }
         Some(_) => return None,
     };
-    let hash = format!("{hash}{}", entry_trust_suffix(root, &exec));
+    let (trust_suffix, _entry_guards) = entry_trust_suffix(root, &exec).ok()?;
+    let hash = format!("{hash}{trust_suffix}");
     Some(CustomWidgetSpec {
         id: format!("{ID_PREFIX}{slug}"),
         slug: slug.to_owned(),
@@ -1068,14 +1258,17 @@ fn terminate(state: &mut SidecarState) {
         }
     }
     if let Some(child) = state.child.as_mut() {
-        let _ = child.kill();
-        let _ = child.wait();
+        child.kill();
+        child.wait();
     }
     state.child = None;
     state.pipes = None;
 }
 
-fn create_job(child_id: u32) -> Option<JobHandle> {
+/// Creates a Win32 Job Object for process-lifetime (`KILL_ON_JOB_CLOSE`) and
+/// memory containment. This is not a full security sandbox.
+fn create_job_object() -> Option<JobHandle> {
+    // SAFETY: configuring a newly created unnamed job object with valid struct size.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
@@ -1103,22 +1296,194 @@ fn create_job(child_id: u32) -> Option<JobHandle> {
             close_job(job);
             return None;
         }
-        const PROCESS_TERMINATE: u32 = 0x0001;
-        const PROCESS_SET_QUOTA: u32 = 0x0100;
-        let process = OpenProcess(PROCESS_TERMINATE | PROCESS_SET_QUOTA, 0, child_id);
-        if process.is_null() || AssignProcessToJobObject(job, process) == 0 {
-            if !process.is_null() {
-                let _ = CloseHandle(process);
-            }
-            close_job(job);
-            return None;
-        }
-        let _ = CloseHandle(process);
         Some(JobHandle(job))
     }
 }
 
-fn spawn_stderr_reader(id: &str, stderr: std::process::ChildStderr) -> std::io::Result<()> {
+fn quote_windows_arg(arg: &str, out: &mut String) {
+    let needs_quotes = arg.is_empty() || arg.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"'));
+    if !needs_quotes {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..=(backslashes * 2) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+}
+
+fn build_windows_command_line(program: &Path, args: &[String]) -> Vec<u16> {
+    let mut cmdline = String::new();
+    quote_windows_arg(&program.to_string_lossy(), &mut cmdline);
+    for arg in args {
+        cmdline.push(' ');
+        quote_windows_arg(arg, &mut cmdline);
+    }
+    cmdline.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn create_pipe_pair(parent_is_write: bool) -> Result<(OwnedHandle, OwnedHandle), String> {
+    let sa = SecurityAttributes {
+        n_length: size_of::<SecurityAttributes>() as u32,
+        lp_security_descriptor: std::ptr::null_mut(),
+        b_inherit_handle: 1,
+    };
+    let mut read_h: HANDLE = std::ptr::null_mut();
+    let mut write_h: HANDLE = std::ptr::null_mut();
+    // SAFETY: creating an anonymous pipe pair with valid out pointers and attributes.
+    if unsafe { CreatePipe(&raw mut read_h, &raw mut write_h, &raw const sa, 0) } == 0 {
+        return Err("failed to create sidecar pipe".to_owned());
+    }
+    let read = OwnedHandle(read_h);
+    let write = OwnedHandle(write_h);
+    let parent_raw = if parent_is_write { write.0 } else { read.0 };
+    // SAFETY: clearing inheritability on the parent-owned pipe end only.
+    if unsafe { SetHandleInformation(parent_raw, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err("failed to restrict pipe handle inheritance".to_owned());
+    }
+    Ok((read, write))
+}
+
+struct SpawnedSidecar {
+    child: SidecarChild,
+    job: JobHandle,
+    stdin: std::fs::File,
+    stdout: std::fs::File,
+    stderr: std::fs::File,
+}
+
+fn spawn_suspended_in_job(
+    program: &Path,
+    args: &[String],
+    current_dir: &Path,
+) -> Result<SpawnedSidecar, String> {
+    let job = create_job_object()
+        .ok_or_else(|| "Custom widget job object could not be created.".to_owned())?;
+    let (stdin_r, stdin_w) = create_pipe_pair(true).inspect_err(|_| close_job(job.0))?;
+    let (stdout_r, stdout_w) = create_pipe_pair(false).inspect_err(|_| close_job(job.0))?;
+    let (stderr_r, stderr_w) = create_pipe_pair(false).inspect_err(|_| close_job(job.0))?;
+
+    let mut cmdline = build_windows_command_line(program, args);
+    let cwd: Vec<u16> = current_dir
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let startup = StartupInfoW {
+        cb: size_of::<StartupInfoW>() as u32,
+        lp_reserved: std::ptr::null_mut(),
+        lp_desktop: std::ptr::null_mut(),
+        lp_title: std::ptr::null_mut(),
+        dw_x: 0,
+        dw_y: 0,
+        dw_x_size: 0,
+        dw_y_size: 0,
+        dw_x_count_chars: 0,
+        dw_y_count_chars: 0,
+        dw_fill_attribute: 0,
+        dw_flags: STARTF_USESTDHANDLES,
+        w_show_window: 0,
+        cb_reserved2: 0,
+        lp_reserved2: std::ptr::null_mut(),
+        h_std_input: stdin_r.0,
+        h_std_output: stdout_w.0,
+        h_std_error: stderr_w.0,
+    };
+    let mut pi = ProcessInformation {
+        h_process: std::ptr::null_mut(),
+        h_thread: std::ptr::null_mut(),
+        dw_process_id: 0,
+        dw_thread_id: 0,
+    };
+    // SAFETY: valid NUL-terminated UTF-16 buffers, inheritable child stdio handles,
+    // and `CREATE_SUSPENDED` ensures no widget code runs before job assignment.
+    let created = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            cmdline.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED,
+            std::ptr::null(),
+            cwd.as_ptr(),
+            &raw const startup,
+            &raw mut pi,
+        )
+    };
+    // Close child-side pipe ends in the parent immediately so EOF propagates properly.
+    drop(stdin_r);
+    drop(stdout_w);
+    drop(stderr_w);
+    if created == 0 {
+        close_job(job.0);
+        return Err("failed to spawn custom widget process".to_owned());
+    }
+    let child = SidecarChild {
+        process: pi.h_process,
+    };
+    let main_thread = OwnedHandle(pi.h_thread);
+    // SAFETY: `child.process` is still suspended; no widget instruction has executed.
+    let assigned = unsafe { AssignProcessToJobObject(job.0, child.process) } != 0;
+    if !assigned {
+        // SAFETY: kill and wait before releasing handles so the process can never run.
+        unsafe {
+            let _ = TerminateProcess(child.process, 1);
+            let _ = WaitForSingleObject(child.process, 5000);
+        }
+        drop(main_thread);
+        drop(child);
+        close_job(job.0);
+        return Err("Custom widget process could not be assigned to job object.".to_owned());
+    }
+    // SAFETY: `child.process` is now bound to `job` with kill-on-close and memory limits.
+    let resumed = unsafe { ResumeThread(main_thread.0) };
+    if resumed == u32::MAX {
+        unsafe {
+            let _ = TerminateJobObject(job.0, 1);
+            let _ = WaitForSingleObject(child.process, 5000);
+        }
+        drop(main_thread);
+        drop(child);
+        close_job(job.0);
+        return Err("failed to resume custom widget process".to_owned());
+    }
+    drop(main_thread);
+    // SAFETY: `stdin_w`, `stdout_r`, and `stderr_r` are exclusively owned valid pipe handles.
+    let stdin = unsafe { std::fs::File::from_raw_handle(stdin_w.into_raw()) };
+    let stdout = unsafe { std::fs::File::from_raw_handle(stdout_r.into_raw()) };
+    let stderr = unsafe { std::fs::File::from_raw_handle(stderr_r.into_raw()) };
+    Ok(SpawnedSidecar {
+        child,
+        job,
+        stdin,
+        stdout,
+        stderr,
+    })
+}
+
+fn spawn_stderr_reader(id: &str, stderr: std::fs::File) -> std::io::Result<()> {
     let widget_id = id.to_owned();
     std::thread::Builder::new()
         .name(format!("otb-widget-stderr-{id}"))
@@ -1142,7 +1507,7 @@ fn ensure_child_with_stderr_spawner(
     id: &str,
     spec: &CustomWidgetSpec,
     state: &mut SidecarState,
-    spawn_stderr: impl FnOnce(&str, std::process::ChildStderr) -> std::io::Result<()>,
+    spawn_stderr: impl FnOnce(&str, std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     if user_widgets_untrusted() {
         return Err(loc::t(loc::Key::SystemDataUnavailable).to_owned());
@@ -1153,14 +1518,9 @@ fn ensure_child_with_stderr_spawner(
         return Ok(());
     }
     terminate(state);
-    // Re-verify entry files right before (re)spawn: a file swapped after
-    // approval (or after the spec was parsed) must not be launched silently.
-    if !entry_files_unchanged(spec) {
-        return Err(
-            "Custom widget entry files changed since approval; approve the widget again."
-                .to_owned(),
-        );
-    }
+    // Re-verify entry files right before (re)spawn and keep read-only share locks
+    // alive until `CreateProcessW` returns, narrowing the TOCTOU window.
+    let _entry_guards = verify_entry_files(spec)?;
     // Relative program paths must be resolved against the widget folder: on
     // Windows CreateProcess resolves a relative application name against the
     // *parent's* cwd, not `lpCurrentDirectory`.
@@ -1168,58 +1528,23 @@ fn ensure_child_with_stderr_spawner(
     let program = if program.is_absolute() {
         program.to_path_buf()
     } else if program.components().count() > 1 || spec.root.join(program).is_file() {
-        // Explicit relative path: resolve against the widget folder, because
-        // CreateProcess resolves it against the *parent's* cwd on Windows.
         spec.root.join(program)
     } else {
-        // A bare program name is resolved through PATH (powershell.exe, python, …).
         program.to_path_buf()
     };
-    let mut command = Command::new(program);
-    command
-        .args(&spec.exec[1..])
-        .current_dir(&spec.root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let Some(job) = create_job(child.id()) else {
-        // Fail closed: never leave an unconfined sidecar without kill-on-close
-        // and job memory limits.
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("Custom widget sandbox job object could not be created.".to_owned());
-    };
-    // Register the child + job *before* any fallible pipe take so an error path can still
-    // terminate the process and close the job handle.
-    state.child = Some(child);
-    state.job = Some(job);
-    let stdin = state
-        .child
-        .as_mut()
-        .and_then(|child| child.stdin.take())
-        .ok_or_else(|| {
-            terminate(state);
-            loc::t(loc::Key::CustomWidgetStdinUnavailable)
-        })?;
-    let stdout = state
-        .child
-        .as_mut()
-        .and_then(|child| child.stdout.take())
-        .ok_or_else(|| {
-            terminate(state);
-            loc::t(loc::Key::CustomWidgetStdoutUnavailable)
-        })?;
-    if let Some(stderr) = state.child.as_mut().and_then(|child| child.stderr.take())
-        && let Err(error) = spawn_stderr(id, stderr)
-    {
+    let spawned = spawn_suspended_in_job(&program, &spec.exec[1..], &spec.root)?;
+    drop(_entry_guards);
+    // Register the child + job *before* spawning stderr reader so any error path
+    // terminates the process and closes the job handle.
+    state.child = Some(spawned.child);
+    state.job = Some(spawned.job);
+    if let Err(error) = spawn_stderr(id, spawned.stderr) {
         terminate(state);
         return Err(format!("failed to spawn stderr reader: {error}"));
     }
     state.pipes = Some(Pipes {
-        stdin,
-        stdout: BufReader::new(stdout),
+        stdin: spawned.stdin,
+        stdout: BufReader::new(spawned.stdout),
     });
     Ok(())
 }
@@ -1391,7 +1716,7 @@ fn consume_stderr(
 
 /// Reads one bounded NDJSON line. An oversized / unterminated line is an error, never an
 /// unbounded allocation driven by a misbehaving sidecar.
-fn read_reply_line(stdout: &mut BufReader<ChildStdout>) -> Result<String, String> {
+fn read_reply_line(stdout: &mut BufReader<std::fs::File>) -> Result<String, String> {
     let mut limited = stdout.take(MAX_REPLY_LINE_BYTES as u64);
     let mut bytes = Vec::new();
     let read = limited

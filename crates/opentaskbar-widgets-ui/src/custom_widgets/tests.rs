@@ -433,9 +433,10 @@ fn poll_timeout_marks_unavailable_without_accepting_late_reply() {
 
 #[test]
 fn manifest_parses_and_clamps() {
+    let dir = TestDir::new(&unique_test_tag("manifest-parse"));
     let text = r#"{"name":"USD/TRY","category":"Time & Weather","width":9999,"pollSeconds":1,"exec":["python","widget.py"]}"#;
     let value: Value = serde_json::from_str(text).unwrap();
-    let spec = parse_manifest(&value, text, "usd-try", Path::new("C:\\widgets"), "abc").unwrap();
+    let spec = parse_manifest(&value, text, "usd-try", dir.path(), "abc").unwrap();
     assert_eq!(spec.id, "custom:usd-try");
     assert_eq!(spec.category, "Time & Weather");
     assert_eq!(spec.width, 512.0);
@@ -446,9 +447,10 @@ fn manifest_parses_and_clamps() {
 
 #[test]
 fn localized_names_and_manifest_hashes() {
+    let dir = TestDir::new(&unique_test_tag("manifest-names"));
     let text = r#"{"name":{"en-US":"Weather","tr-TR":"Hava Durumu"},"exec":["python","w.py"]}"#;
     let value: Value = serde_json::from_str(text).unwrap();
-    let spec = parse_manifest(&value, text, "weather", Path::new("C:\\widgets"), "hash").unwrap();
+    let spec = parse_manifest(&value, text, "weather", dir.path(), "hash").unwrap();
     assert_eq!(spec.name, "Weather");
     assert_eq!(spec.names.get("tr-TR").unwrap(), "Hava Durumu");
     assert_eq!(hex_hash(b"abc"), hex_hash(b"abc"));
@@ -457,7 +459,7 @@ fn localized_names_and_manifest_hashes() {
     // Without en-US/en the *first JSON entry* wins, deterministically.
     let text = r#"{"name":{"de-DE":"Wetter","fr-FR":"Meteo"},"exec":["python","w.py"]}"#;
     let value: Value = serde_json::from_str(text).unwrap();
-    let spec = parse_manifest(&value, text, "weather", Path::new("C:\\widgets"), "hash").unwrap();
+    let spec = parse_manifest(&value, text, "weather", dir.path(), "hash").unwrap();
     assert_eq!(spec.name, "Wetter");
 }
 
@@ -980,10 +982,11 @@ fn entry_trust_suffix_hashes_equals_arguments_and_images_stay_contained() {
     let dir = TestDir::new(&unique_test_tag("trust-and-image"));
     let script = dir.path().join("helper.ps1");
     std::fs::write(&script, "Write-Output ok").unwrap();
-    let suffix = entry_trust_suffix(
+    let (suffix, _guards) = entry_trust_suffix(
         dir.path(),
         &["pwsh".to_owned(), "--file=helper.ps1".to_owned()],
-    );
+    )
+    .expect("trust suffix");
     assert!(suffix.contains("helper.ps1="), "suffix was: {suffix}");
 
     let outside_dir = TestDir::new(&unique_test_tag("outside-image"));
@@ -1071,4 +1074,21 @@ fn plain_directory_rejects_windows_ntfs_junction() {
     assert!(seen_real, "real directory must be accepted");
     assert!(!seen_link, "NTFS junction must be rejected");
     let _ = std::fs::remove_dir(&junction);
+}
+
+#[test]
+fn entry_file_hash_fails_closed_past_limit_and_quotes_windows_args() {
+    let dir = TestDir::new(&unique_test_tag("hash-limit"));
+    let file = dir.path().join("entry.ps1");
+    std::fs::write(&file, b"0123456789").expect("write entry");
+    let (digest, _guard) = hash_entry_file_with_limit(&file, 10).expect("exact limit allowed");
+    assert_eq!(digest.len(), 64);
+    assert!(hash_entry_file_with_limit(&file, 9).is_err());
+
+    let mut quoted = String::new();
+    quote_windows_arg(r#"C:\dir name\say "hi"\"#, &mut quoted);
+    assert_eq!(quoted, r#""C:\dir name\say \"hi\"\\""#);
+    let mut plain = String::new();
+    quote_windows_arg("widget.py", &mut plain);
+    assert_eq!(plain, "widget.py");
 }
