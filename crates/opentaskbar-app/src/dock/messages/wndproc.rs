@@ -2987,6 +2987,13 @@ impl DockState {
         let Some(cell) = index.and_then(|index| cells.get(index).cloned()) else {
             return;
         };
+        self.set_target_hidden(false);
+        self.raise_dock_topmost();
+        // SAFETY: the user pressed the dock hotkey, so this dock may request
+        // foreground; without it Tab/arrows stay with the focused application.
+        unsafe {
+            SetForegroundWindow(self.hwnd as HWND);
+        }
         self.set_keyboard_focus_cell(Some(cell), true);
     }
 
