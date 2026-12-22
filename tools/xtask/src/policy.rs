@@ -110,9 +110,9 @@ fn check_source_rules(sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
     }
 }
 
-/// Settings controls and the group editor resolve colours through their theme.
-/// Palette construction and theme editing remain outside this presentation check.
-fn check_settings_colors(root: &Path, errors: &mut Vec<String>) {
+/// Settings controls resolve colours through their theme, and Group Editor text
+/// uses shared typography roles. Palette construction remains outside this check.
+fn check_settings_design(root: &Path, errors: &mut Vec<String>) {
     let settings = root.join("crates/opentaskbar-settings/src");
     let mut files = Vec::new();
     for directory in ["components", "group_editor"] {
@@ -134,6 +134,13 @@ fn check_settings_colors(root: &Path, errors: &mut Vec<String>) {
                     index + 1
                 ));
             }
+            if file.starts_with(settings.join("group_editor")) && has_literal_type_size(line) {
+                errors.push(format!(
+                    "{}:{}: use a typography role for Group Editor text sizes",
+                    file.display(),
+                    index + 1
+                ));
+            }
         }
     }
 }
@@ -141,6 +148,20 @@ fn check_settings_colors(root: &Path, errors: &mut Vec<String>) {
 fn has_literal_ui_color(line: &str) -> bool {
     let line = line.trim();
     !line.starts_with("//") && (line.contains("rgba(0x") || line.contains("rgb(0x"))
+}
+
+fn has_literal_type_size(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//")
+        && [".text_size(px(", ".font_size(", ".line_height(px("]
+            .iter()
+            .any(|call| {
+                line.split_once(call).is_some_and(|(_, value)| {
+                    value
+                        .trim_start()
+                        .starts_with(|ch: char| ch.is_ascii_digit())
+                })
+            })
 }
 
 /// Shell-interception primitives that Microsoft Store builds must not contain.
@@ -692,7 +713,7 @@ pub(crate) fn run_with_sources(
     let root = repo_root();
     check_flags(&root, &mut errors)?;
     check_source_rules(sources, &mut errors);
-    check_settings_colors(&root, &mut errors);
+    check_settings_design(&root, &mut errors);
     check_store_tray_isolation(&root, &mut errors)?;
     let (lifecycle_gates, pending_approval_gates) =
         check_feature_parity(&root, sources, &mut errors);
@@ -700,7 +721,7 @@ pub(crate) fn run_with_sources(
     crate::notice::check(&root, &mut errors);
     if errors.is_empty() {
         Ok(format!(
-            "Policy gate OK: flag assets, logging, path contract, Settings colours and Store tray isolation; \
+            "Policy gate OK: flag assets, logging, path contract, Settings design and Store tray isolation; \
              feature parity gate OK ({lifecycle_gates} lifecycle-differentiated gates, \
              {pending_approval_gates} PENDING_APPROVAL blockers tracked, none approved); \
              store compliance gate OK (manifest, licenses, privacy, inventories); \
@@ -721,6 +742,18 @@ mod tests {
         assert!(has_literal_ui_color(".text_color(rgb(0x123456))"));
         assert!(!has_literal_ui_color(".bg(rgba(theme.surface))"));
         assert!(!has_literal_ui_color("// Example: rgba(0x123456ff)"));
+    }
+
+    #[test]
+    fn group_editor_type_rule_distinguishes_roles_and_glyph_metrics() {
+        assert!(has_literal_type_size(".text_size(px(13.0))"));
+        assert!(has_literal_type_size(".font_size(14.0)"));
+        assert!(has_literal_type_size(".line_height(px(16.0))"));
+        assert!(!has_literal_type_size(
+            ".text_size(px(fonts::scaled_role_size(TypeRole::Control)))"
+        ));
+        assert!(!has_literal_type_size(".line_height(px(size))"));
+        assert!(!has_literal_type_size("// .font_size(14.0)"));
     }
 
     #[test]

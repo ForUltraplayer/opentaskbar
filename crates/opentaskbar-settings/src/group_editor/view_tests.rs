@@ -9,7 +9,6 @@ use opentaskbar_core::settings::{self, AppGroupEditorArgs, DockAppGroup, DockSet
 use opentaskbar_platform::installed_apps::{AppIdentityKeys, InstalledApp};
 
 use super::super::catalog::{self, EditTarget};
-#[cfg(debug_assertions)]
 use super::super::layout;
 use super::super::layout::Palette;
 use super::{DismissEditor, EditorConfig, EditorView, FocusNextControl, FocusPreviousControl};
@@ -76,6 +75,8 @@ fn config(path: PathBuf, target: Option<EditTarget>, reduced_motion: bool) -> Ed
         settings_path: path,
         palette: Palette::for_dark(true),
         family: "Segoe UI".into(),
+        tile_height: layout::tile_height(1.0),
+        text_scale: 1.0,
         reduced_motion,
         dock_reserve_px: 90.0,
         target,

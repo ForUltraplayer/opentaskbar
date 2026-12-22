@@ -23,6 +23,7 @@ use gpui::{
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{self, AppGroupEditorArgs, AppTheme, DockSettings};
 use opentaskbar_design::fonts;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::text_input::TextInputState;
 use plainui::components::{Button, ButtonVariant};
 use plainui::style::Style;
@@ -140,6 +141,8 @@ pub fn run_app_group_editor(args: AppGroupEditorArgs, snapshot: DockSettings) {
                     settings_path: settings::settings_path(),
                     palette,
                     family,
+                    tile_height: layout::tile_height(fonts::scaled_size(1.0)),
+                    text_scale: fonts::scaled_size(1.0),
                     reduced_motion,
                     dock_reserve_px,
                     target,
@@ -228,6 +231,8 @@ struct EditorConfig {
     settings_path: std::path::PathBuf,
     palette: Palette,
     family: SharedString,
+    tile_height: f32,
+    text_scale: f32,
     reduced_motion: bool,
     dock_reserve_px: f32,
     target: Option<EditTarget>,
@@ -831,7 +836,8 @@ impl EditorView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(20.7))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::SectionTitle)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::SectionTitle)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_ellipsis()
                     .child(title),
@@ -1000,7 +1006,7 @@ impl EditorView {
             )
             .style(
                 Style::new()
-                    .h(42.0)
+                    .h(layout::input_height(42.0, 10.0, self.config.text_scale))
                     .px(13.0)
                     .py(0.0)
                     .rounded(10.0)
@@ -1092,14 +1098,14 @@ impl EditorView {
             .relative()
             .flex_1()
             .min_w_0()
-            .h(px(layout::TILE_HEIGHT))
+            .h(px(self.config.tile_height))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.0))
-            .pt(px(12.0))
+            .gap(px(layout::TILE_CONTENT_GAP))
+            .pt(px(layout::TILE_TOP))
             .px(px(3.0))
-            .pb(px(5.0))
+            .pb(px(layout::TILE_BOTTOM))
             .rounded(px(10.0))
             .border_1()
             .border_color(rgba(border))
@@ -1109,8 +1115,8 @@ impl EditorView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(13.0))
-                    .line_height(px(16.0))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
                     .line_clamp(if selectable { 2 } else { 1 })
                     .text_color(rgba(if selectable {
                         palette.text
@@ -1124,8 +1130,8 @@ impl EditorView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(11.5))
-                    .line_height(px(14.0))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::Caption)))
                     .line_clamp(1)
                     .text_color(rgba(palette.muted))
                     .child(loc::t(loc::Key::AppGroupEditorInOtherGroup.arg(owner))),
@@ -1291,7 +1297,7 @@ impl EditorView {
                             .child(
                                 div()
                                     .px(px(4.0))
-                                    .text_size(px(13.0))
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::RowTitle)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgba(palette.text))
                                     .child(member_heading),
@@ -1308,7 +1314,7 @@ impl EditorView {
                             .child(
                                 div()
                                     .px(px(4.0))
-                                    .text_size(px(13.0))
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::RowTitle)))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgba(palette.text))
                                     .child(loc::t(loc::Key::AppGroupEditorAppsLabel)),
@@ -1406,6 +1412,7 @@ impl EditorView {
     fn render_loading(&self, columns: usize) -> AnyElement {
         let palette = self.config.palette;
         let motion = !self.config.reduced_motion;
+        let tile_height = self.config.tile_height;
         let skeleton_row = |row: usize| {
             div()
                 .flex()
@@ -1414,7 +1421,7 @@ impl EditorView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(layout::TILE_HEIGHT))
+                        .h(px(tile_height))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1441,7 +1448,7 @@ impl EditorView {
             .gap(px(layout::TILE_GAP))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                     .text_color(rgba(palette.muted))
                     .pb(px(4.0))
                     .child(loc::t(loc::Key::AppGroupEditorLoading)),
@@ -1476,7 +1483,7 @@ impl EditorView {
             }
         };
         let summary = div()
-            .text_size(px(13.2))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
             .text_color(rgba(if selected > 0 {
                 palette.accent
             } else {
@@ -1807,10 +1814,14 @@ impl EditorView {
         };
         let dialog_width = layout::dialog_width(area_width);
         let max_height = layout::dialog_max_height(area_height, reserve);
-        let grid_height = layout::grid_height(max_height);
-        self.columns = layout::grid_columns(dialog_width);
+        let grid_height =
+            layout::grid_height(max_height - layout::additional_chrome(self.config.text_scale));
+        self.columns = layout::grid_columns(dialog_width, self.config.text_scale);
         if let Some(model) = self.model.as_mut() {
-            model.set_grid_geometry(self.columns, layout::rows_per_page(grid_height));
+            model.set_grid_geometry(
+                self.columns,
+                layout::rows_per_page(grid_height, self.config.tile_height),
+            );
         }
         let header = self.render_header(window, cx);
         let identity = self.render_identity(window, cx);
@@ -1883,8 +1894,8 @@ impl EditorView {
             .size_full()
             .relative()
             .font_family(self.config.family.clone())
-            .text_size(px(14.0))
-            .line_height(px(19.6))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Body)))
+            .line_height(px(fonts::scaled_role_line_height(TypeRole::Body)))
             .text_color(rgba(palette.text))
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_focus(true, window, cx);
@@ -1920,11 +1931,15 @@ impl EditorView {
 
 fn input_style(palette: &Palette, height: f32, padding_y: f32) -> plainui::style::Style {
     plainui::style::Style::new()
-        .h(height)
+        .h(layout::input_height(
+            height,
+            padding_y,
+            fonts::scaled_size(1.0),
+        ))
         .px(13.0)
         .py(padding_y)
         .rounded(10.0)
-        .font_size(14.0)
+        .font_size(fonts::scaled_role_size(TypeRole::Body))
         .bg(hsla(palette.field).into())
         .border_width(1.0)
         .border_color(hsla(palette.line).into())
@@ -1974,7 +1989,7 @@ impl Render for TooltipView {
             .border_color(rgba(palette.dialog_border))
             .bg(rgba(palette.footer))
             .text_color(rgba(palette.text))
-            .text_size(px(12.0))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
             .child(self.text.clone())
     }
 }

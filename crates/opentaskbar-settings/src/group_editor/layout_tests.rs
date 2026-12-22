@@ -8,19 +8,21 @@ fn dialog_width_follows_the_prototype() {
 
 #[test]
 fn grid_columns_match_the_breakpoints() {
-    assert_eq!(layout::grid_columns(674.0), 5);
-    assert_eq!(layout::grid_columns(626.0), 5);
-    assert_eq!(layout::grid_columns(625.0), 4);
-    assert_eq!(layout::grid_columns(510.0), 4);
-    assert_eq!(layout::grid_columns(509.0), 3);
-    assert_eq!(layout::grid_columns(450.0), 3);
-    assert_eq!(layout::grid_columns(449.0), 3);
-    assert_eq!(layout::grid_columns(394.0), 3);
-    assert_eq!(layout::grid_columns(393.0), 2);
-    assert_eq!(layout::grid_columns(278.0), 2);
-    assert_eq!(layout::grid_columns(277.0), 1);
-    assert_eq!(layout::grid_columns(f32::NAN), 1);
-    assert_eq!(layout::grid_columns(f32::INFINITY), 1);
+    assert_eq!(layout::grid_columns(674.0, 1.0), 5);
+    assert_eq!(layout::grid_columns(626.0, 1.0), 5);
+    assert_eq!(layout::grid_columns(625.0, 1.0), 4);
+    assert_eq!(layout::grid_columns(510.0, 1.0), 4);
+    assert_eq!(layout::grid_columns(509.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(450.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(449.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(394.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(393.0, 1.0), 2);
+    assert_eq!(layout::grid_columns(278.0, 1.0), 2);
+    assert_eq!(layout::grid_columns(277.0, 1.0), 1);
+    assert_eq!(layout::grid_columns(674.0, 24.0 / 13.0), 3);
+    assert_eq!(layout::grid_columns(f32::NAN, 1.0), 1);
+    assert_eq!(layout::grid_columns(f32::INFINITY, 1.0), 1);
+    assert_eq!(layout::grid_columns(674.0, f32::NAN), 1);
 }
 
 #[test]
@@ -42,9 +44,20 @@ fn grid_height_shrinks_on_short_areas_and_drops_the_dock_reserve() {
 
 #[test]
 fn page_size_counts_whole_rows() {
-    assert_eq!(layout::rows_per_page(320.0), 3);
-    assert_eq!(layout::rows_per_page(128.0), 1);
-    assert_eq!(layout::rows_per_page(10.0), 1);
+    let normal = layout::tile_height(1.0);
+    assert_eq!(normal, 125.0);
+    assert_eq!(layout::rows_per_page(320.0, normal), 2);
+    assert_eq!(layout::rows_per_page(128.0, normal), 1);
+    assert_eq!(layout::rows_per_page(10.0, normal), 1);
+    let large = layout::tile_height(24.0 / 13.0);
+    assert!(large > normal);
+    assert_eq!(layout::rows_per_page(320.0, large), 1);
+    let small = layout::tile_height(9.0 / 13.0);
+    assert!(small < normal);
+    assert_eq!(layout::rows_per_page(320.0, small), 2);
+    assert_eq!(layout::additional_chrome(1.0), 0.0);
+    assert!(layout::additional_chrome(24.0 / 13.0) > 0.0);
+    assert!(layout::input_height(42.0, 10.0, 24.0 / 13.0) > 42.0);
 }
 
 #[test]

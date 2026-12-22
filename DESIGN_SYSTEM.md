@@ -524,8 +524,11 @@ is ready and seeking is supported. Changing the session, source, title or artist
 retires its token so a queued change cannot seek a replacement track.
 
 Settings search highlights both inline and stacked rows. The Group Editor reduces
-its grid to two or one columns when the available width cannot fit three usable
-tiles. Keyboard grid navigation uses the same column count.
+its grid column count when the available width cannot fit the minimum tile width
+at the selected text scale. Tile height reserves two name lines and one group
+label using the shared typography roles. Keyboard navigation and page movement
+use the same column count and scaled row height. The repository policy checks
+Group Editor text sizes for direct numeric values.
 
 The Direct2D comparison test uses the production detail painter. Run
 `cargo test --locked -p opentaskbar-app export_island_detail_candidates --quiet -- --ignored`

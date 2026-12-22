@@ -5,20 +5,49 @@
 //! prototype's responsive breakpoints, the grid height absorbs short work
 //! areas, and the dock-icon preview reproduces the dock mosaic.
 
+use opentaskbar_design::tokens::TypeRole;
+
 /// Widest dialog the prototype allows.
 pub(crate) const DIALOG_MAX_WIDTH: f32 = 674.0;
 /// Space kept between the dialog and the dock reserve / screen edge.
 pub(crate) const DIALOG_EDGE_GAP: f32 = 24.0;
 /// Horizontal dialog padding (`--pad`).
 pub(crate) const PAD: f32 = 26.0;
-/// Height of one app tile.
-pub(crate) const TILE_HEIGHT: f32 = 98.0;
+
 /// Gap between tiles, both ways.
 pub(crate) const TILE_GAP: f32 = 6.0;
-/// Vertical distance between two tile rows.
-pub(crate) const ROW_PITCH: f32 = TILE_HEIGHT + TILE_GAP;
 /// Tile icon edge.
 pub(crate) const TILE_ICON: f32 = 40.0;
+pub(crate) const TILE_TOP: f32 = 12.0;
+pub(crate) const TILE_BOTTOM: f32 = 5.0;
+pub(crate) const TILE_CONTENT_GAP: f32 = 8.0;
+
+/// Reserve two name lines and one group label at the selected text scale.
+pub(crate) fn tile_height(text_scale: f32) -> f32 {
+    let name_lines = TypeRole::Control.spec().line_dip * 2.0;
+    let label_line = TypeRole::Caption.spec().line_dip;
+    (TILE_TOP
+        + TILE_ICON
+        + TILE_CONTENT_GAP * 2.0
+        + TILE_BOTTOM
+        + (name_lines + label_line) * text_scale)
+        .ceil()
+}
+
+/// Grow text inputs when their scaled line and padding exceed the base height.
+pub(crate) fn input_height(base: f32, padding: f32, text_scale: f32) -> f32 {
+    let line = (TypeRole::Body.spec().size_dip * text_scale * 1.35).ceil();
+    base.max(line + padding * 2.0)
+}
+
+/// Extra space used by the header and input rows at larger text scales.
+pub(crate) fn additional_chrome(text_scale: f32) -> f32 {
+    let title = (TypeRole::SectionTitle.spec().line_dip * text_scale - 36.0).max(0.0);
+    let label = (TypeRole::Body.spec().line_dip * text_scale - 20.0).max(0.0);
+    title + label + input_height(48.0, 13.0, text_scale) - 48.0
+        + input_height(42.0, 10.0, text_scale)
+        - 42.0
+}
 /// Minimum useful width for an app name and its selection marker.
 const MIN_TILE_WIDTH: f32 = 110.0;
 /// Grid height on a roomy work area.
@@ -41,14 +70,15 @@ pub(crate) fn dialog_width(area_width: f32) -> f32 {
 }
 
 /// Grid columns that fit the minimum useful tile width inside the dialog.
-pub(crate) fn grid_columns(width: f32) -> usize {
-    if !width.is_finite() {
+pub(crate) fn grid_columns(width: f32, text_scale: f32) -> usize {
+    if !width.is_finite() || !text_scale.is_finite() || text_scale <= 0.0 {
         return 1;
     }
+    let min_tile_width = MIN_TILE_WIDTH * text_scale.max(1.0);
     (2..=5)
         .rev()
         .find(|&columns| {
-            width >= PAD * 2.0 + MIN_TILE_WIDTH * columns as f32 + TILE_GAP * (columns - 1) as f32
+            width >= PAD * 2.0 + min_tile_width * columns as f32 + TILE_GAP * (columns - 1) as f32
         })
         .unwrap_or(1)
 }
@@ -76,8 +106,8 @@ pub(crate) fn grid_height(dialog_max_height: f32) -> f32 {
 }
 
 /// Whole rows one PageUp/PageDown moves for a grid `grid_height` tall.
-pub(crate) fn rows_per_page(grid_height: f32) -> usize {
-    (((grid_height - GRID_PADDING_Y) / ROW_PITCH).floor() as usize).max(1)
+pub(crate) fn rows_per_page(grid_height: f32, tile_height: f32) -> usize {
+    (((grid_height - GRID_PADDING_Y) / (tile_height + TILE_GAP)).floor() as usize).max(1)
 }
 
 /// One icon of the dock-icon preview: `(x, y, edge)` in DIPs from the
