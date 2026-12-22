@@ -91,14 +91,13 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
-    env:
-      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
     steps:
       - name: Resolve configuration and target release
         id: config
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
           INPUT_TAG_NAME: ${{ inputs.tag_name }}
           RELEASE_EVENT_TAG_NAME: ${{ github.event.release.tag_name }}
           INPUT_FORCE_RESCAN: ${{ inputs.force_rescan }}
@@ -201,6 +200,7 @@ jobs:
         if: steps.download.outputs.downloaded == 'true'
         shell: bash
         env:
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
           TAG: ${{ steps.config.outputs.tag_name }}
           ASSETS_DIR: ${{ steps.download.outputs.assets_dir }}
           FORCE_RESCAN: ${{ steps.config.outputs.force_rescan }}

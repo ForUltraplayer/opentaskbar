@@ -402,6 +402,7 @@ jobs:
     name: Submit stable WinGet manifests
     needs: [authorize, winget-handoff]
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     steps:
@@ -444,6 +445,7 @@ jobs:
     needs: [authorize, publish]
     if: needs.authorize.outputs.is_prerelease == 'false'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: read
     steps:
@@ -474,4 +476,5 @@ jobs:
       wait_for_analysis: true
       update_release_notes: true
       fail_on_error: false
-    secrets: inherit
+    secrets:
+      VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}

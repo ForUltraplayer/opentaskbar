@@ -41,7 +41,7 @@ used as decoration instead of meaning.
 | Shared FPS / refresh-rate capping (`target_fps_for_hz`, consumed by Dock and Dynamic Island) | `crates/opentaskbar-app/src/dock/metrics.rs` |
 | Dynamic Island single view mode (`IslandViewMode`, `derive_view_mode`) | `crates/opentaskbar-app/src/dock/dynamic_island/model.rs` |
 | Dynamic Island UIA/MSAA bridge (pooled child `BUTTON`s driven by `view_mode()`) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
-| Localization catalogs (25 lazy `Arc<Catalog>` locales, `substitute_placeholders`) | `crates/opentaskbar-core/src/i18n.rs` |
+| Localization catalogs (25 build-time compiled OTL3 catalogs in `catalogs.bin`, typed `Key` enum) | `crates/opentaskbar-core/src/i18n.rs` |
 | Windows accent/neutral palette layer | `crates/opentaskbar-design/src/windows_palette.rs` |
 | Theme layers, snapshot, surface roles, transition engine | `crates/opentaskbar-design/src/theme.rs` |
 | Theme pack discovery, install, import/export | `crates/opentaskbar-design/src/theme_packs.rs` |
@@ -118,8 +118,7 @@ Rules:
   a role's reference size (menu labels/hints 13/11, prompt 13, dock DComp
   13/14/18). They predate the role migration and are tracked in the native-UI
   inventory; do not add new ones.
-- Never localize by concatenating sentence fragments; use `loc::t_fmt` with named
-  placeholders so translators control order and grammar.
+- Never localize by concatenating sentence fragments; use typed `loc::Key` entries with positional `{0}` placeholders (`t(key.args(args))` or the compatibility wrapper `loc::t_fmt`) so translators control order and grammar.
 - Direction comes from the locale, never from a language check: use
   `i18n::{Direction, direction, direction_for}` and the logical-edge helpers in
   `opentaskbar_ui::direction`. Physical desktop positions (dock edge, monitor
@@ -385,11 +384,14 @@ event handlers are removed as well as the styling. Pressed/hover transitions use
 - Modals trap focus, return focus to their opener on close, and do not allow
   click-through to the surface behind them.
 
-Coverage note (2026-12): the GPUI Settings window follows these rules, but the
-native surfaces do not all expose an MSAA/UIA bridge yet. Widget flyouts, the
-Dynamic Island expanded detail and HUD content, window previews, the Alt+Tab
-switcher and Dock edit mode are currently outside the accessible tree. This is
-a recorded gap, not an accepted design.
+Coverage note (2026-12): the GPUI Settings window follows these rules, and
+native MSAA/UIA bridges cover the Dock, Show Desktop, menus, Dynamic Island
+header, and key widget flyouts (`tray` including `AppRow`, `screen_time_panel`,
+`power_mode_panel`, `wireless_battery_panel`, `stack:*`, `AppTileGrid`,
+`EditableTitle`). Remaining native surfaces outside the accessible tree are
+window previews, the Alt+Tab switcher, Dock edit mode, Dynamic Island expanded
+detail/HUD content, and other widget flyouts. This is a recorded gap, not an
+accepted design.
 
 ## 13. High contrast
 
@@ -399,12 +401,14 @@ a recorded gap, not an accepted design.
   and/or fill.
 - OLED/TrueBlack and user themes can invert polarity; derive "is dark" from the
   effective ink (`effective_is_dark`), not from the app theme flag.
-- Windows forced-colours (High Contrast) is not yet a separate palette: the app
-  follows its own theme tokens. The native flyout does query the Windows forced
-  colours for its atmosphere surface (`win32::forced_window_colors`), so a forced
-  palette can reach that one surface; everywhere else components must keep
-  contrast in the chosen theme and must not hardcode colours that would survive a
-  forced palette. A dedicated forced-colours pass is tracked as separate work.
+- Windows forced-colours (High Contrast) is queried via
+  `win32_helpers::forced_window_colors()` on Settings (`components.rs`), the
+  Group Editor (`group_editor/layout.rs`), native flyouts/chips
+  (`chip_spec.rs`, `dcomp/chips/paint.rs`, `dcomp/live_card.rs`), and the
+  native flyout atmosphere surface. Other native surfaces (window previews,
+  Alt+Tab, menus, prompts) still need a dedicated forced-colours pass; keep
+  contrast in the chosen theme and do not hardcode colours that would survive a
+  forced palette.
 
 ## 14. DPI and scaling
 

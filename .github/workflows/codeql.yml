@@ -99,8 +99,8 @@ jobs:
           queries: ${{ github.event_name != 'pull_request' && 'security-extended' || '' }}
           build-mode: manual
 
-      - name: Build native watchdog (x64)
-        run: cargo build --locked -p opentaskbar-shell --target-dir artifacts/tmp/watchdog-codeql
+      - name: Build native watchdog and updater (x64)
+        run: cargo build --locked -p opentaskbar-shell -p opentaskbar-platform --target-dir artifacts/tmp/watchdog-codeql
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

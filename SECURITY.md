@@ -6,8 +6,8 @@ Only the current release line of the Rust workspace receives security fixes.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.4.x   | :white_check_mark: |
-| < 0.3.5 | :x: |
+| 0.3.6-stable (current 0.3.x line) | :white_check_mark: |
+| < 0.3.6 | :x: |
 
 ## Reporting a Vulnerability
 
@@ -38,9 +38,9 @@ Please do not include live credentials, tokens or personal data in a report.
 
 ## Scope and Hardening Notes
 
-- The application is Rust-only: `crates/opentaskbar-core` (settings, paths, i18n), `crates/opentaskbar-shell` (taskbar journal, AppBar, watchdog) and `crates/opentaskbar-app` (DirectComposition dock, GPUI Settings UI and Win32 layer). Reports about the root workspace and these crates are in scope.
+- The application is a Rust workspace with 10 members: `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-settings`, `opentaskbar-ui`, `opentaskbar-widgets-ui`, `opentaskbar-platform`, `opentaskbar-widgets`, `opentaskbar-app`, and `tools/xtask`. Reports about the root workspace and these crates are in scope.
 - Provider credentials live only in local CLI/keyring stores or DPAPI-protected files under `%LOCALAPPDATA%\OpenTaskbar\secrets\`. They are never logged, passed on a command line or exported in backups.
-- Approved custom widgets can only request DPAPI-encrypted secrets in their own `widget:<slug>:<key>` namespace, and only for keys declared in their manifest; requests for other names are refused. Re-approving an edited manifest restarts the sidecar with the new code.
+- Approved custom widgets can only request DPAPI-encrypted secrets in their own `widget:<slug>:<key>` namespace; requests for other widget or provider namespaces are refused. (Per-manifest secret key allowlisting is not yet enforced beyond the widget namespace prefix.) Re-approving an edited manifest restarts the sidecar with the new code.
 - Theme/backup imports reject path traversal, absolute paths and unexpected entries; widget token overrides are capped and typed.
 - New release artifacts (`OpenTaskbar-{x64,x86}.exe/.msi`, `OpenTaskbar-{x64,x86}-portable.zip`) are covered by generated `checksums.txt`, a schemaVersion 4 `release-manifest.json` (retained as a CI technical artifact, not a published asset), SLSA provenance via `actions/attest` and an optional report-only VirusTotal scan. Each architecture ships one app EXE with its watchdog embedded. Only downloads from the official [Releases page](https://github.com/alztrk/opentaskbar/releases) are supported.
 

@@ -108,17 +108,17 @@ normalized (swapped) before use, so invalid bounds cannot crash the dock.
 
 ### Actions
 
-`openUrl` / `launch` (`target`), `copy` (`text`), `notify` (`title`, `body`),
-`toggleSetting` (`key`, a boolean settings key). Returned from a `click`
+`openUrl` (`target`, `http://`/`https://` only), `launch` (`target`), `copy` (`text`), `notify` (`title`, `body`),
+`toggleSetting` (`key`, limited to an allowlist of safe boolean UI settings). Returned from a `click`
 reply; anything else is ignored.
 
 ### Secrets
 
 A widget can ask the host for a DPAPI-encrypted secret without putting it on a
 command line. Names are scoped: `widget:<slug>:<key>`, where `<slug>` is the
-widget's folder name and `<key>` is listed in that widget's manifest secret
-allowlist. The host refuses any other name, so an approved widget cannot read
-another widget's or a provider's secrets.
+widget's folder name. The host refuses any other namespace, so an approved
+widget cannot read another widget's or a provider's secrets. (Per-manifest
+secret key allowlisting is not yet enforced beyond the widget namespace prefix.)
 
 ```text
 widget -> {"cmd":"secret","name":"widget:usd-try:token","seq":9,"protocol":1}
