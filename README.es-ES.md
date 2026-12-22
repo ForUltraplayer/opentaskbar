@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar reemplaza la barra de tareas de Windows por una fila flotante de iconos de aplicaciones. Pasa el cursor sobre un icono y crece; haz clic y la app se abre. Funciona en Windows 10 y 11. Usa el instalador MSI para ponerlo en la carpeta que quieras o ejecuta directamente el EXE portable: ninguna opción necesita derechos de administrador.
+OpenTaskbar reemplaza la barra de tareas de Windows por una fila flotante de iconos de aplicaciones. Pasa el cursor sobre un icono y crece; haz clic y la app se abre. Funciona en Windows 10 y 11 y también está disponible en la Microsoft Store. Usa el instalador MSI para ponerlo en la carpeta que quieras o ejecuta directamente el EXE portable: ninguna opción necesita derechos de administrador.
 
 ## Qué puedes hacer con él
 
@@ -31,9 +31,9 @@ OpenTaskbar reemplaza la barra de tareas de Windows por una fila flotante de ico
 - **Tener tus apps a mano.** Arrastra una app al dock para fijarla. Mueve iconos, agrupa apps relacionadas o crea una pila de carpetas. Arrastra un icono fuera del dock para desfijarlo.
 - **Llegar a los controles de Windows.** Inicio, Buscar, Vista de tareas y la Papelera tienen botones propios. Da a Inicio, Buscar y Vista de tareas colores propios o déjalos ajustados a tu tema. La Papelera tiene el mismo tamaño que los iconos de tus apps y se amplía y anima como ellos. Haz clic derecho en una app para ver su Jump List de Windows (tareas fijadas y archivos recientes).
 - **Ocultarlo cuando quieras.** Elige mantenerlo siempre visible, ocultarlo cuando una ventana lo cubra u ocultarlo hasta que muevas el ratón hasta su borde. También se aparta de los juegos y vídeos a pantalla completa.
-- **Hazlo tuyo.** Muévelo al borde inferior, izquierdo o derecho; cambia su tamaño, esquinas y transparencia; elige uno de seis temas de color o añade el tuyo. Haz el dock mucho más pequeño o más grande, dimensiona sus iconos por separado y acércalos entre sí: consulta [Personaliza tu dock](#personaliza-tu-dock). Incluso puedes cambiar los iconos de las apps: consulta [Temas](docs/guides/themes.md).
+- **Hazlo tuyo.** Muévelo al borde inferior, izquierdo o derecho; cambia su tamaño, esquinas y transparencia; elige uno de doce temas de color o añade el tuyo. Haz el dock mucho más pequeño o más grande, dimensiona sus iconos por separado y acércalos entre sí: consulta [Personaliza tu dock](#personaliza-tu-dock). Incluso puedes cambiar los iconos de las apps: consulta [Temas](docs/guides/themes.md).
 - **Anima tus iconos.** Ajusta cuánto se amplían los iconos y elige qué ocurre al señalar, abrir, restaurar o cerrar una app, o cuando una app necesita atención.
-- **Ver cosas útiles de un vistazo.** El catálogo incluye 25 widgets integrados: reloj y fecha, clima, progreso del día, cronómetro, cuenta atrás, estadísticas del sistema, velocidad de red, batería, batería Bluetooth, almacenamiento, nueve proveedores de cuotas de IA, multimedia, audio, ajustes rápidos, diseño de teclado, enfoque y captura de pantalla. Folder Stacks y App Groups son ayudas exclusivas del dock; Mostrar escritorio es una acción del shell. También puedes [añadir widgets personalizados](docs/guides/custom-widgets.md), que se cargan dinámicamente. Activa **Uso compacto de IA** para reducir cada cuota de IA a su logo y lo que queda del límite de 5 horas; señala uno para expandirlo. **Multimedia compacto** hace lo mismo con el widget multimedia: se reduce a la portada del álbum y una onda sonora que se mueve con la música, y se abre al título, el artista y el tiempo restante.
+- **Ver cosas útiles de un vistazo.** El catálogo incluye 62 widgets integrados (65 en total, incluidas las ayudas exclusivas del dock Folder Stacks y App Groups y la acción de shell Mostrar escritorio): reloj y fecha, clima, progreso del día, cronómetro, cuenta atrás, estadísticas del sistema, velocidad de red, batería, batería Bluetooth, almacenamiento, nueve proveedores de cuotas de IA, multimedia, audio, ajustes rápidos, diseño de teclado, enfoque y captura de pantalla. También puedes [añadir widgets personalizados](docs/guides/custom-widgets.md), que se cargan dinámicamente. Activa **Uso compacto de IA** para reducir cada cuota de IA a su logo y lo que queda del límite de 5 horas; señala uno para expandirlo. **Multimedia compacto** hace lo mismo con el widget multimedia: se reduce a la portada del álbum y una onda sonora que se mueve con la música, y se abre al título, el artista y el tiempo restante.
 - **Usa toda tu pantalla.** Con el dock abajo, las ventanas maximizadas terminan justo en su parte superior, incluso cuando el dock es más corto que la barra de tareas de Windows, y lo siguen cuando lo redimensionas.
 - **Usa cada pantalla.** Ten un dock en cada monitor o usa la franja opcional en la parte superior de la pantalla.
 - **El tacto y el lápiz también funcionan.** Toca para abrir, mantén pulsado para el menú contextual, arrastra para reordenar, desplazamiento con dos dedos y deslizamiento en el dock, Dynamic Island y los flyouts. Los lápices actúan como contactos precisos, incluido el hover. La ventana de Ajustes mantiene el comportamiento clásico de tacto como ratón.
@@ -80,12 +80,18 @@ La propia ventana de Ajustes tiene un aspecto plano y neutro: esquinas pequeñas
 
 ## Ponlo en marcha
 
+### Microsoft Store
+
+[Instala OpenTaskbar desde la Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8).
+
+### GitHub Releases
+
 1. Ve a [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) y descarga el instalador MSI: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (la mayoría de los PC) o [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows de 32 bits).
 2. Haz doble clic y elige cualquier carpeta en la página **Destination Folder**. Se instala solo para tu usuario, añade un acceso directo en el menú Inicio y se puede eliminar desde Ajustes → Aplicaciones. No necesita derechos de administrador ni software adicional.
 
 ¿Prefieres no instalar nada? Descarga [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (o la versión x86) y haz doble clic: se ejecuta desde donde lo pongas. La versión portable busca nuevas versiones por sí misma. Las publicaciones también incluyen un ZIP portable, un paquete MSIX listo para la Store y `checksums.txt` (SHA-256) para verificación.
 
-Necesitas Windows 10 (versión 2004 o posterior) o Windows 11. Consulta [Instalación](docs/guides/installing.md) para transformaciones de idioma, despliegue silencioso y notas de gestores de paquetes.
+Necesitas Windows 10 (versión 2004 o posterior) o Windows 11. Consulta [Instalación](docs/guides/installing.md) para transformaciones de idioma, despliegue silencioso y notas de gestores de paquetes. Consulta [Distribución y disponibilidad](docs/guides/distribution.md) para conocer todos los canales oficiales y el estado de los catálogos de terceros.
 
 Para cambiar el idioma o el aspecto, abre **Ajustes → Apariencia**. Hay 25 idiomas, incluido el chino tradicional (Taiwán); consulta [Idiomas](docs/guides/localization.md).
 
@@ -96,7 +102,7 @@ OpenTaskbar no recopila nada sobre ti. La versión portable busca actualizacione
 <details>
 <summary><strong>Detalles técnicos (para desarrolladores)</strong></summary>
 
-Versión **v0.3.6-stable** (canal de desarrollo; las versiones estables se publican como `vX.Y.Z-stable`). La raíz del repositorio es un workspace de Cargo; ejecuta todos los comandos siguientes desde allí.
+Versión **v0.3.6-stable** (canal estable; las versiones de desarrollo usan `vX.Y.Z-<SHA de Git HEAD de 8 caracteres>`). La raíz del repositorio es un workspace de Cargo; ejecuta todos los comandos siguientes desde allí.
 
 ### Compilar y comprobar
 
@@ -166,6 +172,8 @@ Un dock inferior reserva solo su barra visible y el hueco inferior, en cada moni
 | `--restore` | Reproduce el diario de recuperación de barra de tareas/flyouts y sale |
 | `--extract-icons` | Worker de extracción de iconos controlado por stdin/stdout |
 | `--software-render` | Fuerza renderizado por software para este inicio |
+| `--uninstall-cleanup` | Elimina artefactos de inicio y datos de la app durante la desinstalación |
+| `--read-jumplist` | Worker auxiliar que lee la Jump List de una app |
 | `--update*` / `action=update*` | Argumentos de activación del toast de actualización gestionados por el actualizador integrado |
 
 No hay modos de lanzamiento de gestor de archivos ni de panel.
@@ -189,15 +197,11 @@ Las claves de ajustes desconocidas se conservan al guardar, el JSON no válido s
 
 ### Catálogo de widgets
 
-El catálogo integrado se genera desde `crates/opentaskbar-app/src/widgets/registry.rs` y contiene 43 tarjetas: Hora y clima (Reloj y fecha, Prayer, Clima, Progreso del día, Cronómetro, Cuenta atrás), Sistema y hardware (Estadísticas del sistema, Velocidad de red, Batería, Batería Bluetooth, Almacenamiento), Cuotas de IA (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Multimedia y controles (Multimedia, Audio, Ajustes rápidos, Diseño de teclado), Productividad (Enfoque, Captura de pantalla, Quick Notes, Todo, File Drop, Historial del portapapeles, Email), Finanzas (Divisas, Cripto, Bolsa) y Desarrollador (Git Status, GitHub Activity, Resend, Linear, Supabase, GitHub Notifications, GitHub Activity, GitHub Overview, LeetCode). Folder Stacks y App Groups son ayudas exclusivas del dock, no tarjetas del catálogo; Mostrar escritorio es una acción del shell sin chip en el dock. Los widgets personalizados se ejecutan como procesos locales separados y se añaden al catálogo dinámicamente.
+El catálogo integrado se genera desde `crates/opentaskbar-widgets-ui/src/registry.rs` y contiene 62 widgets de catálogo (65 en total, incluidos Folder Stacks, App Groups y la acción de shell Mostrar escritorio). Los widgets personalizados se ejecutan como procesos locales separados y se añaden dinámicamente al catálogo.
 
 ### Estructura del código
 
-| Crate | Responsabilidad |
-| :--- | :--- |
-| `opentaskbar-core` | Esquema de ajustes, i18n (15 catálogos), rutas, registro, lógica determinista |
-| `opentaskbar-shell` | Diario de la barra de tareas, reserva AppBar, reposicionamiento de flyouts, watchdog |
-| `opentaskbar-app` | Dock DirectComposition y UI de Ajustes GPUI, catálogo de widgets, capa de plataforma Win32 |
+El workspace incluye `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-settings`, `opentaskbar-ui`, `opentaskbar-widgets-ui`, `opentaskbar-platform`, `opentaskbar-widgets`, `opentaskbar-app` y `tools/xtask`.
 
 Los recursos incluidos viven en `resources/fonts/`, `resources/assets/` y `resources/themes/`; la raíz también contiene `packaging/msix/`, y `tools/watchdog/`. Las guías de usuario están en `docs/guides/`, las notas de ingeniería en `docs/development/`. La CI vive en `.github/workflows/`: `ci.yml` (fmt, clippy, pruebas, compilación de depuración, verificación x86, MSRV, política de dependencias, gates de código y locale) y `release.yml` (empaquetado con atestación SLSA y escaneo opcional de VirusTotal).
 

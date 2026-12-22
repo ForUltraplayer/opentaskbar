@@ -23,7 +23,7 @@
 
 </div>
 
-OpenTaskbar, Windows görev çubuğunu uygulama simgelerinden oluşan yüzen bir satırla değiştirir. Bir simgenin üzerine geldiğinizde büyür; tıkladığınızda uygulama açılır. Windows 10 ve 11’de çalışır. Uygulamayı istediğiniz klasöre kurmak için MSI kurulum programını kullanın ya da taşınabilir EXE’yi çalıştırın — iki seçenek de yönetici hakkı gerektirmez.
+OpenTaskbar, Windows görev çubuğunu uygulama simgelerinden oluşan yüzen bir satırla değiştirir. Bir simgenin üzerine geldiğinizde büyür; tıkladığınızda uygulama açılır. Windows 10 ve 11’de çalışır ve Microsoft Store’da da bulunur. Uygulamayı istediğiniz klasöre kurmak için MSI kurulum programını kullanın ya da taşınabilir EXE’yi çalıştırın — iki seçenek de yönetici hakkı gerektirmez.
 
 ## Onunla neler yapabilirsiniz
 
@@ -31,9 +31,9 @@ OpenTaskbar, Windows görev çubuğunu uygulama simgelerinden oluşan yüzen bir
 - **Uygulamalarınızı elinizin altında tutun.** Sabitlemek için uygulamayı dock’a sürükleyin. Simgeleri dolaştırın, ilgili uygulamaları bir grupta toplayın ya da klasör yığını yapın. Sabiti kaldırmak için simgeyi dock’tan sürükleyip çıkarın.
 - **Windows denetimlerine ulaşın.** Başlat, Ara, Görev Görünümü ve Geri Dönüşüm Kutusu’nun kendi düğmeleri var. Başlat, Ara ve Görev Görünümü simgelerine kendi renklerini verin ya da temanızla eşleşen hâlde bırakın. Geri Dönüşüm Kutusu, uygulama simgelerinizle aynı boyuttadır; onlar gibi büyür ve canlanır. Windows Jump List’i (sabitlenmiş görevler ve son dosyalar) görmek için uygulamaya sağ tıklayın.
 - **İstediğinizde gizleyin.** Her zaman görünür tutmayı, pencere üstünü kapattığında gizlemeyi ya da fareyi kenarına götürdüğünüzde ortaya çıkmayı seçin. Tam ekran oyun ve videolara da yol verir.
-- **Size özel hâle getirin.** Ekranın altına, soluna ya da sağına taşıyın; boyutunu, köşelerini ve saydamlığını değiştirin; altı renk temasından birini seçin ya da kendinizinkini ekleyin. Dock’u çok küçük ya da çok büyük yapın, simgelerini ayrıca boyutlandırın ve birbirine yaklaştırın — bkz. [Dock’unuzu özelleştirin](#dockunuzu-özelleştirin). Hatta uygulama simgelerini bile değiştirebilirsiniz — bkz. [Temalar](docs/guides/themes.md).
+- **Size özel hâle getirin.** Ekranın altına, soluna ya da sağına taşıyın; boyutunu, köşelerini ve saydamlığını değiştirin; on iki renk temasından birini seçin ya da kendinizinkini ekleyin. Dock’u çok küçük ya da çok büyük yapın, simgelerini ayrıca boyutlandırın ve birbirine yaklaştırın — bkz. [Dock’unuzu özelleştirin](#dockunuzu-özelleştirin). Hatta uygulama simgelerini bile değiştirebilirsiniz — bkz. [Temalar](docs/guides/themes.md).
 - **Simgelerinizi canlandırın.** Simgelerin ne kadar büyüyeceğini ayarlayın; üzerlerine geldiğinizde, açarken, geri yüklerken ya da kapatırken ve uygulama dikkat istediğinde ne olacağını seçin.
-- **İşinize yarayan şeyleri bir bakışta görün.** Katalogda 25 yerleşik widget bulunur: saat ve tarih, hava durumu, gün ilerlemesi, kronometre, geri sayım, sistem istatistikleri, ağ hızı, pil, Bluetooth pili, depolama, dokuz AI kota sağlayıcısı, medya, ses, hızlı ayarlar, klavye düzeni, odak, ekran görüntüsü. Folder Stacks ve App Groups yalnızca dock’a özgü yardımcılardır; Show Desktop bir shell eylemidir. Dinamik olarak yüklenen [özel widget’lar](docs/guides/custom-widgets.md) da ekleyebilirsiniz. Her AI kotasını logosuna ve 5 saatlik sınırda kalan miktara küçültmek için **Kompakt AI kullanımı**’nı açın; genişletmek için üzerine gelin. **Kompakt medya** medya widget’ı için aynı şeyi yapar: albüm kapağına ve müzikle hareket eden bir ses dalgasına küçülür; başlığı, sanatçıyı ve kalan süreyi göstermek için açılır.
+- **İşinize yarayan şeyleri bir bakışta görün.** Katalogda 62 yerleşik widget bulunur (Folder Stacks ve App Groups dock yardımcıları ile Show Desktop shell eylemi dahil toplam 65): saat ve tarih, hava durumu, gün ilerlemesi, kronometre, geri sayım, sistem istatistikleri, ağ hızı, pil, Bluetooth pili, depolama, dokuz AI kota sağlayıcısı, medya, ses, hızlı ayarlar, klavye düzeni, odak, ekran görüntüsü. Dinamik olarak yüklenen [özel widget’lar](docs/guides/custom-widgets.md) da ekleyebilirsiniz. Her AI kotasını logosuna ve 5 saatlik sınırda kalan miktara küçültmek için **Kompakt AI kullanımı**’nı açın; genişletmek için üzerine gelin. **Kompakt medya** medya widget’ı için aynı şeyi yapar: albüm kapağına ve müzikle hareket eden bir ses dalgasına küçülür; başlığı, sanatçıyı ve kalan süreyi göstermek için açılır.
 - **Tüm ekranınızı kullanın.** Dock alttayken en üst düzeye çıkarılmış pencereler, Windows görev çubuğundan kısa olsa bile tam dock’un üstünde biter ve onu yeniden boyutlandırdığınızda birlikte hareket eder.
 - **Her ekranı kullanın.** Her monitörde bir dock bulundurun ya da ekranın üstündeki isteğe bağlı şeridi kullanın.
 - **Dokunma ve kalem de çalışır.** Açmak için dokunun, bağlam menüsü için uzun basın, yeniden sıralamak için sürükleyin; dock, Dynamic Island ve flyout’larda iki parmakla kaydırın ve sallayarak kaydırın. Kalemler, üzerine gelme dahil hassas temaslar olarak davranır. Settings penceresi klasik dokunma-fare davranışını korur.
@@ -80,12 +80,18 @@ Settings penceresi düz ve nötr bir görünüme sahiptir: küçük köşeler, g
 
 ## Çalıştırmak
 
+### Microsoft Store
+
+[OpenTaskbar’ı Microsoft Store’dan yükleyin](https://apps.microsoft.com/detail/9p9f67j3q5h8).
+
+### GitHub Releases
+
 1. [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) sayfasına gidin ve MSI kurulum programını indirin: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (çoğu PC) ya da [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (32-bit Windows).
 2. Çift tıklayın ve **Destination Folder** sayfasında istediğiniz klasörü seçin. Yalnızca kullanıcınıza kurulur, bir Başlat menüsü kısayolu ekler ve Ayarlar → Uygulamalar’dan kaldırılabilir. Yönetici haklarına ya da ek yazılıma gerek yoktur.
 
 Hiçbir şey kurmamayı mı tercih ediyorsunuz? Bunun yerine [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ya da x86 sürümü) indirin ve çift tıklayın — koyduğunuz yerden çalışır. Taşınabilir sürüm yeni sürümleri kendi kendine denetler. Sürümler ayrıca taşınabilir ZIP, Store’a hazır MSIX paketi ve doğrulama için `checksums.txt` (SHA-256) içerir.
 
-Windows 10 (2004 ya da üzeri) veya Windows 11 gerekir. Dil transformları, sessiz dağıtım ve paket yöneticisi notları için bkz. [Kurulum](docs/guides/installing.md).
+Windows 10 (2004 ya da üzeri) veya Windows 11 gerekir. Dil transformları, sessiz dağıtım ve paket yöneticisi notları için bkz. [Kurulum](docs/guides/installing.md). Tüm resmî kanallar ve üçüncü taraf katalogların durumu için [Dağıtım ve kullanılabilirlik](docs/guides/distribution.md) bölümüne bakın.
 
 Dili ya da görünümü değiştirmek için **Ayarlar → Görünüm**’ü açın. Geleneksel Çince (Tayvan) dahil 25 dil vardır; bkz. [Diller](docs/guides/localization.md).
 
@@ -96,7 +102,7 @@ OpenTaskbar sizin hakkınızda hiçbir şey toplamaz. Taşınabilir sürüm vars
 <details>
 <summary><strong>Teknik ayrıntılar (geliştiriciler için)</strong></summary>
 
-Sürüm **v0.3.6-stable** (geliştirme kanalı; kararlı sürümler `vX.Y.Z-stable` olarak yayımlanır). Depo kökü bir Cargo workspace’idir; aşağıdaki tüm komutları oradan çalıştırın.
+Sürüm **v0.3.6-stable** (kararlı kanal; geliştirme sürümleri `vX.Y.Z-<8 karakterlik Git HEAD SHA>` kullanır). Depo kökü bir Cargo workspace’idir; aşağıdaki tüm komutları oradan çalıştırın.
 
 ### Derleyin ve denetleyin
 
@@ -165,6 +171,8 @@ Alt dock, üzerinde bulunduğu her monitörde yalnızca görünür çubuğunu ve
 | `--restore` | Görev çubuğu/flyout kurtarma günlüğünü yeniden oynat ve çık |
 | `--extract-icons` | stdin/stdout üzerinden sürülen simge çıkarıcı worker’ı |
 | `--software-render` | Bu başlatma için yazılım render’ını zorla |
+| `--uninstall-cleanup` | Kaldırma sırasında uygulama başlangıç/veri artefaktlarını temizle |
+| `--read-jumplist` | Bir uygulamanın Jump List’ini okuyan yardımcı worker |
 | `--update*` / `action=update*` | Uygulama içi updater’ın işlediği güncelleme-bildirim başlatma bağımsız değişkenleri |
 
 Dosya yöneticisi ya da panel başlatma modları yoktur.
@@ -188,15 +196,11 @@ Bilinmeyen ayar anahtarları kayıtta korunur, geçersiz JSON varsayılanlar ger
 
 ### Widget kataloğu
 
-Yerleşik katalog `crates/opentaskbar-app/src/widgets/registry.rs`’ten üretilir ve 43 kart içerir: Zaman ve Hava Durumu (Saat ve Tarih, Prayer, Hava Durumu, Gün İlerlemesi, Kronometre, Geri Sayım), Sistem ve Donanım (Sistem İstatistikleri, Ağ Hızı, Pil, Bluetooth Pili, Depolama), AI Kotaları (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Medya ve Denetimler (Medya, Ses, Hızlı Ayarlar, Klavye Düzeni), Verimlilik (Odak, Ekran Görüntüsü, Quick Notes, Todo, File Drop, Clipboard History, Email), Finans (Döviz, Kripto, Borsa) ve Geliştirici (Git Status, GitHub Activity, Resend, Linear, Supabase, GitHub Notifications, GitHub Activity, GitHub Overview, LeetCode). Folder Stacks ve App Groups yalnızca dock’a özgü yardımcılardır, katalog kartı değildir; Show Desktop çipi olmayan bir shell eylemidir. Özel widget’lar ayrı yerel süreçler olarak çalışır ve kataloğa dinamik olarak eklenir.
+Yerleşik katalog `crates/opentaskbar-widgets-ui/src/registry.rs`’ten üretilir ve 62 katalog widget’ı içerir (Folder Stacks, App Groups ve Show Desktop shell eylemi dahil toplam 65). Özel widget’lar ayrı yerel süreçler olarak çalışır ve kataloğa dinamik olarak eklenir.
 
 ### Kod düzeni
 
-| Crate | Sorumluluk |
-| :--- | :--- |
-| `opentaskbar-core` | Ayar şeması, i18n (15 katalog), yollar, günlük, kararlı mantık |
-| `opentaskbar-shell` | Görev çubuğu günlüğü, AppBar ayrımı, flyout yeniden konumlandırma, watchdog |
-| `opentaskbar-app` | DirectComposition dock ve GPUI Settings UI’ı, widget kataloğu, Win32 platform katmanı |
+Workspace `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-settings`, `opentaskbar-ui`, `opentaskbar-widgets-ui`, `opentaskbar-platform`, `opentaskbar-widgets`, `opentaskbar-app` ve `tools/xtask` üyelerinden oluşur.
 
 Paketlenmiş kaynaklar `resources/fonts/`, `resources/assets/` ve `resources/themes/` altında yaşar; kökte ayrıca `packaging/msix/`, ve `tools/watchdog/` bulunur. Kullanıcı kılavuzları `docs/guides/`, mühendislik notları `docs/development/` altındadır. CI `.github/workflows/` altındadır: `ci.yml` (fmt, clippy, testler, debug derlemesi, x86 denetimi, MSRV, bağımlılık politikası, kaynak ve locale kapıları) ve `release.yml` (SLSA attestation’lı paketleme ve isteğe bağlı VirusTotal taraması).
 
