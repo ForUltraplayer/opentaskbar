@@ -127,12 +127,12 @@ fn clock_keyboard_focus_changes_only_the_focused_cell() {
     let engine = DcompEngine::for_previews().expect("headless preview engine");
     let settings = DockSettings::default();
     let mut runtime = WidgetRuntime::default();
-    for is_dark in [false, true] {
+    for (is_dark, height) in [(false, 320.0), (false, 500.0), (true, 320.0), (true, 500.0)] {
         let inputs = DetailInputs {
             settings: &settings,
             is_dark,
             width_dips: 440.0,
-            height_dips: 320.0,
+            height_dips: height,
             header_height_dips: 34.0,
             bottom_inset: 16.0,
             scroll_offset: 0.0,
@@ -246,6 +246,9 @@ fn primary_island_action_uses_readable_text_on_a_light_accent() {
 #[test]
 #[ignore = "Exports design review images into the main repository's ignored reports directory"]
 fn export_island_detail_candidates() {
+    use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
+    use crate::widgets::WidgetRuntime;
+
     let common_dir = std::process::Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()
@@ -261,5 +264,47 @@ fn export_island_detail_candidates() {
         pixels
             .save(report_dir.join(format!("island-{name}.png")))
             .expect("save design review image");
+    }
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    for (name, is_dark) in [("dark", true), ("light", false)] {
+        let inputs = DetailInputs {
+            settings: &settings,
+            is_dark,
+            width_dips: 440.0,
+            height_dips: 500.0,
+            header_height_dips: 34.0,
+            bottom_inset: 16.0,
+            scroll_offset: 0.0,
+            notch_stats: false,
+            allow_open_full: false,
+            copied_clip: None,
+            media_scrub_ratio: None,
+            hovered_media_bar: false,
+            clock: ClockDetailInputs::default(),
+        };
+        let model = build_detail_model(&mut runtime, "clock", &inputs);
+        let spec = model.shown_spec();
+        let render = model.render(&spec, "", 1.0, is_dark, None, None);
+        let mut pixels = engine
+            .with_island_detail_paint(&render, |width, height, paint| {
+                engine.preview_pixels(width, height, paint)
+            })
+            .expect("render maximized clock");
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let fill = island_fill_rgb(&settings, is_dark);
+        let mut composite = image::RgbaImage::from_pixel(
+            pixels.width(),
+            pixels.height(),
+            image::Rgba([fill.0, fill.1, fill.2, 255]),
+        );
+        image::imageops::overlay(&mut composite, &pixels, 0, 0);
+        composite
+            .save(report_dir.join(format!("island-maximized-clock-{name}.png")))
+            .expect("save maximized clock review image");
     }
 }

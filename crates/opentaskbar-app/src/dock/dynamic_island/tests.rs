@@ -2370,6 +2370,55 @@ fn clock_notes_drawer_keeps_upper_columns_stable_and_fits_inside_panel() {
 }
 
 #[test]
+fn maximized_clock_centres_calendar_and_keeps_hit_bounds_in_its_grid() {
+    let inset = DETAILS_BOTTOM_WITH_DOTS_DIPS;
+    for height in [CLOCK_EXPANDED_HEIGHT_DIPS, 360.0, 500.0, 900.0] {
+        let base =
+            island_clock_detail_layout(FIXED_WIDTH_DIPS, MEDIA_EXPANDED_HEADER_DIPS, height, inset);
+        let with_notes = island_clock_detail_layout_with_notes(
+            FIXED_WIDTH_DIPS,
+            MEDIA_EXPANDED_HEADER_DIPS,
+            height + CLOCK_NOTES_DRAWER_HEIGHT_DIPS,
+            inset,
+            Some(1),
+        );
+        let clock = base.clock.as_ref().expect("clock layout");
+        let drawer_clock = with_notes.clock.as_ref().expect("clock with notes");
+        assert_eq!(clock.cal_grid, drawer_clock.cal_grid);
+        assert_eq!(clock.cal_header, drawer_clock.cal_header);
+        let grid_height = clock.cal_grid.3 - clock.cal_grid.1;
+        assert!(grid_height <= 168.0);
+        let top_space = clock.cal_header.1 - 4.0 - (base.panel.1 + 4.0);
+        let bottom_space = base.panel.3 - 6.0 - 2.0 - clock.cal_grid.3;
+        assert!((top_space - bottom_space).abs() < 0.01);
+        let month = widgets::telemetry::CalendarGridInfo::new(2026, 12, 1);
+        for rtl in [false, true] {
+            let rect = clock_calendar_day_rect(clock.cal_grid, month, 12, rtl).expect("day");
+            assert_eq!(
+                hit_clock_calendar_day(
+                    clock.cal_grid,
+                    month,
+                    rtl,
+                    (rect.0 + rect.2) * 0.5,
+                    (rect.1 + rect.3) * 0.5,
+                ),
+                Some(12)
+            );
+            assert_eq!(
+                hit_clock_calendar_day(
+                    clock.cal_grid,
+                    month,
+                    rtl,
+                    clock.cal_grid.0 + 1.0,
+                    clock.cal_grid.3 + 1.0,
+                ),
+                None
+            );
+        }
+    }
+}
+
+#[test]
 fn quote_list_scrolls_last_row_into_view_above_fixed_actions() {
     for width in [240.0, 420.0] {
         let first = island_quote_layout(width, 344.0, 16.0, 10, 1, 0.0);

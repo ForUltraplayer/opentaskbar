@@ -505,6 +505,9 @@ available host height, including the maximized state. Artwork retains its size
 limit. The existing Island host owns expansion, dismissal and the spring state.
 Maximized system statistics, wireless and storage cards use additional space
 for rows and tiles up to their bounded presentation sizes.
+The maximized clock keeps its calendar grid at most 168 DIPs high and centres
+the heading, weekday labels and grid in the available space. Painting, hit testing
+and accessibility use the same calendar geometry.
 
 The generic, media, system and Keep Awake action accessibility bridge uses the displayed action's
 localized label and the same action index as pointer and keyboard dispatch.

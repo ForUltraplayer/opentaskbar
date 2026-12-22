@@ -2451,7 +2451,18 @@ pub fn island_clock_detail_layout_with_notes(
 
     let cal_l = (divider_x + 12.0).min(inner_r - 20.0);
     let cal_r = inner_r;
-    let cal_header = (cal_l, inner_t + 4.0, cal_r, (inner_t + 22.0).min(inner_b));
+    // Keep the calendar compact on a maximized host. The extra space is shared
+    // above and below the calendar, including its heading and weekday labels.
+    const MAX_CALENDAR_GRID_HEIGHT: f32 = 6.0 * 28.0;
+    let grid_top = inner_t + 42.0;
+    let calendar_inset = ((inner_b - 2.0 - grid_top - MAX_CALENDAR_GRID_HEIGHT).max(0.0)) * 0.5;
+    let calendar_top = inner_t + calendar_inset;
+    let cal_header = (
+        cal_l,
+        calendar_top + 4.0,
+        cal_r,
+        (calendar_top + 22.0).min(inner_b),
+    );
     let cal_weekdays = (
         cal_l,
         cal_header.3 + 2.0,
@@ -2462,7 +2473,7 @@ pub fn island_clock_detail_layout_with_notes(
         cal_l,
         cal_weekdays.3 + 3.0,
         cal_r,
-        (inner_b - 2.0).max(cal_weekdays.3 + 20.0),
+        (inner_b - 2.0 - calendar_inset).max(cal_weekdays.3 + 20.0),
     );
 
     let notes_drawer = drawer_note_count.map(|note_count| {
