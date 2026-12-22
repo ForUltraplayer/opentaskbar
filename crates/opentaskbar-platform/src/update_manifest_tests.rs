@@ -300,7 +300,7 @@ fn golden_vectors_roundtrip_and_match_canonical_bytes() {
 
 #[test]
 fn parse_rejects_oversized_input() {
-    let bytes = [b'{'; MAX_MANIFEST_BYTES + 1];
+    let bytes = vec![b'{'; MAX_MANIFEST_BYTES + 1];
     assert_eq!(parse(&bytes).unwrap_err(), ManifestError::TooLarge);
 }
 
@@ -657,7 +657,11 @@ fn trusted(key_id: &'static str, status: KeyStatus, max_sequence: Option<u64>) -
 
 #[test]
 fn production_keyring_is_empty() {
-    assert!(PRODUCTION_KEYRING.is_empty());
+    assert_eq!(
+        PRODUCTION_KEYRING.len(),
+        0,
+        "production keyring must stay empty until the key ceremony"
+    );
 }
 
 #[test]
