@@ -1,7 +1,7 @@
 #![allow(clippy::manual_midpoint)]
 use super::*;
 
-mod island_preview;
+mod island_preview_tests;
 
 #[test]
 fn widget_card_radius_respects_surface_and_custom_geometry() {
