@@ -2745,8 +2745,12 @@ impl DockState {
     /// Re-queries the Windows Recycle Bin state and swaps the visual surface if it changed.
     pub(crate) fn sync_recycle_bin_state(&mut self) -> bool {
         let full = widgets::is_recycle_bin_non_empty();
-        if full == self.bin_is_full && self.bin_empty_surf.is_some() && self.bin_full_surf.is_some()
-        {
+        let has_surface = if full {
+            self.bin_full_surf.is_some()
+        } else {
+            self.bin_empty_surf.is_some()
+        };
+        if recycle_bin_visual_is_current(self.bin_is_full, full, has_surface) {
             return false;
         }
         let Some((target_px, glyph_px, is_dark)) = self.bin_paint_key else {
@@ -2845,6 +2849,15 @@ pub(crate) fn dock_icon_surface_px(icon_dips: f32, dpi: f32, max_scale: f32) -> 
         .copied()
         .find(|&bucket| bucket >= desired)
         .unwrap_or(icon_cache::RECYCLE_BIN_ICON_PX)
+}
+
+/// The unused icon surface may be absent until the bin changes state.
+pub(crate) fn recycle_bin_visual_is_current(
+    displayed_full: bool,
+    queried_full: bool,
+    has_queried_surface: bool,
+) -> bool {
+    displayed_full == queried_full && has_queried_surface
 }
 
 /// Target physical pixel edge for the Recycle Bin GPU surface.

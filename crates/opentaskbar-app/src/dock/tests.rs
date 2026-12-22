@@ -5339,6 +5339,18 @@ fn reserved_strip_ends_at_the_top_of_the_visible_bar() {
 }
 
 #[test]
+fn recycle_bin_visual_only_updates_for_a_change_or_missing_active_surface() {
+    use crate::dock::state::recycle_bin_visual_is_current;
+
+    for full in [false, true] {
+        assert!(recycle_bin_visual_is_current(full, full, true));
+        assert!(!recycle_bin_visual_is_current(full, full, false));
+        assert!(!recycle_bin_visual_is_current(full, !full, true));
+        assert!(!recycle_bin_visual_is_current(full, !full, false));
+    }
+}
+
+#[test]
 fn recycle_bin_surface_px_keeps_dcomp_downscale_in_alias_free_range() {
     use crate::dock::state::recycle_bin_surface_px;
     use crate::platform::icon_cache::{ICON_PX, RECYCLE_BIN_ICON_PX};
