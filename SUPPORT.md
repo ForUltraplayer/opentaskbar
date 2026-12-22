@@ -27,14 +27,14 @@ Please review your logs and screenshots before posting and remove any personal t
 
 ## Restoring the Native Windows Taskbar
 
-If the Windows taskbar does not reappear after an unexpected exit, run:
+If the Windows taskbar does not reappear after an unexpected exit, run this command in PowerShell from the folder containing the OpenTaskbar executable:
 
 ```powershell
-OpenTaskbar.exe --restore
+.\OpenTaskBar.exe --restore
 ```
 
-You can also restart Windows Explorer from Task Manager or disable taskbar replacement in Settings (`ReplaceWindowsTaskbar`).
+If the executable is located in another folder, provide the full path (for example, `& "C:\path\to\OpenTaskBar.exe" --restore`). You can also restart Windows Explorer from Task Manager or disable taskbar replacement in Settings (`ReplaceWindowsTaskbar`).
 
 ## Safety Notice for GitHub Issues
 
-Never run unsolicited PowerShell commands or download scripts posted in GitHub issue comments (especially obfuscated commands claiming to fix crashes or display issues). Only install OpenTaskbar from official distribution channels—such as the [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) page or the Microsoft Store. For GitHub Releases downloads, verify files against `checksums.txt` (SHA-256) and SLSA provenance attestations; Microsoft Store packages are signed by the Store during distribution.
+Never run unsolicited PowerShell commands or download scripts posted in GitHub issue comments (especially obfuscated commands claiming to fix crashes or display issues). Only install OpenTaskbar from official distribution channels—such as the [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) page or the [Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8). For GitHub Releases downloads, verify files against `checksums.txt` (SHA-256) and SLSA provenance attestations; Microsoft Store packages are signed by the Store during distribution.
