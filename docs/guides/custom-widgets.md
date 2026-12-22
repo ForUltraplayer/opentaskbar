@@ -116,9 +116,10 @@ reply; anything else is ignored.
 
 A widget can ask the host for a DPAPI-encrypted secret without putting it on a
 command line. Names are scoped: `widget:<slug>:<key>`, where `<slug>` is the
-widget's folder name. The host refuses any other namespace, so an approved
-widget cannot read another widget's or a provider's secrets. (Per-manifest
-secret key allowlisting is not yet enforced beyond the widget namespace prefix.)
+widget's folder name and `<key>` is listed in the manifest's `"secrets"` array
+(fail-closed: omitting `"secrets"` grants no secrets). The host refuses any
+other or undeclared name, so an approved widget cannot read another widget's,
+an undeclared key's, or a provider's secrets.
 
 ```text
 widget -> {"cmd":"secret","name":"widget:usd-try:token","seq":9,"protocol":1}

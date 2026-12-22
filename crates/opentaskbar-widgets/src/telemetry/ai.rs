@@ -838,9 +838,13 @@ pub const AI_SECRET_ENTROPY: &[u8; 28] = b"OpenTaskbar.AiSecretStore.v1";
 
 /// Reads an encrypted per-user DPAPI secret stored by `AiSecretStore.cs` (never logged).
 pub fn read_dpapi_secret(secret_key: &str) -> Option<String> {
+    use std::io::Read as _;
+    const MAX_SECRET_BYTES: u64 = 65_536;
     let path = secret_file_path(secret_key)?;
-    let mut enc = std::fs::read(&path).ok()?;
-    if enc.is_empty() || enc.len() > 65_536 {
+    let file = std::fs::File::open(&path).ok()?;
+    let mut enc = Vec::new();
+    file.take(MAX_SECRET_BYTES + 1).read_to_end(&mut enc).ok()?;
+    if enc.is_empty() || enc.len() as u64 > MAX_SECRET_BYTES {
         return None;
     }
     let mut entropy = *AI_SECRET_ENTROPY;
@@ -1211,8 +1215,17 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
         local.map(|l| l.join("opencode").join("auth.json")),
     ];
     paths.into_iter().flatten().find_map(|path| {
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        use std::io::Read as _;
+        const MAX_AUTH_FILE_BYTES: u64 = 256 * 1024;
+        let file = std::fs::File::open(path).ok()?;
+        let mut text = String::new();
+        file.take(MAX_AUTH_FILE_BYTES + 1)
+            .read_to_string(&mut text)
+            .ok()?;
+        if text.len() as u64 > MAX_AUTH_FILE_BYTES {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
         opencode_auth_token(&v)
     })
 }
@@ -1222,10 +1235,13 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
 fn opencode_entry_token(entry: &serde_json::Value) -> Option<String> {
     let kind = entry.get("type").and_then(|value| value.as_str());
     if kind == Some("oauth")
-        && entry.get("expires").is_some()
-        && full_unix_ms(entry, &["expires"]).is_none_or(|expiry| expiry <= unix_now_ms())
+        && let Some(expires_val) = entry.get("expires")
     {
-        return None;
+        let expiry = full_unix_ms(entry, &["expires"])
+            .or_else(|| expires_val.as_str().and_then(|s| parse_reset_ms(Some(s))));
+        if expiry.is_none_or(|ms| ms <= unix_now_ms()) {
+            return None;
+        }
     }
     let fields: &[&str] = match kind {
         Some("api" | "zen") => &["key"],
@@ -2121,7 +2137,8 @@ pub(super) fn opencode_windows(root: &serde_json::Value) -> impl Iterator<Item =
                 })
                 .or_else(|| {
                     let seconds = full_num(window, "resetInSec")?;
-                    if !seconds.is_finite() || seconds < 0.0 {
+                    const MAX_OFFSET_SECS: f64 = 10.0 * 365.0 * 86_400.0;
+                    if !seconds.is_finite() || !(0.0..=MAX_OFFSET_SECS).contains(&seconds) {
                         return None;
                     }
                     now.checked_add((seconds * 1000.0) as i64)
@@ -2307,8 +2324,12 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                     {
                         let ms = full_unix_ms(w, &["reset_at", "resets_at", "resetTime"]).or_else(
                             || {
-                                full_num(w, "reset_after_seconds")
-                                    .map(|s| now_unix_ms() + (s * 1000.0) as i64)
+                                const MAX_OFFSET_SECS: f64 = 10.0 * 365.0 * 86_400.0;
+                                let s = full_num(w, "reset_after_seconds")?;
+                                if !s.is_finite() || !(0.0..=MAX_OFFSET_SECS).contains(&s) {
+                                    return None;
+                                }
+                                now_unix_ms().checked_add((s * 1000.0) as i64)
                             },
                         );
                         let reset_text = if ms.is_some() {

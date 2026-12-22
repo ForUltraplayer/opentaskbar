@@ -201,6 +201,9 @@ pub struct CustomWidgetSpec {
     pub root: PathBuf,
     /// SHA-256 of the manifest text (hex). Trust is pinned to this hash.
     pub manifest_hash: String,
+    /// Secret keys declared in `widget.json` (`"secrets": [...]`).
+    /// Missing field defaults to empty (fail-closed: no DPAPI secrets granted).
+    pub secrets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -570,7 +573,20 @@ fn entry_trust_suffix(root: &Path, exec: &[String]) -> String {
         };
         consider(candidate, &mut parts);
         for arg in rest {
-            if arg.starts_with('-') || arg.contains('=') {
+            if let Some((_, rhs)) = arg.split_once('=') {
+                let rhs = rhs.trim_matches(|c| c == '"' || c == '\'');
+                if !rhs.is_empty() {
+                    let arg_path = Path::new(rhs);
+                    let candidate = if arg_path.is_absolute() {
+                        arg_path.to_path_buf()
+                    } else {
+                        root.join(arg_path)
+                    };
+                    consider(candidate, &mut parts);
+                }
+                continue;
+            }
+            if arg.starts_with('-') {
                 continue;
             }
             let arg_path = Path::new(arg);
@@ -648,6 +664,27 @@ fn parse_manifest(
     // must be approved again (and a changed file is refused at spawn time).
     // Bare PATH program names (interpreters such as `python`) have no
     // in-folder file to bind and keep the plain manifest hash.
+    // Optional manifest secret allowlist (fail-closed: omitted means no secrets).
+    const MAX_DECLARED_SECRETS: usize = 16;
+    let secrets: Vec<String> = match object.get("secrets") {
+        None => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= MAX_DECLARED_SECRETS => {
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let raw = item.as_str()?.trim();
+                let bare = raw.strip_prefix(&format!("widget:{slug}:")).unwrap_or(raw);
+                if bare.is_empty() || bare.len() > 128 || bare.contains([':', '\\', '/', '\0']) {
+                    return None;
+                }
+                let scoped = format!("widget:{slug}:{bare}");
+                if !parsed.contains(&scoped) {
+                    parsed.push(scoped);
+                }
+            }
+            parsed
+        }
+        Some(_) => return None,
+    };
     let hash = format!("{hash}{}", entry_trust_suffix(root, &exec));
     Some(CustomWidgetSpec {
         id: format!("{ID_PREFIX}{slug}"),
@@ -660,6 +697,7 @@ fn parse_manifest(
         exec,
         root: root.to_path_buf(),
         manifest_hash: hash,
+        secrets,
     })
 }
 
@@ -1127,12 +1165,18 @@ fn ensure_child_with_stderr_spawner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
-    let child = command.spawn().map_err(|e| e.to_string())?;
-    let job = create_job(child.id());
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let Some(job) = create_job(child.id()) else {
+        // Fail closed: never leave an unconfined sidecar without kill-on-close
+        // and job memory limits.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Custom widget sandbox job object could not be created.".to_owned());
+    };
     // Register the child + job *before* any fallible pipe take so an error path can still
     // terminate the process and close the job handle.
     state.child = Some(child);
-    state.job = job;
+    state.job = Some(job);
     let stdin = state
         .child
         .as_mut()
@@ -1402,8 +1446,17 @@ fn request(
                     .to_owned();
                 let secret = if secrets < MAX_SECRET_REQUESTS {
                     secrets += 1;
-                    opentaskbar_widgets::telemetry::read_dpapi_secret_for_widget(&name, &spec.slug)
+                    if spec.secrets.iter().any(|allowed| allowed == &name) {
+                        opentaskbar_widgets::telemetry::read_dpapi_secret_for_widget(
+                            &name, &spec.slug,
+                        )
                         .unwrap_or_default()
+                    } else {
+                        opentaskbar_core::log::warn(format!(
+                            "Custom widget '{id}' requested an undeclared secret; refused."
+                        ));
+                        String::new()
+                    }
                 } else {
                     String::new()
                 };
@@ -1692,7 +1745,16 @@ fn run_request(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind:
     sidecar.active_token.store(0, Ordering::Release);
     match kind {
         RequestKind::Poll => {
-            apply_reply(&id, reply, sidecar, generation);
+            if let Some(reply) = apply_reply(&id, reply, sidecar, generation)
+                && reply.get("flyout").is_some()
+            {
+                let mut snapshot = write_recover(&sidecar.snapshot);
+                if sidecar.generation.load(Ordering::Acquire) == generation
+                    && let Some(flyout) = snapshot.flyout.as_mut()
+                {
+                    sanitize_flyout_images(flyout, &spec.root);
+                }
+            }
         }
         RequestKind::Click(_) => {
             // A late reply from a killed worker must not trigger an action either.
@@ -1889,6 +1951,17 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
             })
         }
         _ => None,
+    }
+}
+
+fn sanitize_flyout_images(flyout: &mut FlyoutSpec, root: &Path) {
+    for block in &mut flyout.blocks {
+        if let FlyoutBlock::Image { path, .. } = block
+            && let Some(raw) = path.as_deref()
+            && in_root_file(root, Path::new(raw)).is_none()
+        {
+            *path = None;
+        }
     }
 }
 

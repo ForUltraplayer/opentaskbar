@@ -198,6 +198,7 @@ fn ensure_child_cleans_up_and_triggers_backoff_when_stderr_spawn_fails() {
         ],
         root: dir.path().to_path_buf(),
         manifest_hash: "test".to_owned(),
+        secrets: Vec::new(),
     };
     let id = spec.id.clone();
     let handle = sidecar(&id);
@@ -476,6 +477,7 @@ fn manifest_hash_change_forces_sidecar_restart() {
             exec: vec!["python".to_owned(), "old.py".to_owned()],
             root: PathBuf::from("C:\\old"),
             manifest_hash: "old-hash".to_owned(),
+            secrets: Vec::new(),
         },
     );
     let mut next = old["custom:demo"].clone();
@@ -692,6 +694,7 @@ fn sidecar_secret_handshake() {
         ],
         root: dir.path().to_path_buf(),
         manifest_hash: "test".to_owned(),
+        secrets: vec![secret_name.clone()],
     };
     let id = spec.id.clone();
     let state = Sidecar::new();
@@ -725,6 +728,7 @@ fn one_request_worker_serves_every_queued_request() {
         exec: vec!["python".to_owned()],
         root: PathBuf::from("C:\\demo"),
         manifest_hash: "h".to_owned(),
+        secrets: Vec::new(),
     };
     for action in 0..3 {
         dispatch(
@@ -817,6 +821,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         ],
         root: dir.path().to_path_buf(),
         manifest_hash: "test".to_owned(),
+        secrets: Vec::new(),
     };
     let id = spec.id.clone();
     let state = Sidecar::new();
@@ -920,6 +925,7 @@ fn one_registry_snapshot_sees_reloads_and_approval_changes() {
         exec: vec!["python".to_owned(), "widget.py".to_owned()],
         root: PathBuf::from("C:\\widgets"),
         manifest_hash: "hash-a".to_owned(),
+        secrets: Vec::new(),
     };
     REGISTRY
         .write()
@@ -943,4 +949,95 @@ fn one_registry_snapshot_sees_reloads_and_approval_changes() {
         .manifest_hash = "hash-b".to_owned();
     assert_eq!(spec(id).map(|s| s.manifest_hash), Some("hash-b".to_owned()));
     assert!(!is_approved(id, &settings));
+}
+
+#[test]
+fn manifest_secret_allowlist_fails_closed_and_validates_entries() {
+    let dir = TestDir::new(&unique_test_tag("manifest-secrets"));
+    let omitted = r#"{"name":"S","exec":["python","widget.py"]}"#;
+    let omitted_val = parse_json_lenient(omitted).unwrap();
+    let spec = parse_manifest(&omitted_val, omitted, "demo", dir.path(), "h").unwrap();
+    assert_eq!(spec.secrets, Vec::<String>::new());
+
+    let declared =
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":["token","widget:demo:api"]}"#;
+    let declared_val = parse_json_lenient(declared).unwrap();
+    let spec = parse_manifest(&declared_val, declared, "demo", dir.path(), "h").unwrap();
+    assert_eq!(spec.secrets, vec!["widget:demo:token", "widget:demo:api"]);
+
+    for bad in [
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":"token"}"#,
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":["../escape"]}"#,
+        r#"{"name":"S","exec":["python","widget.py"],"secrets":["a:b"]}"#,
+    ] {
+        let val = parse_json_lenient(bad).unwrap();
+        assert!(parse_manifest(&val, bad, "demo", dir.path(), "h").is_none());
+    }
+}
+
+#[test]
+fn entry_trust_suffix_hashes_equals_arguments_and_images_stay_contained() {
+    let dir = TestDir::new(&unique_test_tag("trust-and-image"));
+    let script = dir.path().join("helper.ps1");
+    std::fs::write(&script, "Write-Output ok").unwrap();
+    let suffix = entry_trust_suffix(
+        dir.path(),
+        &["pwsh".to_owned(), "--file=helper.ps1".to_owned()],
+    );
+    assert!(suffix.contains("helper.ps1="), "suffix was: {suffix}");
+
+    let outside_dir = TestDir::new(&unique_test_tag("outside-image"));
+    let outside_img = outside_dir.path().join("secret.png");
+    std::fs::write(&outside_img, b"png").unwrap();
+    let mut flyout = FlyoutSpec {
+        atmosphere: None,
+        title: Cow::Borrowed("t"),
+        subtitle: None,
+        width_dips: 280.0,
+        blocks: vec![
+            FlyoutBlock::Image {
+                glyph: 0,
+                path: Some(script.to_string_lossy().into_owned()),
+                pixels: None,
+                size_dips: 32.0,
+                centered: false,
+            },
+            FlyoutBlock::Image {
+                glyph: 0,
+                path: Some(outside_img.to_string_lossy().into_owned()),
+                pixels: None,
+                size_dips: 32.0,
+                centered: false,
+            },
+        ],
+    };
+    sanitize_flyout_images(&mut flyout, dir.path());
+    match (&flyout.blocks[0], &flyout.blocks[1]) {
+        (FlyoutBlock::Image { path: kept, .. }, FlyoutBlock::Image { path: dropped, .. }) => {
+            assert!(kept.is_some());
+            assert!(dropped.is_none());
+        }
+        _ => panic!("expected image blocks"),
+    }
+}
+
+#[test]
+fn widget_toggle_allowlist_blocks_sensitive_settings() {
+    assert!(is_safe_widget_toggle_key("FocusMode"));
+    assert!(is_safe_widget_toggle_key("ClockShowSeconds"));
+    for blocked in [
+        "AutoUpdate",
+        "CheckUpdates",
+        "ReplaceWindowsTaskbar",
+        "TaskbarReplacementConsented",
+        "CustomWidgetConsent",
+        "AiLocalCredentialConsent",
+        "StartWithWindows",
+        "UnknownKey",
+    ] {
+        assert!(
+            !is_safe_widget_toggle_key(blocked),
+            "{blocked} must be blocked"
+        );
+    }
 }
