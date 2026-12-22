@@ -21,13 +21,17 @@ fn fixture_draft() -> ManifestFieldsDraft {
 fn valid_json() -> String {
     let sha256 = TEST_SHA256_HEX;
     let signature = "cd".repeat(SIGNATURE_BYTES);
-    format!(concat!(
-        "{{\"schema_version\":1,\"key_id\":\"ot-test-1\",\"repository\":\"alztrk/opentaskbar\",",
-        "\"channel\":\"stable\",\"release_tag\":\"v0.3.6-stable\",\"version\":[0,3,6,0],",
-        "\"artifact_type\":\"app-exe\",\"architecture\":\"x64\",\"asset_name\":\"OpenTaskbar-x64.exe\",",
-        "\"size\":12345678,\"sha256\":\"{sha256}\",\"minimum_client\":[0,3,6,0],",
-        "\"release_sequence\":42,\"signature\":\"{signature}\"}}"
-    ))
+    format!(
+        concat!(
+            "{{\"schema_version\":1,\"key_id\":\"ot-test-1\",\"repository\":\"alztrk/opentaskbar\",",
+            "\"channel\":\"stable\",\"release_tag\":\"v0.3.6-stable\",\"version\":[0,3,6,0],",
+            "\"artifact_type\":\"app-exe\",\"architecture\":\"x64\",\"asset_name\":\"OpenTaskbar-x64.exe\",",
+            "\"size\":12345678,\"sha256\":\"{sha256}\",\"minimum_client\":[0,3,6,0],",
+            "\"release_sequence\":42,\"signature\":\"{signature}\"}}"
+        ),
+        sha256 = sha256,
+        signature = signature,
+    )
 }
 
 fn assert_rejected(json: &str, expected: ManifestError) {
@@ -133,13 +137,35 @@ fn draft_json(draft: &ManifestFieldsDraft, signature_hex: &str) -> String {
     let size = draft.size;
     let sha256 = encode_hex(&draft.sha256);
     let sequence = draft.release_sequence;
-    format!(concat!(
-        "{{\"schema_version\":{schema},\"key_id\":\"{key_id}\",\"repository\":\"{repository}\",",
-        "\"channel\":\"{channel}\",\"release_tag\":\"{tag}\",\"version\":[{major},{minor},{build},{revision}],",
-        "\"artifact_type\":\"{artifact}\",\"architecture\":\"{architecture}\",\"asset_name\":\"{asset}\",",
-        "\"size\":{size},\"sha256\":\"{sha256}\",\"minimum_client\":[{min_major},{min_minor},{min_build},{min_revision}],",
-        "\"release_sequence\":{sequence},\"signature\":\"{signature_hex}\"}}"
-    ))
+    format!(
+        concat!(
+            "{{\"schema_version\":{schema},\"key_id\":\"{key_id}\",\"repository\":\"{repository}\",",
+            "\"channel\":\"{channel}\",\"release_tag\":\"{tag}\",\"version\":[{major},{minor},{build},{revision}],",
+            "\"artifact_type\":\"{artifact}\",\"architecture\":\"{architecture}\",\"asset_name\":\"{asset}\",",
+            "\"size\":{size},\"sha256\":\"{sha256}\",\"minimum_client\":[{min_major},{min_minor},{min_build},{min_revision}],",
+            "\"release_sequence\":{sequence},\"signature\":\"{signature_hex}\"}}"
+        ),
+        schema = schema,
+        key_id = key_id,
+        repository = repository,
+        channel = channel,
+        tag = tag,
+        major = major,
+        minor = minor,
+        build = build,
+        revision = revision,
+        artifact = artifact,
+        architecture = architecture,
+        asset = asset,
+        size = size,
+        sha256 = sha256,
+        min_major = min_major,
+        min_minor = min_minor,
+        min_build = min_build,
+        min_revision = min_revision,
+        sequence = sequence,
+        signature_hex = signature_hex,
+    )
 }
 
 fn expected_canonical() -> Vec<u8> {
@@ -262,9 +288,10 @@ fn golden_vectors_roundtrip_and_match_canonical_bytes() {
 
         // Independent direction: decode the golden bytes, rebuild the wire
         // JSON from them and reparse. The values must survive the full loop.
-        let decoded = ManifestFields::new(decoded_fields(&expected)).unwrap();
+        let decoded_draft = decoded_fields(&expected);
+        let decoded = ManifestFields::new(decoded_draft.clone()).unwrap();
         assert_eq!(decoded, fields, "{name}");
-        let rebuilt = draft_json(&decoded, &encode_hex(&signature));
+        let rebuilt = draft_json(&decoded_draft, &encode_hex(&signature));
         let (reparsed, re_signature) = parse(rebuilt.as_bytes()).unwrap();
         assert_eq!(reparsed, fields, "{name}");
         assert_eq!(re_signature, signature, "{name}");
