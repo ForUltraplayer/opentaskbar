@@ -46,6 +46,11 @@ thread_local! {
     /// Debounce stamp for `WM_APP_WINKEY_REVEAL` (~120 ms) so Win-key spam doesn't stutter.
     static LAST_WIN_REVEAL_POST: std::cell::Cell<Option<Instant>> =
         const { std::cell::Cell::new(None) };
+    /// Debounce stamp for the buffered Win-tap Start toggle. It must not be
+    /// shorter than the dock's `START_TOGGLE_DEBOUNCE`, otherwise the hook
+    /// swallows a tap that the dock then silently drops.
+    static LAST_WIN_TOGGLE_POST: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
     /// Monitor snapshotted on Win *keydown* (before Windows switches foreground
     /// to Start or the shell), forwarded via `wparam` of `WM_APP_WINKEY_REVEAL`.
     static WIN_KEY_DOWN_MONITOR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1495,6 +1500,7 @@ fn reset_win_key_hook_state() {
     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
     WIN_SLOT_KEY_LATCH.with(|latch| latch.set(0));
     WIN_KEY_DOWN_MONITOR.with(|monitor| monitor.set(0));
+    LAST_WIN_TOGGLE_POST.with(|slot| slot.set(None));
     // A buffered press whose keyup will now pass unanswered must not leak into
     // the next press after the hook is reinstalled.
     BUFFERED_WIN_KEY.with(|slot| slot.set(None));
@@ -1668,8 +1674,12 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         {
             let now = Instant::now();
             let debounce_allowed = !buffered.combo_seen
-                && LAST_WIN_REVEAL_POST
-                    .with(|slot| win_key_reveal_debounce_allowed(slot.get(), now));
+                && LAST_WIN_TOGGLE_POST.with(|slot| {
+                    slot.get().is_none_or(|previous| {
+                        now.saturating_duration_since(previous)
+                            >= crate::dock::monitors::START_TOGGLE_DEBOUNCE
+                    })
+                });
             let action = win_tap_decide(
                 &mut buffered_state,
                 WinTapEvent {
@@ -1722,6 +1732,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     }
                     if posted {
                         LAST_WIN_REVEAL_POST.with(|slot| slot.set(Some(now)));
+                        LAST_WIN_TOGGLE_POST.with(|slot| slot.set(Some(now)));
                     } else {
                         inject_win_tap(buffered.vk_code as u16);
                         opentaskbar_core::log::warn(
