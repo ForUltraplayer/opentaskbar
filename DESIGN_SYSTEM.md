@@ -488,6 +488,8 @@ available height fits the rows and action bar. Dense cards use two columns on
 wide surfaces. Specialized media, clock, weather and developer layouts use the
 available host height, including the maximized state. Artwork retains its size
 limit. The existing Island host owns expansion, dismissal and the spring state.
+Maximized system statistics, wireless and storage cards use additional space
+for rows and tiles up to their bounded presentation sizes.
 
 The generic, media and system action accessibility bridge uses the displayed action's
 localized label and the same action index as pointer and keyboard dispatch.
@@ -530,3 +532,7 @@ images use a solid capsule fill and exclude desktop glass composition.
   `cargo xtask gate policy` for integrated changes. Verify live Windows input,
   screen readers, contrast themes and mixed-DPI displays separately. Measure
   idle resources and frame pacing before claiming performance changes.
+- The policy gate checks direct hexadecimal `rgb` and `rgba` literals in Settings
+  components and Group Editor code. Theme editing and palette construction remain
+  outside that check. Review new component families against PlainUI before adding
+  an application-specific control.
