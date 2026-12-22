@@ -51,6 +51,8 @@ mod dock;
 mod platform;
 #[cfg(windows)]
 mod preview_renderer;
+mod runtime_mode;
+mod startup_options;
 #[cfg(windows)]
 mod taskbar_consent;
 #[cfg(windows)]
@@ -431,9 +433,68 @@ fn run_net_monitor_mode(args: &[String]) -> Option<i32> {
     Some(action.map_or(2, setup::run_elevated))
 }
 
+/// Collects and writes a diagnostic package for `--export-diagnostics`.
+/// Returns a process exit code; this is a one-shot mode with no dock or
+/// background state.
+#[cfg(windows)]
+fn export_diagnostics(
+    launch: &startup_options::LaunchOptions,
+    request: &startup_options::DiagnosticExportRequest,
+) -> i32 {
+    use opentaskbar_platform::diagnostics::{DiagnosticSnapshot, SectionSet};
+
+    let path = launch.export_path(request);
+    if !startup_options::export_path_is_usable(&path) {
+        let message = format!(
+            "Diagnostic export failed: cannot write to {} (missing parent directory or a directory was selected).",
+            path.display()
+        );
+        opentaskbar_core::log::error(&message);
+        platform::command_bridge::write_cli_stdout(&message);
+        return 1;
+    }
+    let snapshot = match DiagnosticSnapshot::collect(SectionSet::all()) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let message = format!(
+                "Diagnostic collection failed: {}",
+                opentaskbar_platform::diagnostics::RedactionTerms::from_environment()
+                    .redact(&error.to_string())
+            );
+            opentaskbar_core::log::error(&message);
+            platform::command_bridge::write_cli_stdout(&message);
+            return 1;
+        }
+    };
+    match snapshot.write_archive(&path) {
+        Ok(()) => {
+            let message = format!(
+                "Diagnostic package written to {} ({} files, {} bytes). Redaction is best-effort: review before sharing.",
+                path.display(),
+                snapshot.files().len(),
+                snapshot.total_bytes()
+            );
+            opentaskbar_core::log::info(&message);
+            platform::command_bridge::write_cli_stdout(&message);
+            0
+        }
+        Err(error) => {
+            let message = format!(
+                "Diagnostic export failed: {}",
+                opentaskbar_platform::diagnostics::RedactionTerms::from_environment()
+                    .redact(&error.to_string())
+            );
+            opentaskbar_core::log::error(&message);
+            platform::command_bridge::write_cli_stdout(&message);
+            1
+        }
+    }
+}
+
 /// Entry point invoked by the thin `OpenTaskBar` binary wrapper.
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let launch = startup_options::LaunchOptions::parse(&args);
 
     // Initialize the shared log before every exit path — worker modes,
     // `--restore`, Settings and the dock — so a spawned helper or test
@@ -441,6 +502,12 @@ pub fn run() {
     // shared file instead of acting invisibly. Later init calls with the
     // same path are silent no-ops.
     opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+
+    #[cfg(windows)]
+    if let Some(request) = launch.export_diagnostics.as_ref() {
+        let code = export_diagnostics(&launch, request);
+        std::process::exit(code);
+    }
 
     #[cfg(windows)]
     if let Some(code) = run_net_monitor_mode(&args) {
@@ -628,7 +695,13 @@ pub fn run() {
             Ok(lock) => lock,
             Err(StartupAcquireError::LogonReadinessUnavailable) => return,
             Err(StartupAcquireError::AlreadyRunning) => {
-                opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
+                if launch.safe_mode {
+                    opentaskbar_core::log::warn(
+                        "Safe Mode: another OpenTaskBar instance is already running. Close it first; --settings and --export-diagnostics still work.",
+                    );
+                } else {
+                    opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
+                }
                 return;
             }
         };
@@ -653,17 +726,30 @@ pub fn run() {
         }
 
         let settings_path = opentaskbar_core::paths::settings_path();
+        // Safe Mode and the individual override flags are read-only sessions:
+        // block every settings writer before loading, so a rejected file is not
+        // backed up and a runtime migration cannot persist the in-memory overrides.
+        if launch.applies_session_overrides() {
+            opentaskbar_core::settings::set_settings_writes_blocked(true);
+        }
         let startup = opentaskbar_core::settings::load_with_recovery(&settings_path);
         // The dock keeps the untouched startup snapshot as its merge baseline:
         // the consent answer below may change (and persist) the running copy.
         let mut settings = startup.settings.clone();
+        launch.apply_to_settings(&mut settings);
+        runtime_mode::install(&launch);
         opentaskbar_core::i18n::init(Some(&settings.language));
         design::fonts::apply_settings(&settings);
         apply_startup_context(&settings);
         // Ask before the Windows taskbar is ever hidden (fresh installs only),
         // and before the watchdog is armed so a slow answer cannot look like a
-        // hung dock.
-        taskbar_consent::resolve_at_startup(&mut settings);
+        // hung dock. Safe Mode / `--no-hide-taskbar` keep the native taskbar
+        // without prompting and without recording an answer.
+        if launch.taskbar_replacement_allowed() {
+            taskbar_consent::resolve_at_startup(&mut settings);
+        } else {
+            taskbar_consent::keep_native_taskbar();
+        }
         // Materialize and verify the watchdog image on a worker now that the
         // replacement decision is known. `begin_replacement` stays the
         // fail-closed arming point, but its gate no longer pays for the image
@@ -671,7 +757,13 @@ pub fn run() {
         if taskbar_consent::replacement_enabled() {
             opentaskbar_shell::watchdog::prepare();
         }
-        platform::startup_registration::sync_on_startup(false, false);
+        if launch.safe_mode {
+            opentaskbar_core::log::info(
+                "Safe Mode: taskbar replacement, global input hooks and widgets are disabled; settings are read-only.",
+            );
+        } else {
+            platform::startup_registration::sync_on_startup(false, false);
+        }
         apply_native_flyout_reposition(&settings);
         // UNCLOAKED Start flyout: pin it above the dock Start button. If the
         // reposition thread cannot anchor it, `evaluate_auto_hide` hides the dock.
@@ -716,10 +808,17 @@ pub fn run() {
         opentaskbar_shell::session::install_shell_hooks(on_shell_change);
         // Non-blocking background update watcher: checks on startup and periodically,
         // applying silently via the native updater when AutoUpdate is enabled or
-        // showing an Action Center toast otherwise.
-        platform::update::start_background_watcher();
+        // showing an Action Center toast otherwise. Safe Mode starts no updater
+        // so a troubleshooting session cannot be interrupted by an update.
+        if launch.safe_mode {
+            opentaskbar_core::log::info("Safe Mode: background update watcher not started.");
+        } else {
+            platform::update::start_background_watcher();
+        }
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
-        let panicked = std::panic::catch_unwind(|| dock::run(settings, startup)).is_err();
+        let runtime_options = startup_options::DockRuntimeOptions::from_launch(&launch);
+        let panicked =
+            std::panic::catch_unwind(|| dock::run(settings, startup, runtime_options)).is_err();
         opentaskbar_core::log::info("Dock stopped; running final shutdown cleanup.");
         opentaskbar_widgets_ui::wireless_battery_flyout::flush_shared_wireless_history();
         // Idempotent backstop for the panic path, where `dock::run` teardown

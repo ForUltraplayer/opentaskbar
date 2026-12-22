@@ -97,6 +97,13 @@ pub(crate) fn replacement_enabled() -> bool {
     REPLACE_WINDOWS_TASKBAR.load(Ordering::Relaxed)
 }
 
+/// Keeps the native taskbar for this session without asking or persisting an
+/// answer. Used by Safe Mode and `--no-hide-taskbar`; a later normal launch
+/// still runs the first-run consent flow when no answer is recorded.
+pub(crate) fn keep_native_taskbar() {
+    REPLACE_WINDOWS_TASKBAR.store(false, Ordering::Relaxed);
+}
+
 fn headless_requested() -> bool {
     std::env::var_os(HEADLESS_ENV).is_some_and(|value| !value.is_empty() && value != "0")
 }

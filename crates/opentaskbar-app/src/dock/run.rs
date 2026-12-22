@@ -317,7 +317,10 @@ pub(crate) const WIN_TRAY_FOCUS: usize = usize::MAX;
 static TRAY_KEYBOARD_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_tray_keyboard_gate(settings: &DockSettings) {
-    TRAY_KEYBOARD_ENABLED.store(settings.show_tray_button, Ordering::Relaxed);
+    TRAY_KEYBOARD_ENABLED.store(
+        crate::runtime_mode::hooks_enabled() && settings.show_tray_button,
+        Ordering::Relaxed,
+    );
 }
 /// Posted by `win_key_hook` when Dynamic Island intercepts hardware volume keys.
 pub(crate) const WM_APP_VOLUME_KEY: u32 = WM_APP + 0x24;
@@ -1069,6 +1072,9 @@ pub fn register_global_hotkeys_if_changed(hwnd: HWND, settings: &DockSettings) {
 /// quick screenshot and clipboard hotkeys for the primary dock window. Bindings that
 /// fail (another app owns the combination) log a warning at most once per binding.
 pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
+    if !crate::runtime_mode::hooks_enabled() {
+        return;
+    }
     let previous = HOTKEY_OWNER.replace(hwnd as usize);
     if previous != 0 && previous != hwnd as usize {
         unregister_global_hotkeys(previous as HWND);
@@ -1200,6 +1206,7 @@ const WM_HOOK_SYNC_ESCAPE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM
 /// so the hook is installed only while at least one of these features is
 /// enabled, and removed as soon as none is.
 pub fn sync_keyboard_hook(enabled: bool) {
+    let enabled = enabled && crate::runtime_mode::hooks_enabled();
     let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
     if tid != 0 {
         // SAFETY: `tid` is the live `DockHookThread` message queue.
@@ -2384,7 +2391,11 @@ impl Drop for DockUiComGuard {
     }
 }
 
-pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
+pub fn run(
+    mut settings: DockSettings,
+    startup: settings::LoadedSettings,
+    runtime: crate::startup_options::DockRuntimeOptions,
+) {
     // Display enumeration (GDI + CCD + WinRT) touches no UI-thread state, so it
     // runs on a worker while the UI thread initializes OLE and registers its
     // window class and messages; the result is joined before migrations need it.
@@ -2483,29 +2494,36 @@ pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
         set_win_key_reveal_gate(&settings);
         sync_replace_volume_osd(&settings);
         if tray::import_promoted_tray_icons(&mut settings) {
-            // Merge the import onto the current file instead of writing the whole
-            // startup snapshot, which could revert a Settings edit made since load.
-            // A rejected file must not be replaced by the session's defaults.
-            match (
-                settings_unreadable,
-                settings::try_load_from(&settings::settings_path()),
-            ) {
-                (Some(_), _) => opentaskbar_core::log::warn(
-                    "Imported tray pins not saved: settings file was rejected at load",
-                ),
-                (None, Ok(latest)) => {
-                    if let Ok(next) =
-                        settings::merge_edited_settings(&settings_baseline, &settings, latest)
-                        && let Err(error) = settings::save_to(&settings::settings_path(), &next)
-                    {
-                        opentaskbar_core::log::error(format!(
-                            "Could not save imported tray pins: {error}"
-                        ));
+            if runtime.safe_mode {
+                // Safe Mode is read-only: the imported pins stay in memory.
+                opentaskbar_core::log::info(
+                    "Safe Mode: imported tray pins were not saved to settings.",
+                );
+            } else {
+                // Merge the import onto the current file instead of writing the whole
+                // startup snapshot, which could revert a Settings edit made since load.
+                // A rejected file must not be replaced by the session's defaults.
+                match (
+                    settings_unreadable,
+                    settings::try_load_from(&settings::settings_path()),
+                ) {
+                    (Some(_), _) => opentaskbar_core::log::warn(
+                        "Imported tray pins not saved: settings file was rejected at load",
+                    ),
+                    (None, Ok(latest)) => {
+                        if let Ok(next) =
+                            settings::merge_edited_settings(&settings_baseline, &settings, latest)
+                            && let Err(error) = settings::save_to(&settings::settings_path(), &next)
+                        {
+                            opentaskbar_core::log::error(format!(
+                                "Could not save imported tray pins: {error}"
+                            ));
+                        }
                     }
+                    (None, Err(error)) => opentaskbar_core::log::warn(format!(
+                        "Could not merge imported tray pins: {error}"
+                    )),
                 }
-                (None, Err(error)) => opentaskbar_core::log::warn(format!(
-                    "Could not merge imported tray pins: {error}"
-                )),
             }
         }
         // Start the event-driven live system tray observer so active tray icons
@@ -2969,17 +2987,26 @@ pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
             active.clear();
             active.extend(created.iter().map(|(hwnd, _)| *hwnd as usize));
         }
-        if main_created && let Some((main_hwnd, _)) = created.first() {
+        if runtime.hooks
+            && main_created
+            && let Some((main_hwnd, _)) = created.first()
+        {
             register_global_hotkeys(*main_hwnd as HWND, &settings);
         }
         DOCK_UI_THREAD_ID.store(
             unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() },
             Ordering::Relaxed,
         );
-        let hook_thread = DockHookThread::start();
+        // Safe Mode / `--disable-hooks` starts no low-level hook thread at all:
+        // no WH_MOUSE_LL, WH_KEYBOARD_LL, wheel or edge-reveal hook exists.
+        let hook_thread = if runtime.hooks {
+            DockHookThread::start()
+        } else {
+            None
+        };
         // The Escape hook is installed on demand when a dock item drag starts.
         set_tray_keyboard_gate(&settings);
-        sync_keyboard_hook(keyboard_hook_required_for(&settings));
+        sync_keyboard_hook(runtime.hooks && keyboard_hook_required_for(&settings));
         let _alt_tab = alt_tab_3d::sync_enabled(&settings);
         let alert_hook = install_notification_alert_hook();
         let minimize_hook = install_minimize_watch_hook();
@@ -3315,6 +3342,8 @@ mod run_fix_tests {
             .split_once("mod run_fix_tests {")
             .expect("test module must remain present");
         assert!(!source.contains("sync_escape_hook(true);"));
-        assert!(source.contains("sync_keyboard_hook(keyboard_hook_required_for(&settings));"));
+        assert!(source.contains(
+            "sync_keyboard_hook(runtime.hooks && keyboard_hook_required_for(&settings));"
+        ));
     }
 }
