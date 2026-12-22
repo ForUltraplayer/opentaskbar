@@ -874,15 +874,33 @@ fn take_typed_com<T: Interface>(com: ComPtr) -> Option<T> {
     Some(typed)
 }
 
-/// RAII wrapper for a `PIDLIST_ABSOLUTE` allocated by Shell COM APIs
-/// (`IShellLinkW::GetIDList`), freed via `CoTaskMemFree` on drop.
+/// RAII owner for a block allocated by the COM task allocator, such as a
+/// `PIDLIST_ABSOLUTE` from `IShellLinkW::GetIDList` or a shell-returned wide
+/// string. Frees it via `CoTaskMemFree` exactly once on drop.
 #[repr(transparent)]
-struct OwnedPidl(*mut c_void);
+struct OwnedCoTaskMem(*mut c_void);
 
-impl Drop for OwnedPidl {
+impl OwnedCoTaskMem {
+    /// An empty owner that frees nothing.
+    const fn none() -> Self {
+        Self(null_mut())
+    }
+
+    /// SAFETY: `raw` must be null or a task-allocator block owned by nobody else.
+    unsafe fn from_raw(raw: *mut c_void) -> Self {
+        Self(raw)
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for OwnedCoTaskMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: PIDL was allocated by the shell task allocator.
+            // SAFETY: the block was allocated by the COM task allocator and is
+            // owned solely by this wrapper.
             unsafe { CoTaskMemFree(self.0) };
             self.0 = null_mut();
         }
@@ -1304,7 +1322,15 @@ fn read_inner(
         let mut category: Category = unsafe { zeroed() };
         hr_ok(unsafe { get_category(destination.as_ptr(), index, 1, &mut category) })?;
 
-        let name_ptr: *mut u16;
+        // Only a custom category (type 0) owns the wide-string union member;
+        // hold it in an RAII owner so every exit path, including `?`, frees it.
+        let name = if category.category_type == 0 {
+            // SAFETY: the shell allocated this string with the task allocator
+            // and transfers its ownership to the caller.
+            unsafe { OwnedCoTaskMem::from_raw(category.name_or_kind as *mut c_void) }
+        } else {
+            OwnedCoTaskMem::none()
+        };
         match category.category_type {
             1 => {
                 let kind = category.name_or_kind as i32;
@@ -1332,21 +1358,10 @@ fn read_inner(
                 }
             }
             0 | 2 => {
-                struct OwnedCoTaskMem(*mut u16);
-                impl Drop for OwnedCoTaskMem {
-                    fn drop(&mut self) {
-                        if !self.0.is_null() {
-                            // SAFETY: Shell allocated this string via CoTaskMemAlloc for category_type == 0.
-                            unsafe { CoTaskMemFree(self.0.cast()) };
-                        }
-                    }
-                }
-                name_ptr = category.name_or_kind as *mut u16;
-                let _name_guard = (category.category_type == 0).then_some(OwnedCoTaskMem(name_ptr));
                 let title = if category.category_type == 2 {
                     loc::t(loc::Key::Tasks).to_owned()
                 } else {
-                    resolve_text(from_wide(name_ptr))
+                    resolve_text(from_wide(name.as_ptr() as *const u16))
                 };
                 // EnumerateCategory (slot 9) returns an IObjectArray.
                 let enumerate: unsafe extern "system" fn(
@@ -1813,7 +1828,7 @@ fn read_launch_and_icon(
             && let Ok(pidl_raw) = unsafe { link.GetIDList() }
             && !pidl_raw.is_null()
         {
-            let pidl = OwnedPidl(pidl_raw.cast());
+            let pidl = OwnedCoTaskMem(pidl_raw.cast());
             // SAFETY: `pidl.0` is a valid PIDL owned for the duration of the call.
             if let Ok(pidl_item) =
                 unsafe { SHCreateItemFromIDList::<IShellItem>(pidl.0.cast_const().cast()) }
