@@ -898,6 +898,37 @@ fn detail_rows_use_full_width_when_the_summary_and_actions_fit() {
 }
 
 #[test]
+fn maximized_detail_layouts_use_available_height_without_stretching_artwork() {
+    let height = 360.0;
+    let inset = island_geo::DETAILS_PADDING_BOTTOM_DIPS;
+    let media = island_media_detail_layout(560.0, MEDIA_EXPANDED_HEADER_DIPS, height, inset);
+    let media_body = media.media.as_ref().unwrap();
+    assert_eq!(media.panel.3, height - inset);
+    assert!(media_body.artwork.3 - media_body.artwork.1 <= 108.0);
+    assert!(media_body.artwork.3 < media_body.progress_bar.1);
+    assert!(media_body.progress_bar.3 <= media.panel.3);
+
+    let clock = island_clock_detail_layout_with_notes(
+        540.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        height,
+        inset,
+        Some(2),
+    );
+    let clock_body = clock.clock.as_ref().unwrap();
+    let drawer = clock_body.notes_drawer.as_ref().unwrap();
+    assert_eq!(clock.panel.3, height - inset);
+    assert!(clock_body.divider_bottom < drawer.heading_rect.1);
+    assert!(drawer.add_btn.3 <= clock.panel.3);
+
+    let weather = island_weather_detail_layout(540.0, MEDIA_EXPANDED_HEADER_DIPS, height, inset, 3);
+    let weather_body = weather.weather.as_ref().unwrap();
+    assert_eq!(weather.panel.3, height - inset);
+    assert_eq!(weather_body.forecast_rows.len(), 3);
+    assert!(weather_body.forecast_rows[2].3 <= weather.panel.3);
+}
+
+#[test]
 fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     use crate::widgets::island_system::{
         AudioCard, NetCard, ProcessList, ProcessRow, QuickCard, QuickTile, StatsCard, StatsMetric,

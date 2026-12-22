@@ -576,40 +576,25 @@ fn build_model(
             spec.actions.len(),
         )
     } else if is_media {
-        island_media_detail_layout(
-            width,
-            MEDIA_EXPANDED_HEADER_DIPS,
-            MEDIA_EXPANDED_HEIGHT_DIPS,
-            bottom_inset,
-        )
+        island_media_detail_layout(width, MEDIA_EXPANDED_HEADER_DIPS, height, bottom_inset)
     } else if is_clock {
         let drawer_count = clock
             .as_ref()
             .and_then(|c| c.selected_day.map(|_| c.selected_day_notes.len()));
-        let total_h = if drawer_count.is_some() {
-            CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS
-        } else {
-            CLOCK_EXPANDED_HEIGHT_DIPS
-        };
         island_clock_detail_layout_with_notes(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
-            total_h,
+            height,
             bottom_inset,
             drawer_count,
         )
     } else if is_prayer {
-        island_clock_detail_layout(
-            width,
-            MEDIA_EXPANDED_HEADER_DIPS,
-            CLOCK_EXPANDED_HEIGHT_DIPS,
-            bottom_inset,
-        )
+        island_clock_detail_layout(width, MEDIA_EXPANDED_HEADER_DIPS, height, bottom_inset)
     } else if is_weather {
         island_weather_detail_layout(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
-            WEATHER_EXPANDED_HEIGHT_DIPS,
+            height,
             bottom_inset,
             weather.as_ref().map_or(0, |w| w.forecast.len()),
         )
@@ -617,7 +602,7 @@ fn build_model(
         let mut layout = island_dev_detail_layout(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
-            DEV_EXPANDED_HEIGHT_DIPS,
+            height,
             bottom_inset,
             spec.actions.len().min(3) + usize::from(open_full),
         );
