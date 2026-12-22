@@ -306,12 +306,16 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             }
         }
         "aiusage_opencode" | "opencode" => {
-            let best =
-                super::ai::opencode_windows(&root).max_by(|a, b| a.used.total_cmp(&b.used))?;
+            let windows: Vec<_> = super::ai::opencode_windows(&root).collect();
+            let best = windows
+                .iter()
+                .max_by(|a, b| a.used.total_cmp(&b.used))
+                .cloned()?;
             out.used = best.used;
             out.label = best.label;
             out.reset_unix_ms = best.reset_unix_ms;
             out.reset_text = best.reset_text;
+            out.windows = windows;
             out.plan = full_plan_label(
                 full_str(&root, "plan")
                     .or_else(|| full_str(&root, "plan_type"))

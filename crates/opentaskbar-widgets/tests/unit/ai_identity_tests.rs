@@ -328,6 +328,10 @@ fn opencode_go_nested_percent_windows_agree_with_full_detail() {
     }
     let detail = parse_full_detail(&root.to_string(), "aiusage_opencode").unwrap();
     assert_eq!(detail.label, "30d");
+    assert_eq!(detail.windows.len(), 3);
+    assert!(ai_local_credential_source_hint("aiusage_opencode").contains("OPENCODE_AUTH_CONTENT"));
+    assert!(ai_local_credential_source_hint("aiusage_opencode").contains("OPENCODE_ZEN_API_KEY"));
+    assert!(ai_local_credential_source_hint("aiusage_opencode").contains("XDG_DATA_HOME"));
     assert_eq!(detail.used, windows[2].used);
     assert_eq!(detail.reset_unix_ms, windows[2].reset_unix_ms);
     assert!(

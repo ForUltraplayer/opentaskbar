@@ -314,7 +314,7 @@ pub(crate) fn cached_kick_channel(
 fn fetch_kick_channel_http(slug: &str) -> Option<(u32, String, Option<u32>)> {
     let path = format!("/api/v2/channels/{slug}");
     let headers = [("Accept", "application/json")];
-    winhttp_json("GET", KICK_API_HOST, &path, &headers, None)
+    super::http::winhttp_auth_json("GET", KICK_API_HOST, &path, &headers, None)
 }
 
 /// Refreshes the Kick cache off the UI thread. Returns immediately (touching no network)

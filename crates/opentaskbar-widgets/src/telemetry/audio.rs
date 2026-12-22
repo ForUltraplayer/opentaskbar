@@ -201,6 +201,27 @@ pub fn toggle_mic_mute() {
     }
 }
 
+struct MtaGuard(bool);
+
+impl MtaGuard {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // SAFETY: paired with CoUninitialize only when S_OK or S_FALSE is returned.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for MtaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            use windows::Win32::System::Com::CoUninitialize;
+            // SAFETY: balances a successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 pub fn send_media_vk(vk: u16) {
     let command = match vk {
         VK_MEDIA_PLAY_PAUSE => MediaCommand::TogglePlayback,
@@ -213,6 +234,7 @@ pub fn send_media_vk(vk: u16) {
         .name("media-command".to_owned())
         .spawn(move || {
             use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+            let _mta = MtaGuard::enter();
 
             // SMTC is the precise path, but players without a registered
             // session still need the classic global media key.
@@ -279,6 +301,7 @@ pub fn media_seek_secs(secs: f64) -> bool {
     if !secs.is_finite() || secs < 0.0 {
         return false;
     }
+    let _mta = MtaGuard::enter();
     let manager = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.join())
     {

@@ -168,7 +168,7 @@ pub fn ai_local_credential_source_hint(provider_id: &str) -> &'static str {
         }
         Some("aiusage_codex") => "~/.codex/auth.json and the CODEX_API_KEY environment variable",
         Some("aiusage_opencode") => {
-            "~/.opencode/auth.json and the OPENCODE_GO_API_KEY / OPENCODE_API_KEY environment variables"
+            "OPENCODE_AUTH_CONTENT, XDG_DATA_HOME/opencode/auth.json, ~/.opencode/auth.json, ~/.local/share/opencode/auth.json, %LOCALAPPDATA%\\opencode\\auth.json, and the OPENCODE_GO_API_KEY / OPENCODE_API_KEY / OPENCODE_ZEN_API_KEY environment variables"
         }
         Some("aiusage_copilot") => {
             "the GitHub Copilot app data, the GitHub CLI hosts file and `gh auth token`, and the GITHUB_TOKEN / GH_TOKEN environment variables"
@@ -2189,11 +2189,16 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
 
     match provider_id {
         "aiusage_deepseek" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "api.deepseek.com",
                 "/user/balance",
                 &[("Authorization", &auth_hdr)],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
+            );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(infos) = root.get("balance_infos").and_then(|v| v.as_array())
             {
                 for info in infos {
@@ -2221,11 +2226,16 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
         }
         "aiusage_openrouter" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "openrouter.ai",
                 "/api/v1/credits",
                 &[("Authorization", &auth_hdr)],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
+            );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(data) = root.get("data")
                 && let (Some(total), Some(usage)) = (
                     data.get("total_credits").and_then(|v| v.as_f64()),
@@ -2241,7 +2251,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
         }
         "aiusage_claude" => {
-            let response = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "api.anthropic.com",
                 "/api/oauth/usage",
                 &[
@@ -2282,7 +2292,12 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             {
                 hdrs.push(("ChatGPT-Account-Id", acct.as_str()));
             }
-            if let Some((200, body)) = winhttp_get("chatgpt.com", "/backend-api/wham/usage", &hdrs)
+            let response =
+                super::http::winhttp_auth_get("chatgpt.com", "/backend-api/wham/usage", &hdrs);
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
                 && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(rl) = root.get("rate_limit")
             {
@@ -2316,7 +2331,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
         }
         "aiusage_opencode" => {
-            let response = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "opencode.ai",
                 "/zen/go/v1/usage",
                 &[("Authorization", &auth_hdr)],
@@ -2341,23 +2356,33 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                         "OpenCode usage: HTTP 200 with invalid JSON: {error}"
                     )),
                 },
-                Some((status, _)) => opencode_usage_diagnostic(format!(
-                    "OpenCode usage: HTTP {status} from the usage endpoint."
-                )),
+                Some((status, _)) => {
+                    if matches!(status, 401 | 403) {
+                        snap.has_cred = false;
+                    }
+                    opencode_usage_diagnostic(format!(
+                        "OpenCode usage: HTTP {status} from the usage endpoint."
+                    ));
+                }
                 None => opencode_usage_diagnostic(
                     "OpenCode usage: the usage request failed before a response.".to_owned(),
                 ),
             }
         }
         "aiusage_copilot" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "api.github.com",
                 "/copilot_internal/user",
                 &[
                     ("Authorization", &auth_hdr),
                     ("Accept", "application/vnd.github+json"),
                 ],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
+            );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(rem) = root
                     .get("quota_snapshots")
                     .and_then(|q| q.get("premium_interactions"))
@@ -2380,13 +2405,18 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                 ("Connect-Protocol-Version", "1"),
                 ("Content-Type", "application/json"),
             ];
-            if let Some((200, body, _)) = winhttp_json(
+            let response = super::http::winhttp_auth_json(
                 "POST",
                 "api2.cursor.sh",
                 "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
                 &headers,
                 Some("{}"),
-            ) && let Some(detail) = parse_full_detail(&body, "aiusage_cursor")
+            );
+            if matches!(response, Some((401 | 403, _, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body, _)) = response
+                && let Some(detail) = parse_full_detail(&body, "aiusage_cursor")
             {
                 snap.plan = detail.plan;
                 snap.windows.push(AiWindowData {
@@ -2489,7 +2519,7 @@ pub fn winhttp_json_with_retry(
 ) -> Option<(u32, String, Option<u32>)> {
     let mut last = None;
     for attempt in 0..3u32 {
-        last = winhttp_json(method, host, path, headers, body);
+        last = super::http::winhttp_auth_json(method, host, path, headers, body);
         // `Retry-After` only *sets the delay*; it never turns a successful response into a retry.
         let retryable = last
             .as_ref()
@@ -2623,7 +2653,7 @@ fn fetch_ai_detail_inner(id: &str, include_usage: bool) -> AiFullDetail {
             out.error = Some("load".to_owned());
             return out;
         }
-        let plan_body = winhttp_json(
+        let plan_body = super::http::winhttp_auth_json(
             "POST",
             "api2.cursor.sh",
             "/aiserver.v1.DashboardService/GetPlanInfo",

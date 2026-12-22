@@ -1024,7 +1024,7 @@ fn request_graph_json(path: &str, token: &str) -> Result<Value, EmailGraphError>
 
 fn request_bearer_json(host: &str, path: &str, token: &str) -> Result<Value, EmailGraphError> {
     let authorization = format!("Bearer {token}");
-    let (status, body) = winhttp_get(
+    let (status, body) = super::http::winhttp_auth_get(
         host,
         path,
         &[

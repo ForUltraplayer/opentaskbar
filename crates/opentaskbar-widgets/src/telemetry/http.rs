@@ -146,6 +146,50 @@ pub fn winhttp_json(
     .map(|reply| (reply.status, reply.body, reply.retry_after))
 }
 
+/// Authenticated fast GET: never follows redirects, keeping credentials on their host.
+pub(super) fn winhttp_auth_get(
+    host: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+) -> Option<(u32, String)> {
+    winhttp_request(&HttpCfg {
+        method: "GET",
+        host,
+        path,
+        port: HTTPS_PORT,
+        headers: extra_headers,
+        body: None,
+        timeouts: HTTP_TIMEOUTS_FAST,
+        retry_after: false,
+        follow_redirects: false,
+        max_response_bytes: HTTP_MAX_BODY_BYTES,
+    })
+    .map(|reply| (reply.status, reply.body))
+}
+
+/// Authenticated JSON request: never follows redirects, keeping credentials on their host.
+pub(super) fn winhttp_auth_json(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Option<(u32, String, Option<u32>)> {
+    winhttp_request(&HttpCfg {
+        method,
+        host,
+        path,
+        port: HTTPS_PORT,
+        headers,
+        body,
+        timeouts: HTTP_TIMEOUTS_AI,
+        retry_after: true,
+        follow_redirects: false,
+        max_response_bytes: HTTP_MAX_BODY_BYTES,
+    })
+    .map(|reply| (reply.status, reply.body, reply.retry_after))
+}
+
 /// Developer API requests never follow redirects, keeping tokens on their configured host.
 pub(super) fn winhttp_developer_json(
     host: &str,

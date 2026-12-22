@@ -12,7 +12,10 @@ use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 use serde_json::Value;
 
-use super::{has_dpapi_secret, read_dpapi_secret, secret_file_path, spawn_named, winhttp_json};
+use super::{
+    has_dpapi_secret, http::winhttp_auth_json as winhttp_json, read_dpapi_secret, secret_file_path,
+    spawn_named,
+};
 
 /// Automatic background poll cadence for configured analytics widgets (5 minutes).
 pub const ANALYTICS_POLL_INTERVAL: Duration = Duration::from_mins(5);
