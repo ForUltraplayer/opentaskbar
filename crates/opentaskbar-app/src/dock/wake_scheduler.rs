@@ -9,10 +9,18 @@
 //! The animation timers (`TIMER_WIDGET_ANIM`) and the VSync producer stay on
 //! their own clocks: they are frame-paced and must not be delayed by a batch.
 
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetCoalescableTimer, SetTimer};
+use windows_sys::Win32::Foundation::{FILETIME, HWND};
+use windows_sys::Win32::System::Threading::{
+    CloseThreadpoolTimer, CreateThreadpoolTimer, PTP_CALLBACK_INSTANCE, PTP_TIMER,
+    SetThreadpoolTimer, WaitForThreadpoolTimerCallbacks,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    KillTimer, PostMessageW, SetCoalescableTimer, SetTimer, WM_TIMER,
+};
 
 /// Periodic UI work driven by the coalesced timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,16 +123,7 @@ pub(crate) struct ArmPlan {
 pub(crate) struct WakeScheduler {
     entries: Vec<Wake>,
     armed: Option<(Instant, u32)>,
-    arm_failures: u8,
-    next_recovery_at: Option<Instant>,
-}
-
-const MAX_ARM_RETRIES: u8 = 5;
-
-const fn recovery_backoff(attempt: u8) -> Duration {
-    let raw = attempt.saturating_sub(1);
-    let shift = if raw > 4 { 4 } else { raw };
-    Duration::from_millis(250u64 << shift)
+    arm_defer_depth: u32,
 }
 
 impl WakeScheduler {
@@ -148,16 +147,14 @@ impl WakeScheduler {
     pub(crate) fn cancel_all(&mut self) {
         self.entries.clear();
         self.armed = None;
-        self.next_recovery_at = None;
     }
 
-    pub(crate) fn recovery_due(&self, now: Instant) -> bool {
-        !self.entries.is_empty() && self.next_recovery_at.is_some_and(|at| now >= at)
+    pub(crate) fn begin_arm_batch(&mut self) {
+        self.arm_defer_depth = self.arm_defer_depth.saturating_add(1);
     }
 
-    pub(crate) fn reset_recovery(&mut self) {
-        self.arm_failures = 0;
-        self.next_recovery_at = None;
+    pub(crate) fn end_arm_batch(&mut self) {
+        self.arm_defer_depth = self.arm_defer_depth.saturating_sub(1);
     }
 
     pub(crate) fn contains(&self, source: WakeSource) -> bool {
@@ -235,23 +232,19 @@ impl WakeScheduler {
         })
     }
 
-    /// Arms the window's timer at the earliest deadline, or kills it when empty.
-    pub(crate) fn arm(&mut self, hwnd: HWND, timer_id: usize) -> bool {
-        self.arm_allowing(hwnd, timer_id, WakeBatch::all())
-    }
-
     /// Arms the timer at the earliest deadline among `allowed` sources. Used by
     /// the tray flyout nested loop, which only serves the poll source; other
     /// deadlines stay queued for the main loop.
     pub(crate) fn arm_allowing(&mut self, hwnd: HWND, timer_id: usize, allowed: WakeBatch) -> bool {
+        if self.arm_defer_depth > 0 {
+            return true;
+        }
         let now = Instant::now();
         if self.entries.iter().all(|wake| !allowed.allows(wake.source)) {
             if self.entries.is_empty() {
                 // SAFETY: stopping this window's own scheduler timer.
                 unsafe { KillTimer(hwnd, timer_id) };
                 self.armed = None;
-                self.arm_failures = 0;
-                self.next_recovery_at = None;
             }
             return true;
         }
@@ -275,10 +268,11 @@ impl WakeScheduler {
             }
         });
         if !ok && let Some(plan) = last_plan {
-            let n = self.arm_failures;
-            if n <= MAX_ARM_RETRIES {
+            static FAIL_COUNT: AtomicU32 = AtomicU32::new(0);
+            let n = FAIL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 4 || n.is_power_of_two() {
                 opentaskbar_core::log::warn(format!(
-                    "WakeScheduler failed to arm timer {timer_id} (delay={}ms, tol={}ms, attempt={n}/{MAX_ARM_RETRIES})",
+                    "WakeScheduler failed to arm timer {timer_id} (delay={}ms, tol={}ms, count={n})",
                     plan.delay_ms, plan.tolerance_ms
                 ));
             }
@@ -292,6 +286,9 @@ impl WakeScheduler {
         allowed: WakeBatch,
         try_arm: impl FnOnce(ArmPlan) -> bool,
     ) -> bool {
+        if self.arm_defer_depth > 0 {
+            return true;
+        }
         let Some(next) = self
             .entries
             .iter()
@@ -314,17 +311,9 @@ impl WakeScheduler {
         }
         if try_arm(plan) {
             self.armed = Some((next.deadline, plan.tolerance_ms));
-            self.arm_failures = 0;
-            self.next_recovery_at = None;
             true
         } else {
             self.armed = None;
-            self.arm_failures = self.arm_failures.saturating_add(1);
-            self.next_recovery_at = if self.arm_failures <= MAX_ARM_RETRIES {
-                Some(now + recovery_backoff(self.arm_failures))
-            } else {
-                None
-            };
             false
         }
     }
@@ -335,6 +324,113 @@ impl WakeScheduler {
         // SAFETY: stopping this window's own scheduler timer; a missing timer is a no-op.
         unsafe {
             KillTimer(hwnd, timer_id);
+        }
+    }
+}
+
+/// Delivers `WM_TIMER` through a threadpool timer when the USER timer cannot be
+/// armed (handle quota, invalid window timer). The posted message reuses the
+/// normal timer dispatch, so the scheduler keeps serving deadlines instead of
+/// stopping after a single failure. One timer object is reused; each deadline
+/// schedules at most one delivery, and a successful arm simply leaves the next
+/// posted tick to the existing stale-timer guard.
+pub(crate) struct WakeFallback {
+    timer: PTP_TIMER,
+    context: Box<WakeFallbackContext>,
+}
+
+struct WakeFallbackContext {
+    /// Window to post to; zero while cancelled or torn down.
+    hwnd: AtomicIsize,
+    /// Set once by `cancel`: the fallback is never re-armed after shutdown.
+    cancelled: AtomicBool,
+}
+
+unsafe extern "system" fn wake_fallback_callback(
+    _instance: PTP_CALLBACK_INSTANCE,
+    context: *mut c_void,
+    _timer: PTP_TIMER,
+) {
+    // SAFETY: `context` points at the `WakeFallbackContext` owned by the
+    // `WakeFallback` that scheduled this callback; Drop cancels and waits for
+    // pending callbacks before freeing it.
+    let context = unsafe { &*(context as *const WakeFallbackContext) };
+    if context.cancelled.load(Ordering::Acquire) {
+        return;
+    }
+    let hwnd = context.hwnd.load(Ordering::Acquire);
+    if hwnd != 0 {
+        // SAFETY: posting to the scheduler's own window; a destroyed window
+        // makes PostMessage fail without side effects.
+        unsafe {
+            PostMessageW(hwnd as HWND, WM_TIMER, super::TIMER_SCHEDULER, 0);
+        }
+    }
+}
+
+impl WakeFallback {
+    /// Creates the reusable fallback timer, or `None` when the threadpool
+    /// timer itself cannot be created.
+    pub(crate) fn new() -> Option<Self> {
+        let context = Box::new(WakeFallbackContext {
+            hwnd: AtomicIsize::new(0),
+            cancelled: AtomicBool::new(false),
+        });
+        // SAFETY: the callback only reads `context`, which the returned value
+        // keeps alive until Drop cancels and waits for pending callbacks.
+        let timer = unsafe {
+            CreateThreadpoolTimer(
+                Some(wake_fallback_callback),
+                &raw const *context as *mut c_void,
+                std::ptr::null(),
+            )
+        };
+        if timer == 0 {
+            return None;
+        }
+        Some(Self { timer, context })
+    }
+
+    /// Schedules one `WM_TIMER` delivery after `delay`; a no-op after shutdown.
+    pub(crate) fn schedule(&self, hwnd: HWND, delay: Duration) {
+        if self.context.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        self.context.hwnd.store(hwnd as isize, Ordering::Release);
+        // Relative due time: negative 100 ns units. Clamped away from zero so a
+        // rounding to 0 does not become "fire immediately, repeatedly".
+        let due_100ns = i64::try_from(delay.as_nanos().div_ceil(100))
+            .unwrap_or(i64::MAX / 2)
+            .clamp(1, i64::MAX / 2);
+        let due = -due_100ns;
+        let due = FILETIME {
+            dwLowDateTime: due as u32,
+            dwHighDateTime: (due >> 32) as u32,
+        };
+        // SAFETY: one-shot (zero period) on our own timer object.
+        unsafe {
+            SetThreadpoolTimer(self.timer, &raw const due, 0, 0);
+        }
+    }
+
+    /// Stops delivering permanently: pending and future callbacks become no-ops.
+    pub(crate) fn cancel(&self) {
+        self.context.cancelled.store(true, Ordering::Release);
+        self.context.hwnd.store(0, Ordering::Release);
+        // SAFETY: cancels this timer; a running callback sees `cancelled`.
+        unsafe {
+            SetThreadpoolTimer(self.timer, std::ptr::null(), 0, 0);
+        }
+    }
+}
+
+impl Drop for WakeFallback {
+    fn drop(&mut self) {
+        self.cancel();
+        // SAFETY: wait for a possibly running callback before the context is freed.
+        unsafe {
+            WaitForThreadpoolTimerCallbacks(self.timer, 1);
+            CloseThreadpoolTimer(self.timer);
         }
     }
 }
@@ -442,27 +538,35 @@ mod tests {
     }
 
     #[test]
-    fn arm_failure_uses_bounded_backoff_and_recovers_on_success() {
+    fn deferred_arm_batch_suppresses_intermediate_arm_calls() {
         let now = Instant::now();
         let mut wakes = WakeScheduler::default();
-        wakes.set_at(WakeSource::Poll, now + Duration::from_millis(100));
+        wakes.set_at(WakeSource::Poll, now + Duration::from_millis(200));
 
-        for attempt in 1..=MAX_ARM_RETRIES {
-            assert!(!wakes.arm_with_fn(now, WakeBatch::all(), |_| false));
-            assert_eq!(wakes.arm_failures, attempt);
-            let expected = now + recovery_backoff(attempt);
-            assert_eq!(wakes.next_recovery_at, Some(expected));
-            assert!(!wakes.recovery_due(expected.checked_sub(Duration::from_millis(1)).unwrap()));
-            assert!(wakes.recovery_due(expected));
+        let mut calls = 0u32;
+        wakes.begin_arm_batch();
+        for _ in 0..4 {
+            assert!(wakes.arm_with_fn(now, WakeBatch::all(), |_| {
+                calls += 1;
+                false
+            }));
         }
-        // After exhausting bounded retries, automatic recovery stops until reset.
-        assert!(!wakes.arm_with_fn(now, WakeBatch::all(), |_| false));
-        assert_eq!(wakes.next_recovery_at, None);
-        assert!(!wakes.recovery_due(now + Duration::from_secs(60)));
+        wakes.end_arm_batch();
+        assert_eq!(calls, 0);
+        assert!(!wakes.arm_with_fn(now, WakeBatch::all(), |_| {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 1);
+    }
 
-        wakes.reset_recovery();
-        assert!(wakes.arm_with_fn(now, WakeBatch::all(), |_| true));
-        assert_eq!(wakes.arm_failures, 0);
-        assert_eq!(wakes.next_recovery_at, None);
+    #[test]
+    fn wake_fallback_schedules_cancels_and_drops_cleanly() {
+        let fallback = WakeFallback::new().expect("threadpool timer");
+        fallback.schedule(std::ptr::null_mut(), Duration::from_millis(5));
+        fallback.cancel();
+        // A cancelled fallback refuses further scheduling.
+        fallback.schedule(std::ptr::null_mut(), Duration::from_millis(5));
+        drop(fallback);
     }
 }

@@ -144,11 +144,47 @@ impl DockState {
     }
 
     /// Arms the single coalesced UI timer at the earliest scheduled deadline.
-    pub(crate) fn arm_wake_timer(&mut self) -> bool {
+    pub(crate) fn arm_wake_timer(&mut self) {
+        self.arm_wake_timer_allowing(super::wake_scheduler::WakeBatch::all());
+    }
+
+    /// Arms the coalesced timer for `allowed` sources. When the USER timer API
+    /// fails, the same deadline is delivered through the threadpool fallback as
+    /// a posted `WM_TIMER`, so the scheduler keeps running instead of stopping
+    /// after one failure. The fallback is one reused timer per dock and is only
+    /// scheduled for a real deadline, never in a retry loop.
+    pub(crate) fn arm_wake_timer_allowing(&mut self, allowed: super::wake_scheduler::WakeBatch) {
         if self.is_suspended() {
-            return true;
+            return;
         }
-        self.wakes.arm(self.hwnd as HWND, TIMER_SCHEDULER)
+        if self
+            .wakes
+            .arm_allowing(self.hwnd as HWND, TIMER_SCHEDULER, allowed)
+        {
+            return;
+        }
+        let Some(plan) = self.wakes.arm_plan(Instant::now(), allowed) else {
+            return;
+        };
+        if self.wake_fallback.is_none() {
+            self.wake_fallback = super::wake_scheduler::WakeFallback::new();
+            if self.wake_fallback.is_none() {
+                static REPORTED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    opentaskbar_core::log::error(
+                        "WakeScheduler: USER timer failed and no threadpool fallback is available.",
+                    );
+                }
+                return;
+            }
+        }
+        if let Some(fallback) = &self.wake_fallback {
+            fallback.schedule(
+                self.hwnd as HWND,
+                Duration::from_millis(u64::from(plan.delay_ms)),
+            );
+        }
     }
 
     /// Registers this dock with the process-wide VSync producer, which serves
@@ -299,7 +335,7 @@ impl DockState {
         // A display-off transition can invalidate the D3D device silently;
         // rebuild the Genie renderer so it does not stay half-dead.
         super::genie::reset_renderer(&self.settings);
-        self.wakes.reset_recovery();
+        self.wakes.begin_arm_batch();
         self.wakes.set_at(
             super::wake_scheduler::WakeSource::Poll,
             Instant::now() + super::poll_interval(self.target_hidden),
@@ -318,6 +354,8 @@ impl DockState {
         self.sync_slots(false);
         self.sync_window_close_timer();
         self.sync_clock_second_timer();
+        self.wakes.end_arm_batch();
+        self.arm_wake_timer();
         let _ = self.refresh_widgets();
         self.display_care_tick();
         self.evaluate_auto_hide();
