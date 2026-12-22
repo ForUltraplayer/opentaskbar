@@ -1042,6 +1042,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_APP_SHOW_DESKTOP_SHORTCUT => {
+            state.toggle_show_desktop_from_shortcut(wparam);
+            0
+        }
         WM_APP_SHELL_WINDOW_EVENT => {
             state.handle_shell_hook(wparam, lparam as usize);
             0

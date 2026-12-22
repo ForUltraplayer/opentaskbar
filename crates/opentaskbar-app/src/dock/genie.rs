@@ -3,7 +3,7 @@
 mod gpu;
 
 use super::alt_tab_3d::trace;
-use super::{DockEdge, DockState, effective_edge, layout};
+use super::{DockEdge, DockSettings, DockState, effective_edge, layout};
 use crate::platform::win32;
 use gpu::{Capture, Gpu, Overlay, PixelProbe, Snapshot};
 use opentaskbar_shell::tracker;
@@ -586,6 +586,40 @@ impl ActivationVisual {
     }
 }
 
+/// Scope of one Show Desktop operation. The dock controls and the `Win+D`
+/// shortcut share the engine but not the scope: the shortcut is always
+/// monitor-local and only ever touches the current virtual desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShowDesktopScope {
+    pub(crate) all_monitors: bool,
+    pub(crate) current_desktop_only: bool,
+}
+
+impl ShowDesktopScope {
+    /// Dock button / edge strip / context menu: the existing settings decide.
+    pub(crate) fn for_dock(settings: &DockSettings) -> Self {
+        Self {
+            all_monitors: settings.show_desktop_all_monitors,
+            current_desktop_only: settings.current_desktop_only,
+        }
+    }
+
+    /// `Win+D`: exactly one monitor, never across virtual desktops.
+    pub(crate) const fn shortcut() -> Self {
+        Self {
+            all_monitors: false,
+            current_desktop_only: true,
+        }
+    }
+}
+
+/// One queued Show Desktop request waiting for a fresh worker snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShowDesktopRequest {
+    pub(crate) monitor: usize,
+    pub(crate) scope: ShowDesktopScope,
+}
+
 /// Show Desktop restore ownership that survives a dock window rebuild. The
 /// state is process-local: a normal application exit intentionally does not
 /// persist a stale restore list to disk.
@@ -654,16 +688,24 @@ pub(crate) fn clear_show_desktop_restore_state(monitor_key: &str, all_monitors: 
 
 pub(crate) fn take_show_desktop_restore_state(
     monitor_key: &str,
+    all_monitors: bool,
     is_main: bool,
     allow_all_monitor_fallback: bool,
 ) -> Option<ShowDesktopRestoreState> {
     let mut states = SHOW_DESKTOP_RESTORE_STATES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let index = states.iter().position(|state| {
-        state.monitor_key == monitor_key
-            || (is_main && allow_all_monitor_fallback && state.all_monitors)
-    })?;
+    // Exact monitor + scope first, then the same monitor under the other
+    // scope, then the main dock's all-monitor session.
+    let index = states
+        .iter()
+        .position(|state| state.monitor_key == monitor_key && state.all_monitors == all_monitors)
+        .or_else(|| states.iter().position(|state| state.monitor_key == monitor_key))
+        .or_else(|| {
+            (is_main && allow_all_monitor_fallback)
+                .then(|| states.iter().position(|state| state.all_monitors))
+                .flatten()
+        })?;
     Some(states.swap_remove(index))
 }
 
@@ -2081,7 +2123,7 @@ impl DockState {
     fn show_desktop_candidates(
         &self,
         target_monitor: usize,
-        all_monitors: bool,
+        scope: ShowDesktopScope,
     ) -> Vec<(usize, u32)> {
         // `window_snapshot_previous` is the unfiltered worker result. Using it
         // here keeps the Show Desktop click off the UI-thread EnumWindows /
@@ -2110,9 +2152,9 @@ impl DockState {
                 candidate.live()
                     && candidate.visible()
                     && !candidate.minimized()
-                    && (!self.settings.current_desktop_only
+                    && (!scope.current_desktop_only
                         || tracker::is_on_current_desktop(window.hwnd))
-                    && (all_monitors || win32::is_window_on_monitor(window.hwnd, target_monitor))
+                    && (scope.all_monitors || win32::is_window_on_monitor(window.hwnd, target_monitor))
             })
             .map(|window| (window.hwnd, window.pid))
             .collect()
@@ -2262,15 +2304,16 @@ impl DockState {
         self.show_desktop_restoring = false;
     }
 
-    fn adopt_show_desktop_restore_state(&mut self, target_monitor: usize) {
+    fn adopt_show_desktop_restore_state(&mut self, target_monitor: usize, scope: ShowDesktopScope) {
         if !self.show_desktop_hidden.is_empty() || !self.show_desktop_pending.is_empty() {
             return;
         }
         let monitor_key = self.show_desktop_monitor_key(target_monitor);
         let Some(state) = super::genie::take_show_desktop_restore_state(
             &monitor_key,
+            scope.all_monitors,
             !self.is_secondary,
-            self.settings.show_desktop_all_monitors,
+            scope.all_monitors,
         ) else {
             return;
         };
@@ -2299,8 +2342,11 @@ impl DockState {
         self.show_desktop_snapshot_force_refresh = false;
     }
 
-    fn queue_show_desktop_snapshot(&mut self, target_monitor: usize) {
-        self.show_desktop_snapshot_pending = Some(target_monitor);
+    fn queue_show_desktop_snapshot(&mut self, target_monitor: usize, scope: ShowDesktopScope) {
+        self.show_desktop_snapshot_pending = Some(ShowDesktopRequest {
+            monitor: target_monitor,
+            scope,
+        });
         if self.window_snapshot_in_flight {
             // The current reply may have been captured before the click. Keep
             // it for slot reconciliation, then force one fresh worker pass.
@@ -2334,17 +2380,16 @@ impl DockState {
             }
             return;
         }
-        let Some(target_monitor) = self.show_desktop_snapshot_pending.take() else {
+        let Some(request) = self.show_desktop_snapshot_pending.take() else {
             return;
         };
-        self.start_show_desktop_minimize(target_monitor);
+        self.start_show_desktop_minimize(request.monitor, request.scope);
     }
 
-    fn start_show_desktop_minimize(&mut self, target_monitor: usize) {
+    fn start_show_desktop_minimize(&mut self, target_monitor: usize, scope: ShowDesktopScope) {
         self.show_desktop_restore_monitor_key = self.show_desktop_monitor_key(target_monitor);
-        self.show_desktop_restore_all_monitors = self.settings.show_desktop_all_monitors;
-        self.show_desktop_pending =
-            self.show_desktop_candidates(target_monitor, self.settings.show_desktop_all_monitors);
+        self.show_desktop_restore_all_monitors = scope.all_monitors;
+        self.show_desktop_pending = self.show_desktop_candidates(target_monitor, scope);
         self.show_desktop_hidden.clear();
         self.show_desktop_restoring = false;
         self.start_show_desktop_next();
@@ -2358,15 +2403,27 @@ impl DockState {
     }
 
     pub(crate) fn toggle_show_desktop_for_monitor(&mut self, target_monitor: usize) {
+        let scope = ShowDesktopScope::for_dock(&self.settings);
+        self.toggle_show_desktop_scoped(target_monitor, scope);
+    }
+
+    /// `Win+D`: always monitor-local and limited to the current virtual
+    /// desktop, independent of the dock button's all-monitor option.
+    pub(crate) fn toggle_show_desktop_from_shortcut(&mut self, target_monitor: usize) {
+        self.toggle_show_desktop_scoped(target_monitor, ShowDesktopScope::shortcut());
+    }
+
+    fn toggle_show_desktop_scoped(&mut self, target_monitor: usize, scope: ShowDesktopScope) {
         if self.is_suspended() {
             return;
         }
+        let routed_target = if target_monitor == 0 {
+            self.monitor.handle
+        } else {
+            target_monitor
+        };
         if self.is_secondary && self.light_strip {
-            let target = if self.settings.show_desktop_all_monitors {
-                0
-            } else {
-                self.monitor.handle
-            };
+            let target = if scope.all_monitors { 0 } else { routed_target };
             if !super::run::post_show_desktop_to_main(target) {
                 opentaskbar_core::log::warn(
                     "Could not route the light-strip Show Desktop click to the main dock",
@@ -2374,7 +2431,7 @@ impl DockState {
             }
             return;
         }
-        if self.settings.show_desktop_all_monitors && self.is_secondary {
+        if scope.all_monitors && self.is_secondary {
             if !super::run::post_show_desktop_to_main(0) {
                 opentaskbar_core::log::warn("Could not route Show Desktop to the main dock");
             }
@@ -2395,17 +2452,18 @@ impl DockState {
         self.cancel_genie(true);
         self.show_desktop_hidden.retain(|&(hwnd, pid)| {
             let window = Window { hwnd, pid };
-            window.live() && window.minimized()
+            window.live()
+                && window.minimized()
+                && (!scope.current_desktop_only || tracker::is_on_current_desktop(hwnd))
         });
         let target_key = self.show_desktop_monitor_key(target_monitor);
         let current_matches_target = !self.show_desktop_hidden.is_empty()
             && (self.show_desktop_restore_monitor_key == target_key
-                || (self.show_desktop_restore_all_monitors
-                    && self.settings.show_desktop_all_monitors));
+                || (self.show_desktop_restore_all_monitors && scope.all_monitors));
         if !self.show_desktop_hidden.is_empty() && !current_matches_target {
             self.stash_show_desktop_restore_state();
         }
-        self.adopt_show_desktop_restore_state(target_monitor);
+        self.adopt_show_desktop_restore_state(target_monitor, scope);
         if !self.show_desktop_hidden.is_empty() || !self.show_desktop_pending.is_empty() {
             self.show_desktop_pending = std::mem::take(&mut self.show_desktop_hidden);
             self.show_desktop_restoring = true;
@@ -2413,7 +2471,7 @@ impl DockState {
             return;
         }
 
-        self.queue_show_desktop_snapshot(target_monitor);
+        self.queue_show_desktop_snapshot(target_monitor, scope);
     }
 
     fn resolve_window_bounds_and_monitor(&self, window: Window) -> Option<(RECT, RECT)> {

@@ -6,6 +6,10 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### Show Desktop
+
+- `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
+
 ### Windows taskbar recovery
 
 - Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.

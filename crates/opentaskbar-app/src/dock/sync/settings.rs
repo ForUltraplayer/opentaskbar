@@ -420,6 +420,7 @@ impl DockState {
         set_win_key_reveal_gate(&self.settings);
         sync_replace_volume_osd(&self.settings);
         crate::dock::run::set_tray_keyboard_gate(&self.settings);
+        crate::dock::run::sync_show_desktop_shortcut(&self.settings);
         sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
         crate::apply_native_flyout_reposition(&self.settings);
         self.refresh_shell_button_anchors();

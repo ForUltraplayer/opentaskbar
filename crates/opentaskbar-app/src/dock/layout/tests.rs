@@ -282,6 +282,94 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
 }
 
 #[test]
+fn show_desktop_win_d_interception_policy() {
+    const D: u32 = 0x44;
+    let event = |mode, vk: u32, is_key_down, injected, win_held, modifier, repeat| {
+        ShowDesktopShortcutEvent {
+            mode,
+            vk,
+            d_vk: D,
+            is_key_down,
+            injected,
+            win_held,
+            modifier,
+            repeat,
+        }
+    };
+    use ShowDesktopShortcutAction::{Dispatch, Pass, SwallowRepeat};
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    // Native mode never owns the key.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(WindowsDefault, D, true, false, true, false, false)),
+        Pass
+    );
+    // Both Win sides are equivalent: only the held modifier matters.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, true, false, true, false, false)),
+        Dispatch
+    );
+    // Other keys, key-ups, injected events and chords with a modifier pass.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, 0x45, true, false, true, false, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, false, false, true, false, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, true, true, true, false, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(
+            MonitorUnderCursor,
+            D,
+            true,
+            false,
+            true,
+            true,
+            false
+        )),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, true, false, false, false, false)),
+        Pass
+    );
+    // Auto-repeat of an owned press is swallowed without dispatching again.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(
+            ActiveWindowMonitor,
+            D,
+            true,
+            false,
+            true,
+            false,
+            true
+        )),
+        SwallowRepeat
+    );
+}
+
+#[test]
+fn show_desktop_win_d_targets_the_configured_monitor() {
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    assert_eq!(show_desktop_shortcut_target(WindowsDefault, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(Unknown, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(MonitorUnderCursor, 1, 2), Some(1));
+    assert_eq!(show_desktop_shortcut_target(ActiveWindowMonitor, 1, 2), Some(2));
+    // No eligible active window: the cursor monitor is the fallback.
+    assert_eq!(show_desktop_shortcut_target(ActiveWindowMonitor, 1, 0), Some(1));
+    // Unresolvable positions stay 0: the receiving dock uses its own monitor.
+    assert_eq!(show_desktop_shortcut_target(MonitorUnderCursor, 0, 0), Some(0));
+}
+
+#[test]
 fn win_tap_buffered_key_decision_table() {
     const LWIN: u32 = 0x5B;
     const RWIN: u32 = 0x5C;

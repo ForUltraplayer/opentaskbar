@@ -1,6 +1,8 @@
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::dock::layout::*;
-use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
+use opentaskbar_core::settings::{
+    MAX_ICON_PADDING, MIN_ICON_PADDING, ShowDesktopMode, dock_metrics,
+};
 
 // `DockMetrics` constants.
 pub const HEADROOM_DIPS: f32 = 24.0;
@@ -813,6 +815,81 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
         return WinTapAction::SwallowDown;
     }
     WinTapAction::Pass
+}
+
+/// One keyboard event considered by the `Win+D` interception in
+/// [`crate::dock::run::win_key_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShowDesktopShortcutEvent {
+    pub mode: ShowDesktopMode,
+    pub vk: u32,
+    pub d_vk: u32,
+    pub is_key_down: bool,
+    /// The event was produced by software (`LLKHF_INJECTED`), including our own
+    /// replayed Win key and mask key.
+    pub injected: bool,
+    /// The Windows key is physically held or was swallowed by this hook.
+    pub win_held: bool,
+    /// Ctrl, Shift or Alt is held: the chord belongs to the shell or the app.
+    pub modifier: bool,
+    /// This is an auto-repeat of a press the hook already handled.
+    pub repeat: bool,
+}
+
+/// What `win_key_hook` does with one `Win+D` event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowDesktopShortcutAction {
+    /// Leave the event to Windows and to the rest of the hook.
+    Pass,
+    /// Own the event: dispatch one Show Desktop operation for the target monitor.
+    Dispatch,
+    /// Auto-repeat of an already dispatched press: swallow without dispatching.
+    SwallowRepeat,
+}
+
+/// Pure `Win+D` interception table. Only a physical `D` key-down with Win held
+/// and no other modifier is owned; key-ups, injected events and every other key
+/// pass. In the native mode nothing is ever owned, so Windows keeps handling
+/// its global Show Desktop.
+#[must_use]
+pub fn show_desktop_shortcut_decide(
+    event: ShowDesktopShortcutEvent,
+) -> ShowDesktopShortcutAction {
+    if event.injected || event.vk != event.d_vk || !event.mode.intercepts_win_d() {
+        return ShowDesktopShortcutAction::Pass;
+    }
+    if !event.is_key_down {
+        return ShowDesktopShortcutAction::Pass;
+    }
+    if event.repeat {
+        return ShowDesktopShortcutAction::SwallowRepeat;
+    }
+    if !event.win_held || event.modifier {
+        return ShowDesktopShortcutAction::Pass;
+    }
+    ShowDesktopShortcutAction::Dispatch
+}
+
+/// Monitor a `Win+D` press targets. `None` means the press is not owned by
+/// OpenTaskbar (native Windows behavior). `cursor_monitor` is the monitor under
+/// the pointer; `active_window_monitor` is the monitor of the eligible
+/// foreground application window, `0` when none exists. A result of `0` lets
+/// the receiving Dock fall back to its own monitor.
+#[must_use]
+pub fn show_desktop_shortcut_target(
+    mode: ShowDesktopMode,
+    cursor_monitor: usize,
+    active_window_monitor: usize,
+) -> Option<usize> {
+    match mode {
+        ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => None,
+        ShowDesktopMode::MonitorUnderCursor => Some(cursor_monitor),
+        ShowDesktopMode::ActiveWindowMonitor => Some(if active_window_monitor != 0 {
+            active_window_monitor
+        } else {
+            cursor_monitor
+        }),
+    }
 }
 
 /// Single decision table for the Win-key reveal and its grace window: a Win tap

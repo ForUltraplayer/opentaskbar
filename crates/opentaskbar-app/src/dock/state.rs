@@ -1625,8 +1625,8 @@ pub struct DockState {
     pub(crate) show_desktop_restore_monitor_key: String,
     /// Whether the current restore set spans all monitors.
     pub(crate) show_desktop_restore_all_monitors: bool,
-    /// Monitor target waiting for a fresh worker snapshot before minimization.
-    pub(crate) show_desktop_snapshot_pending: Option<usize>,
+    /// Monitor and scope waiting for a fresh worker snapshot before minimization.
+    pub(crate) show_desktop_snapshot_pending: Option<super::genie::ShowDesktopRequest>,
     /// A snapshot was already in flight when Show Desktop was clicked, so one
     /// follow-up worker pass is required before using the result.
     pub(crate) show_desktop_snapshot_force_refresh: bool,
@@ -2323,8 +2323,12 @@ impl DockState {
         );
         let target_fps = Arc::new(AtomicU32::new(initial_fps));
         let monitor_key = monitor.settings_id().to_owned();
-        let restored_show_desktop =
-            super::genie::take_show_desktop_restore_state(&monitor_key, !is_secondary, true);
+        let restored_show_desktop = super::genie::take_show_desktop_restore_state(
+            &monitor_key,
+            settings.show_desktop_all_monitors,
+            !is_secondary,
+            true,
+        );
         let show_desktop_hidden = restored_show_desktop
             .as_ref()
             .map_or_else(Vec::new, |state| state.windows.clone());
