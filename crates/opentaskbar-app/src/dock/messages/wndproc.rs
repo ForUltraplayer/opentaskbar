@@ -1047,6 +1047,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_WINDOW_MOVED => {
+            crate::dock::run::clear_window_move_pending();
             if !state.is_suspended() {
                 state.window_snapshot_dirty = true;
                 if state.sync_slots(true) {

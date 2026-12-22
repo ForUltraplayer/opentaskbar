@@ -377,6 +377,12 @@ const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
 const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
 
+static WINDOW_MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn clear_window_move_pending() {
+    WINDOW_MOVE_PENDING.store(false, Ordering::Release);
+}
+
 unsafe extern "system" fn window_move_hook(
     _hook: HANDLE,
     _event: u32,
@@ -391,6 +397,10 @@ unsafe extern "system" fn window_move_hook(
     }
     // A fullscreen window can move between monitors without changing focus.
     post_fullscreen_recheck();
+    // Coalesce rapid move/resize bursts so each dock gets one message per drain.
+    if WINDOW_MOVE_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     DOCK_HWNDS.with(|list| {
         for &dock in list.borrow().iter() {
             // SAFETY: the posted message contains no borrowed pointers.
