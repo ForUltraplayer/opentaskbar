@@ -1640,6 +1640,8 @@ impl DcompEngine {
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
         let fmt_button = self.cached_text_format(design::fonts::scaled_size(12.0), true, 0)?;
         let accent = pal.widget_accent;
+        let accent_text = design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2)
+            .best_foreground(design::active_accent_text(), 4.5);
 
         self.draw_island_detail(draw, w_px, h_px, |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
@@ -1709,8 +1711,8 @@ impl DcompEngine {
                         } else {
                             0.90
                         };
-                        let white = color_rgba(0xff, 0xff, 0xff, 0.98);
-                        (color_rgba(accent.0, accent.1, accent.2, alpha), Some(white))
+                        let text = color_rgba(accent_text.r, accent_text.g, accent_text.b, 0.98);
+                        (color_rgba(accent.0, accent.1, accent.2, alpha), Some(text))
                     } else {
                         let alpha = match (pressed, hovered, r.is_dark) {
                             (true, _, true) => 0.20,

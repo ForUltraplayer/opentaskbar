@@ -53,6 +53,7 @@ fn columns_layout(mut layout: IslandDetailLayout) -> IslandDetailLayout {
 }
 
 fn render_variants() -> Vec<(&'static str, image::RgbaImage)> {
+    let _guard = design::theme::theme_test_guard();
     let engine = DcompEngine::for_previews().expect("headless preview engine");
     let spec = detail_fixture();
     let stacked = island_detail_layout(440.0, 34.0, 246.0, spec.rows.len(), spec.actions.len());
@@ -113,6 +114,58 @@ fn island_detail_painter_renders_both_layouts_in_both_modes() {
     }
     assert_ne!(images[0].1, images[1].1);
     assert_ne!(images[2].1, images[3].1);
+}
+
+#[test]
+fn primary_island_action_uses_readable_text_on_a_light_accent() {
+    use design::tokens::{Rgba, TokenMap, TokenValue};
+
+    let _guard = design::theme::theme_test_guard();
+    let mut tokens = TokenMap::new();
+    tokens.insert(
+        "WidgetAccent".into(),
+        TokenValue::Solid(Rgba::from_rgb(255, 255, 255)),
+    );
+    tokens.insert(
+        "AccentText".into(),
+        TokenValue::Solid(Rgba::from_rgb(0, 0, 0)),
+    );
+    design::theme::apply_pack_tokens_to_palette(&tokens);
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let mut spec = detail_fixture();
+    spec.actions[0].primary = true;
+    let layout = island_detail_layout(440.0, 34.0, 246.0, spec.rows.len(), spec.actions.len());
+    let render = IslandDetailRender {
+        spec: &spec,
+        layout: &layout,
+        dpi: 1.0,
+        is_dark: true,
+        hovered_button: None,
+        pressed_button: None,
+        open_full_label: "",
+        media: None,
+        prayer: None,
+        clock: None,
+        weather: None,
+        stats: None,
+        quotes: None,
+        live: None,
+        pack7: None,
+    };
+    let pixels = engine.with_island_detail_paint(&render, |width, height, paint| {
+        engine.preview_pixels(width, height, paint)
+    });
+    design::theme::apply_pack_tokens_to_palette(TokenMap::new());
+    let pixels = pixels.expect("render primary action");
+    let button = layout.buttons[0];
+    let left = (button.0 - layout.panel.0 + 3.0) as u32;
+    let top = (button.1 - layout.panel.1 + 3.0) as u32;
+    let right = (button.2 - layout.panel.0 - 3.0) as u32;
+    let bottom = (button.3 - layout.panel.1 - 3.0) as u32;
+    assert!((top..bottom).any(|y| (left..right).any(|x| {
+        let pixel = pixels.get_pixel(x, y).0;
+        pixel[0] < 60 && pixel[1] < 60 && pixel[2] < 60 && pixel[3] > 200
+    })));
 }
 
 #[test]
