@@ -109,6 +109,20 @@ pub(crate) fn drag_reorder_target_centers(
 }
 
 impl DockState {
+    /// (Re-)arms the one-shot `TME_LEAVE` notification for this dock window.
+    fn register_mouse_leave(&self) {
+        let mut tme = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.hwnd as HWND,
+            dwHoverTime: 0,
+        };
+        // SAFETY: `tme` is a fully initialized TRACKMOUSEEVENT for a live HWND.
+        unsafe {
+            TrackMouseEvent(&mut tme);
+        }
+    }
+
     pub(crate) fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let phys_main = axis.main_coordinate(mx, my);
@@ -121,15 +135,7 @@ impl DockState {
             self.sync_input_region();
         }
         if !self.tracking_mouse {
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd as HWND,
-                dwHoverTime: 0,
-            };
-            unsafe {
-                TrackMouseEvent(&mut tme);
-            }
+            self.register_mouse_leave();
             self.tracking_mouse = true;
             self.evaluate_auto_hide();
         }
@@ -702,11 +708,20 @@ impl DockState {
         }
         // A menu/popup/window covering the dock means the pointer is no longer
         // on the dock even if it is inside its rect: decay the magnification.
-        if self.has_active_hover()
-            && (self.is_cursor_covered_by_other_window() || !self.is_cursor_over_dock_hit_area())
-        {
-            self.handle_mouse_leave();
-        } else if (self.slots.iter().any(|s| (s.scale - 1.0).abs() > 0.004)
+        // A leave notification swallowed by the modal loop must be recovered
+        // here, otherwise `tracking_mouse` pins auto-hide open forever.
+        let pointer_elsewhere =
+            self.is_cursor_covered_by_other_window() || !self.is_cursor_over_dock_hit_area();
+        match layout::reconcile_pointer_action(
+            self.has_active_hover(),
+            self.tracking_mouse,
+            pointer_elsewhere,
+        ) {
+            layout::PointerReconcile::Leave => self.handle_mouse_leave(),
+            layout::PointerReconcile::RearmTracking => self.register_mouse_leave(),
+            layout::PointerReconcile::None => {}
+        }
+        if (self.slots.iter().any(|s| (s.scale - 1.0).abs() > 0.004)
             || self.shell_scales.iter().any(|s| (s - 1.0).abs() > 0.004)
             || (self.bin_hover_scale - 1.0).abs() > 0.004
             || self

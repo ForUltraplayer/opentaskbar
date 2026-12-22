@@ -282,6 +282,24 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
 }
 
 #[test]
+fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
+    use PointerReconcile::{Leave, None as Nothing, RearmTracking};
+
+    // Pointer left while a modal loop owned the window procedure: the lost
+    // WM_MOUSELEAVE must still end the hover and clear the tracking flag.
+    assert_eq!(reconcile_pointer_action(true, true, true), Leave);
+    // Hover state was already empty, but tracking stayed set: also leave.
+    assert_eq!(reconcile_pointer_action(false, true, true), Leave);
+    // Pointer still over the dock: the one-shot leave notification was
+    // consumed by the modal loop, so re-arm it instead of dropping tracking.
+    assert_eq!(reconcile_pointer_action(true, true, false), RearmTracking);
+    assert_eq!(reconcile_pointer_action(false, true, false), RearmTracking);
+    // Nothing tracked: no work.
+    assert_eq!(reconcile_pointer_action(false, false, true), Nothing);
+    assert_eq!(reconcile_pointer_action(false, false, false), Nothing);
+}
+
+#[test]
 fn win_slot_latch_suppresses_only_the_held_digit() {
     let bit = win_slot_latch_bit;
     assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
