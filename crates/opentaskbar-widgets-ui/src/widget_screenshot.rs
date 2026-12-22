@@ -67,7 +67,18 @@ pub fn copy_last_screenshot_to_clipboard() -> bool {
     let Some(path) = path else {
         return false;
     };
-    let Ok(img) = image::open(&path) else {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    let Ok(reader) = image::ImageReader::open(&path) else {
+        return false;
+    };
+    let Ok(mut reader) = reader.with_guessed_format() else {
+        return false;
+    };
+    reader.limits(limits);
+    let Ok(img) = reader.decode() else {
         return false;
     };
     let rgba = img.to_rgba8();

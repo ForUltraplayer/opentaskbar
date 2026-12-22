@@ -890,7 +890,16 @@ fn load_wallpaper_bgra(path: &str) -> Option<(u32, u32, Vec<u8>)> {
     {
         return Some((cached.width, cached.height, cached.bgra.clone()));
     }
-    let img = image::open(path).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     // Downscale huge 4K/8K wallpapers once on load so subsequent opens are instant.
     let img = if img.width() > 1280 || img.height() > 1280 {
         img.resize(1280, 1280, image::imageops::FilterType::Triangle)

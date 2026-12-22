@@ -536,9 +536,13 @@ unsafe extern "system" fn spy_wnd_proc(
             // SAFETY: `lparam` is a valid `COPYDATASTRUCT` pointer for the
             // duration of `WM_COPYDATA`.
             let cds = unsafe { &*(lparam as *const CopyDataStruct) };
+            // Cap WM_COPYDATA payload before forming a slice (max valid
+            // SHELLTRAYDATA layout is < 1 KiB; avoids UB on x86 and huge reads).
+            const MAX_SHELL_TRAY_BYTES: u32 = 4096;
             if cds.tag == COPYDATA_TRAY_NOTIFY
                 && !cds.payload.is_null()
                 && cds.size >= SHELL_TRAY_MIN_BYTES as u32
+                && cds.size <= MAX_SHELL_TRAY_BYTES
             {
                 // SAFETY: `payload` holds `size` readable bytes for `WM_COPYDATA`.
                 let bytes = unsafe {

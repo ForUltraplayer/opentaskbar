@@ -1064,7 +1064,16 @@ mod dc_renderer {
         /// Loads an album cover from disk and premultiplies it for D2D. Returns the
         /// bitmap together with its `w * h * 4` byte size so the caller can budget it.
         fn load_cover_bitmap(&self, path: &str) -> Option<(ID2D1Bitmap, usize)> {
-            let mut img = image::open(path).ok()?.into_rgba8();
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(4096);
+            limits.max_image_height = Some(4096);
+            limits.max_alloc = Some(64 * 1024 * 1024);
+            let mut reader = image::ImageReader::open(path)
+                .ok()?
+                .with_guessed_format()
+                .ok()?;
+            reader.limits(limits);
+            let mut img = reader.decode().ok()?.into_rgba8();
             let (w, h) = (img.width(), img.height());
             if w == 0 || h == 0 {
                 return None;

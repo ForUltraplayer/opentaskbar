@@ -786,6 +786,14 @@ pub fn reload() -> usize {
             else {
                 continue;
             };
+            // Do not follow symlinks or junctions into folders outside the widget root.
+            if entry
+                .file_type()
+                .ok()
+                .is_none_or(|ft| !ft.is_dir() || ft.is_symlink())
+            {
+                continue;
+            }
             let dir = entry.path();
             let path = dir.join(MANIFEST_FILE);
             let Some(text) = read_bounded_utf8_file(&path, MAX_MANIFEST_BYTES) else {
@@ -1987,13 +1995,46 @@ pub fn poll_widget(id: &str, settings: &DockSettings) {
     dispatch(&sidecar, id.to_owned(), spec, RequestKind::Poll);
 }
 
+/// Safe boolean `DockSettings` keys a custom widget `toggleSetting` action may flip.
+/// Security, update, startup, consent and taskbar-replacement keys are intentionally excluded.
+const ALLOWED_WIDGET_TOGGLE_KEYS: &[&str] = &[
+    "AnimationsEnabled",
+    "ClockShowSeconds",
+    "DynamicIslandAutoHide",
+    "DynamicIslandEnable",
+    "DynamicIslandHideInFullscreen",
+    "FocusMode",
+    "MagnificationEnabled",
+    "ShowClockWidget",
+    "ShowDesktopButton",
+    "ShowRecycleBin",
+    "ShowSystemStatsWidget",
+    "ShowTrayButton",
+];
+
+fn is_safe_widget_toggle_key(key: &str) -> bool {
+    ALLOWED_WIDGET_TOGGLE_KEYS.contains(&key)
+}
+
 /// Applies a sidecar action. Unknown actions are ignored.
 fn apply_action(id: &str, value: &Value) {
     let Some(action) = value.get("action").and_then(Value::as_str) else {
         return;
     };
     match action {
-        "openUrl" | "launch" => {
+        "openUrl" => {
+            if let Some(target) = value.get("target").and_then(Value::as_str) {
+                let lower = target.trim().to_ascii_lowercase();
+                if lower.starts_with("https://") || lower.starts_with("http://") {
+                    pins::launch(target.trim().to_owned());
+                } else {
+                    opentaskbar_core::log::warn(format!(
+                        "openUrl ignored for widget {id}: only http/https URLs are allowed"
+                    ));
+                }
+            }
+        }
+        "launch" => {
             if let Some(target) = value.get("target").and_then(Value::as_str) {
                 pins::launch(target.to_owned());
             }
@@ -2019,6 +2060,14 @@ fn apply_action(id: &str, value: &Value) {
             let Some(key) = value.get("key").and_then(Value::as_str) else {
                 return;
             };
+            // Never let a sidecar alter update, startup, taskbar replacement,
+            // consent, or non-boolean settings.
+            if !is_safe_widget_toggle_key(key) {
+                opentaskbar_core::log::warn(format!(
+                    "toggleSetting ignored for widget {id}: key is not allowlisted"
+                ));
+                return;
+            }
             // Read the current file explicitly: a rejected file would otherwise be
             // rebuilt from defaults and the toggle would erase the user's settings.
             let Ok(mut settings) = try_load_from(&settings_path()) else {
@@ -2026,11 +2075,13 @@ fn apply_action(id: &str, value: &Value) {
                 return;
             };
             if let Ok(mut root) = serde_json::to_value(&settings) {
-                root[key] = Value::Bool(
-                    root.get(key)
-                        .and_then(Value::as_bool)
-                        .is_none_or(|current| !current),
-                );
+                let Some(current) = root.get(key).and_then(Value::as_bool) else {
+                    opentaskbar_core::log::warn(format!(
+                        "toggleSetting ignored for widget {id}: target setting is not a boolean"
+                    ));
+                    return;
+                };
+                root[key] = Value::Bool(!current);
                 if let Ok(next) = serde_json::from_value::<DockSettings>(root) {
                     settings = next;
                     let _ = save_to(&settings_path(), &settings);

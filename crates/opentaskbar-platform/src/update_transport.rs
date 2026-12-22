@@ -40,6 +40,7 @@ pub(super) fn initial_url<'a>(
     if !valid_tag(tag)
         || Version::parse(tag)? != version
         || (current.channel == ReleaseChannel::Stable && version.channel != ReleaseChannel::Stable)
+        || version.cmp_key() < current.cmp_key()
         || !matches!(arch, "x64" | "x86")
     {
         return None;
@@ -113,6 +114,19 @@ mod tests {
                 &dev_url,
                 "v1.2.3-dev",
                 dev,
+                Version::parse(TAG).unwrap(),
+                "x64"
+            )
+            .is_none()
+        );
+        // Same-channel numeric downgrade must be rejected at the transport boundary.
+        let older = Version::parse("v1.2.2-stable").unwrap();
+        let older_url = URL.replace(TAG, "v1.2.2-stable");
+        assert!(
+            initial_url(
+                &older_url,
+                "v1.2.2-stable",
+                older,
                 Version::parse(TAG).unwrap(),
                 "x64"
             )

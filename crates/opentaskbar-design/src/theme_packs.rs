@@ -453,9 +453,51 @@ pub fn export_theme(root: &Path, id: &str, destination: &Path) -> Result<(), Str
     replace_file(&temporary, destination)
 }
 
+fn is_valid_theme_component(part: &str) -> bool {
+    if part.is_empty()
+        || part == "."
+        || part == ".."
+        || part.ends_with('.')
+        || part.ends_with(' ')
+        || part.encode_utf16().count() > 255
+        || part
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    let stem = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<(), String> {
     let mut count = 0usize;
     let mut total = 0u64;
+    let mut seen_paths = std::collections::HashSet::<String>::new();
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -485,16 +527,13 @@ fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<()
         let parts: Vec<&str> = raw.split('/').collect();
         if raw.is_empty()
             || raw.starts_with('/')
-            || parts.iter().any(|part| {
-                part.is_empty()
-                    || *part == "."
-                    || *part == ".."
-                    || part.contains(':')
-                    || part.contains('\0')
-            })
+            || !parts.iter().all(|part| is_valid_theme_component(part))
             || entry.enclosed_name().is_none()
         {
             return Err("ErrorThemeInvalid: unsafe path in archive".to_string());
+        }
+        if !seen_paths.insert(raw.to_lowercase()) {
+            return Err("ErrorThemeInvalid: duplicate path in archive".to_string());
         }
 
         let full = destination.join(&raw);
@@ -505,6 +544,9 @@ fn extract_safe(archive: &mut ZipArchive<File>, destination: &Path) -> Result<()
             return Err("ErrorThemeInvalid: file type not allowed".to_string());
         }
         if let Some(parent) = full.parent() {
+            if fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err("ErrorThemeInvalid: unsafe path in archive".to_string());
+            }
             fs::create_dir_all(parent).map_err(|e| format!("ErrorThemeInstall: {e}"))?;
         }
 
