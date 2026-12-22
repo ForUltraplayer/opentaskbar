@@ -393,7 +393,9 @@ the focused action through the same bridge. System sliders and the seekable
 media timeline use native trackbars.
 Clock calendar days are exposed as named native controls using the same cell
 geometry as pointer hit testing. Tab traverses the days, arrow keys follow the
-layout direction, and Home/End select the first or last day. Changing the month
+layout direction, and Home/End select the first or last day. Calendar headers,
+painted cells, pointer targets and accessible bounds share the same RTL column
+mapping. Changing the month
 retires the old day tokens. The notes drawer and other specialized card controls
 still need accessibility coverage.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock

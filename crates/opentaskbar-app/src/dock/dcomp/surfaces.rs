@@ -3193,6 +3193,7 @@ impl DcompEngine {
                 );
 
                 let dow_rc = local(clock_layout.cal_weekdays);
+                let calendar_rtl = opentaskbar_ui::direction::direction().is_rtl();
                 let cell_w = ((dow_rc.right - dow_rc.left) / 7.0).max(1.0);
                 let dow_brush = dc.CreateSolidColorBrush(
                     &color_rgba(
@@ -3204,6 +3205,7 @@ impl DcompEngine {
                     None,
                 )?;
                 for (col, label) in clock.weekday_headers.iter().enumerate() {
+                    let col = crate::dock::dynamic_island::clock_calendar_column(col as u32, calendar_rtl);
                     let cl = dow_rc.left + col as f32 * cell_w;
                     draw_text(
                         label,
@@ -3295,6 +3297,7 @@ impl DcompEngine {
                     let ((_, _, day_u32), in_month) =
                         grid.cell_date(clock.year, clock.month, cell);
                     let day_num = day_u32 as i32;
+                    let col = crate::dock::dynamic_island::clock_calendar_column(col as u32, calendar_rtl);
                     let cl = grid_rc.left + col as f32 * cell_w;
                     let ct = grid_rc.top + row as f32 * cell_h;
                     let cell_rect = opentaskbar_design::d2d::d2d_rect(cl, ct, cl + cell_w, ct + cell_h);

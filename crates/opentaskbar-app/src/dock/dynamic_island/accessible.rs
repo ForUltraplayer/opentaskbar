@@ -725,7 +725,12 @@ impl DynamicIslandWindow {
             )
         {
             for day in 1..=grid.days_in_month {
-                let Some(rect) = clock_calendar_day_rect(clock.cal_grid, grid, day) else {
+                let Some(rect) = clock_calendar_day_rect(
+                    clock.cal_grid,
+                    grid,
+                    day,
+                    opentaskbar_ui::direction::direction().is_rtl(),
+                ) else {
                     continue;
                 };
                 let Some(slot) = elements.get_mut(count) else {

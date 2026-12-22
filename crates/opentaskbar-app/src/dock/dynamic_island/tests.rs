@@ -91,23 +91,26 @@ fn clock_day_accessible_rects_match_pointer_hit_testing() {
         for month in 1..=12 {
             for first in 0..7 {
                 let grid = widgets::telemetry::CalendarGridInfo::new(year, month, first);
-                assert!(clock_calendar_day_rect(rect, grid, 0).is_none());
-                assert!(clock_calendar_day_rect(rect, grid, grid.days_in_month + 1).is_none());
-                for day in 1..=grid.days_in_month {
-                    let (left, top, right, bottom) =
-                        clock_calendar_day_rect(rect, grid, day).expect("valid day");
-                    assert_eq!(
-                        hit_clock_calendar_day(
-                            rect,
-                            year,
-                            month,
-                            first,
-                            (left + right) / 2.0,
-                            (top + bottom) / 2.0
-                        ),
-                        Some(day),
-                        "{year}-{month}-{day}, first weekday {first}"
+                for rtl in [false, true] {
+                    assert!(clock_calendar_day_rect(rect, grid, 0, rtl).is_none());
+                    assert!(
+                        clock_calendar_day_rect(rect, grid, grid.days_in_month + 1, rtl).is_none()
                     );
+                    for day in 1..=grid.days_in_month {
+                        let (left, top, right, bottom) =
+                            clock_calendar_day_rect(rect, grid, day, rtl).expect("valid day");
+                        assert_eq!(
+                            hit_clock_calendar_day(
+                                rect,
+                                grid,
+                                rtl,
+                                (left + right) / 2.0,
+                                (top + bottom) / 2.0
+                            ),
+                            Some(day),
+                            "{year}-{month}-{day}, first weekday {first}, RTL {rtl}"
+                        );
+                    }
                 }
             }
         }
@@ -2348,15 +2351,20 @@ fn clock_notes_drawer_keeps_upper_columns_stable_and_fits_inside_panel() {
     let (gl, gt, gr, gb) = exp_c.cal_grid;
     let mid_day = hit_clock_calendar_day(
         exp_c.cal_grid,
-        2026,
-        12,
-        1,
+        widgets::telemetry::CalendarGridInfo::new(2026, 12, 1),
+        false,
         (gl + gr) * 0.5,
         (gt + gb) * 0.5,
     );
     assert!(mid_day.is_some_and(|d| (1..=31).contains(&d)));
     assert_eq!(
-        hit_clock_calendar_day(exp_c.cal_grid, 2026, 12, 1, gl - 4.0, gt),
+        hit_clock_calendar_day(
+            exp_c.cal_grid,
+            widgets::telemetry::CalendarGridInfo::new(2026, 12, 1),
+            false,
+            gl - 4.0,
+            gt
+        ),
         None
     );
 }

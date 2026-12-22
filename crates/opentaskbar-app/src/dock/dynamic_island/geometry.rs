@@ -2551,11 +2551,17 @@ pub fn island_clock_detail_layout_with_notes(
     }
 }
 
+/// Maps between logical and visual calendar columns. The mapping is its own inverse.
+pub(crate) fn clock_calendar_column(column: u32, rtl: bool) -> u32 {
+    if rtl { 6 - column } else { column }
+}
+
 /// Bounds of an in-month calendar cell, using the same grid as painting and hit testing.
 pub(crate) fn clock_calendar_day_rect(
     cal_grid: DipRect,
     grid: crate::widgets::telemetry::CalendarGridInfo,
     day: u32,
+    rtl: bool,
 ) -> Option<DipRect> {
     if !(1..=grid.days_in_month).contains(&day) {
         return None;
@@ -2563,7 +2569,7 @@ pub(crate) fn clock_calendar_day_rect(
     let cell = grid.leading_blanks + day - 1;
     let width = (cal_grid.2 - cal_grid.0) / 7.0;
     let height = (cal_grid.3 - cal_grid.1) / grid.week_rows as f32;
-    let left = cal_grid.0 + (cell % 7) as f32 * width;
+    let left = cal_grid.0 + clock_calendar_column(cell % 7, rtl) as f32 * width;
     let top = cal_grid.1 + (cell / 7) as f32 * height;
     Some((left, top, left + width, top + height))
 }
@@ -2573,16 +2579,14 @@ pub(crate) fn clock_calendar_day_rect(
 #[must_use]
 pub fn hit_clock_calendar_day(
     cal_grid: DipRect,
-    year: i32,
-    month: u32,
-    first_day_of_week: u32,
+    grid: crate::widgets::telemetry::CalendarGridInfo,
+    rtl: bool,
     mx: f32,
     my: f32,
 ) -> Option<u32> {
     if !rect_contains(cal_grid, mx, my) {
         return None;
     }
-    let grid = crate::widgets::telemetry::CalendarGridInfo::new(year, month, first_day_of_week);
     let week_rows = grid.week_rows as i32;
     let grid_w = (cal_grid.2 - cal_grid.0).max(1.0);
     let grid_h = (cal_grid.3 - cal_grid.1).max(1.0);
@@ -2591,7 +2595,7 @@ pub fn hit_clock_calendar_day(
     if !(0..7).contains(&col) || !(0..week_rows).contains(&row) {
         return None;
     }
-    grid.day_at(row, col)
+    grid.day_at(row, clock_calendar_column(col as u32, rtl) as i32)
 }
 
 /// Dedicated expanded layout for the Dynamic Island Weather card:

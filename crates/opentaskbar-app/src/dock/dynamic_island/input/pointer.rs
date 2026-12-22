@@ -1470,16 +1470,15 @@ impl DynamicIslandWindow {
             return None;
         }
         let clock_layout = self.detail_layout.as_ref()?.clock.as_ref()?;
-        let info = widgets::telemetry::local_clock_info();
+        let (year, month, grid) = self.clock_calendar?;
         let day = hit_clock_calendar_day(
             clock_layout.cal_grid,
-            info.year,
-            info.month,
-            info.first_day_of_week % 7,
+            grid,
+            opentaskbar_ui::direction::direction().is_rtl(),
             mx,
             my,
         )?;
-        Some((info.year, info.month, day))
+        Some((year, month, day))
     }
 
     pub(crate) fn hit_clock_drawer(&self, mx: f32, my: f32) -> Option<ClockDrawerTarget> {
