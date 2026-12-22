@@ -24,22 +24,6 @@ Package-manager availability depends on the source repository. **Do not confuse 
 | **WinGet (`msstore` source)** | `9P9F67J3Q5H8` | Store-backed (not runtime-verified in remote CI) | Microsoft Store | Reflects the official Microsoft Store listing above (`winget install --id 9P9F67J3Q5H8 --source msstore`). |
 | **WinGet Community Repository (`winget-pkgs`)** | `OpenTaskbar.OpenTaskbar` | Not yet published (manual submission pending) | GitHub Releases (when accepted) | Manifests are generated during release CI from `checksums.txt`, but submission is manual. Do not advertise `winget install --id OpenTaskbar.OpenTaskbar` as active until accepted. |
 | **Scoop** | `opentaskbar` | Not yet published (manual submission pending) | GitHub Releases portable ZIP (when accepted) | Manifest is generated during release CI from `checksums.txt`, but submission to a Scoop bucket is manual. |
-| **Chocolatey** | — | Not published / no verified listing | — | No public package found as of `2026-12-22`. |
-
-## Third-Party Software Catalogs
-
-OpenTaskbar is **not** guaranteed to be directly managed or kept up to date by the project on third-party catalogs. Third-party mirrors are not endorsed as primary download sources and may lag behind the latest release or repackage installers.
-
-| Platform | Listing Status | Publisher Shown | Classification | Verification Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| **Uptodown** | Indexed / listed | `alztrk` | Third-party catalog | Confirmed present across Uptodown Windows desktop and new-releases listings as of `2026-12-22`. The direct product page URL was not independently retrieved in automated verification and is intentionally omitted here rather than guessed. |
-| **MajorGeeks** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
-| **FileHorse** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
-| **Filepuma** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
-| **Softpedia** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
-| **Softonic** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
-| **SourceForge** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
-| **FossHub** | No verified listing | — | Third-party catalog | Not found in public search as of `2026-12-22`. |
 
 ## Product Discovery Platforms
 
@@ -48,9 +32,13 @@ Discovery platforms help users find OpenTaskbar and compare alternatives. They a
 | Platform | Direct Listing | Status | Classification | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **Rustyard** | [rustyard.store/apps/opentaskbar/](https://rustyard.store/apps/opentaskbar/) | Listed | Third-party discovery | Directory entry for the open-source Rust Windows app; verified `2026-12-22`. |
-| **AlternativeTo** | — | No verified listing | Third-party discovery | Not found in public search as of `2026-12-22`. |
-| **Product Hunt** | — | No verified listing | Third-party discovery | Not found in public search as of `2026-12-22`. |
-| **SaaSHub** | — | No verified listing | Third-party discovery | Not found in public search as of `2026-12-22`. |
+
+## Not Currently Verified
+
+OpenTaskbar is **not** guaranteed to be directly managed or kept up to date by the project on third-party software catalogs, and third-party mirrors are not endorsed as primary download sources.
+
+- **Uptodown:** **Unverified.** Public search results reference OpenTaskbar under publisher `alztrk` on Uptodown listing pages, but the direct product page URL has not been independently verified, so no definitive publication claim or download link is included here.
+- **Other catalogs, discovery sites, and package managers** (MajorGeeks, AlternativeTo, FileHorse, Product Hunt, Filepuma, Softpedia, Softonic, SourceForge, FossHub, SaaSHub, Chocolatey): No verified public listing was found as of `2026-12-22`.
 
 ## Download Safety
 
