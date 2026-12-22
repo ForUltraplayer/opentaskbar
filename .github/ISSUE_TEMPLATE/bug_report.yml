@@ -8,6 +8,11 @@ body:
       value: |
         Thank you for reporting an issue! Please note that **all issue titles and descriptions must be written in English** so that the entire community and maintainers can participate.
 
+  - type: markdown
+    attributes:
+      value: |
+        **Remove secrets before posting.** Logs and screenshots can contain API keys, tokens, passwords, email addresses or private file paths. Redact them before submitting, and never paste the contents of `%LOCALAPPDATA%\OpenTaskbar\secrets\`.
+
   - type: textarea
     id: description
     attributes:
@@ -45,7 +50,10 @@ body:
       description: Provide details about your system.
       value: |
         - OS: Windows 11 / Windows 10 (Build number: e.g. 26100)
-        - OpenTaskbar Version: (e.g. v0.3.5-dev, v0.3.5-stable or commit hash)
+        - OpenTaskbar Version: (e.g. v0.3.6-stable, or a v0.3.6-<8-character SHA> development build)
+        - Installation Method: (Microsoft Store / MSI installer / portable EXE / portable ZIP / built from source)
+        - Architecture: (x64 / x86)
+        - GPU & Driver: (e.g. NVIDIA RTX 4070, driver 566.36 - relevant for rendering or fullscreen issues)
         - Display Resolution & Scale: (e.g. 2560x1440 @ 125%)
         - Multi-monitor Setup: (Single / Dual / Triple)
     validations:
@@ -55,7 +63,7 @@ body:
     id: logs
     attributes:
       label: Relevant Log Output
-      description: Paste any relevant lines from `%LOCALAPPDATA%\OpenTaskbar\log.txt` if available.
+      description: Paste any relevant lines from `%LOCALAPPDATA%\OpenTaskbar\log.txt` (or `log.old.txt` for the previous session) after removing tokens, keys, email addresses and private paths.
       render: text
 
   - type: textarea
