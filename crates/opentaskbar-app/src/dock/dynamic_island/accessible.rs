@@ -22,8 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// element's stable token.
 pub(crate) const WM_APP_ISLAND_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0B;
 
-/// Four header controls, nine page dots, and up to four detail actions.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 18;
+/// Four header controls, nine page dots, and up to six system actions.
+pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 19;
 
 /// What an element activates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +100,18 @@ struct DetailIdentity<'a> {
     page: &'a str,
     action: &'a str,
     label: &'a str,
+}
+
+fn detail_action_identity(
+    actions: &[widgets::IslandDetailAction],
+    index: usize,
+    system: bool,
+) -> (&str, &str) {
+    // The generic card reserves its final slot for opening the full flyout.
+    match actions.get(index).filter(|_| index < 3 || system) {
+        Some(action) => (&action.id, &action.label),
+        None => ("open_flyout", loc::t(loc::Key::WidgetOpenDetails)),
+    }
 }
 
 impl AccessibleElement<'_> {
@@ -426,15 +438,14 @@ impl DynamicIslandWindow {
             && spec.live.is_none()
             && layout.clock.is_none()
             && layout.weather.is_none()
-            && layout.system.is_none()
             && layout.pack7.is_none()
             && layout.notch_stats.is_none()
         {
             for (index, &rect) in layout.buttons.iter().enumerate() {
-                let (action, label) = match spec.actions.get(index).filter(|_| index < 3) {
-                    Some(action) => (action.id.as_str(), action.label.as_ref()),
-                    None => ("open_flyout", loc::t(loc::Key::WidgetOpenDetails)),
-                };
+                // System cards use every action in their layout, including timer presets
+                // and secondary network pickers. Generic cards show at most three.
+                let (action, label) =
+                    detail_action_identity(&spec.actions, index, layout.system.is_some());
                 let Some(slot) = elements.get_mut(count) else {
                     break;
                 };
@@ -630,6 +641,23 @@ unsafe extern "system" fn element_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_actions_keep_their_identity_after_the_third_button() {
+        let actions: Vec<_> = ["wifi", "wifi_more", "bluetooth", "bluetooth_more"]
+            .into_iter()
+            .map(|id| widgets::IslandDetailAction {
+                id: id.into(),
+                label: id.into(),
+                primary: false,
+            })
+            .collect();
+        assert_eq!(
+            detail_action_identity(&actions, 3, true),
+            ("bluetooth_more", "bluetooth_more")
+        );
+        assert_eq!(detail_action_identity(&actions, 3, false).0, "open_flyout");
+    }
 
     #[test]
     fn detail_tokens_are_never_reused_or_confused_with_header_tokens() {
