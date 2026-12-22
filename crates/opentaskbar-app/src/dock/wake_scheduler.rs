@@ -114,6 +114,7 @@ pub(crate) struct ArmPlan {
 #[derive(Default)]
 pub(crate) struct WakeScheduler {
     entries: Vec<Wake>,
+    armed: Option<(Instant, u32)>,
 }
 
 impl WakeScheduler {
@@ -132,6 +133,7 @@ impl WakeScheduler {
 
     pub(crate) fn cancel_all(&mut self) {
         self.entries.clear();
+        self.armed = None;
     }
 
     pub(crate) fn contains(&self, source: WakeSource) -> bool {
@@ -155,6 +157,9 @@ impl WakeScheduler {
         else {
             return batch;
         };
+        if index == 0 {
+            self.armed = None;
+        }
         let earliest = self.entries.remove(index);
         batch.insert(earliest.source);
         self.entries.retain(|wake| {
@@ -172,9 +177,14 @@ impl WakeScheduler {
     /// A stale or duplicate `WM_TIMER` (queued before a suspend disarmed the
     /// timer) must not consume the next deadline up to one interval early.
     pub(crate) fn take_due_if_ready(&mut self, now: Instant) -> Option<WakeBatch> {
-        self.next_deadline(WakeBatch::all())
-            .is_some_and(|deadline| deadline <= now)
-            .then(|| self.take_due(now))
+        let ready = self
+            .next_deadline(WakeBatch::all())
+            .is_some_and(|deadline| deadline <= now);
+        if !ready {
+            return None;
+        }
+        self.armed = None;
+        Some(self.take_due(now))
     }
 
     /// Earliest deadline among `allowed` sources.
@@ -203,34 +213,75 @@ impl WakeScheduler {
     }
 
     /// Arms the window's timer at the earliest deadline, or kills it when empty.
-    pub(crate) fn arm(&mut self, hwnd: HWND, timer_id: usize) {
-        self.arm_allowing(hwnd, timer_id, WakeBatch::all());
+    pub(crate) fn arm(&mut self, hwnd: HWND, timer_id: usize) -> bool {
+        self.arm_allowing(hwnd, timer_id, WakeBatch::all())
     }
 
     /// Arms the timer at the earliest deadline among `allowed` sources. Used by
     /// the tray flyout nested loop, which only serves the poll source; other
     /// deadlines stay queued for the main loop.
-    pub(crate) fn arm_allowing(&mut self, hwnd: HWND, timer_id: usize, allowed: WakeBatch) {
+    pub(crate) fn arm_allowing(&mut self, hwnd: HWND, timer_id: usize, allowed: WakeBatch) -> bool {
         let now = Instant::now();
-        let Some(plan) = self.arm_plan(now, allowed) else {
+        let Some(next) = self
+            .entries
+            .iter()
+            .find(|wake| allowed.allows(wake.source))
+            .copied()
+        else {
             if self.entries.is_empty() {
                 // SAFETY: stopping this window's own scheduler timer.
                 unsafe { KillTimer(hwnd, timer_id) };
+                self.armed = None;
             }
-            return;
+            return true;
         };
+        let Some(plan) = self.arm_plan(now, allowed) else {
+            return true;
+        };
+        if let Some((armed_deadline, armed_tol)) = self.armed
+            && armed_tol == plan.tolerance_ms
+            && armed_deadline
+                .max(next.deadline)
+                .saturating_duration_since(armed_deadline.min(next.deadline))
+                <= Duration::from_millis(2)
+        {
+            return true;
+        }
         // SAFETY: arming this window's own timer; the id is owned by the dock.
-        unsafe {
-            if plan.tolerance_ms == 0 {
-                SetTimer(hwnd, timer_id, plan.delay_ms, None);
+        let ok = unsafe {
+            let result = if plan.tolerance_ms == 0 {
+                SetTimer(hwnd, timer_id, plan.delay_ms, None)
             } else {
-                SetCoalescableTimer(hwnd, timer_id, plan.delay_ms, None, plan.tolerance_ms);
+                let coalesced =
+                    SetCoalescableTimer(hwnd, timer_id, plan.delay_ms, None, plan.tolerance_ms);
+                if coalesced != 0 {
+                    coalesced
+                } else {
+                    SetTimer(hwnd, timer_id, plan.delay_ms, None)
+                }
+            };
+            result != 0
+        };
+        if ok {
+            self.armed = Some((next.deadline, plan.tolerance_ms));
+        } else {
+            self.armed = None;
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static FAIL_COUNT: AtomicU32 = AtomicU32::new(0);
+            let n = FAIL_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 4 || n.is_power_of_two() {
+                opentaskbar_core::log::warn(format!(
+                    "WakeScheduler failed to arm timer {timer_id} (delay={}ms, tol={}ms, count={n})",
+                    plan.delay_ms, plan.tolerance_ms
+                ));
             }
         }
+        ok
     }
 
     /// Stops the timer without dropping the deadlines (suspension, teardown).
     pub(crate) fn disarm(&mut self, hwnd: HWND, timer_id: usize) {
+        self.armed = None;
         // SAFETY: stopping this window's own scheduler timer; a missing timer is a no-op.
         unsafe {
             KillTimer(hwnd, timer_id);

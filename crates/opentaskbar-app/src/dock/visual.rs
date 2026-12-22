@@ -316,6 +316,7 @@ impl DockState {
         }
         self.sync_slots(false);
         self.sync_window_close_timer();
+        self.sync_clock_second_timer();
         let _ = self.refresh_widgets();
         self.display_care_tick();
         self.evaluate_auto_hide();
