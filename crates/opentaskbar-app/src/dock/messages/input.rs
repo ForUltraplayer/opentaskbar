@@ -586,14 +586,14 @@ impl DockState {
             }
             if self
                 .hover_mouse_x
-                .is_some_and(|prev| (prev - mx).abs() < 0.75)
+                .is_some_and(|prev| (prev - main).abs() < 0.75)
             {
                 return;
             }
             let prev_idx = self.hovered_idx;
             // Freeze the resting layout for this hover session (P0-3/P1-5).
             self.begin_hover_session();
-            self.hover_mouse_x = Some(mx);
+            self.hover_mouse_x = Some(main);
             self.update_hovered_index_from_mouse();
             if self.hovered_idx != prev_idx {
                 self.sync_preview_hover();
