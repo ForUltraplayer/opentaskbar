@@ -1,11 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Pokaż pulpit na wszystkich ekranach",
-    "ShowDesktopMode": "Działanie Win + D",
+    "SettingShowDesktopMode": "Działanie Win + D",
     "SettingDescShowDesktopMode": "Wybierz, co robi Win + D. Domyślnie zachowane jest działanie Windows „Pokaż pulpit”.",
-    "ShowDesktopModeWindowsDefault": "Domyślne ustawienie Windows",
-    "ShowDesktopModeMonitorUnderCursor": "Monitor pod kursorem",
-    "ShowDesktopModeActiveWindowMonitor": "Monitor aktywnego okna",
+    "SettingShowDesktopModeWindowsDefault": "Domyślne ustawienie Windows",
+    "SettingShowDesktopModeMonitorUnderCursor": "Monitor pod kursorem",
+    "SettingShowDesktopModeActiveWindowMonitor": "Monitor aktywnego okna",
     "SettingDescReplaceWindowsTaskbar": "Ukryj pasek zadań systemu Windows, gdy działa OpenTaskbar. Zmiany zostaną zastosowane po ponownym uruchomieniu OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Po naciśnięciu klawiszy głośności używaj wskaźnika głośności Dynamic Island.",
     "SettingDescTrayPinsInFlyoutOnly": "Przypięte aplikacje w tle są wyświetlane na górze menu aplikacji w tle zamiast na pasku zadań.",

@@ -1,11 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "Прикажи радну површину на свим екранима",
-        "ShowDesktopMode": "Радња Win + D",
+        "SettingShowDesktopMode": "Радња Win + D",
         "SettingDescShowDesktopMode": "Изаберите шта Win + D ради. Подразумевано задржава Windows понашање приказа радне површи.",
-        "ShowDesktopModeWindowsDefault": "Windows подразумевано",
-        "ShowDesktopModeMonitorUnderCursor": "Монитор испод курсора",
-        "ShowDesktopModeActiveWindowMonitor": "Монитор активног прозора",
+        "SettingShowDesktopModeWindowsDefault": "Windows подразумевано",
+        "SettingShowDesktopModeMonitorUnderCursor": "Монитор испод курсора",
+        "SettingShowDesktopModeActiveWindowMonitor": "Монитор активног прозора",
         "SettingDescReplaceWindowsTaskbar": "Сакријте Windows траку задатака док је OpenTaskbar покренут. Измене ступају на снагу након поновног покретања OpenTaskbar-а.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "Користите приказ јачине звука на Dynamic Island-у када притиснете тастере за јачину звука.",
         "SettingDescTrayPinsInFlyoutOnly": "Закачене позадинске апликације се приказују на врху менија позадинских апликација уместо на траци задатака.",

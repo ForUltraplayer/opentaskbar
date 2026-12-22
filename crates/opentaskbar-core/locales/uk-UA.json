@@ -1,11 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Показувати стільницю на всіх екранах",
-    "ShowDesktopMode": "Дія Win + D",
+    "SettingShowDesktopMode": "Дія Win + D",
     "SettingDescShowDesktopMode": "Виберіть, що робить Win + D. За замовчуванням зберігається поведінка Windows «Показати робочий стіл».",
-    "ShowDesktopModeWindowsDefault": "За замовчуванням у Windows",
-    "ShowDesktopModeMonitorUnderCursor": "Монітор під курсором",
-    "ShowDesktopModeActiveWindowMonitor": "Монітор активного вікна",
+    "SettingShowDesktopModeWindowsDefault": "За замовчуванням у Windows",
+    "SettingShowDesktopModeMonitorUnderCursor": "Монітор під курсором",
+    "SettingShowDesktopModeActiveWindowMonitor": "Монітор активного вікна",
     "SettingDescReplaceWindowsTaskbar": "Приховувати панель завдань Windows під час роботи OpenTaskbar. Зміни наберуть чинності після перезапуску OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Показувати індикатор гучності Dynamic Island після натискання клавіш гучності.",
     "SettingDescTrayPinsInFlyoutOnly": "Закріплені фонові програми показуються вгорі меню фонових програм, а не на панелі завдань.",

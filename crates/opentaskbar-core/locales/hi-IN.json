@@ -1,11 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "सभी स्क्रीन पर डेस्कटॉप दिखाएं",
-        "ShowDesktopMode": "Win + D क्रिया",
+        "SettingShowDesktopMode": "Win + D क्रिया",
         "SettingDescShowDesktopMode": "चुनें कि Win + D दबाने पर क्या हो। डिफ़ॉल्ट Windows का डेस्कटॉप दिखाने वाला व्यवहार बनाए रखता है।",
-        "ShowDesktopModeWindowsDefault": "Windows डिफ़ॉल्ट",
-        "ShowDesktopModeMonitorUnderCursor": "कर्सर के नीचे की स्क्रीन",
-        "ShowDesktopModeActiveWindowMonitor": "सक्रिय विंडो की स्क्रीन",
+        "SettingShowDesktopModeWindowsDefault": "Windows डिफ़ॉल्ट",
+        "SettingShowDesktopModeMonitorUnderCursor": "कर्सर के नीचे की स्क्रीन",
+        "SettingShowDesktopModeActiveWindowMonitor": "सक्रिय विंडो की स्क्रीन",
         "SettingDescReplaceWindowsTaskbar": "OpenTaskbar चलने के दौरान Windows टास्कबार छिपाएं। परिवर्तन OpenTaskbar रीस्टार्ट करने के बाद लागू होंगे।",
         "SettingDescDynamicIslandReplaceVolumeOsd": "वॉल्यूम कुंजियां दबाने पर डायनामिक आइलैंड वॉल्यूम ओवरले का उपयोग करें।",
         "SettingDescTrayPinsInFlyoutOnly": "पिन किए गए बैकग्राउंड ऐप टास्कबार पर नहीं, बल्कि बैकग्राउंड ऐप मेन्यू के ऊपर दिखते हैं।",

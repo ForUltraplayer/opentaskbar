@@ -1,11 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Desktop auf allen Bildschirmen anzeigen",
-    "ShowDesktopMode": "Win + D-Aktion",
+    "SettingShowDesktopMode": "Win + D-Aktion",
     "SettingDescShowDesktopMode": "Legt fest, was Win + D bewirkt. Standardmäßig bleibt das Windows-Verhalten zum Anzeigen des Desktops erhalten.",
-    "ShowDesktopModeWindowsDefault": "Windows-Standard",
-    "ShowDesktopModeMonitorUnderCursor": "Bildschirm unter dem Mauszeiger",
-    "ShowDesktopModeActiveWindowMonitor": "Bildschirm des aktiven Fensters",
+    "SettingShowDesktopModeWindowsDefault": "Windows-Standard",
+    "SettingShowDesktopModeMonitorUnderCursor": "Bildschirm unter dem Mauszeiger",
+    "SettingShowDesktopModeActiveWindowMonitor": "Bildschirm des aktiven Fensters",
     "SettingDescReplaceWindowsTaskbar": "Blendet die Windows-Taskleiste aus, während OpenTaskbar läuft. Die Änderung wird nach einem Neustart von OpenTaskbar übernommen.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Beim Drücken der Lautstärketasten die Lautstärkeanzeige von Dynamic Island verwenden.",
     "SettingDescTrayPinsInFlyoutOnly": "Angeheftete Hintergrund-Apps erscheinen oben im Menü der Hintergrund-Apps statt in der Taskleiste.",

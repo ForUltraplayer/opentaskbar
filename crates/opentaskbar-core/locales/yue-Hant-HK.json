@@ -1,11 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "喺所有螢幕顯示桌面",
-        "ShowDesktopMode": "Win + D 動作",
+        "SettingShowDesktopMode": "Win + D 動作",
         "SettingDescShowDesktopMode": "揀 Win + D 撳落去會做咩。預設保留 Windows 顯示桌面嘅行為。",
-        "ShowDesktopModeWindowsDefault": "Windows 預設",
-        "ShowDesktopModeMonitorUnderCursor": "游標下面嘅螢幕",
-        "ShowDesktopModeActiveWindowMonitor": "使用中視窗嘅螢幕",
+        "SettingShowDesktopModeWindowsDefault": "Windows 預設",
+        "SettingShowDesktopModeMonitorUnderCursor": "游標下面嘅螢幕",
+        "SettingShowDesktopModeActiveWindowMonitor": "使用中視窗嘅螢幕",
         "SettingDescReplaceWindowsTaskbar": "OpenTaskbar 執行期間隱藏 Windows 工作列。重新啟動 OpenTaskbar 之後先會生效。",
         "SettingDescDynamicIslandReplaceVolumeOsd": "撳音量鍵嗰陣，用動態島嘅音量覆蓋層。",
         "SettingDescTrayPinsInFlyoutOnly": "釘選咗嘅背景應用程式會顯示喺背景應用程式選單頂部，而唔係喺工作列上面。",

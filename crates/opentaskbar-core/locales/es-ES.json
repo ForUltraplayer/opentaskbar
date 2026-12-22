@@ -1,11 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Mostrar el escritorio en todas las pantallas",
-    "ShowDesktopMode": "Acción de Win + D",
+    "SettingShowDesktopMode": "Acción de Win + D",
     "SettingDescShowDesktopMode": "Elige qué hace Win + D. La opción predeterminada mantiene el comportamiento de Windows para mostrar el escritorio.",
-    "ShowDesktopModeWindowsDefault": "Predeterminado de Windows",
-    "ShowDesktopModeMonitorUnderCursor": "Pantalla bajo el cursor",
-    "ShowDesktopModeActiveWindowMonitor": "Pantalla de la ventana activa",
+    "SettingShowDesktopModeWindowsDefault": "Predeterminado de Windows",
+    "SettingShowDesktopModeMonitorUnderCursor": "Pantalla bajo el cursor",
+    "SettingShowDesktopModeActiveWindowMonitor": "Pantalla de la ventana activa",
     "SettingDescReplaceWindowsTaskbar": "Oculta la barra de tareas de Windows mientras se ejecuta OpenTaskbar. Los cambios se aplican al reiniciar OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Usa el indicador de volumen de Dynamic Island al pulsar las teclas de volumen.",
     "SettingDescTrayPinsInFlyoutOnly": "Las apps en segundo plano ancladas aparecen al principio del menú de apps en segundo plano en lugar de en la barra de tareas.",

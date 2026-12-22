@@ -406,10 +406,10 @@ impl SettingsView {
             .map(|mode| (loc::t(mode.locale_key()).to_owned(), mode))
             .collect();
         hotkey_rows.push(self.setting_row(
-            Some("ShowDesktopMode"),
+            Some("SettingShowDesktopMode"),
             t,
             Some("\u{E7F4}"),
-            loc::t(loc::Key::ShowDesktopMode),
+            loc::t(loc::Key::SettingShowDesktopMode),
             Some(loc::t(loc::Key::SettingDescShowDesktopMode).into()),
             self.enum_dropdown(
                 "show-desktop-mode",

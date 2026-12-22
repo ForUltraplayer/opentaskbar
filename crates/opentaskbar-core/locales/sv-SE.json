@@ -1,11 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "Visa skrivbordet på alla skärmar",
-        "ShowDesktopMode": "Win + D-åtgärd",
+        "SettingShowDesktopMode": "Win + D-åtgärd",
         "SettingDescShowDesktopMode": "Välj vad Win + D gör. Standard behåller Windows beteende för Visa skrivbordet.",
-        "ShowDesktopModeWindowsDefault": "Windows standard",
-        "ShowDesktopModeMonitorUnderCursor": "Skärmen under pekaren",
-        "ShowDesktopModeActiveWindowMonitor": "Det aktiva fönstrets skärm",
+        "SettingShowDesktopModeWindowsDefault": "Windows standard",
+        "SettingShowDesktopModeMonitorUnderCursor": "Skärmen under pekaren",
+        "SettingShowDesktopModeActiveWindowMonitor": "Det aktiva fönstrets skärm",
         "SettingDescReplaceWindowsTaskbar": "Dölj Windows aktivitetsfält medan OpenTaskbar körs. Ändringarna börjar gälla när du startar om OpenTaskbar.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "Använd Dynamic Islands volymöverlägg när du trycker på volymknapparna.",
         "SettingDescTrayPinsInFlyoutOnly": "Fästa bakgrundsappar visas högst upp i menyn för bakgrundsappar i stället för i aktivitetsfältet.",

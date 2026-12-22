@@ -685,7 +685,7 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         "LauncherHotkey",
         "DockHotkey",
         "HotkeyIslandToggle",
-        "ShowDesktopMode",
+        "SettingShowDesktopMode",
     ] {
         assert!(
             rendered_ids.contains(&row_id),

@@ -1,11 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "すべての画面でデスクトップを表示",
-    "ShowDesktopMode": "Win + D の動作",
+    "SettingShowDesktopMode": "Win + D の動作",
     "SettingDescShowDesktopMode": "Win + D を押したときの動作を選択します。既定では Windows の「デスクトップを表示」の動作を維持します。",
-    "ShowDesktopModeWindowsDefault": "Windows の既定",
-    "ShowDesktopModeMonitorUnderCursor": "カーソル下のモニター",
-    "ShowDesktopModeActiveWindowMonitor": "アクティブ ウィンドウのモニター",
+    "SettingShowDesktopModeWindowsDefault": "Windows の既定",
+    "SettingShowDesktopModeMonitorUnderCursor": "カーソル下のモニター",
+    "SettingShowDesktopModeActiveWindowMonitor": "アクティブ ウィンドウのモニター",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar の実行中に Windows タスクバーを非表示にします。変更は OpenTaskbar の再起動後に反映されます。",
     "SettingDescDynamicIslandReplaceVolumeOsd": "音量キーを押したときに Dynamic Island の音量表示を使います。",
     "SettingDescTrayPinsInFlyoutOnly": "ピン留めしたバックグラウンド アプリをタスクバーではなく、バックグラウンド アプリ メニューの先頭に表示します。",

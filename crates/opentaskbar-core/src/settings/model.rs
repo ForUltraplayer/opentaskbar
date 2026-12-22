@@ -447,9 +447,9 @@ impl ShowDesktopMode {
     #[must_use]
     pub const fn locale_key(self) -> &'static str {
         match self {
-            Self::WindowsDefault | Self::Unknown => "ShowDesktopModeWindowsDefault",
-            Self::MonitorUnderCursor => "ShowDesktopModeMonitorUnderCursor",
-            Self::ActiveWindowMonitor => "ShowDesktopModeActiveWindowMonitor",
+            Self::WindowsDefault | Self::Unknown => "SettingShowDesktopModeWindowsDefault",
+            Self::MonitorUnderCursor => "SettingShowDesktopModeMonitorUnderCursor",
+            Self::ActiveWindowMonitor => "SettingShowDesktopModeActiveWindowMonitor",
         }
     }
 
