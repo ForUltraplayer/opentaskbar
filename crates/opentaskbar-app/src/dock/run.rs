@@ -2227,8 +2227,20 @@ impl DockHookThread {
                     let hinstance = GetModuleHandleW(std::ptr::null());
                     let wheel_hook: HHOOK =
                         SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0);
+                    if wheel_hook.is_null() {
+                        let error = windows_sys::Win32::Foundation::GetLastError();
+                        opentaskbar_core::log::warn(format!(
+                            "Mouse wheel hook install failed (0x{error:08X}); wheel routing and drag mirroring keep native behavior."
+                        ));
+                    }
                     let edge_hook: HHOOK =
                         SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0);
+                    if edge_hook.is_null() {
+                        let error = windows_sys::Win32::Foundation::GetLastError();
+                        opentaskbar_core::log::warn(format!(
+                            "Edge reveal hook install failed (0x{error:08X}); auto-hide reveal keeps pointer-message behavior."
+                        ));
+                    }
                     let mut keyboard_hook: HHOOK = std::ptr::null_mut();
                     let mut escape_hook: HHOOK = std::ptr::null_mut();
                     let mut msg: MSG = std::mem::zeroed();
@@ -2260,6 +2272,13 @@ impl DockHookThread {
                                         hinstance,
                                         0,
                                     );
+                                    if keyboard_hook.is_null() {
+                                        let error =
+                                            windows_sys::Win32::Foundation::GetLastError();
+                                        opentaskbar_core::log::warn(format!(
+                                            "Win-key keyboard hook install failed (0x{error:08X}); Win-key reveal, Win+digit slots and the volume HUD keep native behavior."
+                                        ));
+                                    }
                                 }
                             } else if !keyboard_hook.is_null() {
                                 let _ = UnhookWindowsHookEx(keyboard_hook);
