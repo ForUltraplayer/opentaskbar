@@ -1033,7 +1033,8 @@ pub fn island_key_cycle_index(
     })
 }
 
-/// `[title / bold headline / subtitle | up to 4 stat rows]` above a row of buttons.
+/// A summary and up to four stat rows above the action bar. When space permits,
+/// rows span the panel beneath the summary; compact panels use two columns.
 pub fn island_detail_layout(
     width_dips: f32,
     header_h: f32,
@@ -1118,9 +1119,13 @@ pub fn island_detail_layout_with_bottom_inset(
         inner_b
     };
 
-    // Below 360 DIP, stack title/headline/subtitle above full-width stat rows so the right
-    // column never collapses on narrow / high-DPI monitors.
-    let single_column = width < 360.0 || inner_w < 260.0;
+    // Prefer full-width rows for translated labels and values when they fit above
+    // the action bar. Keep the two-column layout for dense cards.
+    let summary_height = 68.0;
+    let row_spacing = 6.0;
+    let single_column = width < 360.0
+        || inner_w < 260.0
+        || (rows > 0 && content_b - inner_t >= summary_height + row_spacing + rows as f32 * 20.0);
     let left_w = if rows > 0 && !single_column {
         (inner_w * 0.38).clamp(120.0, 220.0).min(inner_w)
     } else {

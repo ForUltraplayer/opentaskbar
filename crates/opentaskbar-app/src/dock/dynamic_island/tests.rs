@@ -885,6 +885,19 @@ fn detail_layout_fits_the_expanded_island() {
 }
 
 #[test]
+fn detail_rows_use_full_width_when_the_summary_and_actions_fit() {
+    let spacious = island_detail_layout(440.0, 34.0, 246.0, 2, 1);
+    assert!(spacious.rows[0].1 > spacious.subtitle.3);
+    assert_eq!(spacious.rows[0].0, spacious.title.0);
+    assert_eq!(spacious.rows[0].2, spacious.title.2);
+    assert!(spacious.rows[1].3 < spacious.buttons[0].1);
+
+    let dense = island_detail_layout(440.0, 34.0, 246.0, 4, 1);
+    assert!(dense.rows[0].0 > dense.title.2);
+    assert!(dense.rows[3].3 < dense.buttons[0].1);
+}
+
+#[test]
 fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     use crate::widgets::island_system::{
         AudioCard, NetCard, ProcessList, ProcessRow, QuickCard, QuickTile, StatsCard, StatsMetric,

@@ -1,6 +1,8 @@
 #![allow(clippy::manual_midpoint)]
 use super::*;
 
+mod island_preview;
+
 #[test]
 fn widget_card_radius_respects_surface_and_custom_geometry() {
     use opentaskbar_core::settings::SurfaceBackground;

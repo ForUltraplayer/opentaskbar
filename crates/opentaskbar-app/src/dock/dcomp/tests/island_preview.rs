@@ -1,0 +1,137 @@
+use super::*;
+use crate::dock::dynamic_island::{IslandDetailLayout, island_detail_layout, island_fill_rgb};
+use crate::widgets::{IslandDetailAction, IslandDetailRow, IslandDetailSpec};
+use opentaskbar_core::settings::DockSettings;
+
+fn detail_fixture() -> IslandDetailSpec {
+    IslandDetailSpec {
+        widget_id: "preview".to_owned(),
+        title: "System status".to_owned(),
+        headline: "Connected".to_owned(),
+        subtitle: "Current connection".to_owned(),
+        rows: vec![
+            IslandDetailRow {
+                label: "Download".into(),
+                value: "42 Mbps".into(),
+                progress: Some(0.42),
+            },
+            IslandDetailRow {
+                label: "Upload".into(),
+                value: "18 Mbps".into(),
+                progress: None,
+            },
+        ],
+        actions: vec![IslandDetailAction {
+            id: "details".to_owned(),
+            label: "Details".into(),
+            primary: false,
+        }],
+        has_full_flyout: false,
+        stats: None,
+        live: None,
+        productivity: None,
+        dev: None,
+        empty: None,
+    }
+}
+
+// Reconstruct the previous two-column candidate for the same content and panel.
+fn columns_layout(mut layout: IslandDetailLayout) -> IslandDetailLayout {
+    let (left, top, right, _) = layout.panel;
+    let (left, top, right) = (left + 14.0, top + 12.0, right - 14.0);
+    let left_w = ((right - left) * 0.38).clamp(120.0, 220.0);
+    layout.title = (left, top, left + left_w, top + 16.0);
+    layout.headline = (left, top + 18.0, left + left_w, top + 48.0);
+    layout.subtitle = (left, top + 50.0, left + left_w, top + 68.0);
+    let row_height =
+        ((layout.buttons[0].1 - 10.0 - top) / layout.rows.len() as f32).clamp(18.0, 30.0);
+    for (index, row) in layout.rows.iter_mut().enumerate() {
+        let y = top + index as f32 * row_height;
+        *row = (left + left_w + 18.0, y, right, y + row_height - 2.0);
+    }
+    layout
+}
+
+fn render_variants() -> Vec<(&'static str, image::RgbaImage)> {
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let spec = detail_fixture();
+    let stacked = island_detail_layout(440.0, 34.0, 246.0, spec.rows.len(), spec.actions.len());
+    let columns = columns_layout(stacked.clone());
+    let mut images = Vec::new();
+    for (name, layout, is_dark) in [
+        ("columns-dark", &columns, true),
+        ("stacked-dark", &stacked, true),
+        ("columns-light", &columns, false),
+        ("stacked-light", &stacked, false),
+    ] {
+        let render = IslandDetailRender {
+            spec: &spec,
+            layout,
+            dpi: 1.0,
+            is_dark,
+            hovered_button: None,
+            pressed_button: None,
+            open_full_label: "",
+            media: None,
+            prayer: None,
+            clock: None,
+            weather: None,
+            stats: None,
+            quotes: None,
+            live: None,
+            pack7: None,
+        };
+        let mut pixels = engine
+            .with_island_detail_paint(&render, |width, height, paint| {
+                engine.preview_pixels(width, height, paint)
+            })
+            .expect("render Island detail");
+        assert!(pixels.pixels().any(|pixel| pixel[3] != 0));
+        // The preview readback is straight-alpha BGRA for GPUI. PNG expects RGBA.
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        // The detail surface is transparent over the capsule. Use the configured
+        // solid capsule fill to make the exported detail legible in isolation.
+        let fill = island_fill_rgb(&DockSettings::default(), is_dark);
+        let mut composite = image::RgbaImage::from_pixel(
+            pixels.width(),
+            pixels.height(),
+            image::Rgba([fill.0, fill.1, fill.2, 255]),
+        );
+        image::imageops::overlay(&mut composite, &pixels, 0, 0);
+        images.push((name, composite));
+    }
+    images
+}
+
+#[test]
+fn island_detail_painter_renders_both_layouts_in_both_modes() {
+    let images = render_variants();
+    for (_, pixels) in &images {
+        assert!(pixels.pixels().any(|pixel| pixel[3] != 0));
+    }
+    assert_ne!(images[0].1, images[1].1);
+    assert_ne!(images[2].1, images[3].1);
+}
+
+#[test]
+#[ignore = "Exports design review images into the main repository's ignored reports directory"]
+fn export_island_detail_candidates() {
+    let common_dir = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .expect("locate repository");
+    assert!(common_dir.status.success());
+    let common_dir = String::from_utf8(common_dir.stdout).expect("Git path is UTF-8");
+    let report_dir = std::path::Path::new(common_dir.trim())
+        .parent()
+        .expect("repository directory")
+        .join(".reports/design-system-master");
+    std::fs::create_dir_all(&report_dir).expect("create report directory");
+    for (name, pixels) in render_variants() {
+        pixels
+            .save(report_dir.join(format!("island-{name}.png")))
+            .expect("save design review image");
+    }
+}

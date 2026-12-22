@@ -1610,6 +1610,17 @@ impl DcompEngine {
         &self,
         r: &IslandDetailRender<'_>,
     ) -> Result<IDCompositionSurface> {
+        self.with_island_detail_paint(r, |width, height, paint| {
+            self.draw_surface(width, height, |dc, _, _| paint(dc))
+        })
+    }
+
+    /// Shares the detail painter between composition surfaces and offscreen verification.
+    pub(crate) fn with_island_detail_paint<T>(
+        &self,
+        r: &IslandDetailRender<'_>,
+        draw: impl FnOnce(u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<T>,
+    ) -> Result<T> {
         let pal = design::active_palette(r.is_dark);
         let dpi = r.dpi.max(0.5);
         let layout = r.layout;
@@ -1630,7 +1641,7 @@ impl DcompEngine {
         let fmt_button = self.cached_text_format(design::fonts::scaled_size(12.0), true, 0)?;
         let accent = pal.widget_accent;
 
-        self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
+        self.draw_island_detail(draw, w_px, h_px, |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
             // Island-local rect -> panel-local rect.
             let local = |rect: (f32, f32, f32, f32)| opentaskbar_design::d2d::d2d_rect(rect.0 - pl, rect.1 - pt, rect.2 - pl, rect.3 - pt);
@@ -1639,8 +1650,6 @@ impl DcompEngine {
                 radiusX: radius,
                 radiusY: radius,
             };
-            let _ = (panel_w, panel_h);
-
             let p_brush = dc.CreateSolidColorBrush(
                 &color_rgba(
                     pal.text_primary.0,
@@ -4797,6 +4806,16 @@ impl DcompEngine {
             dc.SetTransform(&prev);
             Ok(())
         })
+    }
+
+    fn draw_island_detail<T>(
+        &self,
+        draw: impl FnOnce(u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<T>,
+        width: u32,
+        height: u32,
+        mut paint: impl FnMut(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<T> {
+        draw(width, height, &mut paint)
     }
 }
 
