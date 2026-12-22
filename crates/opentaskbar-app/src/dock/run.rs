@@ -922,6 +922,8 @@ pub(crate) fn sync_escape_hook_for_drag(hwnd: usize, drag_active: bool) {
 /// Forgets every tracked drag and removes the Escape hook (dock teardown).
 pub(crate) fn clear_escape_hook_drags() {
     DRAG_ACTIVE_DOCKS.with(|docks| docks.borrow_mut().clear());
+    // A rebuilt dock gets a fresh hook thread: never trust the old sync cache.
+    ESCAPE_HOOK_SYNCED.with(|state| state.set(None));
     sync_escape_hook(false);
 }
 
@@ -1233,16 +1235,25 @@ pub fn sync_keyboard_hook(enabled: bool) {
 /// other Escape path keeps working.
 pub fn sync_escape_hook(enabled: bool) {
     let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
-    if tid != 0 {
-        // SAFETY: `tid` is the live `DockHookThread` message queue.
-        unsafe {
-            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
-                tid,
-                WM_HOOK_SYNC_ESCAPE,
-                usize::from(enabled),
-                0,
-            );
-        }
+    if tid == 0 {
+        return;
+    }
+    // Called after every dock message; only a real state change may reach the
+    // hook thread, otherwise the repeat guard there is reset continuously.
+    if ESCAPE_HOOK_SYNCED.with(std::cell::Cell::get) == Some(enabled) {
+        return;
+    }
+    // SAFETY: `tid` is the live `DockHookThread` message queue.
+    let posted = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+            tid,
+            WM_HOOK_SYNC_ESCAPE,
+            usize::from(enabled),
+            0,
+        )
+    } != 0;
+    if posted {
+        ESCAPE_HOOK_SYNCED.with(|state| state.set(Some(enabled)));
     }
 }
 
@@ -1255,6 +1266,9 @@ thread_local! {
     /// release-swallow latch may re-arm itself.
     pub(crate) static LAST_ESCAPE_CANCEL_AT: std::cell::Cell<Option<Instant>> =
         const { std::cell::Cell::new(None) };
+    /// Last Escape-hook state successfully posted to [`DockHookThread`], so
+    /// per-message syncing does not flood its queue or reset its repeat guard.
+    static ESCAPE_HOOK_SYNCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// True when a real Escape key-down continues one long-held repeat burst: its
