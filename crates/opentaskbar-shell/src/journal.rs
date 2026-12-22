@@ -21,6 +21,20 @@ fn journal_path() -> PathBuf {
     opentaskbar_core::paths::journal_path("taskbar-state.txt")
 }
 
+fn content_path() -> PathBuf {
+    opentaskbar_core::paths::journal_path("taskbar-content.txt")
+}
+
+/// The bits record which primary taskbar children were visible at takeover.
+pub fn read_content() -> Option<u32> {
+    let value = read_value_from(&content_path())?;
+    (value <= 15).then_some(value)
+}
+
+pub fn write_content(content: u32) -> std::io::Result<()> {
+    write_value_to(&content_path(), content & 15)
+}
+
 pub fn has_pending() -> bool {
     journal_path().exists()
 }
@@ -54,12 +68,16 @@ fn unique_tmp_path(path: &Path) -> PathBuf {
 }
 
 fn write_state_to(path: &Path, state: u32) -> std::io::Result<()> {
+    write_value_to(path, state & SUPPORTED_STATE_MASK)
+}
+
+fn write_value_to(path: &Path, value: u32) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = unique_tmp_path(path);
     // No trailing newline: `File.WriteAllText(state.ToString(InvariantCulture))`.
-    fs::write(&tmp, format!("{}", state & SUPPORTED_STATE_MASK))?;
+    fs::write(&tmp, value.to_string())?;
     match fs::rename(&tmp, path) {
         Ok(()) => Ok(()),
         Err(_) if path.exists() && fs::remove_file(path).is_ok() => fs::rename(&tmp, path),
@@ -83,6 +101,10 @@ pub fn write_state(state: u32) -> std::io::Result<()> {
 }
 
 fn read_state_from(path: &Path) -> Option<u32> {
+    read_value_from(path).filter(|state| state & !SUPPORTED_STATE_MASK == 0)
+}
+
+fn read_value_from(path: &Path) -> Option<u32> {
     // The whole journal is one decimal state; read through a hard cap so a
     // same-user process cannot turn startup recovery into an unbounded
     // allocation. One byte over the cap is enough to reject the file.
@@ -95,7 +117,11 @@ fn read_state_from(path: &Path) -> Option<u32> {
     if text.len() as u64 > MAX_JOURNAL_BYTES {
         return None;
     }
-    parse_state(&text)
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 pub fn read_state() -> Option<u32> {
@@ -132,8 +158,17 @@ pub fn effective_state(current_state: u32, taskbar_visible: bool) -> u32 {
     }
 }
 
-pub fn clear() {
-    let _ = fs::remove_file(journal_path());
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub fn clear() -> std::io::Result<()> {
+    // Keep the content record if removing the state record failed.
+    remove_if_present(&journal_path())?;
+    remove_if_present(&content_path())
 }
 
 #[cfg(test)]

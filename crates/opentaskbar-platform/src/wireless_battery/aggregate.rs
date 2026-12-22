@@ -192,6 +192,27 @@ pub fn to_wireless_reading(item: BatteryReading) -> WirelessReading {
 
 pub static AGG_GATE: OnceLock<Mutex<()>> = OnceLock::new();
 pub static LAST_AGGREGATE: Mutex<Option<(Instant, Vec<WirelessReading>, bool)>> = Mutex::new(None);
+/// Path and exact bytes of the last successful cache writes. The aggregator is
+/// rebuilt per poll, so this lives process-wide to skip identical rewrites.
+/// One entry in production; tests with temporary paths add a few more.
+static LAST_SAVED_CACHE: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+fn cache_write_is_unchanged(path: &std::path::Path, bytes: &str) -> bool {
+    LAST_SAVED_CACHE.lock().is_ok_and(|last| {
+        last.iter()
+            .any(|(saved_path, saved)| saved_path == path && saved == bytes)
+    })
+}
+
+fn remember_cache_write(path: &std::path::Path, bytes: String) {
+    let Ok(mut last) = LAST_SAVED_CACHE.lock() else {
+        return;
+    };
+    match last.iter_mut().find(|(saved_path, _)| saved_path == path) {
+        Some(entry) => entry.1 = bytes,
+        None => last.push((path.to_path_buf(), bytes)),
+    }
+}
 
 #[cfg(test)]
 pub fn cached_aggregate() -> Option<Vec<WirelessReading>> {
@@ -535,18 +556,27 @@ impl WirelessBatteryAggregator {
             );
         }
         let json = serde_json::to_string(&serde_json::Value::Object(root)).unwrap_or_default();
+        // `File.WriteAllText(..., Encoding.UTF8)` emits a UTF-8 BOM.
+        let with_bom = format!("\u{feff}{json}");
+        // The aggregator is rebuilt on every poll, so the comparison state is
+        // process-wide. Rewriting identical content every 30 s was pure churn;
+        // an unchanged document is skipped, a changed reading or a missing
+        // file still writes.
+        if std::fs::metadata(path).is_ok() && cache_write_is_unchanged(path, &with_bom) {
+            return;
+        }
         // Write to a sibling temporary file then rename: readers never observe a
         // half-written JSON document when the dock restarts mid-save.
         let temp = path.with_extension("json.tmp");
-        // `File.WriteAllText(..., Encoding.UTF8)` emits a UTF-8 BOM.
-        let with_bom = format!("\u{feff}{json}");
         if std::fs::write(&temp, with_bom.as_bytes()).is_err() {
             let _ = std::fs::remove_file(&temp);
             return;
         }
         if std::fs::rename(&temp, path).is_err() {
             let _ = std::fs::remove_file(&temp);
+            return;
         }
+        remember_cache_write(path, with_bom);
     }
 
     /// Merges fresh readings with the cache: outlier protection, stale retention (30 min),

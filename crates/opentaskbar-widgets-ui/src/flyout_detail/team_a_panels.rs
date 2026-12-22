@@ -2,6 +2,7 @@
 //! and Storage / Disk Cleanup (`storage`), built for 1:1 visual and interactive
 //! parity with the reference HTML gallery using native Direct2D flyout blocks.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -15,11 +16,16 @@ use opentaskbar_ui::flyout::{
 /// Shared logical width (DIP) matching the 3-column HTML design gallery card width.
 pub const TEAM_A_FLYOUT_WIDTH_DIPS: f32 = 380.0;
 
+/// Width (DIP) of the System Indicators flyout. Slightly wider than the shared
+/// Team A width so process names and the metric tabs keep readable room.
+pub const STATS_FLYOUT_WIDTH_DIPS: f32 = 420.0;
+
 // ---- System Indicators click IDs ----
 pub const STATS_ACTION_PAUSE: u32 = 1;
 pub const STATS_SORT_CPU: u32 = 10;
 pub const STATS_SORT_MEMORY: u32 = 11;
 pub const STATS_SORT_NAME: u32 = 12;
+pub const STATS_SORT_GPU: u32 = 13;
 pub const STATS_TAB_CPU: u32 = 20;
 pub const STATS_TAB_GPU: u32 = 21;
 pub const STATS_TAB_RAM: u32 = 22;
@@ -79,7 +85,7 @@ impl StatsFlyoutSession {
 
     /// Toggles bidirectional column sorting matching the gallery table rules:
     /// clicking an already-descending column flips to ascending; clicking Name
-    /// for the first time starts ascending while CPU and Memory start descending.
+    /// for the first time starts ascending while CPU, GPU and Memory start descending.
     pub fn toggle_sort(&mut self, next: StatsProcessSort) {
         if self.sort == next {
             self.sort_ascending = !self.sort_ascending;
@@ -94,6 +100,14 @@ impl StatsFlyoutSession {
         self.active_tab = tab;
         self.frozen_samples = None;
     }
+}
+
+/// One process-table percentage cell (`12,4%` / `%12,4` per locale).
+fn format_percent_cell(percent: f32) -> String {
+    loc::t(loc::Key::Percent.arg(&format_trimmed_decimal(
+        f64::from(percent.clamp(0.0, 100.0)),
+        1,
+    )))
 }
 
 /// Formats a decimal number with up to `max_decimals` fractional digits,
@@ -191,6 +205,11 @@ pub fn handle_stats_flyout_event(
             runtime.stats_process_sort = session.sort;
             LiveOutcome::Update(runtime.build_stats_spec_with_session(session, settings, is_dark))
         }
+        LiveEvent::Click(STATS_SORT_GPU) => {
+            session.toggle_sort(StatsProcessSort::Gpu);
+            runtime.stats_process_sort = session.sort;
+            LiveOutcome::Update(runtime.build_stats_spec_with_session(session, settings, is_dark))
+        }
         LiveEvent::Click(STATS_SORT_NAME) => {
             session.toggle_sort(StatsProcessSort::Name);
             runtime.stats_process_sort = session.sort;
@@ -253,7 +272,7 @@ impl WidgetRuntime {
 
         let mut tabs = vec![MetricTab {
             id: STATS_TAB_CPU,
-            label: loc::t("StatsCpuShort"),
+            label: loc::t(loc::Key::StatsCpuShort).to_owned(),
             value: format_percent(self.cpu_pct),
             accent: tones.blue,
             selected: active_tab == StatsMetricTab::Cpu,
@@ -261,7 +280,7 @@ impl WidgetRuntime {
         if gpu_visible {
             tabs.push(MetricTab {
                 id: STATS_TAB_GPU,
-                label: loc::t("StatsGpuShort"),
+                label: loc::t(loc::Key::StatsGpuShort).to_owned(),
                 value: format_percent(self.gpu_pct),
                 accent: tones.mint,
                 selected: active_tab == StatsMetricTab::Gpu,
@@ -269,7 +288,7 @@ impl WidgetRuntime {
         }
         tabs.push(MetricTab {
             id: STATS_TAB_RAM,
-            label: loc::t("StatsRamShort"),
+            label: loc::t(loc::Key::StatsRamShort).to_owned(),
             value: format_percent(self.ram_pct),
             accent: tones.amber,
             selected: active_tab == StatsMetricTab::Ram,
@@ -296,7 +315,7 @@ impl WidgetRuntime {
         let (series_accent, detail) = match active_tab {
             StatsMetricTab::Cpu => (
                 tones.blue,
-                loc::t_fmt("StatsLogicalCores", &[&cores.to_string()]),
+                loc::t(loc::Key::StatsLogicalCores.arg(&cores.to_string())),
             ),
             StatsMetricTab::Gpu => (
                 tones.mint,
@@ -321,7 +340,7 @@ impl WidgetRuntime {
             FlyoutBlock::PanelHeader {
                 glyph: 0xE9D9,
                 glyph_color: tones.mint,
-                title: loc::t("WidgetSystemStats"),
+                title: Cow::Borrowed(loc::t(loc::Key::WidgetSystemStats)),
                 subtitle: None,
                 action_id: Some(STATS_ACTION_PAUSE),
                 action_glyph: Some(if session.paused { 0xE768 } else { 0xE769 }),
@@ -332,14 +351,14 @@ impl WidgetRuntime {
                 samples,
                 sample_step_secs: 1,
                 accent: series_accent,
-                axis_left: loc::t_fmt("StatsAxisSecondsAgo", &["60"]),
-                axis_mid: loc::t_fmt("StatsAxisSecondsShort", &["30"]),
-                axis_right: loc::t("StatsAxisNow"),
-                latest_label: loc::t("StatsAxisLatest"),
-                ago_fmt: loc::t("StatsAxisSecondsAgo"),
-                avg_label: loc::t("StatsAverageLabel"),
+                axis_left: loc::t(loc::Key::StatsAxisSecondsAgo.arg("60")),
+                axis_mid: loc::t(loc::Key::StatsAxisSecondsShort.arg("30")),
+                axis_right: loc::t(loc::Key::StatsAxisNow).to_owned(),
+                latest_label: loc::t(loc::Key::StatsAxisLatest).to_owned(),
+                ago_fmt: loc::t(loc::Key::StatsAxisSecondsAgo).to_owned(),
+                avg_label: loc::t(loc::Key::StatsAverageLabel).to_owned(),
                 avg_value: format_percent(avg_pct),
-                peak_label: loc::t("StatsPeakLabel"),
+                peak_label: loc::t(loc::Key::StatsPeakLabel).to_owned(),
                 peak_value: format_percent(peak_pct),
                 detail,
                 paused: session.paused,
@@ -350,57 +369,70 @@ impl WidgetRuntime {
             let sampling = self.stats_top_in_flight.load(Ordering::Relaxed)
                 || self
                     .last_stats_top
+                    .lock()
+                    .ok()
+                    .and_then(|t| *t)
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(10));
-            blocks.push(FlyoutBlock::Note(loc::t(if sampling {
+            blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(if sampling {
                 "StatsSamplingProcesses"
             } else {
                 "StatsTopProcessesEmpty"
-            })));
+            }))));
         } else {
             let mut sorted_top = top;
             let ascending = session.sort_ascending;
             sorted_top.sort_by(|a, b| {
                 let ord = match session.sort {
-                    StatsProcessSort::Name => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
-                    StatsProcessSort::Cpu => a.3.unwrap_or(0.0).total_cmp(&b.3.unwrap_or(0.0)),
-                    StatsProcessSort::Memory => a.2.cmp(&b.2),
+                    StatsProcessSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                    StatsProcessSort::Cpu => a
+                        .cpu_percent
+                        .unwrap_or(0.0)
+                        .total_cmp(&b.cpu_percent.unwrap_or(0.0)),
+                    StatsProcessSort::Gpu => a
+                        .gpu_percent
+                        .unwrap_or(0.0)
+                        .total_cmp(&b.gpu_percent.unwrap_or(0.0)),
+                    StatsProcessSort::Memory => a.bytes.cmp(&b.bytes),
                 };
                 let directed = if ascending { ord } else { ord.reverse() };
-                directed.then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+                directed.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             });
-            let max_bytes = sorted_top.iter().map(|row| row.2).max().unwrap_or(1).max(1);
+            let max_bytes = sorted_top
+                .iter()
+                .map(|row| row.bytes)
+                .max()
+                .unwrap_or(1)
+                .max(1);
             blocks.push(FlyoutBlock::Spacer(16.0));
             blocks.push(FlyoutBlock::ProcessTable {
                 name_header_id: STATS_SORT_NAME,
                 cpu_header_id: STATS_SORT_CPU,
+                gpu_header_id: STATS_SORT_GPU,
                 memory_header_id: STATS_SORT_MEMORY,
-                name_header: loc::t("StatsProcessColumn"),
-                cpu_header: loc::t("StatsCpuShort"),
-                memory_header: loc::t("Memory"),
+                name_header: loc::t(loc::Key::StatsProcessColumn).to_owned(),
+                cpu_header: loc::t(loc::Key::StatsCpuShort).to_owned(),
+                gpu_header: gpu_visible.then(|| loc::t(loc::Key::StatsGpuShort).to_owned()),
+                memory_header: loc::t(loc::Key::Memory).to_owned(),
                 sorted: match session.sort {
                     StatsProcessSort::Name => ProcessTableSort::Name,
                     StatsProcessSort::Cpu => ProcessTableSort::Cpu,
+                    StatsProcessSort::Gpu => ProcessTableSort::Gpu,
                     StatsProcessSort::Memory => ProcessTableSort::Memory,
                 },
                 ascending,
                 accent: Some(tones.mint),
                 rows: sorted_top
                     .into_iter()
-                    .take(7)
-                    .map(|(name, icon, bytes, cpu_percent)| ProcessTableRow {
-                        icon,
-                        label: name,
-                        cpu: cpu_percent.map(|percent| {
-                            loc::t_fmt(
-                                "Percent",
-                                &[&format_trimmed_decimal(
-                                    f64::from(percent.clamp(0.0, 100.0)),
-                                    1,
-                                )],
-                            )
-                        }),
-                        memory: format_cleanup_bytes(bytes),
-                        share: Some((bytes as f32 / max_bytes as f32).clamp(0.0, 1.0)),
+                    .map(|row| ProcessTableRow {
+                        icon: row.icon,
+                        label: row.name,
+                        cpu: row.cpu_percent.map(format_percent_cell),
+                        gpu: row
+                            .gpu_percent
+                            .filter(|_| gpu_visible)
+                            .map(format_percent_cell),
+                        memory: format_cleanup_bytes(row.bytes),
+                        share: Some((row.bytes as f32 / max_bytes as f32).clamp(0.0, 1.0)),
                         fallback_glyph: Some(0xE943),
                         col1_color: None,
                         col2_color: None,
@@ -411,9 +443,9 @@ impl WidgetRuntime {
 
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
-            width_dips: TEAM_A_FLYOUT_WIDTH_DIPS,
+            width_dips: STATS_FLYOUT_WIDTH_DIPS,
             blocks,
         }
     }
@@ -439,7 +471,7 @@ impl WidgetRuntime {
             if let Some(amount) = speed.strip_suffix("/s") {
                 format!(
                     "{amount}/{}",
-                    loc::t_fmt("StatsAxisSecondsShort", &[""]).trim()
+                    loc::t(loc::Key::StatsAxisSecondsShort.arg("")).trim()
                 )
             } else {
                 speed
@@ -452,16 +484,22 @@ impl WidgetRuntime {
         } else {
             net.adapter_name.clone()
         };
+        let [title, download_label, upload_label, connection_label] = loc::t([
+            loc::Key::NetworkUsageTitle,
+            loc::Key::NetworkDownload,
+            loc::Key::NetworkUpload,
+            loc::Key::NetworkConnection,
+        ]);
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: TEAM_A_FLYOUT_WIDTH_DIPS,
             blocks: vec![
                 FlyoutBlock::PanelHeader {
                     glyph: 0xE968,
                     glyph_color: tones.mint,
-                    title: loc::t("NetworkUsageTitle"),
+                    title: Cow::Borrowed(title),
                     subtitle: None,
                     action_id: None,
                     action_glyph: None,
@@ -469,23 +507,23 @@ impl WidgetRuntime {
                 },
                 FlyoutBlock::TrafficSplit {
                     left: TrafficColumn {
-                        label: loc::t("NetworkDownload"),
+                        label: download_label.to_owned(),
                         speed: traffic_rate(net.rx_bps),
-                        total: loc::t_fmt("NetworkReceivedTotal", &[&received_total]),
+                        total: loc::t(loc::Key::NetworkReceivedTotal.arg(&received_total)),
                         samples: down_series,
                         accent: tones.blue,
                     },
                     right: TrafficColumn {
-                        label: loc::t("NetworkUpload"),
+                        label: upload_label.to_owned(),
                         speed: traffic_rate(net.tx_bps),
-                        total: loc::t_fmt("NetworkSentTotal", &[&sent_total]),
+                        total: loc::t(loc::Key::NetworkSentTotal.arg(&sent_total)),
                         samples: up_series,
                         accent: tones.mint,
                     },
                 },
                 FlyoutBlock::Spacer(12.0),
                 FlyoutBlock::StatRow {
-                    label: loc::t("NetworkConnection"),
+                    label: Cow::Borrowed(connection_label),
                     value: connection,
                 },
             ],
@@ -721,7 +759,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
     let mut blocks = vec![FlyoutBlock::PanelHeader {
         glyph: 0xE7B8,
         glyph_color: tones.mint,
-        title: loc::t("StoragePanelTitle"),
+        title: Cow::Borrowed(loc::t(loc::Key::StoragePanelTitle)),
         subtitle: None,
         action_id: None,
         action_glyph: None,
@@ -729,7 +767,9 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
     }];
 
     if state.drives.is_empty() {
-        blocks.push(FlyoutBlock::Note(loc::t("StorageNoFixedDrives")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::StorageNoFixedDrives,
+        ))));
     } else {
         for (idx, d) in state.drives.iter().take(6).enumerate() {
             let letter = d.letter.to_ascii_uppercase();
@@ -749,7 +789,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                 id: Some(STORAGE_DRIVE_BASE + idx as u32),
                 letter: format!("{letter}:"),
                 media_type: state.media_types.get(&letter).cloned(),
-                free_text: loc::t_fmt("StorageFreeSpace", &[&format_storage_gb(free_gb)]),
+                free_text: loc::t(loc::Key::StorageFreeSpace.arg(&format_storage_gb(free_gb))),
                 used_ratio,
                 reclaimable_ratio,
                 used_tone: storage_used_tone(&pal, utilization),
@@ -760,25 +800,31 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                     format_storage_gb(total_gb)
                 ),
                 reclaimable_text: (reclaim_bytes > 0).then(|| {
-                    loc::t_fmt(
-                        "StorageCleanableSpace",
-                        &[&format_cleanup_bytes(reclaim_bytes)],
+                    loc::t(
+                        loc::Key::StorageCleanableSpace.arg(&format_cleanup_bytes(reclaim_bytes)),
                     )
                 }),
             });
         }
         if state.drives.len() > 6 {
-            blocks.push(FlyoutBlock::Note(format!("+{}", state.drives.len() - 6)));
+            blocks.push(FlyoutBlock::Note(Cow::Owned(format!(
+                "+{}",
+                state.drives.len() - 6
+            ))));
         }
     }
 
     if !state.drives.is_empty() {
         blocks.push(FlyoutBlock::Spacer(1.0));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(STORAGE_TOGGLE_CLEANUP, loc::t("StorageDiskCleanup"), false)
-                .with_glyph(0xEA99)
-                .with_tone(tones.mint)
-                .with_full_width(true),
+            FlyoutButton::new(
+                STORAGE_TOGGLE_CLEANUP,
+                loc::t(loc::Key::StorageDiskCleanup),
+                false,
+            )
+            .with_glyph(0xEA99)
+            .with_tone(tones.mint)
+            .with_full_width(true),
         ]));
     }
 
@@ -793,28 +839,32 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
             StorageCleanupPhase::Collapsed => {}
             StorageCleanupPhase::Scanning => {
                 blocks.push(FlyoutBlock::DriveSelectorRow {
-                    label: loc::t("StorageFileTypes"),
+                    label: loc::t(loc::Key::StorageFileTypes).to_owned(),
                     selector_id: STORAGE_CYCLE_DRIVE,
                     drive_label,
                     multiple: state.drives.len() > 1,
                 });
-                blocks.push(FlyoutBlock::Note(loc::t("StorageScanning")));
+                blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::StorageScanning,
+                ))));
             }
             StorageCleanupPhase::Checklist => {
                 blocks.push(FlyoutBlock::DriveSelectorRow {
-                    label: loc::t("StorageFileTypes"),
+                    label: loc::t(loc::Key::StorageFileTypes).to_owned(),
                     selector_id: STORAGE_CYCLE_DRIVE,
                     drive_label,
                     multiple: state.drives.len() > 1,
                 });
                 let categories = state.active_categories();
                 if categories.is_empty() {
-                    blocks.push(FlyoutBlock::Note(loc::t("StorageCleanupEmpty")));
+                    blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                        loc::Key::StorageCleanupEmpty,
+                    ))));
                 } else {
                     for (idx, cat) in categories.iter().enumerate() {
                         blocks.push(FlyoutBlock::CleanupCheckbox {
                             id: STORAGE_CHECK_BASE + idx as u32,
-                            label: loc::t(cat.kind.label_key()),
+                            label: loc::t(cat.kind.label_key()).to_owned(),
                             size_text: format_cleanup_bytes(cat.bytes),
                             checked: state.checked.contains(&cat.kind),
                             accent: tones.mint,
@@ -822,12 +872,11 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                     }
                     let selected_bytes = state.selected_bytes();
                     let label = if selected_bytes > 0 {
-                        loc::t_fmt(
-                            "StorageCleanAmount",
-                            &[&format_cleanup_bytes(selected_bytes)],
+                        loc::t(
+                            loc::Key::StorageCleanAmount.arg(&format_cleanup_bytes(selected_bytes)),
                         )
                     } else {
-                        loc::t("StorageCleanSelected")
+                        loc::t(loc::Key::StorageCleanSelected).to_owned()
                     };
                     blocks.push(FlyoutBlock::Spacer(12.0));
                     blocks.push(FlyoutBlock::ButtonBar(vec![
@@ -840,26 +889,31 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
             }
             StorageCleanupPhase::Confirm => {
                 let amount = format_cleanup_bytes(state.selected_bytes());
-                let names: Vec<String> = state
+                let names: Vec<&str> = state
                     .active_categories()
                     .iter()
                     .filter(|cat| state.checked.contains(&cat.kind))
                     .map(|cat| loc::t(cat.kind.label_key()))
                     .collect();
-                blocks.push(FlyoutBlock::SectionHeading(loc::t_fmt(
-                    "StorageConfirmTitle",
-                    &[&amount, &drive_label],
-                )));
-                blocks.push(FlyoutBlock::Note(names.join(", ")));
+                blocks.push(FlyoutBlock::SectionHeading(Cow::Owned(loc::t(
+                    loc::Key::StorageConfirmTitle.args(&[&amount, &drive_label]),
+                ))));
+                blocks.push(FlyoutBlock::Note(Cow::Owned(names.join(", "))));
                 blocks.push(FlyoutBlock::Spacer(4.0));
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(STORAGE_CANCEL_CONFIRM, loc::t("Cancel"), false),
-                    FlyoutButton::new(STORAGE_CONFIRM_CLEAN, loc::t("StorageConfirmAction"), true)
-                        .with_tone(tones.amber),
+                    FlyoutButton::new(STORAGE_CANCEL_CONFIRM, loc::t(loc::Key::Cancel), false),
+                    FlyoutButton::new(
+                        STORAGE_CONFIRM_CLEAN,
+                        loc::t(loc::Key::StorageConfirmAction),
+                        true,
+                    )
+                    .with_tone(tones.amber),
                 ]));
             }
             StorageCleanupPhase::Cleaning => {
-                blocks.push(FlyoutBlock::Note(loc::t("StorageCleaning")));
+                blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::StorageCleaning,
+                ))));
             }
             StorageCleanupPhase::Done {
                 drive,
@@ -868,19 +922,17 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
             } => {
                 let drive_str = format!("{drive}:");
                 let freed_str = format_cleanup_bytes(*freed_bytes);
-                blocks.push(FlyoutBlock::SectionHeading(loc::t_fmt(
-                    "StorageFreedStatus",
-                    &[&drive_str, &freed_str],
-                )));
+                blocks.push(FlyoutBlock::SectionHeading(Cow::Owned(loc::t(
+                    loc::Key::StorageFreedStatus.args(&[&drive_str, &freed_str]),
+                ))));
                 if *skipped_files > 0 {
-                    blocks.push(FlyoutBlock::Note(loc::t_fmt(
-                        "StorageSkippedFilesNote",
-                        &[&skipped_files.to_string()],
-                    )));
+                    blocks.push(FlyoutBlock::Note(Cow::Owned(loc::t(
+                        loc::Key::StorageSkippedFilesNote.arg(&skipped_files.to_string()),
+                    ))));
                 }
                 blocks.push(FlyoutBlock::Spacer(4.0));
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(STORAGE_DONE, loc::t("StorageDone"), true)
+                    FlyoutButton::new(STORAGE_DONE, loc::t(loc::Key::StorageDone), true)
                         .with_tone(tones.blue)
                         .with_full_width(true),
                 ]));
@@ -890,7 +942,7 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
 
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: TEAM_A_FLYOUT_WIDTH_DIPS,
         blocks,
@@ -952,18 +1004,35 @@ pub fn spawn_drive_cleanup_scan(
         });
 }
 
+/// Reads drives after a cleanup through the shared poll snapshot: the cleanup
+/// invalidated the free-space readings, and the snapshot's freshness check
+/// decides whether a sample is needed or a concurrent one can be reused.
+fn drives_after_cleanup(snapshot: &Arc<Mutex<WidgetPollSnapshot>>) -> Vec<telemetry::DriveSpace> {
+    let mut snap = snapshot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    snap.invalidate();
+    snap.refresh_if_stale(true, false);
+    snap.fixed_drives().to_vec()
+}
+
 /// Spawns a non-blocking confirmed cleanup worker for the selected categories on `letter`.
 pub fn spawn_drive_cleanup_execute(
     shared: Arc<Mutex<StorageFlyoutState>>,
     letter: char,
     kinds: Vec<telemetry::CleanupCategoryKind>,
     notify: LiveUpdateHandle,
+    snapshot: Arc<Mutex<WidgetPollSnapshot>>,
 ) {
     let _ = std::thread::Builder::new()
         .name("otb-storage-clean".to_owned())
         .spawn(move || {
             let result = telemetry::clean_drive_categories(letter, &kinds);
-            let fresh_drives = telemetry::sample_drives();
+            // The cleanup changed free space, so the shared poll snapshot is
+            // invalidated and re-read through its own freshness check instead
+            // of a private disk scan: dock chips and island see the new values
+            // too, and a concurrent sample is reused.
+            let fresh_drives = drives_after_cleanup(&snapshot);
             let fresh_scan = telemetry::scan_drive_cleanup(letter);
             if let Ok(mut guard) = shared.lock() {
                 if !fresh_drives.is_empty() {
@@ -987,6 +1056,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cleanup_drive_read_goes_through_the_shared_snapshot() {
+        // WIDGET-12: the flyout used to run its own `sample_drives()` scan. It
+        // now invalidates and refreshes the shared snapshot, so the dock chips
+        // and the flyout read the same post-cleanup values.
+        let snapshot = Arc::new(Mutex::new(WidgetPollSnapshot::with_samples(
+            Vec::new(),
+            "EN".to_owned(),
+            Instant::now(),
+        )));
+        let before = snapshot.lock().unwrap().sampled_at();
+        let drives = drives_after_cleanup(&snapshot);
+        let shared = snapshot.lock().unwrap();
+        let sampled = shared.sampled_at();
+        let expected: Vec<char> = shared.fixed_drives().iter().map(|d| d.letter).collect();
+        drop(shared);
+        let actual: Vec<char> = drives.iter().map(|d| d.letter).collect();
+        assert_ne!(sampled, before, "cleanup forces a re-read");
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn stats_session_tab_switch_sort_toggle_and_pause_work() {
         let mut runtime = WidgetRuntime {
             cpu_pct: 22,
@@ -1003,8 +1093,20 @@ mod tests {
             runtime.stats.ram_history.push(0.52);
         }
         if let Ok(mut top) = runtime.stats_top.lock() {
-            top.push(("alpha".to_owned(), None, 1_000_000_000, Some(1.4)));
-            top.push(("beta".to_owned(), None, 5_000_000_000, Some(3.2)));
+            top.push(TopProcessRow {
+                name: "alpha".to_owned(),
+                bytes: 1_000_000_000,
+                cpu_percent: Some(1.4),
+                gpu_percent: Some(0.0),
+                ..TopProcessRow::default()
+            });
+            top.push(TopProcessRow {
+                name: "beta".to_owned(),
+                bytes: 5_000_000_000,
+                cpu_percent: Some(3.2),
+                gpu_percent: Some(12.5),
+                ..TopProcessRow::default()
+            });
         }
         let settings = DockSettings::default();
         let mut session = StatsFlyoutSession::new(false, StatsProcessSort::Memory);
@@ -1072,6 +1174,7 @@ mod tests {
         let runtime = WidgetRuntime::default();
         let session = StatsFlyoutSession::default();
         let spec = runtime.build_stats_spec_with_session(&session, &DockSettings::default(), true);
+        assert_eq!(spec.width_dips, STATS_FLYOUT_WIDTH_DIPS);
         let tabs = spec.blocks.iter().find_map(|b| match b {
             FlyoutBlock::MetricTabs(tabs) => Some(tabs),
             _ => None,
@@ -1260,39 +1363,25 @@ mod tests {
             ));
         }
         let mut icons = process_icons::review_icons(7);
+        let review_rows = [
+            ("Browser", 7_480_000_000u64, 1.4f32, 31.2f32),
+            ("Code Editor", 5_160_000_000, 3.2, 4.8),
+            ("Analyzer", 4_650_000_000, 2.8, 0.0),
+            ("Language Server", 2_190_000_000, 0.6, 0.4),
+            ("Game Client", 1_060_000_000, 0.0, 62.7),
+            ("Chat App", 946_000_000, 1.1, 2.6),
+            ("Music Player", 384_000_000, 0.5, 0.0),
+        ];
         if let Ok(mut top) = runtime.stats_top.lock() {
-            top.push(("Browser".to_owned(), icons.next(), 7_480_000_000, Some(1.4)));
-            top.push((
-                "Code Editor".to_owned(),
-                icons.next(),
-                5_160_000_000,
-                Some(3.2),
-            ));
-            top.push((
-                "Analyzer".to_owned(),
-                icons.next(),
-                4_650_000_000,
-                Some(2.8),
-            ));
-            top.push((
-                "Language Server".to_owned(),
-                icons.next(),
-                2_190_000_000,
-                Some(0.6),
-            ));
-            top.push((
-                "Game Client".to_owned(),
-                icons.next(),
-                1_060_000_000,
-                Some(0.0),
-            ));
-            top.push(("Chat App".to_owned(), icons.next(), 946_000_000, Some(1.1)));
-            top.push((
-                "Music Player".to_owned(),
-                icons.next(),
-                384_000_000,
-                Some(0.5),
-            ));
+            for (name, bytes, cpu, gpu) in review_rows {
+                top.push(TopProcessRow {
+                    name: name.to_owned(),
+                    icon: icons.next(),
+                    bytes,
+                    cpu_percent: Some(cpu),
+                    gpu_percent: Some(gpu),
+                });
+            }
         }
 
         let mut stats_session = StatsFlyoutSession::new(false, StatsProcessSort::Memory);

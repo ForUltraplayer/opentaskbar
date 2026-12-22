@@ -8,9 +8,10 @@
 #![allow(clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
 
-use opentaskbar_core::i18n as loc;
+use opentaskbar_core::i18n::{self as loc, StrTranslationExt as _};
 use opentaskbar_core::settings::DockSettings;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -251,55 +252,6 @@ fn cached_tray_snapshot(
     })
 }
 
-/// Pre-warms the Background Apps snapshot cache once on a background thread
-/// during startup so even the first click opens immediately without a loading stall.
-pub(super) fn warm_tray_snapshot_cache() {
-    if last_tray_snapshot_cell()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some()
-    {
-        return;
-    }
-    let _ = std::thread::Builder::new()
-        .name("otb-tray-warm".to_owned())
-        .spawn(|| {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // Give running apps time to respond to the startup `TaskbarCreated`
-                // broadcast so the warmed cache carries live `tray_hwnd` +
-                // `callback_message` handles on the very first right-click.
-                std::thread::sleep(std::time::Duration::from_millis(800));
-                if live_tray::snapshot().is_empty() {
-                    return;
-                }
-                let apps = enumerate_background_apps();
-                let rows = build_tray_flyout_rows(&apps, &[], false);
-                let paths: Vec<String> = rows.iter().map(|row| row.path.clone()).collect();
-                let icons = icon_cache::resolve_batch_raw(&paths)
-                    .into_iter()
-                    .filter_map(|(path, raw)| {
-                        raw.map(|raw| {
-                            (
-                                path,
-                                FlyoutIcon {
-                                    width: raw.width,
-                                    height: raw.height,
-                                    bgra: raw.pixels.to_vec(),
-                                },
-                            )
-                        })
-                    })
-                    .collect();
-                let mut guard = last_tray_snapshot_cell()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if guard.is_none() {
-                    *guard = Some(TrayFlyoutSnapshot { apps, rows, icons });
-                }
-            }));
-        });
-}
-
 /// What the Background Apps flyout shows. The first open of a process starts
 /// on the icon grid; later opens return to the last view the user chose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -376,7 +328,7 @@ fn process_tray_snapshot_request(request: TraySnapshotRequest) {
                         FlyoutIcon {
                             width: raw.width,
                             height: raw.height,
-                            bgra: raw.pixels.to_vec(),
+                            bgra: raw.pixels.clone(),
                         },
                     )
                 })
@@ -688,16 +640,16 @@ pub(super) fn friendly_name(exe_path: &str) -> String {
 }
 
 fn stem_name(exe_path: &str) -> String {
-    let fallback = loc::t("TrayAppNameFallback");
+    let fallback = loc::t(loc::Key::TrayAppNameFallback);
     let stem = Path::new(exe_path)
         .file_stem()
         .and_then(|s| s.to_str())
         .map(str::to_owned)
-        .unwrap_or_else(|| fallback.clone());
+        .unwrap_or_else(|| fallback.to_owned());
     let mut chars = stem.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => fallback,
+        None => fallback.to_owned(),
     }
 }
 
@@ -1095,23 +1047,29 @@ fn attach_hwnd_fallbacks_with_snapshot(
     windows: &[RunningWindow],
     processes: &mut RunningProcessMap,
 ) {
-    let mut preferred = Vec::with_capacity(apps.len());
     for app in apps.iter_mut() {
         if app.pid == 0 {
             let (pid, _) = processes.resolve_live_pid(&app.exe_path);
             app.pid = pid;
         }
-        if app.hwnd != 0 {
-            preferred.push(0);
-            continue;
-        }
-        preferred.push(if app.pid == 0 {
-            0
-        } else {
-            tracker::find_app_window(app.pid).unwrap_or(0)
-        });
     }
+    let preferred = preferred_app_hwnds(apps);
     apply_hwnd_fallback(apps, windows, &preferred);
+}
+
+/// Pure-lookup wrapper: resolve every row that still lacks an HWND with one
+/// shared enumeration instead of a full window walk per row. Entries that are
+/// already resolved (or have no process) stay zero.
+fn preferred_app_hwnds(apps: &[BackgroundApp]) -> Vec<usize> {
+    let pids: Vec<u32> = apps
+        .iter()
+        .map(|app| if app.hwnd == 0 { app.pid } else { 0 })
+        .collect();
+    let resolved = tracker::find_app_windows(&pids);
+    pids.iter()
+        .zip(resolved)
+        .map(|(&pid, hwnd)| if pid == 0 { 0 } else { hwnd })
+        .collect()
 }
 
 /// Pure: removes stale non-running rows (`pid == 0`) and deduplicates identical
@@ -1432,10 +1390,20 @@ pub(crate) fn merge_live_and_registry_apps(
 
 /// Lists background apps after removing OpenTaskbar's own processes and descendants.
 pub fn enumerate_background_apps() -> Vec<BackgroundApp> {
+    enumerate_background_apps_with_artwork(true)
+}
+
+/// Identity-only listing for callers that never read tray artwork (periodic pin
+/// validation): skips decoding every registry icon snapshot.
+fn enumerate_background_apps_identity_only() -> Vec<BackgroundApp> {
+    enumerate_background_apps_with_artwork(false)
+}
+
+fn enumerate_background_apps_with_artwork(with_artwork: bool) -> Vec<BackgroundApp> {
     let mut processes = RunningProcessMap::capture();
     let self_pid = std::process::id();
     let self_exe = current_exe_lower();
-    enumerate_background_apps_unfiltered(&mut processes)
+    enumerate_background_apps_unfiltered(&mut processes, with_artwork)
         .into_iter()
         .filter(|app| {
             !is_own_process_entry(
@@ -1449,7 +1417,10 @@ pub fn enumerate_background_apps() -> Vec<BackgroundApp> {
         .collect()
 }
 
-fn enumerate_background_apps_unfiltered(processes: &mut RunningProcessMap) -> Vec<BackgroundApp> {
+fn enumerate_background_apps_unfiltered(
+    processes: &mut RunningProcessMap,
+    with_artwork: bool,
+) -> Vec<BackgroundApp> {
     let windows: Vec<RunningWindow> = tracker::enumerate_windows();
     // Only eligible windows may become app rows, but the unfiltered snapshot is
     // kept for HWND fallback: a tray-only app's menu may live on a hidden HWND.
@@ -1462,7 +1433,12 @@ fn enumerate_background_apps_unfiltered(processes: &mut RunningProcessMap) -> Ve
     let live = live_tray::snapshot();
     let observed = live_tray::observed_pin_keys();
     let registry_icons = || {
-        tray_host::enumerate_tray_icons_with_artwork()
+        let icons = if with_artwork {
+            tray_host::enumerate_tray_icons_with_artwork()
+        } else {
+            tray_host::enumerate_tray_icons()
+        };
+        icons
             .into_iter()
             .filter(|icon| {
                 !observed.contains(&icon.key)
@@ -1478,16 +1454,7 @@ fn enumerate_background_apps_unfiltered(processes: &mut RunningProcessMap) -> Ve
         Vec::new()
     } else {
         let mut apps = build_background_apps_from_live(live, &app_windows, resolve_stable_app_name);
-        let preferred: Vec<usize> = apps
-            .iter()
-            .map(|app| {
-                if app.hwnd != 0 || app.pid == 0 {
-                    0
-                } else {
-                    tracker::find_app_window(app.pid).unwrap_or(0)
-                }
-            })
-            .collect();
+        let preferred = preferred_app_hwnds(&apps);
         apply_hwnd_fallback(&mut apps, &windows, &preferred);
         apps
     };
@@ -1648,7 +1615,7 @@ fn dispatch_tray_activation(generation: usize, action: impl FnOnce(usize, POINT)
         .spawn(move || action(generation, point))
     {
         opentaskbar_core::log::warn(format!("Tray activation worker failed to start: {error}"));
-        show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+        show_action_error(0, loc::t(loc::Key::ErrorOpenBackgroundApp));
     }
 }
 
@@ -1784,7 +1751,7 @@ fn activate_background_app(
     }
     if !verified_pid && !exact {
         if double_click.is_none() && activation_is_current(generation) {
-            show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+            show_action_error(0, loc::t(loc::Key::ErrorOpenBackgroundApp));
         }
         return;
     }
@@ -1907,7 +1874,7 @@ fn activate_background_app(
             return;
         }
         if gesture_is_current() {
-            show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+            show_action_error(0, loc::t(loc::Key::ErrorOpenBackgroundApp));
         }
         return;
     }
@@ -1919,7 +1886,7 @@ fn activate_background_app(
     // A verified running app may refuse or take time to restore. Starting a
     // second instance is not a valid recovery from that failure.
     if activation_is_current(generation) {
-        show_action_error(0, &loc::t("ErrorOpenBackgroundApp"));
+        show_action_error(0, loc::t(loc::Key::ErrorOpenBackgroundApp));
     }
 }
 
@@ -1932,7 +1899,7 @@ fn open_pinned_app_for_generation(owner_hwnd: usize, pin_key: &str, generation: 
         return;
     }
     if pin_key.trim().is_empty() {
-        show_action_error(owner_hwnd, &loc::t("ErrorOpenBackgroundApp"));
+        show_action_error(owner_hwnd, loc::t(loc::Key::ErrorOpenBackgroundApp));
         return;
     }
     let pin_key = pin_key.to_owned();
@@ -2030,7 +1997,7 @@ pub(crate) fn fallback_active_pins(pins: &[String]) -> Vec<String> {
     if pins.is_empty() {
         return Vec::new();
     }
-    let apps = enumerate_background_apps();
+    let apps = enumerate_background_apps_identity_only();
     pins.iter()
         .filter(|pin| match_pinned_app(&apps, pin).is_some())
         .cloned()
@@ -2038,7 +2005,19 @@ pub(crate) fn fallback_active_pins(pins: &[String]) -> Vec<String> {
 }
 
 pub(crate) fn live_pin_surface_key(pin: &str) -> String {
-    format!("tray-live:{pin}")
+    let mut key = String::new();
+    live_pin_surface_key_into(pin, &mut key);
+    key
+}
+
+/// Same key, written into an existing buffer so per-frame callers can keep it
+/// across frames instead of formatting (and allocating) a new `String` each time.
+pub(crate) fn live_pin_surface_key_into(pin: &str, out: &mut String) {
+    const PREFIX: &str = "tray-live:";
+    out.clear();
+    out.reserve(PREFIX.len() + pin.len());
+    out.push_str(PREFIX);
+    out.push_str(pin);
 }
 
 fn match_pinned_app<'a>(apps: &'a [BackgroundApp], pin_key: &str) -> Option<&'a BackgroundApp> {
@@ -2274,23 +2253,28 @@ fn build_row_fallback_entries(
     can_terminate: bool,
     pinned: bool,
 ) -> Vec<MenuEntry> {
-    let mut entries = vec![MenuEntry::item(1, MenuIcon::Play, loc::t("Open"))];
+    let pin_key = if pinned {
+        loc::Key::UnpinTrayIcon
+    } else {
+        loc::Key::PinApplication
+    };
+    let [open_label, pin_label] = loc::t([loc::Key::Open, pin_key]);
+    let mut entries = vec![MenuEntry::item(1, MenuIcon::Play, open_label)];
     if has_window {
-        entries.push(MenuEntry::item(3, MenuIcon::Close, loc::t("CloseWindow")));
+        entries.push(MenuEntry::item(
+            3,
+            MenuIcon::Close,
+            loc::t(loc::Key::CloseWindow),
+        ));
     }
     if can_terminate {
         entries.push(MenuEntry::destructive(
             4,
             MenuIcon::Close,
-            loc::t("Terminate"),
+            loc::t(loc::Key::Terminate),
         ));
     }
     entries.push(MenuEntry::Separator);
-    let pin_label = if pinned {
-        loc::t("UnpinTrayIcon")
-    } else {
-        loc::t("PinApplication")
-    };
     entries.push(MenuEntry::item(2, MenuIcon::Pin, pin_label));
     entries
 }
@@ -2403,13 +2387,13 @@ pub(super) fn show_pinned_app_menu(
         Some(1) => open_pinned_app(owner_hwnd, pin_key),
         Some(2) => return true,
         Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, hwnd_pid, &exe_path) => {
-            show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
+            show_action_error(owner_hwnd, loc::t(loc::Key::ErrorAppGracefulClose));
         }
         Some(4)
             if can_terminate
                 && !terminate_pid(pid, &exe_path, app.as_ref().map_or(0, |a| a.tray_hwnd)) =>
         {
-            show_action_error(owner_hwnd, &loc::t("ErrorAppTerminateFailed"));
+            show_action_error(owner_hwnd, loc::t(loc::Key::ErrorAppTerminateFailed));
         }
         _ => {}
     }
@@ -2991,12 +2975,16 @@ fn begin_stop(
 
 fn stop_status_note(status: &StopStatus) -> Option<String> {
     if let Some(name) = status.running.as_deref() {
-        return Some(loc::t_fmt("TrayStopping", &[name]));
+        return Some(loc::t(loc::Key::TrayStopping.arg(name)));
     }
     status.last.as_ref().map(|(name, outcome)| match outcome {
-        StopOutcome::Stopped => loc::t_fmt("TrayStopSucceeded", &[name]),
-        StopOutcome::Restarted(pid) => loc::t_fmt("TrayStopRestarted", &[name, &pid.to_string()]),
-        StopOutcome::StillRunning | StopOutcome::Failed => loc::t("ErrorAppTerminateFailed"),
+        StopOutcome::Stopped => loc::t(loc::Key::TrayStopSucceeded.arg(name)),
+        StopOutcome::Restarted(pid) => {
+            loc::t(loc::Key::TrayStopRestarted.args(&[name, &pid.to_string()]))
+        }
+        StopOutcome::StillRunning | StopOutcome::Failed => {
+            loc::t(loc::Key::ErrorAppTerminateFailed).to_owned()
+        }
     })
 }
 
@@ -3026,7 +3014,8 @@ fn build_live_tray_spec(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(note) = stop_status_note(&status) {
         let index = usize::from(!spec.blocks.is_empty());
-        spec.blocks.insert(index, FlyoutBlock::Note(note));
+        spec.blocks
+            .insert(index, FlyoutBlock::Note(Cow::Owned(note)));
     }
     spec
 }
@@ -3079,7 +3068,7 @@ fn row_icon(
         .map(|image| FlyoutIcon {
             width: image.width,
             height: image.height,
-            bgra: image.pixels.to_vec(),
+            bgra: image.pixels.clone(),
         })
         .or_else(|| snapshot.icons.get(&row.path).cloned())
 }
@@ -3120,12 +3109,12 @@ fn tray_grid_cells(
 }
 
 fn tray_note(snapshot: Option<&TrayFlyoutSnapshot>, state: &TrayDiscoveryState) -> FlyoutBlock {
-    FlyoutBlock::Note(loc::t(match state {
-        _ if snapshot.is_some() => "TrayEmpty",
-        TrayDiscoveryState::Loading => "QuickLoading",
-        TrayDiscoveryState::Failed => "SystemDataUnavailable",
-        TrayDiscoveryState::Ready(_) => "TrayEmpty",
-    }))
+    FlyoutBlock::Note(Cow::Borrowed(loc::t(match state {
+        _ if snapshot.is_some() => loc::Key::TrayEmpty,
+        TrayDiscoveryState::Loading => loc::Key::QuickLoading,
+        TrayDiscoveryState::Failed => loc::Key::SystemDataUnavailable,
+        TrayDiscoveryState::Ready(_) => loc::Key::TrayEmpty,
+    })))
 }
 
 fn build_tray_flyout_spec(
@@ -3152,12 +3141,12 @@ fn build_tray_grid_spec(
     };
     let mut blocks = vec![content, FlyoutBlock::Separator];
     blocks.extend(tray_grid_actions(
-        loc::t("TrayManageApps"),
-        loc::t("WindowsTray"),
+        loc::t(loc::Key::TrayManageApps),
+        loc::t(loc::Key::WindowsTray),
     ));
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 336.0,
         blocks,
@@ -3166,11 +3155,11 @@ fn build_tray_grid_spec(
 
 /// The two actions below the grid: side by side when both labels fit, otherwise
 /// one full-width button each, so long translations are never cut off.
-fn tray_grid_actions(manage: String, system_tray: String) -> Vec<FlyoutBlock> {
-    let fits = flyout::button_pair_fits([&manage, &system_tray], 304.0);
+fn tray_grid_actions(manage: &str, system_tray: &str) -> Vec<FlyoutBlock> {
+    let fits = flyout::button_pair_fits([manage, system_tray], 304.0);
     let mut buttons = [
-        FlyoutButton::new(MANAGE_APPS_ID, manage, false).with_glyph(0xE8FD),
-        FlyoutButton::new(WINDOWS_TRAY_ID, system_tray, false).with_glyph(0xE712),
+        FlyoutButton::new(MANAGE_APPS_ID, manage.to_owned(), false).with_glyph(0xE8FD),
+        FlyoutButton::new(WINDOWS_TRAY_ID, system_tray.to_owned(), false).with_glyph(0xE712),
     ];
     if fits {
         return vec![FlyoutBlock::ButtonBar(buttons.into())];
@@ -3188,10 +3177,21 @@ fn build_tray_list_spec(
     state: &TrayDiscoveryState,
     pinned_paths: &[String],
 ) -> FlyoutSpec {
+    let [
+        show_grid_label,
+        task_manager_label,
+        windows_tray_label,
+        tray_apps_label,
+    ] = loc::t([
+        loc::Key::TrayShowIconGrid,
+        loc::Key::TaskManager,
+        loc::Key::WindowsTray,
+        loc::Key::TrayApps,
+    ]);
     let mut blocks = vec![FlyoutBlock::HeaderAction {
         id: SHOW_GRID_ID,
         glyph: 0xF0E2,
-        label: loc::t("TrayShowIconGrid"),
+        label: show_grid_label.to_owned(),
     }];
     let live_icons = live_tray::cached_snapshot();
     let apps = snapshot.map_or(&[][..], |snapshot| snapshot.apps.as_slice());
@@ -3225,23 +3225,19 @@ fn build_tray_list_spec(
         blocks.push(tray_note(None, state));
     }
     if snapshot.is_some_and(|snapshot| snapshot.rows.is_empty()) {
-        blocks.push(FlyoutBlock::Note(loc::t("TrayEmpty")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::TrayEmpty,
+        ))));
     }
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::ButtonBar(vec![
-        FlyoutButton::new(TASK_MANAGER_ID, loc::t("TaskManager"), false).with_glyph(0xE9D9),
-        FlyoutButton::new(WINDOWS_TRAY_ID, loc::t("WindowsTray"), false).with_glyph(0xE712),
+        FlyoutButton::new(TASK_MANAGER_ID, task_manager_label, false).with_glyph(0xE9D9),
+        FlyoutButton::new(WINDOWS_TRAY_ID, windows_tray_label, false).with_glyph(0xE712),
     ]));
-    let subtitle = snapshot.map(|_| {
-        if apps.len() == 1 {
-            loc::t("TrayAppsRunningOne")
-        } else {
-            loc::t_fmt("TrayAppsRunningMany", &[&apps.len().to_string()])
-        }
-    });
+    let subtitle = snapshot.map(|_| loc::t("TrayAppsRunning".count(apps.len() as i64)));
     FlyoutSpec {
         atmosphere: None,
-        title: loc::t("TrayApps"),
+        title: Cow::Borrowed(tray_apps_label),
         subtitle,
         width_dips: 336.0,
         blocks,
@@ -3462,7 +3458,7 @@ pub(super) fn open_background_apps_flyout(
                 return false;
             }
             Some(3) if live_hwnd != 0 && !close_window_if_matching(live_hwnd, pid, exe_path) => {
-                show_action_error(owner_hwnd, &loc::t("ErrorAppGracefulClose"));
+                show_action_error(owner_hwnd, loc::t(loc::Key::ErrorAppGracefulClose));
             }
             Some(4) if can_terminate => {
                 if let Some(app) = live_app {

@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::semicolon_if_nothing_returned)]
+use crate::dock::dcomp::counters::{Counter, record};
 use crate::dock::dcomp::*;
 use opentaskbar_design::fonts::TextCache;
 
@@ -73,28 +74,53 @@ impl ChipCardStyle {
     }
 
     fn resolve_for(chrome: ChipChrome, orientation: ChipCardOrientation) -> Self {
-        let themed = if design::theme::has_active_theme_customization() {
-            let card = ThemedChipCard {
-                fill: custom_surface_rgba(&["DockWidgetSurface", "WidgetCard"]),
-                hover: custom_surface_rgba(&["WidgetCardHover", "SurfaceHover"]),
-                pressed: custom_surface_rgba(&["WidgetCardPressed", "SurfacePressed"]),
-                stroke: custom_token_rgba(&["WidgetCardStroke"]),
-                radius: custom_token_radius(&["DockWidgetRadius"]),
+        // One locked snapshot for every role this style needs (fill/hover/pressed/
+        // stroke/radius/surface) instead of one lock per lookup.
+        let (themed, surface) = design::theme::read(|reader| {
+            let themed = if reader.has_customization() {
+                let card = ThemedChipCard {
+                    fill: reader
+                        .custom(&["DockWidgetSurface", "WidgetCard"])
+                        .and_then(|value| design::theme::token_rgba(&value)),
+                    hover: reader
+                        .custom(&["WidgetCardHover", "SurfaceHover"])
+                        .and_then(|value| design::theme::token_rgba(&value)),
+                    pressed: reader
+                        .custom(&["WidgetCardPressed", "SurfacePressed"])
+                        .and_then(|value| design::theme::token_rgba(&value)),
+                    stroke: reader
+                        .custom_visible(&["WidgetCardStroke"])
+                        .and_then(|value| design::theme::token_rgba(&value)),
+                    radius: reader
+                        .custom(&["DockWidgetRadius"])
+                        .and_then(|value| match value {
+                            design::tokens::TokenValue::CornerRadius(corner) => {
+                                Some(corner.representative() as f32)
+                            }
+                            design::tokens::TokenValue::Double(value) if value.is_finite() => {
+                                Some(value.round() as f32)
+                            }
+                            _ => None,
+                        })
+                        .filter(|value| value.is_finite() && *value >= 0.0)
+                        .map(|value| value.min(64.0)),
+                };
+                let any = card.fill.is_some()
+                    || card.hover.is_some()
+                    || card.pressed.is_some()
+                    || card.stroke.is_some()
+                    || card.radius.is_some();
+                any.then_some(card)
+            } else {
+                None
             };
-            let any = card.fill.is_some()
-                || card.hover.is_some()
-                || card.pressed.is_some()
-                || card.stroke.is_some()
-                || card.radius.is_some();
-            any.then_some(card)
-        } else {
-            None
-        };
+            (themed, reader.style(design::theme::SurfaceKind::Widget))
+        });
         Self {
             chrome,
             orientation,
             themed,
-            surface: design::theme::ThemeManager::get_surface(design::theme::SurfaceKind::Widget),
+            surface,
         }
     }
 
@@ -150,15 +176,6 @@ pub fn preview_chip_radius(height: f32) -> f32 {
 /// cannot render as text or a stroke, so it counts as unset there.
 pub fn custom_token_rgba(keys: &[&str]) -> Option<design::tokens::Rgba> {
     design::theme::resolve_custom_token_alias_visible(keys)
-        .and_then(|value| design::theme::token_rgba(&value))
-}
-
-/// Surface-role override colour: an explicitly transparent brush is meaningful
-/// (it hides that layer), so it is kept as `Some(Rgba { a: 0, .. })` instead of
-/// being treated as unset. Mirrors the surface half of
-/// [`design::theme::token_rgba`]'s transparency policy.
-pub fn custom_surface_rgba(keys: &[&str]) -> Option<design::tokens::Rgba> {
-    design::theme::resolve_custom_token_alias(keys)
         .and_then(|value| design::theme::token_rgba(&value))
 }
 
@@ -334,6 +351,7 @@ impl VisualNode {
         };
         let key = [sx, sy, tx, ty, angle, center.0, center.1];
         if self.state.matrix.get() == Some(key) {
+            record(Counter::PropertyDeduplicated);
             return;
         }
         let [m11, m12, m21, m22, m31, m32] = rotated_matrix(sx, sy, tx, ty, angle, center);
@@ -350,6 +368,7 @@ impl VisualNode {
             if self.transform.SetMatrix(&mat).is_ok() {
                 self.state.matrix.set(Some(key));
                 self.dirty.set(true);
+                record(Counter::PropertyUpdated);
             }
         }
     }
@@ -371,6 +390,7 @@ impl VisualNode {
         unsafe {
             let key = surface.map_or(0, |s| s.as_raw() as usize);
             if self.state.content.get() == Some(key) {
+                record(Counter::PropertyDeduplicated);
                 return Ok(());
             }
             match surface {
@@ -379,6 +399,7 @@ impl VisualNode {
             }?;
             self.state.content.set(Some(key));
             self.dirty.set(true);
+            record(Counter::PropertyUpdated);
             Ok(())
         }
     }
@@ -389,6 +410,7 @@ impl VisualNode {
         }
         let opacity = opacity.clamp(0.0, 1.0);
         if self.state.alpha.get() == Some(opacity) {
+            record(Counter::PropertyDeduplicated);
             return;
         }
         if let Some(visual) = &self.opacity {
@@ -397,6 +419,7 @@ impl VisualNode {
                 if visual.SetOpacity2(opacity).is_ok() {
                     self.state.alpha.set(Some(opacity));
                     self.dirty.set(true);
+                    record(Counter::PropertyUpdated);
                 }
             }
         }
@@ -405,9 +428,14 @@ impl VisualNode {
     pub fn set_clip(&self, clip: &IDCompositionRectangleClip) {
         unsafe {
             let key = clip.as_raw() as usize;
-            if self.state.clip.get() != Some(key) && self.visual.SetClip(clip).is_ok() {
+            if self.state.clip.get() == Some(key) {
+                record(Counter::PropertyDeduplicated);
+                return;
+            }
+            if self.visual.SetClip(clip).is_ok() {
                 self.state.clip.set(Some(key));
                 self.dirty.set(true);
+                record(Counter::PropertyUpdated);
             }
         }
     }
@@ -434,6 +462,12 @@ pub struct PillNodes {
     pub center: VisualNode,
     pub right: VisualNode,
     pub cap_w_px: f32,
+    /// Pixel height of the current pieces; a repaint reuses the surfaces while
+    /// the size still matches.
+    pub(crate) height_px: u32,
+    /// Surfaces behind the three pieces (left, center, right), kept so a theme
+    /// repaint can redraw in place instead of allocating new GPU textures.
+    pub(crate) surfaces: [IDCompositionSurface; 3],
 }
 
 impl PillNodes {
@@ -487,29 +521,200 @@ impl PillNodes {
 pub(crate) type ChipTextWidthCache =
     TextCache<(u16, bool, bool, u16), TextCache<String, f32, 256>, 32>;
 
+/// Layouts cached for one text format. The format is kept alive so its address
+/// stays a unique cache key for as long as any of its layouts are cached.
+pub(crate) struct FormatLayouts {
+    pub(crate) _format: IDWriteTextFormat,
+    pub(crate) layouts: TextCache<String, IDWriteTextLayout, 8>,
+}
+
+/// Cached DirectWrite layouts keyed by format address, then text.
+///
+/// Chip surfaces repaint on every animation tick (the charging battery runs at
+/// 15 Hz) while their labels rarely change; reusing the shaped layout removes a
+/// full shaping pass per unchanged line. Every user re-applies max width/height
+/// before measuring or drawing, so one layout serves both and survives repaints.
+pub(crate) type ChipTextLayoutCache = TextCache<usize, FormatLayouts, 32>;
+
+/// Chip text-format cache key: `(size_half_pt, bold, mono, align, locale)`.
+/// The locale is part of the key so switching language never reuses a format
+/// created with another language's reading direction or font shaping.
+pub(crate) type TextFormatKey = (u16, bool, bool, u8, &'static str);
+
+thread_local! {
+    // Immutable DirectWrite text formats shared by every engine on this thread.
+    // `IDWriteTextFormat` is documented as possibly not thread-safe and COM
+    // objects are apartment-bound, so cross-thread sharing would need
+    // marshalling; every dock, island, flyout and Alt-Tab engine lives on the UI
+    // thread and shares these instead of creating a copy per engine.
+    pub(crate) static TEXT_FORMATS: RefCell<TextCache<TextFormatKey, IDWriteTextFormat, 128>> =
+        RefCell::default();
+    // Fluent icon glyph formats keyed by `font_size.to_bits()`; same thread affinity.
+    pub(crate) static GLYPH_FORMATS: RefCell<TextCache<u32, IDWriteTextFormat, 128>> =
+        RefCell::default();
+}
+
+/// Process-wide chip text widths. Pure metrics keyed by format properties and
+/// text, so every engine (and monitor) shares one measured result.
+static CHIP_TEXT_WIDTHS: std::sync::LazyLock<std::sync::Mutex<ChipTextWidthCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(TextCache::default()));
+
+pub(crate) fn with_text_formats<R>(
+    f: impl FnOnce(&mut TextCache<TextFormatKey, IDWriteTextFormat, 128>) -> R,
+) -> R {
+    TEXT_FORMATS.with_borrow_mut(f)
+}
+
+pub(crate) fn with_glyph_formats<R>(
+    f: impl FnOnce(&mut TextCache<u32, IDWriteTextFormat, 128>) -> R,
+) -> R {
+    GLYPH_FORMATS.with_borrow_mut(f)
+}
+
+pub(crate) fn with_chip_text_widths<R>(f: impl FnOnce(&mut ChipTextWidthCache) -> R) -> Option<R> {
+    CHIP_TEXT_WIDTHS.lock().ok().map(|mut cache| f(&mut cache))
+}
+
+/// Drops every shared text format and measured width, e.g. after a font or
+/// language change. Per-engine layout caches are cleared by their engine.
+pub(crate) fn clear_shared_text_caches() {
+    with_glyph_formats(TextCache::clear);
+    with_text_formats(TextCache::clear);
+    let _ = with_chip_text_widths(TextCache::clear);
+}
+
+/// Bound on GPU bitmaps retained for widget icon artwork.
+const WIDGET_ICON_BITMAP_CACHE_ENTRIES: usize = 64;
+const WIDGET_ICON_BITMAP_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+struct WidgetIconBitmapEntry {
+    stamp: u64,
+    /// Kept so neither the decoded buffer's address nor its pixels can be
+    /// recycled while the bitmap that was uploaded from them is cached.
+    icon: Arc<(u32, u32, Vec<u8>)>,
+    bitmap: ID2D1Bitmap,
+}
+
+/// Uploaded widget-icon bitmaps keyed by the shared decoded buffer.
+///
+/// A repaint of an unchanged asset icon (media covers, theme icon chips) used
+/// to create a fresh `ID2D1Bitmap` and re-upload its pixels every time. The
+/// entry keeps the decoded `Arc` and the render target that created the
+/// bitmap, so an address can never be reused by different pixels or a
+/// different target: any target change clears the cache.
+#[derive(Default)]
+pub(crate) struct WidgetIconBitmapCache {
+    target: Option<ID2D1RenderTarget>,
+    entries: HashMap<(usize, u32, u32), WidgetIconBitmapEntry>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl WidgetIconBitmapCache {
+    /// Returns `icon` uploaded on `dc`, reusing the previous upload when the
+    /// same buffer is drawn again on the same target.
+    pub(crate) fn bitmap(
+        &mut self,
+        dc: &ID2D1RenderTarget,
+        icon: &Arc<(u32, u32, Vec<u8>)>,
+    ) -> Option<ID2D1Bitmap> {
+        if self
+            .target
+            .as_ref()
+            .is_none_or(|target| target.as_raw() != dc.as_raw())
+        {
+            self.entries.clear();
+            self.bytes = 0;
+            self.target = Some(dc.clone());
+        }
+        let (width, height, pixels) = &**icon;
+        let key = (Arc::as_ptr(icon) as usize, *width, *height);
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.stamp = self.clock;
+            return Some(entry.bitmap.clone());
+        }
+        let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let pitch = bgra_upload_pitch(*width, *height, pixels.len())?;
+        // SAFETY: `pitch` validates the buffer length for these dimensions and
+        // `dc` is live for the duration of the caller's paint.
+        let bitmap = unsafe {
+            dc.CreateBitmap(
+                D2D_SIZE_U {
+                    width: *width,
+                    height: *height,
+                },
+                Some(pixels.as_ptr().cast()),
+                pitch,
+                &raw const props,
+            )
+        }
+        .ok()?;
+        let bytes = pixels.len();
+        if bytes <= WIDGET_ICON_BITMAP_CACHE_BYTES {
+            while self.entries.len() >= WIDGET_ICON_BITMAP_CACHE_ENTRIES
+                || self.bytes.saturating_add(bytes) > WIDGET_ICON_BITMAP_CACHE_BYTES
+            {
+                let Some(oldest) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.stamp)
+                    .map(|(key, _)| *key)
+                else {
+                    break;
+                };
+                if let Some(removed) = self.entries.remove(&oldest) {
+                    self.bytes = self.bytes.saturating_sub(removed.icon.2.len());
+                }
+            }
+            self.bytes = self.bytes.saturating_add(bytes);
+            self.entries.insert(
+                key,
+                WidgetIconBitmapEntry {
+                    stamp: self.clock,
+                    icon: Arc::clone(icon),
+                    bitmap: bitmap.clone(),
+                },
+            );
+        }
+        Some(bitmap)
+    }
+}
+
 pub struct DcompEngine {
     pub(crate) dirty: Rc<Cell<bool>>,
     pub(crate) root_alpha: Cell<Option<f32>>,
     pub(crate) root_x: Cell<Option<f32>>,
     pub(crate) root_y: Cell<Option<f32>>,
-    pub(crate) glyph_formats: RefCell<TextCache<u32, IDWriteTextFormat, 128>>,
     pub(crate) _d3d_device: ID3D11Device,
     pub(crate) d2d_factory: ID2D1Factory1,
     pub(crate) _d2d_device: ID2D1Device,
     pub(crate) dwrite_factory: IDWriteFactory,
     pub(crate) tooltip_format: IDWriteTextFormat,
     pub(crate) fallback_format: IDWriteTextFormat,
-    /// Chip typography is a fixed set; creating 21 formats on every chip redraw cost ~300+
-    /// COM object constructions/sec during the 15 Hz battery animation.
-    pub(crate) text_formats: RefCell<TextCache<(u16, bool, bool, u8), IDWriteTextFormat, 128>>,
-    /// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
-    /// Cleared whenever UI font settings change (`clear_text_format_cache`).
-    pub(crate) chip_text_widths: RefCell<ChipTextWidthCache>,
+    /// Cached DirectWrite layouts keyed by format identity then text. Cleared with the
+    /// formats so a font/size/locale change can never reuse a stale layout.
+    pub(crate) chip_text_layouts: RefCell<ChipTextLayoutCache>,
+    /// Shaped tooltip layouts shared by height measurement and surface drawing.
+    pub(crate) tooltip_layouts: RefCell<TextCache<String, IDWriteTextLayout, 8>>,
     /// Cached OpenType `tnum` (tabular lining figures) typography, immutable for factory lifetime.
     pub(crate) tnum_typo: windows::Win32::Graphics::DirectWrite::IDWriteTypography,
+    /// Uploaded widget-icon bitmaps shared across chip repaints.
+    pub(crate) widget_icon_bitmaps: RefCell<WidgetIconBitmapCache>,
     /// Cached round-cap/round-join stroke style, immutable for D2D factory lifetime.
     pub(crate) round_stroke: ID2D1StrokeStyle,
     pub(crate) dcomp_device: IDCompositionDevice,
+    /// Shared graphics generation this engine was created from. A mismatch
+    /// with `design::spatial_glass::graphics_generation()` means every GPU
+    /// object here belongs to a replaced device.
+    pub(crate) generation: u64,
     pub(crate) _target: Option<IDCompositionTarget>,
     pub root: IDCompositionVisual,
 }
@@ -718,6 +923,72 @@ pub unsafe fn draw_bar(
     fill_alpha: f32,
 ) -> Result<()> {
     unsafe {
+        draw_bar_with_policy(
+            dc,
+            l,
+            t,
+            w,
+            h,
+            rad,
+            ratio,
+            min_fill,
+            track,
+            fill_rgb,
+            fill_alpha,
+            opentaskbar_ui::direction::SliderDirectionPolicy::LocaleInline,
+        )
+    }
+}
+
+/// Always-LTR bar painter for universal timelines (media playback seek/progress).
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_bar_ltr(
+    dc: &ID2D1RenderTarget,
+    l: f32,
+    t: f32,
+    w: f32,
+    h: f32,
+    rad: f32,
+    ratio: f32,
+    min_fill: f32,
+    track: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    fill_rgb: Rgb,
+    fill_alpha: f32,
+) -> Result<()> {
+    unsafe {
+        draw_bar_with_policy(
+            dc,
+            l,
+            t,
+            w,
+            h,
+            rad,
+            ratio,
+            min_fill,
+            track,
+            fill_rgb,
+            fill_alpha,
+            opentaskbar_ui::direction::SliderDirectionPolicy::AlwaysLtr,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_bar_with_policy(
+    dc: &ID2D1RenderTarget,
+    l: f32,
+    t: f32,
+    w: f32,
+    h: f32,
+    rad: f32,
+    ratio: f32,
+    min_fill: f32,
+    track: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    fill_rgb: Rgb,
+    fill_alpha: f32,
+    policy: opentaskbar_ui::direction::SliderDirectionPolicy,
+) -> Result<()> {
+    unsafe {
         dc.FillRoundedRectangle(&rrect(l, t, l + w, t + h, rad), track);
         let fw = (w * ratio.clamp(0.0, 1.0)).min(w);
         if fw >= min_fill {
@@ -725,7 +996,12 @@ pub unsafe fn draw_bar(
                 &color_rgba(fill_rgb.0, fill_rgb.1, fill_rgb.2, fill_alpha),
                 None,
             )?;
-            dc.FillRoundedRectangle(&rrect(l, t, l + fw, t + h, rad), &fb);
+            let (fl, fr) = if policy.should_mirror() {
+                (l + w - fw, l + w)
+            } else {
+                (l, l + fw)
+            };
+            dc.FillRoundedRectangle(&rrect(fl, t, fr, t + h, rad), &fb);
         }
     }
     Ok(())

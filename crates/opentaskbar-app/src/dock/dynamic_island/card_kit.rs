@@ -287,7 +287,7 @@ pub(crate) fn empty_state_layout(
     let labels: Vec<&str> = spec
         .actions
         .iter()
-        .map(|a| a.label.as_str())
+        .map(|a| a.label.as_ref())
         .chain(open_full_label)
         .collect();
     let buttons = if labels.is_empty() {
@@ -381,7 +381,7 @@ mod tests {
                 .iter()
                 .map(|label| crate::widgets::IslandDetailAction {
                     id: "open_settings".to_owned(),
-                    label: (*label).to_owned(),
+                    label: std::borrow::Cow::Owned((*label).to_owned()),
                     primary: false,
                 })
                 .collect(),

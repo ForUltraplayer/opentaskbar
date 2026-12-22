@@ -379,9 +379,10 @@ impl<'a> Ink<'a> {
         Ok(())
     }
 
-    /// Thin value bar: track plus fill.
+    /// Thin value bar: track plus fill (fills from inline-start edge).
     pub(super) unsafe fn bar(&self, r: Rect, ratio: f32, color: Rgb) -> Result<()> {
         let radius = (r.3 - r.1) * 0.5;
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
         unsafe {
             self.fill(
                 r,
@@ -391,12 +392,13 @@ impl<'a> Ink<'a> {
             )?;
             let fill_w = (r.2 - r.0) * ratio.clamp(0.0, 1.0);
             if fill_w >= 1.0 {
-                self.fill(
-                    (r.0, r.1, r.0 + fill_w.max(radius * 2.0), r.3),
-                    radius,
-                    color,
-                    0.95,
-                )?;
+                let clamped = fill_w.max(radius * 2.0).min(r.2 - r.0);
+                let (fl, fr) = if rtl {
+                    (r.2 - clamped, r.2)
+                } else {
+                    (r.0, r.0 + clamped)
+                };
+                self.fill((fl, r.1, fr, r.3), radius, color, 0.95)?;
             }
         }
         Ok(())

@@ -261,7 +261,7 @@ impl DockState {
             ContentItem::App(i) if !self.slots[i].is_exiting() => Some(&self.slots[i].key),
             ContentItem::Stack(i) => Some(&self.stack_visuals[i].order_token),
             ContentItem::Widget(i)
-                if !placement::same_widget_id(self.widget_visuals[i].id, moved) =>
+                if !placement::same_widget_id(self.widget_visuals[i].id.as_str(), moved) =>
             {
                 Some(&self.widget_visuals[i].order_token)
             }
@@ -287,7 +287,11 @@ impl DockState {
             return None;
         }
         let axis = layout::axis_for_edge(super::effective_edge(&self.settings));
-        let main = axis.main_coordinate(point.x as f32 / self.dpi, point.y as f32 / self.dpi);
+        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
+        let main = axis.phys_main_x(
+            (pill_left, pill_left + pill_w),
+            axis.main_coordinate(point.x as f32 / self.dpi, point.y as f32 / self.dpi),
+        );
         SESSION.with_borrow_mut(|session| {
             let active = session.as_mut()?;
             let target = active.target.as_mut()?;
@@ -594,7 +598,7 @@ fn update_dock_order(
     if settings.widget_order.is_empty() {
         settings.widget_order = crate::widgets::active_widgets(settings)
             .into_iter()
-            .map(|widget| widget.id.to_owned())
+            .map(|widget| widget.id.to_string())
             .collect();
     }
     super::edit_mode::save_widget_order(settings, &order);
@@ -623,7 +627,9 @@ pub(crate) fn apply_drop(
                 || !settings.dynamic_island_show_focus_widgets())
             || !crate::widgets::active_widgets(settings)
                 .iter()
-                .any(|widget| placement::same_widget_id(widget.id, &drop.source.widget_id)))
+                .any(|widget| {
+                    placement::same_widget_id(widget.id.as_ref(), &drop.source.widget_id)
+                }))
     {
         // A stale drag must not enable an unregistered/disabled widget on an
         // island. The target HWND alone proves only that the surface is live,

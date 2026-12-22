@@ -1264,11 +1264,11 @@ fn read_inner(
             *mut c_void,
         ) -> i32 = unsafe { com_method(auto.as_ptr(), 3) };
         let _ = unsafe { initialize(auto.as_ptr(), app_id_wide.as_ptr(), null_mut(), null_mut()) };
-        let pinned_title = loc::t("JumpListPinnedDestinations");
+        let pinned_title = loc::t(loc::Key::JumpListPinnedDestinations);
         add_automatic(
             auto,
             0,
-            &pinned_title,
+            pinned_title,
             &fallback_app_id,
             groups,
             commands,
@@ -1313,14 +1313,14 @@ fn read_inner(
                         has_known_category = true;
                         if let Some(auto) = automatic.as_ref() {
                             let title = if kind == 1 {
-                                loc::t("Frequent")
+                                loc::t(loc::Key::Frequent)
                             } else {
-                                loc::t("Recent")
+                                loc::t(loc::Key::Recent)
                             };
                             add_automatic(
                                 auto,
                                 3 - kind,
-                                &title,
+                                title,
                                 &fallback_app_id,
                                 groups,
                                 commands,
@@ -1334,7 +1334,7 @@ fn read_inner(
             0 | 2 => {
                 name_ptr = category.name_or_kind as *mut u16;
                 let title = if category.category_type == 2 {
-                    loc::t("Tasks")
+                    loc::t(loc::Key::Tasks).to_owned()
                 } else {
                     resolve_text(from_wide(name_ptr))
                 };
@@ -1381,11 +1381,11 @@ fn read_inner(
     }
 
     if !has_known_category && let Some(auto) = automatic.as_ref() {
-        let recent_title = loc::t("Recent");
+        let recent_title = loc::t(loc::Key::Recent);
         add_automatic(
             auto,
             1,
-            &recent_title,
+            recent_title,
             &fallback_app_id,
             groups,
             commands,
@@ -1479,7 +1479,7 @@ fn quick_access_groups(
     .filter(|(_, _, entries)| !entries.is_empty())
     .map(|(kind, title_key, entries)| JumpListGroup {
         kind,
-        title: loc::t(title_key),
+        title: loc::t(title_key).to_owned(),
         entries,
     })
     .collect()
@@ -2103,7 +2103,7 @@ pub fn explorer_select(path: &str) -> BuildLaunchInfo {
     info.display_name = PathBuf::from(path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| loc::t("OpenLocation"));
+        .unwrap_or_else(|| loc::t(loc::Key::OpenLocation).to_owned());
     info
 }
 

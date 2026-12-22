@@ -37,7 +37,7 @@ fn vertical_dock_flag_defaults_true_and_can_be_disabled() {
 fn side_edges_swap_along_and_cross_axes() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -47,7 +47,7 @@ fn side_edges_swap_along_and_cross_axes() {
     assert_eq!(rect, (12, 190, 60, 700));
     let rect = window_rect_for_edge(
         DockEdge::Right,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -116,7 +116,7 @@ fn vertical_widget_cells_keep_the_reference_38_by_60_dip_geometry() {
 fn bottom_edge_stays_bottom_and_honours_position() {
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        monitor(),
+        &monitor(),
         DockPosition::Right,
         600.0,
         60.0,
@@ -126,7 +126,7 @@ fn bottom_edge_stays_bottom_and_honours_position() {
     assert_eq!(rect, (1920 - 600 - 12, 1020, 600, 60));
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        monitor(),
+        &monitor(),
         DockPosition::Left,
         600.0,
         60.0,
@@ -152,7 +152,7 @@ fn display_dock_scale_composes_with_dpi_without_scaling_physical_origin() {
 
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        MonitorInfo {
+        &MonitorInfo {
             dpi_scale: dock_scale,
             ..display.clone()
         },
@@ -172,7 +172,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let bottom = window_rect_for_edge(
         DockEdge::Bottom,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -183,7 +183,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let left = window_rect_for_edge(
         DockEdge::Left,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -194,7 +194,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let right = window_rect_for_edge(
         DockEdge::Right,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -208,7 +208,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 fn full_width_side_dock_fills_monitor_height() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -247,15 +247,9 @@ fn show_desktop_strip_and_edge_trigger_follow_edge() {
     assert_eq!(bottom, (1910, 1014, 10, 66));
     let left = show_desktop_strip_rect(DockEdge::Left, m.clone(), 10.0, 40.0, 1.0);
     assert_eq!(left, (0, 1070, 40, 10));
-    assert!(is_at_edge_trigger(DockEdge::Left, m.clone(), 3, 500, 1.0));
-    assert!(is_at_edge_trigger(
-        DockEdge::Bottom,
-        m.clone(),
-        900,
-        1078,
-        1.0
-    ));
-    assert!(!is_at_edge_trigger(DockEdge::Right, m, 900, 500, 1.0));
+    assert!(is_at_edge_trigger(DockEdge::Left, &m, 3, 500, 1.0));
+    assert!(is_at_edge_trigger(DockEdge::Bottom, &m, 900, 1078, 1.0));
+    assert!(!is_at_edge_trigger(DockEdge::Right, &m, 900, 500, 1.0));
 }
 
 #[test]
@@ -1431,18 +1425,6 @@ fn vsync_repost_is_single_shot() {
 #[test]
 fn window_snapshot_and_widget_refresh_are_throttled() {
     let now = Instant::now();
-    assert!(window_snapshot_due(None, false, now));
-    assert!(!window_snapshot_due(None, true, now));
-    assert!(!window_snapshot_due(
-        Some(now - Duration::from_millis(100)),
-        false,
-        now
-    ));
-    assert!(window_snapshot_due(
-        Some(now - WINDOW_SNAPSHOT_MIN_INTERVAL),
-        false,
-        now
-    ));
     assert!(widget_refresh_due(None, now));
     assert!(!widget_refresh_due(
         Some(now - Duration::from_millis(20)),
@@ -1464,7 +1446,7 @@ fn creation_event_arms_a_bounded_follow_up_chain() {
     let first = chain.arm(false).expect("creation must arm a follow-up");
     assert!(chain.is_active());
     assert!(first <= Duration::from_millis(100));
-    assert!(first < WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(first < Duration::from_millis(750));
 
     // The sequence terminates: each completion yields the next delay, then None.
     let mut delays = vec![first];
@@ -1558,13 +1540,18 @@ fn suspended_dock_arms_no_creation_follow_up() {
 }
 
 #[test]
-fn creation_follow_up_bypasses_poll_throttle_but_poll_keeps_it() {
-    // Event-driven follow-ups request scans explicitly; only the periodic poll
-    // must respect the 750 ms window snapshot throttle.
+fn creation_follow_up_requests_scans_explicitly() {
+    // Event-driven follow-ups request scans explicitly; the periodic path is
+    // the only one that waits for the reconciliation deadline.
     let now = Instant::now();
-    let fresh = Some(now - Duration::from_millis(10));
-    assert!(!window_snapshot_due(fresh, false, now));
-    assert!(!window_snapshot_due(Some(now), true, now));
+    assert!(!window_snapshot_reconcile_due(
+        Some(now - Duration::from_millis(10)),
+        now
+    ));
+    assert!(window_snapshot_reconcile_due(
+        Some(now - PERIODIC_WINDOW_SNAPSHOT_RECONCILE),
+        now
+    ));
 }
 
 #[test]
@@ -1733,9 +1720,6 @@ fn content_alignment_and_gesture_toggles_are_decided_by_policy() {
         content_alignment_offset(300.0, 500.0, DockContentAlignment::Center),
         (0.0, 0.0)
     );
-    assert!(use_hover_icon(true, true, true));
-    assert!(!use_hover_icon(true, false, true));
-    assert!(!use_hover_icon(true, true, false));
 }
 
 #[test]
@@ -2521,7 +2505,19 @@ fn urgent_window_snapshots_force_a_fresh_pass() {
         Some(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE)
     );
     // A shared pass must stay well inside one poll interval.
-    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < Duration::from_millis(800));
+
+    // The periodic safety net is slow; events request urgent passes instead.
+    let now = Instant::now();
+    assert!(window_snapshot_reconcile_due(None, now));
+    assert!(!window_snapshot_reconcile_due(
+        Some(now - Duration::from_millis(800)),
+        now
+    ));
+    assert!(window_snapshot_reconcile_due(
+        Some(now - PERIODIC_WINDOW_SNAPSHOT_RECONCILE),
+        now
+    ));
 }
 
 #[test]
@@ -2544,7 +2540,7 @@ fn horizontal_dock_origin_x_interpolates_and_clamps_inside_monitor() {
     };
     let (x, _, w, _) = window_rect_for_edge_with_ratio(
         DockEdge::Bottom,
-        left_mon.clone(),
+        &left_mon,
         DockPosition::Center,
         Some(0.25),
         600.0,
@@ -2731,4 +2727,21 @@ fn placed_order_cache_matches_baseline_across_widget_counts() {
             }
         }
     }
+}
+
+#[test]
+fn expanded_widths_reused_buffer_matches_fresh_and_clears_on_early_exit() {
+    let scales = [1.0, 1.5, 2.0];
+    let mut fresh = Vec::new();
+    expanded_widths(&mut fresh, scales.iter().copied(), 40.0, || 10.0);
+    assert_eq!(fresh.len(), scales.len());
+    // Stale, longer content in a reused buffer must not survive.
+    let mut reused = vec![99.0; 8];
+    expanded_widths(&mut reused, scales.iter().copied(), 40.0, || 10.0);
+    assert_eq!(reused, fresh);
+    // The no-magnification and no-budget early exits leave it empty.
+    expanded_widths(&mut reused, [1.0, 1.0].into_iter(), 40.0, || 10.0);
+    assert_eq!(reused, [] as [f32; 0]);
+    expanded_widths(&mut reused, scales.iter().copied(), 40.0, || 0.0);
+    assert_eq!(reused, [] as [f32; 0]);
 }

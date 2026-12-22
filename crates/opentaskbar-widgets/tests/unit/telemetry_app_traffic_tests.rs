@@ -134,6 +134,34 @@ fn rows_are_busiest_first_and_limited() {
 }
 
 #[test]
+fn pre_resolved_identities_drive_the_same_accounting() {
+    let start = Instant::now();
+    let mut tracker = AppTrafficTracker::default();
+    tracker.update_with_identities(start, &[(4, 1_000, 100)], &[named(4)]);
+    tracker.update_with_identities(at(start, 2), &[(4, 5_000, 300)], &[named(4)]);
+    assert_eq!(
+        tracker.rows(TrafficWindow::Now, 5),
+        [row("Torrent", 2_000.0, 100.0)]
+    );
+}
+
+#[test]
+fn a_reused_pid_with_another_executable_starts_a_fresh_application() {
+    let start = Instant::now();
+    let mut tracker = AppTrafficTracker::default();
+    tracker.update_with_identities(start, &[(4, 100, 0)], &[named(4)]);
+    tracker.update_with_identities(at(start, 1), &[(4, 200, 0)], &[named(3)]);
+    assert_eq!(
+        tracker.rows(TrafficWindow::Now, 5),
+        [row("browser", 100.0, 0.0)]
+    );
+    assert_eq!(
+        tracker.rows(TrafficWindow::LastHour, 5),
+        [row("browser", 100.0, 0.0)]
+    );
+}
+
+#[test]
 fn process_names_drop_folders_and_the_exe_extension() {
     assert_eq!(
         process_name_from_path(r"C:\Program Files\App\Brave.exe"),
@@ -149,6 +177,7 @@ fn process(name: &str, cpu_time: u64) -> TopProcess {
         exe_path: None,
         bytes: 0,
         cpu_time,
+        gpu_percent: None,
     }
 }
 

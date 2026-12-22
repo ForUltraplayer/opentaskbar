@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="hi-IN">
+  <String Id="ProductLanguage" Value="1081" />
+  <String Id="DowngradeError" Value="OpenTaskbar का नया संस्करण पहले से इंस्टॉल है।" />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar केवल वर्तमान उपयोगकर्ता के लिए इंस्टॉल होता है। ALLUSERS विकल्प हटाएँ और इंस्टॉलर फिर से चलाएँ।" />
+  <String Id="LaunchAfterInstall" Value="OpenTaskbar प्रारंभ करें" />
+  <String Id="ShortcutDescription" Value="Windows के लिए अनुकूलन योग्य डॉक और टास्कबार।" />
+</WixLocalization>

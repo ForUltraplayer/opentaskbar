@@ -54,7 +54,7 @@ jobs:
   # workspaces points rust-cache at the artifacts/cargo target directory
   # configured in .cargo/config.toml instead of the unused ./target default.
   locale-parity:
-    name: Locale key parity (15 languages)
+    name: Locale key parity (25 languages)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

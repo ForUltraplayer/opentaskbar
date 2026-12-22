@@ -160,8 +160,9 @@ pub fn show_primary_with_options(
     border: BorderStyle,
     options: FlyoutOptions,
 ) -> Option<u32> {
+    let tag = spec.title.clone();
     match show_flyout_interactive_with_options(
-        &spec.title.clone(),
+        tag.as_ref(),
         owner_hwnd,
         is_dark,
         anchor_center_x_px,

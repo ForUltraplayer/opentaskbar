@@ -7,6 +7,16 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=OPENTASKBAR_RELEASE_TAG");
+    // Opt-in runtime diagnostic counters (`OPENTASKBAR_NUI_COUNTERS=1`).
+    // A custom cfg keeps the default build free of the recording path without
+    // opening a packaging-channel feature switch.
+    println!("cargo:rerun-if-env-changed=OPENTASKBAR_NUI_COUNTERS");
+    println!("cargo:rustc-check-cfg=cfg(nui_counters)");
+    if env::var_os("OPENTASKBAR_NUI_COUNTERS")
+        .is_some_and(|value| !value.is_empty() && value != "0")
+    {
+        println!("cargo:rustc-cfg=nui_counters");
+    }
     let tag = env::var("OPENTASKBAR_RELEASE_TAG")
         .unwrap_or_else(|_| format!("v{}", env!("CARGO_PKG_VERSION")));
     let version = tag.strip_prefix('v').unwrap_or(&tag);
@@ -77,7 +87,14 @@ fn main() {
                 .replace('\\', "/"),
         );
         let rc_path = out_dir.join("opentaskbar.rc");
-        std::fs::write(&rc_path, rc).expect("write generated resource script");
+        let changed = match std::fs::read(&rc_path) {
+            Ok(previous) => previous != rc.as_bytes(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => panic!("read generated resource script: {error}"),
+        };
+        if changed {
+            std::fs::write(&rc_path, rc).expect("write generated resource script");
+        }
         embed_resource::compile(rc_path.to_string_lossy().into_owned(), embed_resource::NONE)
             .manifest_optional()
             .unwrap();

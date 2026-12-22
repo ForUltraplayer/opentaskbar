@@ -380,7 +380,7 @@ fn read_serial_until<T>(
         if slice_ms < 20 {
             break;
         }
-        if let Some(n) = overlapped_io(handle.raw(), false, slice_ms, &[], Some(&mut chunk))
+        if let Some(n) = overlapped_io(handle, false, slice_ms, &[], Some(&mut chunk))
             && n > 0
         {
             acc.extend_from_slice(&chunk[..n]);
@@ -439,8 +439,7 @@ fn probe_atk_n9_serial(
             let link_req = build_atk_serial_request(0x04);
             let write_ms = budget.remaining_ms().min(120);
             if write_ms < 25
-                || overlapped_io(handle.raw(), true, write_ms, &link_req, None)
-                    .is_none_or(|n| n == 0)
+                || overlapped_io(&handle, true, write_ms, &link_req, None).is_none_or(|n| n == 0)
             {
                 continue;
             }
@@ -456,8 +455,7 @@ fn probe_atk_n9_serial(
             let bat_req = build_atk_serial_request(0x03);
             let write_ms2 = budget.remaining_ms().min(120);
             if write_ms2 < 25
-                || overlapped_io(handle.raw(), true, write_ms2, &bat_req, None)
-                    .is_none_or(|n| n == 0)
+                || overlapped_io(&handle, true, write_ms2, &bat_req, None).is_none_or(|n| n == 0)
             {
                 continue;
             }

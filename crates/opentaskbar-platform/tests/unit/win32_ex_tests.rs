@@ -48,6 +48,60 @@ fn core_window_is_overlay_only_for_start_shell_hosts() {
 }
 
 #[test]
+fn utf16_class_comparison_matches_the_string_path() {
+    for class in [
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "TaskSwitcherWnd",
+        "windows.ui.core.corewindow",
+        "Windows.UI.Core.CoreWindow",
+        "StartMenuSizingFrame",
+        "shell_lightdismissoverlay",
+        "StartMenuExperienceHost",
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ] {
+        let units: Vec<u16> = class.encode_utf16().collect();
+        assert_eq!(
+            class_is_shell_overlay_utf16(&units),
+            is_shell_overlay_class(class)
+        );
+        assert_eq!(
+            class_is_core_window_utf16(&units),
+            class_is_core_window(class)
+        );
+    }
+    // Whitespace and case are handled exactly like the String path.
+    for class in ["  Shell_TrayWnd\t", " windows.ui.core.corewindow "] {
+        let units: Vec<u16> = class.encode_utf16().collect();
+        assert_eq!(
+            class_is_shell_overlay_utf16(&units),
+            is_shell_overlay_class(class)
+        );
+        assert_eq!(
+            class_is_core_window_utf16(&units),
+            class_is_core_window(class)
+        );
+    }
+    // Non-ASCII units can never match an ASCII constant, like the String path.
+    for class in ["Shell_TrayWn\u{FF44}", "Shell_TrayWn\u{00E7}"] {
+        let units: Vec<u16> = class.encode_utf16().collect();
+        assert_eq!(
+            class_is_shell_overlay_utf16(&units),
+            is_shell_overlay_class(class)
+        );
+        assert_eq!(
+            class_is_core_window_utf16(&units),
+            class_is_core_window(class)
+        );
+    }
+    assert!(!class_is_shell_overlay_utf16(&[]));
+    assert!(!class_is_core_window_utf16(&[]));
+}
+
+#[test]
 fn display_for_falls_back_to_primary_when_unknown() {
     let all = displays();
     if let Some(primary) = all.iter().find(|display| display.is_primary) {

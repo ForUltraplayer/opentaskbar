@@ -143,9 +143,10 @@ fn settings_search_rects(
     sidebar_width: f32,
     titlebar_search: TitlebarSearchLayout,
     dedicated_gallery: bool,
+    rtl: bool,
 ) -> (SearchFieldRect, SearchFieldRect) {
-    let content_left = sidebar_width.max(0.0);
-    let content_w = (window_width - content_left).max(0.0);
+    let content_left = if rtl { 0.0 } else { sidebar_width.max(0.0) };
+    let content_w = (window_width - sidebar_width.max(0.0)).max(0.0);
     let content_h = (window_height - TITLEBAR_HEIGHT).max(0.0);
 
     let target_w = if content_w <= 64.0 {
@@ -204,7 +205,7 @@ fn settings_title_label(color: u32) -> impl IntoElement {
         .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgba(color))
-        .child(loc::t("SettingsTitle"))
+        .child(loc::t(loc::Key::SettingsTitle))
 }
 
 /// Same guarded close as Alt+F4: unsaved edits are confirmed before being
@@ -247,7 +248,7 @@ fn settings_caption_buttons(
                 .hover(move |s| s.bg(rgba(hover_cap)))
                 .on_click(|_, window, _| window.minimize_window())
                 .child(caption_minimize_icon(t.text_primary)),
-            loc::t("Minimize"),
+            loc::t(loc::Key::Minimize),
             |window, _| window.minimize_window(),
         ))
         .child(crate::a11y::invoke_button(
@@ -255,7 +256,13 @@ fn settings_caption_buttons(
                 .id("cap-close")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
                 .h_full()
-                .when(!maximized, |button| button.rounded_tr(px(corner_radius)))
+                .when(!maximized, |button| {
+                    if loc::direction().is_rtl() {
+                        button.rounded_tl(px(corner_radius))
+                    } else {
+                        button.rounded_tr(px(corner_radius))
+                    }
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -263,7 +270,7 @@ fn settings_caption_buttons(
                 .hover(move |s| s.bg(rgba(close_hover)))
                 .on_click(cx.listener(|this, _, window, cx| close_from_caption(this, window, cx)))
                 .child(caption_close_icon(t.text_primary)),
-            loc::t("Close"),
+            loc::t(loc::Key::Close),
             move |window, app| {
                 let _ = entity.update(app, |this, cx| close_from_caption(this, window, cx));
             },
@@ -338,7 +345,10 @@ impl EntityInputHandler for SettingsView {
             *adjusted_range = Some(actual.clone());
         }
         if field.is_secret() {
-            return Some("•".repeat(actual.end.saturating_sub(actual.start)));
+            return Some(opentaskbar_core::text::mask_secret_graphemes(
+                &buf[bytes],
+                '\u{2022}',
+            ));
         }
         Some(buf[bytes].to_owned())
     }
@@ -518,7 +528,11 @@ fn sidebar_back_item(
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(icon_glyph("\u{E72B}", 16.0, t.text_secondary))
+            .child(icon_glyph(
+                opentaskbar_ui::direction::glyph("\u{E72B}"),
+                16.0,
+                t.text_secondary,
+            ))
             .when(!icon_rail, |row| {
                 row.child(
                     div()
@@ -526,12 +540,12 @@ fn sidebar_back_item(
                         .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgba(t.text_primary))
-                        .child(loc::t("Settings")),
+                        .child(loc::t(loc::Key::Settings)),
                 )
             });
         crate::components::action_button(
             id,
-            loc::t("Settings").into(),
+            loc::t(loc::Key::Settings).into(),
             t,
             0,
             t.surface_hover,
@@ -600,6 +614,21 @@ fn gallery_navigation_uses_the_standard_page_motion() {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        plainui::style::with_direction(style_direction(), || self.render_directed(window, cx))
+    }
+}
+
+/// Direction plainui components resolve logical edges against.
+pub(crate) fn style_direction() -> plainui::style::StyleDirection {
+    if opentaskbar_core::i18n::direction().is_rtl() {
+        plainui::style::StyleDirection::Rtl
+    } else {
+        plainui::style::StyleDirection::Ltr
+    }
+}
+
+impl SettingsView {
+    fn render_directed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let is_dark = self.resolve_is_dark();
         // Every navigation path (sidebar, search result, deep link) reaches the same render
         // pass; detecting the change here keeps one transition source of truth.
@@ -758,7 +787,7 @@ impl Render for SettingsView {
                 if index == 2 && !icon_rail {
                     items.push(sidebar_section_heading(
                         &t,
-                        loc::t("WidgetCategories"),
+                        loc::t(loc::Key::WidgetCategories),
                         20.0,
                         6.0,
                     ));
@@ -782,9 +811,9 @@ impl Render for SettingsView {
                         &rail,
                         glyph,
                         if category == "All" {
-                            loc::t("WidgetGalleryAll")
+                            SharedString::new_static(loc::t(loc::Key::WidgetGalleryAll))
                         } else {
-                            category_label(category)
+                            SharedString::from(category_label(category))
                         },
                         SidebarNavState {
                             count_badge: None,
@@ -806,7 +835,7 @@ impl Render for SettingsView {
                 "gallery-general",
                 &t,
                 "\u{E9E9}",
-                loc::t("WidgetGeneralSettings"),
+                SharedString::new_static(loc::t(loc::Key::WidgetGeneralSettings)),
                 SidebarNavState {
                     count_badge: None,
                     active: false,
@@ -821,7 +850,7 @@ impl Render for SettingsView {
             let (built_in_count, custom_count) = self
                 .theme_packs_cache
                 .as_ref()
-                .map(|(_, specs)| theme_pack_sidebar_counts(specs))
+                .map(|(_, _, _, specs)| theme_pack_sidebar_counts(specs))
                 .unwrap_or((0, 0));
             let rail = UiTheme {
                 surface_muted: t.accent_soft,
@@ -849,7 +878,7 @@ impl Render for SettingsView {
             ));
             let make_theme_nav = |id: &'static str,
                                   glyph: &'static str,
-                                  label: String,
+                                  label: &'static str,
                                   filter: ThemeNavFilter,
                                   count: Option<usize>,
                                   cx: &mut Context<Self>|
@@ -858,7 +887,7 @@ impl Render for SettingsView {
                     id,
                     &rail,
                     glyph,
-                    label,
+                    SharedString::new_static(label),
                     SidebarNavState {
                         count_badge: count.map(|n| n.to_string()),
                         active: self.theme_nav_filter == filter,
@@ -877,18 +906,23 @@ impl Render for SettingsView {
             items.push(make_theme_nav(
                 "nav-theme-all",
                 "\u{E80A}",
-                loc::t("WidgetCategoryAll"),
+                loc::t(loc::Key::WidgetCategoryAll),
                 ThemeNavFilter::All,
                 None,
                 cx,
             ));
             if !icon_rail {
-                items.push(sidebar_section_heading(&t, loc::t("ThemePack"), 16.0, 4.0));
+                items.push(sidebar_section_heading(
+                    &t,
+                    loc::t(loc::Key::ThemePack),
+                    16.0,
+                    4.0,
+                ));
             }
             items.push(make_theme_nav(
                 "nav-theme-builtin",
                 "\u{E81E}",
-                loc::t("ThemeBuiltInBadge"),
+                loc::t(loc::Key::ThemeBuiltInBadge),
                 ThemeNavFilter::BuiltIn,
                 Some(built_in_count),
                 cx,
@@ -896,18 +930,23 @@ impl Render for SettingsView {
             items.push(make_theme_nav(
                 "nav-theme-custom",
                 "\u{E70F}",
-                loc::t("ThemeCustomBadge"),
+                loc::t(loc::Key::ThemeCustomBadge),
                 ThemeNavFilter::Custom,
                 Some(custom_count),
                 cx,
             ));
             if !icon_rail {
-                items.push(sidebar_section_heading(&t, loc::t("Settings"), 16.0, 4.0));
+                items.push(sidebar_section_heading(
+                    &t,
+                    loc::t(loc::Key::Settings),
+                    16.0,
+                    4.0,
+                ));
             }
             items.push(make_theme_nav(
                 "nav-theme-glass",
                 "\u{EB42}",
-                loc::t("SectionTheme"),
+                loc::t(loc::Key::SectionTheme),
                 ThemeNavFilter::Glass,
                 None,
                 cx,
@@ -915,7 +954,7 @@ impl Render for SettingsView {
             items.push(make_theme_nav(
                 "nav-theme-surfaces",
                 "\u{E7F4}",
-                loc::t("SectionSurfaces"),
+                loc::t(loc::Key::SectionSurfaces),
                 ThemeNavFilter::Surfaces,
                 None,
                 cx,
@@ -923,7 +962,7 @@ impl Render for SettingsView {
             items.push(make_theme_nav(
                 "nav-theme-type",
                 "\u{E8D3}",
-                loc::t("SectionDisplayCare"),
+                loc::t(loc::Key::SectionDisplayCare),
                 ThemeNavFilter::TypographyOled,
                 None,
                 cx,
@@ -931,7 +970,7 @@ impl Render for SettingsView {
             items.push(make_theme_nav(
                 "nav-theme-animations",
                 "\u{E945}",
-                loc::t("Animations"),
+                loc::t(loc::Key::Animations),
                 ThemeNavFilter::Animations,
                 None,
                 cx,
@@ -941,7 +980,7 @@ impl Render for SettingsView {
                     "theme-rail-new",
                     &t,
                     "\u{E710}",
-                    loc::t("ThemePackNew"),
+                    SharedString::new_static(loc::t(loc::Key::ThemePackNew)),
                     SidebarNavState {
                         count_badge: None,
                         active: self.theme_studio_open,
@@ -957,7 +996,7 @@ impl Render for SettingsView {
                     "theme-rail-import",
                     &t,
                     "\u{E896}",
-                    loc::t("ThemePackImport"),
+                    SharedString::new_static(loc::t(loc::Key::ThemePackImport)),
                     SidebarNavState {
                         count_badge: None,
                         active: false,
@@ -971,7 +1010,7 @@ impl Render for SettingsView {
                     "theme-rail-folder",
                     &t,
                     "\u{E8B7}",
-                    loc::t("ThemePackOpenFolder"),
+                    SharedString::new_static(loc::t(loc::Key::ThemePackOpenFolder)),
                     SidebarNavState {
                         count_badge: None,
                         active: false,
@@ -1023,12 +1062,14 @@ impl Render for SettingsView {
         let viewport_inner_height =
             (f32::from(window.viewport_size().height) - border_inset).max(0.0);
         let titlebar_search = settings_titlebar_search_layout(titlebar_inner_width);
+        let rtl = loc::direction().is_rtl();
         let (search_rest_rect, search_target_rect) = settings_search_rects(
             titlebar_inner_width,
             viewport_inner_height,
             sidebar_width,
             titlebar_search,
             dedicated_gallery,
+            rtl,
         );
         let search_current_rect = search_rest_rect.lerp(search_target_rect, search_progress);
         let content_blocks = match self.page {
@@ -1090,8 +1131,8 @@ impl Render for SettingsView {
             .bg(rgba(t.sidebar_bg))
             .border_color(rgba(t.border))
             .min_h_0()
-            .border_r_1()
-            .rounded_bl(px(corner_radius))
+            .when(rtl, |el| el.border_l_1().rounded_br(px(corner_radius)))
+            .when(!rtl, |el| el.border_r_1().rounded_bl(px(corner_radius)))
             .child(
                 div()
                     .relative()
@@ -1102,11 +1143,13 @@ impl Render for SettingsView {
                         div()
                             .id("settings-sidebar-scroll")
                             .size_full()
-                            .pr(px(if sidebar_scrollbar_el.is_some() {
-                                10.0
-                            } else {
-                                0.0
-                            }))
+                            .when(sidebar_scrollbar_el.is_some(), |el| {
+                                if rtl {
+                                    el.pl(px(10.0))
+                                } else {
+                                    el.pr(px(10.0))
+                                }
+                            })
                             .flex()
                             .gap(px(4.0))
                             .flex_col()
@@ -1159,12 +1202,22 @@ impl Render for SettingsView {
 
         let mut scroll_wrap = div().flex_1().min_h_0().w_full().relative().child(
             Self::settings_scroll_view("settings-scroll", &self.scroll_handle, cx)
-                .pl(if account_choices.is_some() {
-                    px(6.0)
-                } else {
-                    inset
+                .when(!rtl, |el| {
+                    el.pl(if account_choices.is_some() {
+                        px(6.0)
+                    } else {
+                        inset
+                    })
+                    .pr(inset)
                 })
-                .pr(inset)
+                .when(rtl, |el| {
+                    el.pr(if account_choices.is_some() {
+                        px(6.0)
+                    } else {
+                        inset
+                    })
+                    .pl(inset)
+                })
                 .pt(px(20.0))
                 .pb(px(40.0))
                 .child(page_content),
@@ -1180,7 +1233,8 @@ impl Render for SettingsView {
                 .relative()
                 .h_full()
                 .flex_shrink_0()
-                .ml(inset)
+                .when(rtl, |el| el.mr(inset))
+                .when(!rtl, |el| el.ml(inset))
                 .w(px((f32::from(content_width) * 0.30).clamp(158.0, 218.0)))
                 .child(
                     Self::settings_scroll_view(
@@ -1189,7 +1243,8 @@ impl Render for SettingsView {
                         cx,
                     )
                     .py(px(20.0))
-                    .pr(px(12.0))
+                    .when(rtl, |el| el.pl(px(12.0)))
+                    .when(!rtl, |el| el.pr(px(12.0)))
                     .child(choices),
                 )
                 .children(self.settings_scrollbar(
@@ -1203,6 +1258,7 @@ impl Render for SettingsView {
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .when(rtl, gpui::Styled::flex_row_reverse)
                 .child(selector)
                 .child(scroll_wrap);
         }
@@ -1261,6 +1317,7 @@ impl Render for SettingsView {
                 }
                 let mut style = window.text_style();
                 style.font_family = family.clone();
+                style.font_fallbacks = Some(fonts::gpui_font_fallbacks());
                 let run = style.to_run(prefix.len());
                 f32::from(
                     window
@@ -1288,6 +1345,7 @@ impl Render for SettingsView {
                 .flex_1()
                 .min_w_0()
                 .flex()
+                .when(rtl, gpui::Styled::flex_row_reverse)
                 .items_center()
                 .overflow_hidden()
                 .when(search_focused, |line| line.child(caret()))
@@ -1299,9 +1357,9 @@ impl Render for SettingsView {
                         .text_size(px(field_font_size))
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t(if gallery && !search_overlay_visible {
-                            "WidgetGallerySearch"
+                            loc::Key::WidgetGallerySearch
                         } else {
-                            "SettingsSearchPlaceholder"
+                            loc::Key::SettingsSearchPlaceholder
                         })),
                 )
         } else {
@@ -1309,6 +1367,7 @@ impl Render for SettingsView {
                 .flex_1()
                 .min_w_0()
                 .flex()
+                .when(rtl, gpui::Styled::flex_row_reverse)
                 .items_center()
                 .overflow_hidden()
                 .child(
@@ -1489,7 +1548,7 @@ impl Render for SettingsView {
                         this.clear_search_from_button(window, cx);
                     }))
                     .child(icon_glyph("\u{E711}", 10.0, t.text_secondary)),
-                loc::t("ClearSearch"),
+                loc::t(loc::Key::ClearSearch),
                 move |window, app| {
                     let _ =
                         entity.update(app, |this, cx| this.clear_search_from_button(window, cx));
@@ -1501,9 +1560,9 @@ impl Render for SettingsView {
             TextInput::new(search_inner, self.search_focus.clone(), cx.entity()),
             ActiveTextField::Search,
             loc::t(if gallery && !search_overlay_visible {
-                "WidgetGallerySearch"
+                loc::Key::WidgetGallerySearch
             } else {
-                "SettingsSearchPlaceholder"
+                loc::Key::SettingsSearchPlaceholder
             }),
             self.search_focus.clone(),
             cx,
@@ -1655,13 +1714,22 @@ impl Render for SettingsView {
                 let mode_items = segmented_item(
                     &t,
                     is_dark,
-                    loc::t("SectionTheme"),
+                    SharedString::new_static(loc::t(loc::Key::SectionTheme)),
                     self.switch_focus_handle(&"theme-mode".into(), cx),
                     selected,
                     [
-                        ("theme-mode-system", loc::t("ThemeSystem")),
-                        ("theme-mode-light", loc::t("Light")),
-                        ("theme-mode-dark", loc::t("Dark")),
+                        (
+                            "theme-mode-system",
+                            SharedString::new_static(loc::t(loc::Key::ThemeSystem)),
+                        ),
+                        (
+                            "theme-mode-light",
+                            SharedString::new_static(loc::t(loc::Key::Light)),
+                        ),
+                        (
+                            "theme-mode-dark",
+                            SharedString::new_static(loc::t(loc::Key::Dark)),
+                        ),
                     ],
                     move |index, win, app| select(&index, win, app),
                 );
@@ -1700,7 +1768,7 @@ impl Render for SettingsView {
                                 .child(button(
                                     "btn-theme-header-new",
                                     &t,
-                                    loc::t("ThemePackNew"),
+                                    SharedString::new_static(loc::t(loc::Key::ThemePackNew)),
                                     ButtonVariant::Primary,
                                     cx.listener(|this, _, win, cx| {
                                         this.open_theme_studio(true, win, cx);
@@ -1752,17 +1820,17 @@ impl Render for SettingsView {
                     button(
                         "btn-settings-start-clean",
                         &t,
-                        loc::t("SettingsStartClean"),
+                        SharedString::new_static(loc::t(loc::Key::SettingsStartClean)),
                         ButtonVariant::Secondary,
                         cx.listener(|_this, _, _, cx| {
                             // Starting clean backs up and replaces the
                             // rejected file in one click, so confirm
                             // first (No is the default button).
-                            let title = loc::t("SettingsStartCleanConfirmTitle");
-                            let message = loc::t("SettingsStartCleanConfirmMessage");
+                            let title = loc::t(loc::Key::SettingsStartCleanConfirmTitle);
+                            let message = loc::t(loc::Key::SettingsStartCleanConfirmMessage);
                             run_modal_then(
                                 cx,
-                                move || prompt::confirm_replace(&title, &message),
+                                move || prompt::confirm_replace(title, message),
                                 move |this, confirmed, cx| {
                                     if confirmed {
                                         this.overwrite_rejected_settings(cx);
@@ -1773,15 +1841,17 @@ impl Render for SettingsView {
                     )
                     .into_any_element()
                 });
-                panel.child(div().w_full().px(inset).py(px(8.0)).child(status_banner(
-                    &t,
-                    StatusBannerKind::Error,
-                    loc::t_fmt(
-                        "SettingsSaveErrorWithReason",
-                        &[&loc::t("SettingsSaveError"), &reason],
-                    ),
-                    action,
-                )))
+                panel.child(
+                    div().w_full().px(inset).py(px(8.0)).child(status_banner(
+                        &t,
+                        StatusBannerKind::Error,
+                        loc::t(
+                            loc::Key::SettingsSaveErrorWithReason
+                                .args(&[loc::t(loc::Key::SettingsSaveError), &reason]),
+                        ),
+                        action,
+                    )),
+                )
             })
             .child(scroll_wrap)
             .relative()
@@ -1839,7 +1909,7 @@ impl Render for SettingsView {
                                                 TypeRole::Caption,
                                             )))
                                             .text_color(rgba(t.text_secondary))
-                                            .child(loc::t("SettingsUnsavedChanges")),
+                                            .child(loc::t(loc::Key::SettingsUnsavedChanges)),
                                     ),
                             )
                         })
@@ -1848,14 +1918,14 @@ impl Render for SettingsView {
                                 div()
                                     .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                                     .text_color(rgba(t.text_secondary))
-                                    .child(loc::t("SettingsSaved")),
+                                    .child(loc::t(loc::Key::SettingsSaved)),
                             )
                         })
                         .when(settings_dirty || !want_bar, |bar| {
                             bar.child(button_with_state(
                                 "btn-settings-cancel",
                                 &t,
-                                loc::t("Cancel"),
+                                SharedString::new_static(loc::t(loc::Key::Cancel)),
                                 ButtonVariant::Secondary,
                                 settings_dirty && want_bar,
                                 cx.listener(|this, _, window, cx| {
@@ -1870,7 +1940,7 @@ impl Render for SettingsView {
                             .child(button_with_state(
                                 "btn-settings-save",
                                 &t,
-                                loc::t("Save"),
+                                SharedString::new_static(loc::t(loc::Key::Save)),
                                 ButtonVariant::Primary,
                                 settings_dirty && want_bar,
                                 cx.listener(|this, _, _window, cx| {
@@ -1918,6 +1988,7 @@ impl Render for SettingsView {
             .h(px(TITLEBAR_HEIGHT))
             .flex_shrink_0()
             .flex()
+            .when(rtl, gpui::Styled::flex_row_reverse)
             .items_center()
             .justify_between()
             .rounded_t(px(corner_radius))
@@ -1950,9 +2021,9 @@ impl Render for SettingsView {
             div()
                 .id("settings-search-backdrop")
                 .absolute()
-                .left(px(sidebar_width))
+                .when(!rtl, |el| el.left(px(sidebar_width)).right_0())
+                .when(rtl, |el| el.left_0().right(px(sidebar_width)))
                 .top(px(TITLEBAR_HEIGHT))
-                .right_0()
                 .bottom_0()
                 .bg(rgba(scrim))
                 .when(self.search_transition.active, |el| el.occlude())
@@ -2037,7 +2108,13 @@ impl Render for SettingsView {
                                     .overflow_y_scroll()
                                     .track_scroll(&self.search_results_scroll)
                                     .p(px(12.0))
-                                    .when(results_scrollbar.is_some(), |el| el.pr(px(20.0)))
+                                    .when(results_scrollbar.is_some(), |el| {
+                                        if rtl {
+                                            el.pl(px(20.0))
+                                        } else {
+                                            el.pr(px(20.0))
+                                        }
+                                    })
                                     .child(results_list),
                             )
                             .children(results_scrollbar),
@@ -2309,6 +2386,7 @@ impl Render for SettingsView {
                     .min_h_0()
                     .w_full()
                     .flex()
+                    .when(loc::direction().is_rtl(), gpui::Styled::flex_row_reverse)
                     .overflow_hidden()
                     .child(sidebar)
                     .child(main),
@@ -2376,12 +2454,14 @@ impl SettingsView {
         _cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let thin = id != "settings-scrollbar";
+        let rtl = loc::direction().is_rtl();
         Some(
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right_0()
+                .when(!rtl, gpui::Styled::right_0)
+                .when(rtl, gpui::Styled::left_0)
                 .child(
                     plainui::components::Scrollbar::vertical(id, handle.clone())
                         .visibility(plainui::components::ScrollbarVisibility::Auto)
@@ -2507,7 +2587,7 @@ mod titlebar_search_layout_tests {
         let win_h = 740.0;
         let sidebar_w = 244.0;
         let layout = settings_titlebar_search_layout(win_w);
-        let (rest, target) = settings_search_rects(win_w, win_h, sidebar_w, layout, false);
+        let (rest, target) = settings_search_rects(win_w, win_h, sidebar_w, layout, false, false);
 
         assert!(rest.y + rest.h <= TITLEBAR_HEIGHT);
         assert_eq!(rest.h, SEARCH_REST_HEIGHT);
@@ -2519,6 +2599,10 @@ mod titlebar_search_layout_tests {
         assert!(target.y > TITLEBAR_HEIGHT);
         assert_eq!(target.h, SEARCH_CENTER_HEIGHT);
         assert!(target.w > rest.w);
+
+        let (_, rtl_target) = settings_search_rects(win_w, win_h, sidebar_w, layout, false, true);
+        let rtl_content_center_x = (win_w - sidebar_w) * 0.5;
+        assert!((rtl_target.x + rtl_target.w * 0.5 - rtl_content_center_x).abs() < 0.05);
 
         assert_eq!(rest.lerp(target, 0.0), rest);
         assert_eq!(rest.lerp(target, 1.0), target);

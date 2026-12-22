@@ -249,6 +249,68 @@ fn kick_cache_key(channels: &[String]) -> String {
     channels.join(",")
 }
 
+const KICK_CHANNEL_SHARE_SECS: u64 = 60;
+
+/// Channel states fetched recently, shared between the Kick widget, the Social chip and any
+/// flyout so the same slug is not requested twice within a short window.
+static RECENT_CHANNELS: OnceLock<Mutex<HashMap<String, RecentKickChannel>>> = OnceLock::new();
+
+struct RecentKickChannel {
+    fetched_at: Instant,
+    channel: KickChannelStatus,
+}
+
+fn recent_channels() -> &'static Mutex<HashMap<String, RecentKickChannel>> {
+    RECENT_CHANNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Longest window any consumer may ask for; entries older than this are pruned.
+fn channel_share_window() -> Duration {
+    Duration::from_secs(KICK_POLL_SECS)
+}
+
+/// Publishes freshly fetched channel states for other consumers.
+pub(crate) fn publish_kick_channels(channels: &[KickChannelStatus]) {
+    publish_kick_channels_at(channels, Instant::now());
+}
+
+fn publish_kick_channels_at(channels: &[KickChannelStatus], now: Instant) {
+    let Ok(mut cache) = recent_channels().lock() else {
+        return;
+    };
+    cache.retain(|_, entry| {
+        now.saturating_duration_since(entry.fetched_at) < channel_share_window()
+    });
+    for channel in channels {
+        cache.insert(
+            channel.slug.clone(),
+            RecentKickChannel {
+                fetched_at: now,
+                channel: channel.clone(),
+            },
+        );
+    }
+}
+
+/// Channel state of `slug` when it was fetched no longer than `max_age` ago.
+pub(crate) fn cached_kick_channel(
+    slug: &str,
+    now: Instant,
+    max_age: Duration,
+) -> Option<KickChannelStatus> {
+    let mut cache = recent_channels().lock().ok()?;
+    let entry = cache.get(slug)?;
+    if now.saturating_duration_since(entry.fetched_at) >= max_age {
+        if now.saturating_duration_since(entry.fetched_at) >= channel_share_window() {
+            cache.remove(slug);
+        }
+        return None;
+    }
+    let channel = entry.channel.clone();
+    drop(cache);
+    Some(channel)
+}
+
 fn fetch_kick_channel_http(slug: &str) -> Option<(u32, String, Option<u32>)> {
     let path = format!("/api/v2/channels/{slug}");
     let headers = [("Accept", "application/json")];
@@ -376,9 +438,19 @@ pub(crate) fn refresh_kick_with_spawner_and_fetcher<S, F, N>(
                     return;
                 }
 
+                if let Some(channel) = cached_kick_channel(
+                    slug,
+                    Instant::now(),
+                    Duration::from_secs(KICK_CHANNEL_SHARE_SECS),
+                ) {
+                    fetched.push(channel);
+                    continue;
+                }
+
                 match fetch_channel(slug) {
                     Some((200, text, _)) => {
                         if let Some(status) = parse_kick_channel_json(&text, slug) {
+                            publish_kick_channels(std::slice::from_ref(&status));
                             fetched.push(status);
                         } else {
                             had_error = true;
@@ -832,5 +904,44 @@ mod tests {
         assert_eq!(final_snap.channels[0].slug, "newchan");
         assert!(!final_snap.channels[0].is_live);
         assert_eq!(final_snap.channels[0].followers, Some(42_000));
+    }
+
+    #[test]
+    fn fetched_channels_are_shared_with_short_and_long_windows() {
+        let now = Instant::now();
+        let channel = KickChannelStatus {
+            slug: "share-test-slug".to_owned(),
+            display_name: "Share Test".to_owned(),
+            followers: Some(42),
+            ..KickChannelStatus::default()
+        };
+        publish_kick_channels_at(std::slice::from_ref(&channel), now);
+        let short = Duration::from_secs(KICK_CHANNEL_SHARE_SECS);
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now, short),
+            Some(channel.clone())
+        );
+        // The widget's short window has passed but the Social chip's longer one has not.
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now + short, short),
+            None
+        );
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now + short, channel_share_window()),
+            Some(channel)
+        );
+        // Past every window the entry is dropped.
+        assert_eq!(
+            cached_kick_channel(
+                "share-test-slug",
+                now + channel_share_window(),
+                channel_share_window()
+            ),
+            None
+        );
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now, channel_share_window()),
+            None
+        );
     }
 }

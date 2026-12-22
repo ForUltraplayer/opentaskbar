@@ -165,8 +165,24 @@ pub fn keyboard_target_action(
             return None;
         }
         let delta = match key {
-            VK_LEFT | VK_DOWN => -0.05,
-            VK_RIGHT | VK_UP => 0.05,
+            VK_DOWN => -0.05,
+            VK_UP => 0.05,
+            VK_LEFT => {
+                if target.is_seek {
+                    -0.05
+                } else {
+                    crate::direction::horizontal_step(crate::direction::direction(), true) as f32
+                        * 0.05
+                }
+            }
+            VK_RIGHT => {
+                if target.is_seek {
+                    0.05
+                } else {
+                    crate::direction::horizontal_step(crate::direction::direction(), false) as f32
+                        * 0.05
+                }
+            }
             _ => return None,
         };
         let ratio = if target.is_seek {
@@ -374,8 +390,13 @@ pub(crate) fn draw_panel_slider(
     track: D2D1_COLOR_F,
 ) {
     let r = 4.0 * dpi;
+    let dir = crate::direction::direction();
     let thumb = thumb_geometry(ratio, width, PANEL_THUMB_RADIUS_DIPS * dpi);
-    let x = left + thumb.center;
+    let x = if dir.is_rtl() {
+        left + width - thumb.center
+    } else {
+        left + thumb.center
+    };
     d2d.fill_rrect_bordered(
         left,
         y - r,
@@ -386,7 +407,12 @@ pub(crate) fn draw_panel_slider(
         d2d_rgba((0x83, 0x83, 0x83), 1.0),
         dpi,
     );
-    d2d.fill_rrect(left, y - r, x, y + r, r, fill);
+    let (fl, fr) = if dir.is_rtl() {
+        (x, left + width)
+    } else {
+        (left, x)
+    };
+    d2d.fill_rrect(fl, y - r, fr, y + r, r, fill);
     d2d.fill_circle(x, y, thumb.radius, fill);
 }
 
@@ -410,6 +436,42 @@ pub fn draw_slider_track(
     thumb_core: D2D1_COLOR_F,
     thumb_halo: D2D1_COLOR_F,
 ) {
+    draw_slider_track_with_policy(
+        d2d,
+        left,
+        width,
+        mid_y,
+        ratio,
+        hot_t,
+        dpi,
+        track_col,
+        fill_col,
+        ring_col,
+        thumb_core,
+        thumb_halo,
+        crate::direction::SliderDirectionPolicy::LocaleInline,
+    );
+}
+
+/// Policy-aware variant of [`draw_slider_track`] so media seek timelines can
+/// stay `AlwaysLtr` while scalar controls follow `LocaleInline`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_slider_track_with_policy(
+    d2d: &DcD2d,
+    left: f32,
+    width: f32,
+    mid_y: f32,
+    ratio: f32,
+    hot_t: f32,
+    dpi: f32,
+    track_col: D2D1_COLOR_F,
+    fill_col: D2D1_COLOR_F,
+    ring_col: D2D1_COLOR_F,
+    thumb_core: D2D1_COLOR_F,
+    thumb_halo: D2D1_COLOR_F,
+    policy: crate::direction::SliderDirectionPolicy,
+) {
+    let mirror = policy.should_mirror();
     let sf = |v: f32| v * dpi;
     let tr_h = sf(5.0).max(4.0);
     let tr_r = tr_h * 0.5;
@@ -423,14 +485,12 @@ pub fn draw_slider_track(
     );
     let fill_w = width * ratio.clamp(0.0, 1.0);
     if fill_w > sf(2.0) {
-        d2d.fill_rrect(
-            left,
-            mid_y - tr_r,
-            left + fill_w,
-            mid_y + tr_r,
-            tr_r,
-            fill_col,
-        );
+        let (fl, fr) = if mirror {
+            (left + width - fill_w, left + width)
+        } else {
+            (left, left + fill_w)
+        };
+        d2d.fill_rrect(fl, mid_y - tr_r, fr, mid_y + tr_r, tr_r, fill_col);
     }
     let hot_t = if hot_t.is_finite() {
         hot_t.clamp(0.0, 1.0)
@@ -439,22 +499,16 @@ pub fn draw_slider_track(
     };
     let thumb = thumb_geometry(ratio, width, thumb_radius_px(hot_t, dpi));
     let thumb_r = thumb.radius;
+    let thumb_x = if mirror {
+        left + width - thumb.center
+    } else {
+        left + thumb.center
+    };
     if hot_t > 0.0 {
-        d2d.fill_circle(
-            left + thumb.center,
-            mid_y,
-            thumb_r + sf(3.5) * hot_t,
-            thumb_halo,
-        );
+        d2d.fill_circle(thumb_x, mid_y, thumb_r + sf(3.5) * hot_t, thumb_halo);
     }
-    d2d.fill_circle(left + thumb.center, mid_y, thumb_r, thumb_core);
-    d2d.stroke_circle(
-        left + thumb.center,
-        mid_y,
-        thumb_r,
-        ring_col,
-        sf(1.6).max(1.2),
-    );
+    d2d.fill_circle(thumb_x, mid_y, thumb_r, thumb_core);
+    d2d.stroke_circle(thumb_x, mid_y, thumb_r, ring_col, sf(1.6).max(1.2));
 }
 
 /// Resting thumb radius (5.5 DIP) and hot thumb radius (6.5 DIP) blended by `hot_t`.
@@ -506,8 +560,27 @@ pub fn thumb_geometry(ratio: f32, width: f32, radius: f32) -> ThumbGeometry {
 /// Pointer x (physical pixels, relative to the track) → ratio in `0.0..=1.0`, derived from the
 /// same thumb inset the painter uses. Shared with the island timeline bar,
 /// whose DIP-space twin is the identical formula.
+pub fn slider_ratio_at_with_policy(
+    x: f32,
+    width: f32,
+    radius: f32,
+    policy: crate::direction::SliderDirectionPolicy,
+) -> f32 {
+    let raw = opentaskbar_widgets::media_ext::island_slider_ratio_at(x, width, radius);
+    if policy.should_mirror() {
+        1.0 - raw
+    } else {
+        raw
+    }
+}
+
 pub fn slider_ratio_at(x: f32, width: f32, radius: f32) -> f32 {
-    opentaskbar_widgets::media_ext::island_slider_ratio_at(x, width, radius)
+    slider_ratio_at_with_policy(
+        x,
+        width,
+        radius,
+        crate::direction::SliderDirectionPolicy::LocaleInline,
+    )
 }
 
 /// Physical resting thumb radius used for slider hit-testing (see [`thumb_geometry`]).
@@ -570,11 +643,15 @@ pub fn app_row_targets_for(
     let pin_l = (cursor - action_w).max(left);
     let pin = (pin_l, cursor);
     let main = (left, pin_l.max(left));
-    [main, pin, stop, close].map(|(l, r)| RECT {
-        left: l,
-        top,
-        right: r,
-        bottom,
+    let dir = crate::direction::direction();
+    [main, pin, stop, close].map(|(l, r)| {
+        let (ml, mr) = crate::direction::mirror_span_i32(dir, left, right, l, r);
+        RECT {
+            left: ml,
+            top,
+            right: mr,
+            bottom,
+        }
     })
 }
 
@@ -593,17 +670,20 @@ pub fn quote_row_targets(left: i32, right: i32, top: i32, dpi: f32) -> [RECT; 2]
     let pin_w = (30.0 * dpi).round() as i32;
     let bottom = top + (QUOTE_ROW_HEIGHT_DIPS * dpi).round() as i32;
     let pin_l = (right - pin_w).max(left);
+    let dir = crate::direction::direction();
+    let (bl, br) = crate::direction::mirror_span_i32(dir, left, right, left, pin_l);
+    let (pl, pr) = crate::direction::mirror_span_i32(dir, left, right, pin_l, right);
     [
         RECT {
-            left,
+            left: bl,
             top,
-            right: pin_l,
+            right: br,
             bottom,
         },
         RECT {
-            left: pin_l,
+            left: pl,
             top,
-            right,
+            right: pr,
             bottom,
         },
     ]
@@ -792,7 +872,7 @@ pub fn is_single_pua_glyph(s: &str) -> Option<char> {
 }
 
 pub fn is_audio_input_label(label: &str) -> bool {
-    label == loc::t("AudioInput") || label.eq_ignore_ascii_case("input")
+    label == loc::t(loc::Key::AudioInput) || label.eq_ignore_ascii_case("input")
 }
 
 /// Column count and per-tile width for `ToggleGrid`/`IconToggleGrid`.
@@ -828,8 +908,10 @@ pub struct TrayGridMetrics {
 
 impl TrayGridMetrics {
     #[must_use]
-    pub const fn cell_rect(&self, index: usize, pad: i32, top: i32) -> RECT {
-        let left = pad + self.inset + (index % self.cols) as i32 * (self.cell + self.gap);
+    pub fn cell_rect(&self, index: usize, pad: i32, top: i32) -> RECT {
+        let col =
+            crate::direction::grid_col(crate::direction::direction(), index % self.cols, self.cols);
+        let left = pad + self.inset + col as i32 * (self.cell + self.gap);
         let top = top + (index / self.cols) as i32 * (self.cell + self.gap);
         rect_i32(left, top, left + self.cell, top + self.cell)
     }
@@ -900,8 +982,15 @@ pub fn tray_grid_key_target(
         VK_HOME => 0,
         VK_END if cells > 0 => cells - 1,
         VK_END => last,
-        VK_LEFT => index.saturating_sub(1),
-        VK_RIGHT => (index + 1).min(last),
+        VK_LEFT | VK_RIGHT => {
+            let delta =
+                crate::direction::horizontal_step(crate::direction::direction(), key == VK_LEFT);
+            if delta < 0 {
+                index.saturating_sub(1)
+            } else {
+                (index + 1).min(last)
+            }
+        }
         VK_UP if stacked && index > cells => index - 1,
         VK_UP if index >= cells => cells.saturating_sub(1),
         VK_UP => index.checked_sub(cols).unwrap_or(index),
@@ -958,7 +1047,14 @@ pub fn header_action_rect(width_px: i32, pad: i32, dpi: f32) -> RECT {
     let size = s(28.0);
     let right = width_px - pad + s(4.0);
     let top = pad - s(3.0);
-    rect_i32(right - size, top, right, top + size)
+    let (ml, mr) = crate::direction::mirror_span_i32(
+        crate::direction::direction(),
+        0,
+        width_px,
+        right - size,
+        right,
+    );
+    rect_i32(ml, top, mr, top + size)
 }
 
 /// Nominal tile width (DIP) for `AppTileGrid`; the grid drops columns on
@@ -1064,12 +1160,14 @@ pub fn image_strip_tile_rects(index: usize, pad: i32, top: i32, dpi: f32) -> (RE
     let inset = s(4.0);
     let left = pad + s(3.0) + index as i32 * (tile_w + gap);
     let tile = rect_i32(left, top, left + tile_w, top + tile_h);
-    let delete = rect_i32(
+    let (dl, dr) = crate::direction::mirror_span_i32(
+        crate::direction::direction(),
+        tile.left,
+        tile.right,
         tile.right - inset - del,
-        top + inset,
         tile.right - inset,
-        top + inset + del,
     );
+    let delete = rect_i32(dl, top + inset, dr, top + inset + del);
     (tile, delete)
 }
 
@@ -1198,6 +1296,63 @@ pub fn image_strip_bounds(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> Option<
             let h = image_strip_height_px(items.len(), dpi);
             let total_w = image_strip_content_width_px(items.len(), dpi);
             return Some((rect_i32(pad, y, pad + content_w, y + h), total_w));
+        }
+        y += block_height_px_for_width(block, dpi, content_w);
+    }
+    None
+}
+
+fn process_table_visible_rows(total: usize) -> i32 {
+    total.min(PROCESS_TABLE_MAX_VISIBLE_ROWS) as i32
+}
+
+/// Fixed header plus the internally scrolling row window of the first
+/// `ProcessTable`, in content coordinates. Wheel input and paint share it so
+/// the scrollable area never covers the whole flyout.
+#[derive(Clone, Copy)]
+pub struct ProcessTableBounds {
+    /// Row window below the fixed header.
+    pub viewport: RECT,
+    /// Height of every process row.
+    pub content_h_px: i32,
+    /// Height of the visible row window.
+    pub visible_h_px: i32,
+}
+
+impl ProcessTableBounds {
+    #[must_use]
+    pub fn max_scroll_px(&self) -> i32 {
+        (self.content_h_px - self.visible_h_px).max(0)
+    }
+}
+
+#[must_use]
+pub fn process_table_bounds(
+    spec: &FlyoutSpec,
+    width_px: i32,
+    dpi: f32,
+) -> Option<ProcessTableBounds> {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let pad = s(flyout_pad_dips(spec));
+    let content_w = (width_px - pad - pad).max(s(120.0));
+    let mut y = flyout_content_top(spec, dpi);
+    for block in &spec.blocks {
+        if let FlyoutBlock::ProcessTable { rows, .. } = block {
+            if rows.is_empty() {
+                return None;
+            }
+            let row_h = s(PROCESS_TABLE_ROW_HEIGHT_DIPS);
+            let visible_h = row_h * process_table_visible_rows(rows.len());
+            return Some(ProcessTableBounds {
+                viewport: rect_i32(
+                    pad,
+                    y + s(PROCESS_TABLE_HEADER_HEIGHT_DIPS),
+                    pad + content_w,
+                    y + s(PROCESS_TABLE_HEADER_HEIGHT_DIPS) + visible_h,
+                ),
+                content_h_px: row_h * rows.len() as i32,
+                visible_h_px: visible_h,
+            });
         }
         y += block_height_px_for_width(block, dpi, content_w);
     }
@@ -1548,11 +1703,17 @@ pub(crate) struct ScreenTimeLayoutMetrics {
     pub rows_h: i32,
     pub chart_top: i32,
     pub chart_h: i32,
+    pub footer_top: i32,
+    pub footer_h: i32,
     pub total_h: i32,
 }
 
 #[must_use]
-pub(crate) fn screen_time_layout_metrics(dpi: f32) -> ScreenTimeLayoutMetrics {
+pub(crate) fn screen_time_layout_metrics(
+    panel: &ScreenTimePanelSpec,
+    dpi: f32,
+    content_w: i32,
+) -> ScreenTimeLayoutMetrics {
     let s = |v: f32| (v * dpi).round() as i32;
     let header_top = 0;
     let header_h = s(18.0);
@@ -1565,8 +1726,11 @@ pub(crate) fn screen_time_layout_metrics(dpi: f32) -> ScreenTimeLayoutMetrics {
     let row_h = s(35.0);
     let rows_h = row_h * 5;
     let chart_top = rows_top + rows_h + s(10.0);
-    let chart_h = s(86.0);
-    let total_h = chart_top + chart_h;
+    let chart_h = s(98.0);
+    let footer_top = chart_top + chart_h + s(10.0);
+    let footer_rows = wrapped_text_rows_for(&panel.footer, dpi, content_w, 11.0, 0.0).max(2);
+    let footer_h = footer_rows * s(15.0) + s(4.0);
+    let total_h = footer_top + footer_h;
     ScreenTimeLayoutMetrics {
         header_top,
         header_h,
@@ -1580,6 +1744,8 @@ pub(crate) fn screen_time_layout_metrics(dpi: f32) -> ScreenTimeLayoutMetrics {
         rows_h,
         chart_top,
         chart_h,
+        footer_top,
+        footer_h,
         total_h,
     }
 }
@@ -1598,11 +1764,12 @@ pub(crate) fn screen_time_day_column_x(
     let inner_l = pad + inset;
     let inner_r = (pad + content_w - inset).max(inner_l + 7);
     let inner_w = inner_r - inner_l;
-    let left = inner_l + (inner_w * index as i32) / 7;
-    let right = if index == 6 {
+    let vis_idx = crate::direction::grid_col(crate::direction::direction(), index, 7) as i32;
+    let left = inner_l + (inner_w * vis_idx) / 7;
+    let right = if vis_idx == 6 {
         inner_r
     } else {
-        inner_l + (inner_w * (index as i32 + 1)) / 7
+        inner_l + (inner_w * (vis_idx + 1)) / 7
     };
     (left, right)
 }
@@ -2072,7 +2239,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::GlyphStatRow { .. } => s(30.0),
         FlyoutBlock::ProcessTable { rows, .. } => {
             s(PROCESS_TABLE_HEADER_HEIGHT_DIPS)
-                + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32
+                + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                 - if rows.is_empty() { 0 } else { s(9.0) }
         }
         FlyoutBlock::GlyphActionRow { subtitle, .. } => {
@@ -2223,7 +2390,9 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::PrayerGrid { items, .. } => prayer_grid_height_px(items.len(), dpi),
         FlyoutBlock::PeriodVisual(visual) => period_visual_height_px(visual, dpi, content_w),
         FlyoutBlock::PeriodFooter { .. } => s(54.0),
-        FlyoutBlock::ScreenTimePanel(_) => screen_time_layout_metrics(dpi).total_h,
+        FlyoutBlock::ScreenTimePanel(panel) => {
+            screen_time_layout_metrics(panel, dpi, content_w).total_h
+        }
         FlyoutBlock::PowerModePanel(panel) => power_mode_panel_height_px(panel, content_w, dpi),
         FlyoutBlock::WirelessBatteryPanel(panel) => {
             wireless_battery_panel_height_px(panel, dpi, content_w)
@@ -2617,18 +2786,16 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 let right = pad + content_w;
                 let box_l = right - s(CHECK_BOX_HIT_DIPS);
                 let delete_l = box_l - s(CHECK_DELETE_HIT_DIPS);
-                targets.push(HitTarget::click(
-                    *check_id,
-                    rect_i32(box_l, y, right, y + h),
-                ));
-                targets.push(HitTarget::click(
-                    *delete_id,
-                    rect_i32(delete_l, y, box_l, y + h),
-                ));
+                let dir = crate::direction::direction();
+                let (cl, cr) = crate::direction::mirror_span_i32(dir, pad, right, box_l, right);
+                let (dl, dr) = crate::direction::mirror_span_i32(dir, pad, right, delete_l, box_l);
+                let (rl, rr) = crate::direction::mirror_span_i32(dir, pad, right, pad, delete_l);
+                targets.push(HitTarget::click(*check_id, rect_i32(cl, y, cr, y + h)));
+                targets.push(HitTarget::click(*delete_id, rect_i32(dl, y, dr, y + h)));
                 targets.push(HitTarget::reorderable(
                     *id,
                     *group,
-                    rect_i32(pad, y, delete_l, y + h),
+                    rect_i32(rl, y, rr, y + h),
                 ));
                 y += h + s(4.0);
             }
@@ -2677,14 +2844,21 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::ProcessTable {
                 name_header_id,
                 cpu_header_id,
+                gpu_header_id,
                 memory_header_id,
+                gpu_header,
                 rows,
                 ..
             } => {
                 let header_h = s(PROCESS_TABLE_HEADER_HEIGHT_DIPS);
                 let cpu_w = s(PROCESS_TABLE_CPU_WIDTH_DIPS);
+                let gpu_w = if gpu_header.is_some() {
+                    s(PROCESS_TABLE_GPU_WIDTH_DIPS)
+                } else {
+                    0
+                };
                 let mem_w = s(PROCESS_TABLE_MEMORY_WIDTH_DIPS);
-                let name_w = (content_w - cpu_w - mem_w).max(s(40.0));
+                let name_w = (content_w - cpu_w - gpu_w - mem_w).max(s(40.0));
                 // One wide Name target covers the icon/gutter area too.
                 targets.push(HitTarget::click(
                     *name_header_id,
@@ -2694,16 +2868,28 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     *cpu_header_id,
                     rect_i32(pad + name_w, y, pad + name_w + cpu_w, y + header_h),
                 ));
+                if gpu_header.is_some() {
+                    targets.push(HitTarget::click(
+                        *gpu_header_id,
+                        rect_i32(
+                            pad + name_w + cpu_w,
+                            y,
+                            pad + name_w + cpu_w + gpu_w,
+                            y + header_h,
+                        ),
+                    ));
+                }
                 targets.push(HitTarget::click(
                     *memory_header_id,
                     rect_i32(
-                        pad + name_w + cpu_w,
+                        pad + name_w + cpu_w + gpu_w,
                         y,
-                        pad + name_w + cpu_w + mem_w,
+                        pad + name_w + cpu_w + gpu_w + mem_w,
                         y + header_h,
                     ),
                 ));
-                y += header_h + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * rows.len() as i32
+                y += header_h
+                    + s(PROCESS_TABLE_ROW_HEIGHT_DIPS) * process_table_visible_rows(rows.len())
                     - if rows.is_empty() { 0 } else { s(9.0) };
             }
             FlyoutBlock::GlyphActionRow { id, subtitle, .. } => {
@@ -3314,7 +3500,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             }
             FlyoutBlock::PeriodFooter { .. } => y += s(54.0),
             FlyoutBlock::ScreenTimePanel(panel) => {
-                let m = screen_time_layout_metrics(dpi);
+                let m = screen_time_layout_metrics(panel, dpi, content_w);
                 let chart_hit_top = y + m.chart_top + s(4.0);
                 let chart_hit_bot = y + m.chart_top + m.chart_h - s(4.0);
                 for day_idx in 0..7 {
@@ -3464,7 +3650,7 @@ mod height_parity_tests {
                 );
                 let spec = FlyoutSpec {
                     atmosphere: None,
-                    title: String::new(),
+                    title: std::borrow::Cow::Borrowed(""),
                     subtitle: None,
                     width_dips: 314.0,
                     blocks: vec![block],
@@ -3493,7 +3679,7 @@ mod height_parity_tests {
             FlyoutBlock::HeroHeader {
                 glyph: 0xE7F5,
                 glyph_color: (10, 10, 10),
-                title: "header".to_owned(),
+                title: std::borrow::Cow::Borrowed("header"),
                 subtitle: Some("sub".to_owned()),
                 right_value: Some("42".to_owned()),
             },
@@ -3509,7 +3695,7 @@ mod height_parity_tests {
                 active: true,
             },
             FlyoutBlock::StatusHeader {
-                title: "status".to_owned(),
+                title: std::borrow::Cow::Borrowed("status"),
                 status_label: "ok".to_owned(),
                 status_color: (1, 2, 3),
                 action_id: Some(2),
@@ -3541,7 +3727,7 @@ mod height_parity_tests {
                 badge: Some("badge".to_owned()),
             },
             FlyoutBlock::StatRow {
-                label: "label".to_owned(),
+                label: std::borrow::Cow::Borrowed("label"),
                 value: "value".to_owned(),
             },
             FlyoutBlock::ProgressBar {
@@ -3598,7 +3784,7 @@ mod height_parity_tests {
             },
             FlyoutBlock::TextInput {
                 id: 16,
-                label: "input".to_owned(),
+                label: std::borrow::Cow::Borrowed("input"),
                 value: "42".to_owned(),
                 numeric: true,
                 password: false,
@@ -3652,7 +3838,7 @@ mod height_parity_tests {
                 columns: 4,
             },
             FlyoutBlock::Separator,
-            FlyoutBlock::Note("note".to_owned()),
+            FlyoutBlock::Note(std::borrow::Cow::Borrowed("note")),
             audio_block(30, true),
             audio_block(32, false),
             FlyoutBlock::QuickSettingsGrid(vec![
@@ -3660,28 +3846,28 @@ mod height_parity_tests {
                     id: 40,
                     more_id: Some(41),
                     glyph: 0xE701,
-                    label: "Wi-Fi".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Wi-Fi"),
                     active: true,
                 },
                 QuickTile {
                     id: 42,
                     more_id: None,
                     glyph: 0xE708,
-                    label: "Night".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Night"),
                     active: false,
                 },
                 QuickTile {
                     id: 43,
                     more_id: None,
                     glyph: 0xE709,
-                    label: "Flight".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Flight"),
                     active: false,
                 },
                 QuickTile {
                     id: 44,
                     more_id: Some(45),
                     glyph: 0xE702,
-                    label: "Bluetooth".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Bluetooth"),
                     active: false,
                 },
             ]),
@@ -3696,7 +3882,7 @@ mod height_parity_tests {
             },
             FlyoutBlock::EmptyState {
                 glyph: 0xE702,
-                label: "Bluetooth off".to_owned(),
+                label: std::borrow::Cow::Borrowed("Bluetooth off"),
                 detail: Some("Turn it on to connect".to_owned()),
             },
             FlyoutBlock::WifiNetworkRow {
@@ -3757,13 +3943,13 @@ mod height_parity_tests {
             },
             FlyoutBlock::FullWidthButton {
                 id: 60,
-                label: "Open mixer".to_owned(),
+                label: std::borrow::Cow::Borrowed("Open mixer"),
                 primary: false,
             },
         ];
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: "Title".to_owned(),
+            title: std::borrow::Cow::Borrowed("Title"),
             subtitle: None,
             width_dips: 314.0,
             blocks,
@@ -3785,7 +3971,7 @@ mod height_parity_tests {
         let pad = s(FLYOUT_PAD_DIPS);
         let content_w = (width_px - pad - pad).max(s(120.0));
         let header = FlyoutBlock::StatusHeader {
-            title: "Mixer".to_owned(),
+            title: std::borrow::Cow::Borrowed("Mixer"),
             status_label: "ok".to_owned(),
             status_color: (1, 2, 3),
             action_id: None,
@@ -3806,7 +3992,7 @@ mod height_parity_tests {
         ];
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 314.0,
             blocks: blocks.clone(),
@@ -3852,7 +4038,7 @@ mod height_parity_tests {
             .collect();
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 400.0,
             blocks: vec![FlyoutBlock::AppTileGrid(tiles)],
@@ -3885,7 +4071,7 @@ mod height_parity_tests {
     fn editable_title_separates_name_click_from_the_edit_button() {
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 264.0,
             blocks: vec![FlyoutBlock::EditableTitle {

@@ -168,10 +168,10 @@ impl Drop for SettingsTeardownGuard {
 pub(crate) fn search_widget_refs() -> Vec<opentaskbar_ui::settings_search::SearchWidgetRef> {
     opentaskbar_widgets_ui::catalog_widgets()
         .map(|widget| opentaskbar_ui::settings_search::SearchWidgetRef {
-            id: widget.id,
-            name: opentaskbar_widgets_ui::widget_name(widget.id),
-            category: widget.category,
-            category_label: category_label(widget.category),
+            id: widget.id.to_string(),
+            name: opentaskbar_widgets_ui::widget_name(widget.id.as_ref()),
+            category: widget.category.to_string(),
+            category_label: category_label(widget.category.as_ref()),
         })
         .collect()
 }
@@ -237,7 +237,7 @@ fn settings_window_options(
     settings_window_options_for(
         window_bounds,
         size(px(WIN_W), px(WIN_H)),
-        loc::t("SettingsTitle"),
+        loc::t(loc::Key::SettingsTitle).to_owned(),
         transparent,
     )
 }
@@ -294,7 +294,14 @@ fn settings_window_options_for(
     }
 }
 
-pub fn run_settings_window() {
+/// Opens the Settings window on the snapshot the process already loaded.
+///
+/// The entry point reads `settings.json` once for i18n, fonts and startup
+/// context; re-loading it here would repeat the same read and parse.
+pub fn run_settings_window(
+    initial: DockSettings,
+    settings_unreadable: Option<settings::UnreadableSettings>,
+) {
     let _teardown_guard = SettingsTeardownGuard;
     // Single-instance Settings even for external launches: a second `--settings` process
     // forwards any deep link and focuses the existing window before exiting. The lock lives
@@ -306,13 +313,15 @@ pub fn run_settings_window() {
         opentaskbar_core::log::info("Settings: instance acquisition declined");
         return;
     };
-    opentaskbar_platform::monitors::migrate_saved_monitor_bindings(
+    let forward_link = startup_deep_link;
+    // Migrate the loaded snapshot first: only legacy bindings take the write
+    // lock and re-read the file.
+    let mut loaded = initial;
+    opentaskbar_platform::monitors::migrate_reloaded_monitor_bindings(
         &settings::settings_path(),
+        &mut loaded,
         &opentaskbar_platform::monitors::enumerate_display_monitors(),
     );
-    let startup = settings::load_with_recovery(&settings::settings_path());
-    let loaded = startup.settings;
-    let settings_unreadable = startup.unreadable;
     let initial_is_dark = match loaded.theme {
         AppTheme::Dark => true,
         AppTheme::Light => false,
@@ -343,6 +352,16 @@ pub fn run_settings_window() {
             return;
         }
     };
+    // Thread inventory of the Settings process (THREAD-13):
+    // - this thread runs GPUI's foreground executor and the window message loop;
+    // - GPUI's background executor owns no pool of its own on Windows: runnables
+    //   go to the process-wide OS thread pool (`TrySubmitThreadpoolCallback`) and
+    //   delays to thread-pool timers, so the worker count is OS-managed and not
+    //   configurable from the application;
+    // - the Windows platform starts one `VSyncProvider` thread for frame pacing;
+    // - `cx.spawn` here and in the views are tasks on those executors, not new OS
+    //   threads; dedicated-session and realtime-audio threads are only created by
+    //   `spawn_dedicated`/`Priority::RealtimeAudio`, which Settings does not use.
     gpui::Application::with_platform(std::rc::Rc::new(platform))
         .with_assets(fonts::EmbeddedAssets)
         .run(move |cx: &mut App| {
@@ -370,6 +389,17 @@ pub fn run_settings_window() {
             };
             let window_options =
                 settings_window_options(Some(WindowBounds::Windowed(bounds)), initial_transparent);
+            // Final cross-process gate: the normal owner and a fallback opener
+            // can both reach this point, but only one may create a window. The
+            // slot is held until `open_window` resolves, so the loser always
+            // observes the winner's window and forwards instead.
+            let Some(window_slot) = window_chrome::acquire_settings_window_slot(
+                (!forward_link.is_empty()).then_some(&forward_link),
+            ) else {
+                opentaskbar_core::log::info("Settings: window creation slot not acquired");
+                cx.quit();
+                return;
+            };
             let opened = cx.open_window(window_options, move |window, cx| {
                 let view = cx.new(|cx| {
                     SettingsView::new_with_recovery(
@@ -395,6 +425,9 @@ pub fn run_settings_window() {
             });
             cx.spawn(async move |cx| {
                 let result = opened.await;
+                // Keep the creation slot until the window exists (or creation
+                // failed); another opener must never race this decision.
+                drop(window_slot);
                 cx.update(|cx| match result {
                     Ok(_) => {
                         opentaskbar_core::log::info("Settings: window created");
@@ -422,7 +455,7 @@ mod close_tests {
         // Check the close wiring without creating a native Settings window:
         // a dirty close must ask first (and never write), a clean close must
         // not prompt, and the footer Cancel revert stays confirmation-free.
-        let source = include_str!("lib.rs");
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
         // Search only the production part: the full source contains this
         // test's own needle literals, which would seal the assertions.
         let production = source.split("#[cfg(test)]\nmod tests;").next().unwrap();
@@ -440,7 +473,7 @@ mod close_tests {
         // The shared close guard lives in the model and must consult the
         // safe-default native confirmation before discarding.
         let state = include_str!("model/state.rs");
-        assert!(state.contains("prompt::confirm_replace(&title, &message)"));
+        assert!(state.contains("prompt::confirm_replace(title, message)"));
         assert!(state.contains("if self.settings == self.saved_settings"));
         assert!(state.contains("view.discard_pending_changes(cx)"));
     }

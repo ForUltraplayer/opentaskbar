@@ -193,8 +193,8 @@ impl DcompEngine {
         let paint_width = width_dips / fit;
         let paint_height = height_dips / fit;
         let paint_dpi = surface_dpi * fit;
-        let width_px = (paint_width * paint_dpi).ceil().max(1.0) as u32;
-        let height_px = (paint_height * paint_dpi).ceil().max(1.0) as u32;
+        let width_px = surface_px(paint_width, paint_dpi);
+        let height_px = surface_px(paint_height, paint_dpi);
         let bitmap = ChipDragBitmap::new(width_px, height_px)
             .ok_or(windows::Win32::Foundation::E_OUTOFMEMORY)?;
         let target = self.dib_render_target(bitmap.hdc(), width_px, height_px)?;

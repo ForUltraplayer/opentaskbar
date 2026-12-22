@@ -35,7 +35,11 @@ pub(crate) fn paint_screen_time_panel(
     let content_wf = content_w as f32;
     let right_f = pad_f + content_wf;
     let base_y = y as f32;
-    let m = screen_time_layout_metrics(dpi);
+    let m = screen_time_layout_metrics(panel, dpi, content_w);
+
+    let dir = crate::direction::direction();
+    let rtl = dir.is_rtl();
+    let ms = |l: f32, r: f32| crate::direction::mirror_span(dir, pad_f, right_f, l, r);
 
     let text_fg = d2d_rgba(pal.text_primary, 1.0);
     let sub_fg = d2d_rgba(pal.text_secondary, 1.0);
@@ -49,9 +53,10 @@ pub(crate) fn paint_screen_time_panel(
     let hdr_top = base_y + m.header_top as f32;
     let hdr_bot = hdr_top + m.header_h as f32;
     let glyph_sz = sf(12.5);
+    let (glyph_l, glyph_r) = ms(pad_f, pad_f + sf(16.0));
     d2d.draw_glyph(
         SCREEN_TIME_GLYPH,
-        d2d_rect(pad_f, hdr_top, pad_f + sf(16.0), hdr_bot),
+        d2d_rect(glyph_l, hdr_top, glyph_r, hdr_bot),
         glyph_sz,
         accent_fg,
     );
@@ -71,17 +76,18 @@ pub(crate) fn paint_screen_time_panel(
     } else {
         right_f
     };
+    let (title_l, title_r) = ms(pad_f + sf(20.0), title_right);
     d2d.draw_text(
         &panel.header_title,
-        d2d_rect(pad_f + sf(20.0), hdr_top, title_right, hdr_bot),
+        d2d_rect(title_l, hdr_top, title_r, hdr_bot),
         sf(12.0),
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        TextAlign::Left,
+        TextAlign::Start,
         sub_fg,
         true,
     );
     if badge_w > 0.0 {
-        let badge_l = right_f - badge_w;
+        let (badge_l, badge_r) = ms(right_f - badge_w, right_f);
         let badge_h = sf(18.0);
         let badge_t = hdr_top + ((m.header_h as f32 - badge_h) * 0.5).max(0.0);
         let (badge_bg, badge_fg) = if panel.tracking_paused {
@@ -98,14 +104,14 @@ pub(crate) fn paint_screen_time_panel(
         d2d.fill_rrect(
             badge_l,
             badge_t,
-            right_f,
+            badge_r,
             badge_t + badge_h,
             badge_h * 0.5,
             badge_bg,
         );
         d2d.draw_text(
             &panel.header_badge,
-            d2d_rect(badge_l, badge_t, right_f, badge_t + badge_h),
+            d2d_rect(badge_l, badge_t, badge_r, badge_t + badge_h),
             sf(10.0),
             DWRITE_FONT_WEIGHT_MEDIUM,
             TextAlign::Center,
@@ -120,32 +126,34 @@ pub(crate) fn paint_screen_time_panel(
     let hero_top = base_y + m.hero_top as f32;
     let hero_bot = hero_top + m.hero_h as f32;
     let mini_w = sf(108.0).min(content_wf * 0.38);
-    let mini_l = right_f - mini_w;
-    let hero_text_r = (mini_l - sf(12.0)).max(pad_f + sf(80.0));
+    let mini_l_logical = right_f - mini_w;
+    let hero_text_r = (mini_l_logical - sf(12.0)).max(pad_f + sf(80.0));
+    let (hero_l, hero_r) = ms(pad_f, hero_text_r);
 
     let hero_total = motion.map_or(panel.today_total_text.as_str(), |anim| {
         anim.hero_total_text(panel)
     });
     d2d.draw_text(
         hero_total,
-        d2d_rect(pad_f, hero_top - sf(2.0), hero_text_r, hero_top + sf(36.0)),
+        d2d_rect(hero_l, hero_top - sf(2.0), hero_r, hero_top + sf(36.0)),
         sf(30.0),
         DWRITE_FONT_WEIGHT_BOLD,
-        TextAlign::Left,
+        TextAlign::Start,
         text_fg,
         true,
     );
     d2d.draw_text(
         &panel.today_subtitle,
-        d2d_rect(pad_f, hero_top + sf(37.0), hero_text_r, hero_bot),
+        d2d_rect(hero_l, hero_top + sf(37.0), hero_r, hero_bot),
         sf(12.0),
         DWRITE_FONT_WEIGHT_NORMAL,
-        TextAlign::Left,
+        TextAlign::Start,
         sub_fg,
         true,
     );
 
-    // Compact 7-day mini bar chart capsule on the right.
+    // Compact 7-day mini bar chart capsule on the inline-end side.
+    let (mini_l, mini_r) = ms(mini_l_logical, right_f);
     let mini_h = sf(48.0);
     let mini_top = hero_top + ((m.hero_h as f32 - mini_h) * 0.5).max(0.0);
     let mini_bot = mini_top + mini_h;
@@ -154,7 +162,7 @@ pub(crate) fn paint_screen_time_panel(
     d2d.fill_rrect_bordered(
         mini_l,
         mini_top,
-        right_f,
+        mini_r,
         mini_bot,
         sf(8.0),
         well_fill,
@@ -174,7 +182,7 @@ pub(crate) fn paint_screen_time_panel(
     d2d.draw_line(
         mini_l + mini_pad_x,
         mini_base_y + sf(1.5),
-        right_f - mini_pad_x,
+        mini_r - mini_pad_x,
         mini_base_y + sf(1.5),
         d2d_rgba(pal.text_secondary, if is_dark { 0.18 } else { 0.16 }),
         1.0,
@@ -192,7 +200,8 @@ pub(crate) fn paint_screen_time_panel(
         } else {
             sf(2.0)
         };
-        let bx = mini_l + mini_pad_x + i as f32 * (mini_bar_w + mini_gap);
+        let vis_col = crate::direction::grid_col(dir, i, 7);
+        let bx = mini_l + mini_pad_x + vis_col as f32 * (mini_bar_w + mini_gap);
         let by = mini_base_y - bar_h;
         let is_active = i == selected_day || panel.days[i].is_today;
         let alpha = if i == selected_day {
@@ -224,10 +233,27 @@ pub(crate) fn paint_screen_time_panel(
     let day_hdr_top = base_y + m.day_header_top as f32;
     let day_hdr_bot = day_hdr_top + m.day_header_h as f32;
     let switch_t = motion.map_or(1.0, |anim| anim.day_switch.value.clamp(0.0, 1.0));
-    let switch_dir = motion.map_or(1.0, |anim| anim.switch_dir);
+    let raw_switch_dir = motion.map_or(1.0, |anim| anim.switch_dir);
+    let switch_dir = if rtl { -raw_switch_dir } else { raw_switch_dir };
     let in_day_switch = switch_t < 0.999;
 
-    let day_hdr_right = right_f;
+    // Optional compact "Today" pill on the inline-end side when viewing today.
+    let today_pill_w = if panel.days[selected_day].is_today && !panel.today_tag.is_empty() {
+        let tw = d2d.measure_text_width(
+            &panel.today_tag,
+            sf(10.0),
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            false,
+        );
+        (tw + sf(14.0)).min(sf(68.0))
+    } else {
+        0.0
+    };
+    let day_hdr_right = if today_pill_w > 0.0 {
+        right_f - today_pill_w - sf(6.0)
+    } else {
+        right_f
+    };
 
     let day_total = motion.map_or(panel.selected_day_total_text.as_str(), |anim| {
         anim.day_total_text(panel)
@@ -253,45 +279,73 @@ pub(crate) fn paint_screen_time_panel(
     let dur_w = d2d.measure_text_width(day_total, sf(12.5), DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
     let date_max_w = (day_hdr_right - pad_f - sep_w - dur_w - sf(2.0)).max(sf(60.0));
     let date_draw_w = (date_w.ceil() + sf(3.0)).min(date_max_w);
-    let date_l = pad_f + hdr_slide;
+    let date_end = (pad_f + date_draw_w).min(day_hdr_right);
+    let (date_l, date_r) = ms(pad_f, date_end);
     d2d.draw_text(
         &panel.selected_day_date,
         d2d_rect(
-            date_l,
+            date_l + hdr_slide,
             day_hdr_top,
-            (date_l + date_draw_w).min(day_hdr_right),
+            date_r + hdr_slide,
             day_hdr_bot,
         ),
         sf(12.5),
         DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        TextAlign::Left,
+        TextAlign::Start,
         d2d_rgba(pal.text_primary, hdr_alpha),
         true,
     );
-    let sep_l = (date_l + date_draw_w).min(day_hdr_right);
-    if sep_l + sep_w < day_hdr_right {
+    if date_end + sep_w < day_hdr_right {
+        let (sep_l, sep_r) = ms(date_end, (date_end + sep_w + sf(2.0)).min(day_hdr_right));
         d2d.draw_text(
             sep_str,
             d2d_rect(
-                sep_l,
+                sep_l + hdr_slide,
                 day_hdr_top,
-                (sep_l + sep_w + sf(2.0)).min(day_hdr_right),
+                sep_r + hdr_slide,
                 day_hdr_bot,
             ),
             sf(12.5),
             DWRITE_FONT_WEIGHT_MEDIUM,
-            TextAlign::Left,
+            TextAlign::Start,
             d2d_rgba(pal.text_secondary, 0.72 * hdr_alpha),
             false,
         );
-        let dur_l = sep_l + sep_w;
+        let (dur_l, dur_r) = ms(date_end + sep_w, day_hdr_right);
         d2d.draw_text(
             day_total,
-            d2d_rect(dur_l, day_hdr_top, day_hdr_right, day_hdr_bot),
+            d2d_rect(
+                dur_l + hdr_slide,
+                day_hdr_top,
+                dur_r + hdr_slide,
+                day_hdr_bot,
+            ),
             sf(12.5),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            TextAlign::Left,
+            TextAlign::Start,
             d2d_rgba(accent_rgb, hdr_alpha),
+            true,
+        );
+    }
+    if today_pill_w > 0.0 {
+        let (pill_l, pill_r) = ms(right_f - today_pill_w, right_f);
+        let pill_h = sf(17.0);
+        let pill_t = day_hdr_top + ((m.day_header_h as f32 - pill_h) * 0.5).max(0.0);
+        d2d.fill_rrect(
+            pill_l,
+            pill_t,
+            pill_r,
+            pill_t + pill_h,
+            pill_h * 0.5,
+            d2d_rgba(accent_rgb, if is_dark { 0.16 } else { 0.12 }),
+        );
+        d2d.draw_text(
+            &panel.today_tag,
+            d2d_rect(pill_l, pill_t, pill_r, pill_t + pill_h),
+            sf(10.0),
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            TextAlign::Center,
+            accent_fg,
             true,
         );
     }
@@ -394,6 +448,7 @@ pub(crate) fn paint_screen_time_panel(
                     d2d,
                     icon_bitmaps,
                     old_row,
+                    dir,
                     pad_f + out_slide_x,
                     right_f + out_slide_x,
                     row_top,
@@ -415,6 +470,7 @@ pub(crate) fn paint_screen_time_panel(
                         d2d,
                         icon_bitmaps,
                         row,
+                        dir,
                         pad_f + in_slide_x + press_shift,
                         right_f + in_slide_x - press_shift,
                         row_top + open_slide_y,
@@ -446,8 +502,9 @@ pub(crate) fn paint_screen_time_panel(
                 outgoing_alpha
             };
             if bar_alpha > 0.01 {
-                let bar_l = pad_f + sf(34.0);
-                let bar_r = (right_f - sf(6.0)).max(bar_l + sf(20.0));
+                let logical_bar_l = pad_f + sf(34.0);
+                let logical_bar_r = (right_f - sf(6.0)).max(logical_bar_l + sf(20.0));
+                let (bar_l, bar_r) = ms(logical_bar_l, logical_bar_r);
                 let bar_w_full = bar_r - bar_l;
                 let bar_h = sf(4.5) + hover_v * sf(0.8);
                 let bar_y = row_top + open_slide_y + sf(25.0) - hover_v * sf(0.4);
@@ -461,14 +518,19 @@ pub(crate) fn paint_screen_time_panel(
                     d2d_rgba(pal.text_primary, 0.075 * bar_alpha),
                 );
                 if bar_ratio > 0.002 {
-                    let fill_w = (bar_w_full * bar_ratio).max(bar_h);
+                    let fill_w = (bar_w_full * bar_ratio).max(bar_h).min(bar_w_full);
+                    let (fill_l, fill_r) = if rtl {
+                        (bar_r - fill_w, bar_r)
+                    } else {
+                        (bar_l, bar_l + fill_w)
+                    };
                     // Subtle rank hierarchy brightening smoothly on hover.
                     let rank_alpha = (1.0 - slot as f32 * 0.10).clamp(0.56, 1.0);
                     let fill_alpha = (rank_alpha + (1.0 - rank_alpha) * hover_v) * bar_alpha;
                     d2d.fill_rrect(
-                        bar_l,
+                        fill_l,
                         bar_y,
-                        (bar_l + fill_w).min(bar_r),
+                        fill_r,
                         bar_y + bar_h,
                         bar_rad,
                         d2d_rgba(accent_rgb, fill_alpha.clamp(0.0, 1.0)),
@@ -645,6 +707,20 @@ pub(crate) fn paint_screen_time_panel(
         }
     }
 
+    // ------------------------------------------------------------------
+    // 6. Footer ("The last seven days: 4h 52m a day on average. Pick a day to see its apps.")
+    // ------------------------------------------------------------------
+    let footer_top = base_y + m.footer_top as f32;
+    let footer_bot = footer_top + m.footer_h as f32;
+    d2d.draw_wrapped_text(
+        &panel.footer,
+        d2d_rect(pad_f, footer_top, right_f, footer_bot),
+        sf(11.0),
+        DWRITE_FONT_WEIGHT_NORMAL,
+        TextAlign::Start,
+        d2d_rgba(pal.text_secondary, 0.90),
+    );
+
     m.total_h
 }
 
@@ -653,6 +729,7 @@ fn draw_app_row_content(
     d2d: &mut DcD2d,
     icon_bitmaps: &mut D2dIconBitmapCache,
     row: &ScreenTimeAppRow,
+    dir: crate::direction::Direction,
     left: f32,
     right: f32,
     row_top: f32,
@@ -664,10 +741,11 @@ fn draw_app_row_content(
     hover_v: f32,
 ) {
     let sf = |v: f32| v * dpi;
+    let row_ms = |l: f32, r: f32| crate::direction::mirror_span(dir, left, right, l, r);
     let icon_sz = sf(20.0);
-    let icon_l = left + sf(6.0);
+    let (icon_l, icon_r) = row_ms(left + sf(6.0), left + sf(6.0) + icon_sz);
     let icon_t = row_top + (row_h - icon_sz) * 0.5;
-    let icon_dst = d2d_rect(icon_l, icon_t, icon_l + icon_sz, icon_t + icon_sz);
+    let icon_dst = d2d_rect(icon_l, icon_t, icon_r, icon_t + icon_sz);
 
     if let Some(icon) = row.icon.as_deref() {
         icon_bitmaps.draw_revision_icon_alpha(
@@ -683,7 +761,7 @@ fn draw_app_row_content(
         d2d.fill_rrect(
             icon_l,
             icon_t,
-            icon_l + icon_sz,
+            icon_r,
             icon_t + icon_sz,
             sf(5.0),
             d2d_rgba(
@@ -710,25 +788,27 @@ fn draw_app_row_content(
         );
     }
 
-    let text_l = left + sf(34.0);
-    let text_r = (right - sf(6.0)).max(text_l + sf(32.0));
+    let logical_text_l = left + sf(34.0);
+    let logical_text_r = (right - sf(6.0)).max(logical_text_l + sf(32.0));
     let dur_w = (d2d.measure_text_width(
         &row.duration_text,
         sf(11.5),
         DWRITE_FONT_WEIGHT_MEDIUM,
         false,
     ) + sf(6.0))
-    .min((text_r - text_l) * 0.42);
-    let name_r = (text_r - dur_w - sf(6.0)).max(text_l + sf(20.0));
+    .min((logical_text_r - logical_text_l) * 0.42);
+    let logical_name_r = (logical_text_r - dur_w - sf(6.0)).max(logical_text_l + sf(20.0));
+    let (name_l, name_r) = row_ms(logical_text_l, logical_name_r);
+    let (dur_l, dur_r) = row_ms(logical_text_r - dur_w, logical_text_r);
     let line_t = row_top + sf(4.0);
     let line_b = row_top + sf(21.0);
 
     d2d.draw_text(
         &row.name,
-        d2d_rect(text_l, line_t, name_r, line_b),
+        d2d_rect(name_l, line_t, name_r, line_b),
         sf(12.0),
         DWRITE_FONT_WEIGHT_MEDIUM,
-        TextAlign::Left,
+        TextAlign::Start,
         d2d_rgba(pal.text_primary, alpha),
         true,
     );
@@ -740,10 +820,10 @@ fn draw_app_row_content(
     };
     d2d.draw_text(
         &row.duration_text,
-        d2d_rect(text_r - dur_w, line_t, text_r, line_b),
+        d2d_rect(dur_l, line_t, dur_r, line_b),
         sf(11.5),
         DWRITE_FONT_WEIGHT_MEDIUM,
-        TextAlign::Right,
+        TextAlign::End,
         d2d_rgba(dur_rgb, alpha),
         true,
     );

@@ -71,7 +71,7 @@ pub fn email_account_state_key(state: telemetry::EmailAccountState) -> &'static 
 
 pub fn email_account_value(account: &telemetry::EmailAccountSnapshot) -> String {
     account.unread_count.filter(|_| !account.stale).map_or_else(
-        || loc::t(email_account_state_key(account.state)),
+        || loc::t(email_account_state_key(account.state)).to_owned(),
         |count| count.to_string(),
     )
 }
@@ -132,9 +132,11 @@ pub fn email_account_for_page<'a>(
 /// Unread line of the Email card: a confirmed count (`0` included), otherwise why it is unknown.
 pub fn email_unread_text(account: &telemetry::EmailAccountSnapshot) -> String {
     match account.unread_count.filter(|_| !account.stale) {
-        Some(count) => loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
-        None if account.state == telemetry::EmailAccountState::Available => loc::t("EmailFailed"),
-        None => loc::t(email_account_state_key(account.state)),
+        Some(count) => loc::t(loc::Key::EmailUnreadCount.arg(&count.to_string())),
+        None if account.state == telemetry::EmailAccountState::Available => {
+            loc::t(loc::Key::EmailFailed).to_owned()
+        }
+        None => loc::t(email_account_state_key(account.state)).to_owned(),
     }
 }
 
@@ -198,8 +200,8 @@ pub fn email_avatar_color(seed: &str) -> (u8, u8, u8) {
 
 pub fn email_chip_text(display: &EmailActivityDisplay) -> (String, String) {
     let top = display.total_unread.map_or_else(
-        || loc::t("WidgetEmail"),
-        |count| loc::t_fmt("EmailUnreadCount", &[&count.to_string()]),
+        || loc::t(loc::Key::WidgetEmail).to_owned(),
+        |count| loc::t(loc::Key::EmailUnreadCount.arg(&count.to_string())),
     );
     let connected = display
         .accounts
@@ -207,12 +209,9 @@ pub fn email_chip_text(display: &EmailActivityDisplay) -> (String, String) {
         .filter(|account| account.unread_count.is_some())
         .count();
     let bottom = if display.stale || connected == 0 {
-        loc::t(display.state_key)
+        loc::t(display.state_key).to_owned()
     } else {
-        loc::t_fmt(
-            "EmailConnectedAccounts",
-            &[&display.accounts.len().to_string()],
-        )
+        loc::t(loc::Key::EmailConnectedAccounts.arg(&display.accounts.len().to_string()))
     };
     (top, bottom)
 }
@@ -258,7 +257,7 @@ impl WidgetRuntime {
             GalleryItem::Head {
                 glyph: 0xe715,
                 tone: tones.blue,
-                title: loc::t("EmailInboxFolder"),
+                title: loc::t(loc::Key::EmailInboxFolder).to_owned(),
                 right: None,
                 select: None,
             },
@@ -266,7 +265,7 @@ impl WidgetRuntime {
         ));
         let count = shown_accounts.len();
         for (idx, account) in shown_accounts.iter().enumerate() {
-            let state = loc::t(email_account_state_key(account.state));
+            let state = loc::t(email_account_state_key(account.state)).to_owned();
             spec.blocks.push(gallery(
                 GalleryItem::Mail {
                     id: EMAIL_ROW_ID_BASE + idx as u32,
@@ -289,13 +288,17 @@ impl WidgetRuntime {
                 _ => flyout::FlyoutStateKind::Error,
             };
             let (action_id, action_label) = match kind {
-                flyout::FlyoutStateKind::Unconfigured => (Some(1), Some(loc::t("Settings"))),
-                flyout::FlyoutStateKind::Error => (Some(2), Some(loc::t("FlyoutRetry"))),
+                flyout::FlyoutStateKind::Unconfigured => {
+                    (Some(1), Some(loc::t(loc::Key::Settings).to_owned()))
+                }
+                flyout::FlyoutStateKind::Error => {
+                    (Some(2), Some(loc::t(loc::Key::FlyoutRetry).to_owned()))
+                }
                 _ => (None, None),
             };
             blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(display.state_key),
+                title: std::borrow::Cow::Borrowed(loc::t(display.state_key)),
                 detail: None,
                 action_id,
                 action_label,
@@ -303,10 +306,10 @@ impl WidgetRuntime {
         } else if display.stale {
             blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
-                detail: Some(loc::t(display.state_key)),
+                title: std::borrow::Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
+                detail: Some(loc::t(display.state_key).to_owned()),
                 action_id: Some(2),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         let _ = settings;
@@ -333,8 +336,8 @@ mod tests {
             stale: false,
         };
         let (top, bottom) = email_chip_text(&available);
-        assert_eq!(top, loc::t_fmt("EmailUnreadCount", &["0"]));
-        assert_eq!(bottom, loc::t_fmt("EmailConnectedAccounts", &["1"]));
+        assert_eq!(top, loc::t(loc::Key::EmailUnreadCount.arg("0")));
+        assert_eq!(bottom, loc::t(loc::Key::EmailConnectedAccounts.arg("1")));
     }
 
     #[test]
@@ -358,8 +361,8 @@ mod tests {
         }
         let display = email_activity_display_from_shared(&cache);
         let (top, bottom) = email_chip_text(&display);
-        assert_eq!(top, loc::t("WidgetEmail"));
-        assert_eq!(bottom, loc::t("EmailAuthenticationRequired"));
+        assert_eq!(top, loc::t(loc::Key::WidgetEmail));
+        assert_eq!(bottom, loc::t(loc::Key::EmailAuthenticationRequired));
     }
 
     #[test]
@@ -371,7 +374,7 @@ mod tests {
             state,
             stale,
         };
-        let zero = loc::t_fmt("EmailUnreadCount", &["0"]);
+        let zero = loc::t(loc::Key::EmailUnreadCount.arg("0"));
         let available = telemetry::EmailAccountState::Available;
         assert_eq!(email_unread_text(&account(Some(0), available, false)), zero);
         for unknown in [
@@ -411,7 +414,7 @@ mod tests {
         };
         assert_eq!(
             email_account_value(&stale),
-            loc::t("EmailAuthenticationRequired")
+            loc::t(loc::Key::EmailAuthenticationRequired)
         );
     }
 }

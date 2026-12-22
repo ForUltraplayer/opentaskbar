@@ -219,8 +219,8 @@ fn start_press_avoids_sync_process_scan_and_capture_loss_clears_pressed_shell() 
         "WM_CAPTURECHANGED must clear pressed_shell so shell press animations cannot spin forever"
     );
 
-    let visual = include_str!("../../visual.rs");
-    let vsync = visual
+    let producer = include_str!("../../vsync.rs");
+    let vsync = producer
         .split("let hr = unsafe { DwmFlush() };")
         .nth(1)
         .expect("DwmFlush check in dock-vsync");
@@ -235,13 +235,16 @@ fn middle_click_acts_only_on_the_press_target() {
     use MiddlePressTarget::{App, TrayPin, Widget};
     assert!(middle_press_matches(Some(App(2)), Some(App(2))));
     assert!(middle_press_matches(
-        Some(Widget("clock")),
-        Some(Widget("clock"))
+        Some(Widget("clock".to_owned())),
+        Some(Widget("clock".to_owned()))
     ));
     assert!(middle_press_matches(Some(TrayPin(1)), Some(TrayPin(1))));
     // Pressed A, released over B: no action (never the stale hover target).
     assert!(!middle_press_matches(Some(App(2)), Some(App(3))));
-    assert!(!middle_press_matches(Some(App(2)), Some(Widget("clock"))));
+    assert!(!middle_press_matches(
+        Some(App(2)),
+        Some(Widget("clock".to_owned()))
+    ));
     // Press began off-target or was cancelled: release over an item is inert.
     assert!(!middle_press_matches(None, Some(App(2))));
     assert!(!middle_press_matches(Some(App(2)), None));
@@ -288,25 +291,25 @@ fn group_middle_close_only_takes_primary_member_windows() {
         RunningWindow {
             hwnd: 1,
             pid: 10,
-            title: "Doc".to_owned(),
-            exe_path: r"C:\Office\WINWORD.EXE".to_owned(),
-            aumid: String::new(),
+            title: "Doc".into(),
+            exe_path: r"C:\Office\WINWORD.EXE".into(),
+            aumid: "".into(),
             is_foreground: false,
         },
         RunningWindow {
             hwnd: 2,
             pid: 20,
-            title: "Sheet".to_owned(),
-            exe_path: r"C:\Office\EXCEL.EXE".to_owned(),
-            aumid: String::new(),
+            title: "Sheet".into(),
+            exe_path: r"C:\Office\EXCEL.EXE".into(),
+            aumid: "".into(),
             is_foreground: false,
         },
         RunningWindow {
             hwnd: 3,
             pid: 10,
-            title: "Doc 2".to_owned(),
-            exe_path: r"C:\Office\WINWORD.EXE".to_owned(),
-            aumid: String::new(),
+            title: "Doc 2".into(),
+            exe_path: r"C:\Office\WINWORD.EXE".into(),
+            aumid: "".into(),
             is_foreground: false,
         },
     ];

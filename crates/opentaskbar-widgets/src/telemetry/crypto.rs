@@ -531,7 +531,7 @@ pub(super) fn parse_kraken_ohlc(
 
 // ---- Live-fetched Kraken Spot symbol catalog (zero hardcoded fallback) ----
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CryptoCatalog {
     pub quotes: Vec<String>,
     pub assets_by_quote: BTreeMap<String, Vec<String>>,
@@ -554,6 +554,12 @@ struct CryptoCatalogState {
 
 static CRYPTO_CATALOG: OnceLock<Mutex<CryptoCatalogState>> = OnceLock::new();
 
+const MAX_CRYPTO_CATALOG_CACHE_BYTES: usize = 512 * 1024;
+
+fn crypto_catalog_cache_path() -> std::path::PathBuf {
+    catalog_cache_path("crypto-catalog.json")
+}
+
 #[must_use]
 pub fn crypto_catalog_snapshot() -> (SymbolCatalogStatus, CryptoCatalog) {
     let lock = CRYPTO_CATALOG.get_or_init(|| Mutex::new(CryptoCatalogState::default()));
@@ -574,6 +580,16 @@ pub fn ensure_crypto_catalog_loaded() {
             guard.status,
             SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
         ) {
+            return;
+        }
+        // A catalog persisted by an earlier process is used before touching the network.
+        if let Some(catalog) = load_fresh_catalog::<CryptoCatalog>(
+            &crypto_catalog_cache_path(),
+            MAX_CRYPTO_CATALOG_CACHE_BYTES,
+        ) && !catalog.quotes.is_empty()
+        {
+            guard.catalog = catalog;
+            guard.status = SymbolCatalogStatus::Ready;
             return;
         }
         guard.status = SymbolCatalogStatus::Loading;
@@ -612,11 +628,14 @@ fn spawn_crypto_catalog_worker(lock: &'static Mutex<CryptoCatalogState>) {
             if catalog.quotes.is_empty() {
                 return false;
             }
-            let mut guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.catalog = catalog;
-            guard.status = SymbolCatalogStatus::Ready;
+            {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.catalog = catalog.clone();
+                guard.status = SymbolCatalogStatus::Ready;
+            }
+            store_catalog(&crypto_catalog_cache_path(), &catalog);
             true
         },
     );

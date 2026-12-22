@@ -9,13 +9,11 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::format_push_string)]
 
-use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -506,9 +504,9 @@ impl LyricsCache {
         let active_gen = Arc::clone(&self.active_generation);
         let (tx, rx) = mpsc::sync_channel::<FetchResult>(1);
         let key_for_thread = key.clone();
-        if thread::Builder::new()
-            .name("lyrics-lrclib".to_owned())
-            .spawn_inherited(move || {
+        if crate::telemetry::spawn_named(
+            "lyrics-lrclib".to_owned(),
+            Box::new(move || {
                 let outcome = match fetch_lrclib_synced(
                     &key_for_thread,
                     &title,
@@ -529,8 +527,9 @@ impl LyricsCache {
                     generation,
                     outcome,
                 });
-            })
-            .is_ok()
+            }),
+        )
+        .is_ok()
         {
             self.in_flight = Some(InFlightLyrics {
                 key,

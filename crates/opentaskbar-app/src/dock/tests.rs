@@ -25,7 +25,7 @@ fn compute_window_rect(
     slot_count: usize,
     monitor: MonitorInfo,
 ) -> (i32, i32, i32, i32) {
-    compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
+    compute_window_rect_with(settings, slot_count, &monitor, &EffectiveMetrics::default())
 }
 
 fn widget_has_flyout_ci(id: &str) -> bool {
@@ -366,6 +366,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("atmosphere_motif_test.rs"),
         include_str!("alt_tab_3d/trace.rs"),
         include_str!("dcomp/chips/ghost.rs"),
+        include_str!("dcomp/counters.rs"),
         include_str!("drag_input.rs"),
         include_str!("input_trace.rs"),
         include_str!("widget_drag_ghost.rs"),
@@ -399,6 +400,8 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("genie.rs"),
         include_str!("genie/gpu.rs"),
@@ -411,13 +414,12 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("run.rs"),
         include_str!("screen_time.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -571,7 +573,7 @@ fn side_dock_gaps_change_the_available_window_geometry() {
     let with_gaps = compute_window_rect_with(
         &settings,
         8,
-        monitor.clone(),
+        &monitor,
         &EffectiveMetrics {
             top_gap_dips: Some(40),
             bottom_gap_dips: Some(20),
@@ -606,7 +608,7 @@ fn full_height_side_dock_respects_top_and_bottom_gaps() {
     let rect = compute_window_rect_with(
         &settings,
         8,
-        monitor.clone(),
+        &monitor,
         &EffectiveMetrics {
             top_gap_dips: Some(40),
             bottom_gap_dips: Some(20),
@@ -676,7 +678,7 @@ fn build_slots_preserves_unified_user_order() {
         title: "Gamma Window".into(),
         exe_path: r"C:\Gamma.exe".into(),
         is_foreground: true,
-        aumid: String::new(),
+        aumid: "".into(),
     }];
     let initial = build_slots(&pins, &running, &[]);
     assert_eq!(initial.len(), 3);
@@ -695,7 +697,7 @@ fn foreground_switch_does_not_trigger_strip_reflow() {
         pid: 42,
         title: "Alpha Window".into(),
         exe_path: r"C:\Alpha.exe".into(),
-        aumid: String::new(),
+        aumid: "".into(),
         is_foreground: false,
     }];
     let current = build_slots(&[], &running, &[]);
@@ -806,7 +808,7 @@ fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
         title: "First".into(),
         exe_path: r"C:\Apps\Running.exe".into(),
         is_foreground: true,
-        aumid: String::new(),
+        aumid: "".into(),
     }];
     windows.push(RunningWindow {
         hwnd: 101,
@@ -846,10 +848,10 @@ fn closing_slot_waits_for_the_last_window_and_cancels_if_the_app_reopens() {
 
     let pin = PinnedApp {
         name: "Running".into(),
-        launch_path: windows[0].exe_path.clone(),
-        target_exe: Some(windows[0].exe_path.clone()),
+        launch_path: windows[0].exe_path.to_string(),
+        target_exe: Some(windows[0].exe_path.to_string()),
         aumid: None,
-        icon_source: windows[0].exe_path.clone(),
+        icon_source: windows[0].exe_path.to_string(),
     };
     let pins = [pin];
     let previous = build_slots(&pins, &windows, &[]);
@@ -1064,11 +1066,10 @@ fn vsync_dropped_during_reentry_is_marked_and_cleared_once() {
 #[test]
 fn async_snapshot_and_widget_refresh_throttles_come_from_one_policy() {
     // The dock host consumes the layout policy; keep the budget constants
-    // below the 800 ms TIMER_POLL so no hot path can starve a snapshot.
-    assert!(layout::WINDOW_SNAPSHOT_MIN_INTERVAL <= Duration::from_millis(800));
+    // below the 800 ms poll tick so no hot path can starve a snapshot.
+    assert!(layout::PERIODIC_WINDOW_SNAPSHOT_MAX_AGE <= Duration::from_millis(800));
     assert!(layout::WIDGET_REFRESH_MIN_INTERVAL >= Duration::from_millis(8));
     let now = Instant::now();
-    assert!(!layout::window_snapshot_due(Some(now), true, now));
     assert!(layout::widget_refresh_due(None, now));
 }
 
@@ -1079,7 +1080,7 @@ fn window_creation_follow_up_stays_bounded_and_faster_than_the_poll() {
     // target or the UWP settle window, and the chain must always end.
     let delays = layout::WINDOW_CREATION_FOLLOW_UP_DELAYS;
     assert!(delays[0] <= Duration::from_millis(50));
-    assert!(delays[0] < layout::WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(delays[0] < Duration::from_millis(750));
     assert!(delays.windows(2).all(|w| w[0] < w[1]));
     assert_eq!(layout::creation_follow_up_delay(delays.len()), None);
     assert_eq!(TIMER_WINDOW_CREATION, 15);
@@ -1089,12 +1090,11 @@ fn window_creation_follow_up_stays_bounded_and_faster_than_the_poll() {
 fn dock_timer_ids_are_unique() {
     use std::collections::HashSet;
     let ids = [
-        TIMER_POLL,
         TIMER_PREVIEW_SHOW,
         TIMER_PREVIEW_HIDE,
         TIMER_WIDGETS,
         TIMER_PREVIEW_WATCH,
-        TIMER_WINDOW_CLOSE,
+        TIMER_SCHEDULER,
         TIMER_WIDGET_ANIM,
         TIMER_REVEALED_GUARD,
         TIMER_HOVER_INTENT,
@@ -1103,7 +1103,6 @@ fn dock_timer_ids_are_unique() {
         TIMER_DRAG_MERGE,
         TIMER_SIZE_SETTLE,
         TIMER_WINDOW_CREATION,
-        TIMER_CLOCK_SECOND,
         TIMER_FULLSCREEN_RECHECK,
     ];
     assert_eq!(
@@ -1168,9 +1167,9 @@ fn explorer_windows_join_the_aumid_only_file_explorer_pin() {
         hwnd: 1,
         pid: 10,
         title: "Documents".into(),
-        exe_path: explorer.to_uppercase(),
+        exe_path: explorer.to_uppercase().into(),
         is_foreground: false,
-        aumid: String::new(),
+        aumid: "".into(),
     };
     let slots = build_slots_for(&[pin], &[window], &[], &DockSettings::default());
     assert_eq!(slots.len(), 1);
@@ -1206,6 +1205,8 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1215,13 +1216,12 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -1268,8 +1268,12 @@ fn wm_close_path_restores_taskbar_and_quits() {
         .expect("dock must handle shutdown before checking for reentrancy");
     let arm = &src[close..close + guard];
     assert!(arm.contains("dismiss_active_flyout()"));
-    assert!(arm.contains("taskbar::end_replacement()"));
+    assert!(arm.contains("end_replacement_for_shutdown()"));
     assert!(arm.contains("PostQuitMessage(0)"));
+    // The centralized helper must still be the real restore call, not a
+    // renamed no-op.
+    assert!(src.contains("pub(crate) fn end_replacement_for_shutdown()"));
+    assert!(src.contains("opentaskbar_shell::taskbar::end_replacement();"));
     assert!(src.contains("ContextAction::Exit =>"));
 }
 
@@ -1328,6 +1332,8 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1337,13 +1343,12 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -1442,6 +1447,8 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1451,13 +1458,12 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -1535,6 +1541,8 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1544,13 +1552,12 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -1634,6 +1641,8 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1643,13 +1652,12 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -1724,6 +1732,8 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1733,13 +1743,12 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -1827,6 +1836,8 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -1836,13 +1847,12 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -2148,6 +2158,8 @@ fn dock_production_sources() -> String {
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
+        include_str!("vsync.rs"),
+        include_str!("wake_scheduler.rs"),
         include_str!("flyouts.rs"),
         include_str!("messages.rs"),
         include_str!("messages/helpers.rs"),
@@ -2157,13 +2169,12 @@ fn dock_production_sources() -> String {
         include_str!("messages/wndproc.rs"),
         include_str!("run.rs"),
         include_str!("dcomp.rs"),
+        include_str!("dcomp/recovery.rs"),
         include_str!("dcomp/live_card.rs"),
         include_str!("dcomp/system_paint.rs"),
         include_str!("dcomp/ink.rs"),
         include_str!("dcomp/card_paint.rs"),
-        include_str!("dcomp/card_motion.rs"),
         include_str!("dynamic_island/card_kit.rs"),
-        include_str!("dynamic_island/motion.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("../../../opentaskbar-ui/src/atmosphere_motif.rs"),
         include_str!("dcomp/chips/geometry.rs"),
@@ -2240,7 +2251,7 @@ fn audio_wheel_is_never_gated_and_menus_use_the_dock_anchor() {
     );
     assert!(!code.contains(&["show_dock_context", "_menu(self.hwnd"].concat()));
     assert!(code.contains("open_widget_flyout_on_edge("));
-    assert!(code.contains("handle_middle_click(wid, &self.settings)"));
+    assert!(code.contains("handle_middle_click(&wid, &self.settings)"));
     // Dock behavior uses widget enablement; there is no `show_media` mirror/gate.
     assert!(!code.contains("self.settings.show_media"));
 }
@@ -2353,7 +2364,7 @@ fn auto_width_grows_with_live_widgets_up_to_the_monitor() {
 fn settings_reload_syncs_widget_and_stack_visuals_before_sizing() {
     let code = dock_production_sources();
     let reload = code
-        .find("fn reload_settings_live(")
+        .find("fn apply_settings_snapshot(")
         .expect("reload handler");
     let body = &code[reload..];
     let body = &body[..body.find("\n    fn ").unwrap_or(body.len())];
@@ -2378,7 +2389,7 @@ fn settings_reload_syncs_widget_and_stack_visuals_before_sizing() {
         !body.contains("self.scroll_offset = 0.0"),
         "reload must preserve & clamp scroll position instead of snapping back to 0"
     );
-    let refresh = code.find("fn refresh_widgets(").expect("refresh");
+    let refresh = code.find("fn refresh_widgets_inner(").expect("refresh");
     let refresh_body = &code[refresh..];
     let refresh_body =
         &refresh_body[..refresh_body.find("\n    fn ").unwrap_or(refresh_body.len())];
@@ -2393,6 +2404,60 @@ fn settings_reload_syncs_widget_and_stack_visuals_before_sizing() {
         .find("self.sync_window_bounds()")
         .expect("bounds");
     assert!(sync < resize && resize < bounds);
+}
+
+/// WIDGET-02/ALLOC-06: one refresh builds each widget's chip spec once and
+/// hands it to both the measured-width and the paint pass.
+#[test]
+fn widget_refresh_builds_each_chip_spec_once() {
+    let code = dock_production_sources();
+    let refresh = code.find("fn refresh_widgets_inner(").expect("refresh");
+    let body = &code[refresh..];
+    let body = &body[..body.find("\n    fn ").unwrap_or(body.len())];
+    let pass = body
+        .find("let specs = self.chip_spec_pass();")
+        .expect("the refresh builds one spec pass");
+    let widths = body
+        .find("self.measured_widget_widths_with(Some(&specs))")
+        .expect("the width pass reuses the specs");
+    let paint = body
+        .find("self.paint_dock_widget_chip_with_spec(index, spec)")
+        .expect("the paint pass reuses the specs");
+    assert!(pass < widths && widths < paint);
+    assert_eq!(
+        body.matches("self.chip_spec_pass()").count(),
+        1,
+        "a refresh must not build a second spec pass"
+    );
+    assert!(
+        !body[pass..].contains("self.measured_widget_widths()"),
+        "the main refresh path must not measure through a second spec build"
+    );
+}
+
+/// WIDGET-02/ALLOC-06: the pass materializes every widget exactly once, and a
+/// later pass reflects a changed telemetry input instead of replaying a cache.
+#[test]
+fn chip_spec_pass_materializes_each_widget_once_and_tracks_inputs() {
+    let runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    let ids = ["clock", "weather", "stats"];
+    let mut built = Vec::new();
+    let first = visual::chip_specs_for_pass(ids, |id| {
+        built.push(id);
+        runtime.chip_spec(id, &settings, true)
+    });
+    assert_eq!(built, ids, "each widget is materialized exactly once");
+    assert_eq!(first.len(), ids.len());
+
+    runtime.weather.lock().expect("weather cache").temp_c = "42".to_owned();
+    let second =
+        visual::chip_specs_for_pass(["weather"], |id| runtime.chip_spec(id, &settings, true));
+    assert_ne!(
+        format!("{:?}", first[1]),
+        format!("{:?}", second[0]),
+        "a changed input must reach the next pass, not a stale cached spec"
+    );
 }
 
 #[test]
@@ -2465,6 +2530,99 @@ fn oled_auto_triggers_switch_the_dock_to_true_black() {
         effective_dock_background(&settings, false, false),
         SurfaceBackground::Glass
     );
+}
+
+#[test]
+fn oled_low_battery_trigger_requires_enabled_threshold_and_battery() {
+    use crate::dock::visual::oled_low_battery_trigger;
+
+    assert!(!oled_low_battery_trigger(false, 20, true, false, 10));
+    assert!(!oled_low_battery_trigger(true, 0, true, false, 10));
+    assert!(!oled_low_battery_trigger(true, 20, false, false, 10));
+    assert!(!oled_low_battery_trigger(true, 20, true, true, 10));
+    assert!(!oled_low_battery_trigger(true, 20, true, false, 21));
+    assert!(oled_low_battery_trigger(true, 20, true, false, 20));
+    assert!(oled_low_battery_trigger(true, 20, true, false, 0));
+}
+
+#[test]
+fn oled_night_light_trigger_needs_enabled_and_known_on() {
+    use crate::dock::visual::oled_night_light_trigger;
+
+    assert!(!oled_night_light_trigger(false, Some(true)));
+    assert!(!oled_night_light_trigger(true, None));
+    assert!(!oled_night_light_trigger(true, Some(false)));
+    assert!(oled_night_light_trigger(true, Some(true)));
+}
+
+#[test]
+fn theme_frame_action_only_rebuilds_a_new_settled_generation() {
+    use crate::dock::visual::{ThemeFrameAction, theme_frame_action};
+
+    assert_eq!(
+        theme_frame_action(false, true, Some(7), 7),
+        ThemeFrameAction::None,
+        "an unchanged generation must not rebuild"
+    );
+    assert_eq!(
+        theme_frame_action(false, true, None, 7),
+        ThemeFrameAction::Rebuild,
+        "a dock that never painted the generation rebuilds once"
+    );
+    assert_eq!(
+        theme_frame_action(false, true, Some(6), 7),
+        ThemeFrameAction::Rebuild,
+        "a palette change (new generation) rebuilds"
+    );
+    assert_eq!(
+        theme_frame_action(true, true, Some(7), 7),
+        ThemeFrameAction::Repaint,
+        "a running transition repaints even on the same generation"
+    );
+    assert_eq!(
+        theme_frame_action(true, true, None, 7),
+        ThemeFrameAction::Repaint
+    );
+    assert_eq!(
+        theme_frame_action(false, false, None, 7),
+        ThemeFrameAction::None,
+        "a hidden dock defers its final rebuild"
+    );
+    assert_eq!(
+        theme_frame_action(true, false, None, 7),
+        ThemeFrameAction::None
+    );
+}
+
+#[test]
+fn effective_pill_height_matches_the_live_decision() {
+    let settings = DockSettings::default();
+    assert_eq!(
+        effective_pill_height_for(&settings, &EffectiveMetrics::default()),
+        pill_height_dips(&settings),
+        "without a height override the constructor and live path agree"
+    );
+    let effective = EffectiveMetrics {
+        height_dips: Some(72.0),
+        ..EffectiveMetrics::default()
+    };
+    assert_eq!(effective_pill_height_for(&settings, &effective), 72.0);
+}
+
+#[test]
+fn icon_bubble_radius_follows_corner_style() {
+    use opentaskbar_core::settings::DockCornerStyle;
+
+    let mut settings = DockSettings {
+        dock_corner_style: DockCornerStyle::Capsule,
+        ..DockSettings::default()
+    };
+    assert_eq!(icon_bubble_radius(&settings, 40, 1.0), 20.0);
+    settings.active_shell_preset = Some("os26_liquid_glass".to_owned());
+    assert_eq!(icon_bubble_radius(&settings, 40, 1.0), 15.0);
+    settings.active_shell_preset = None;
+    settings.dock_corner_style = DockCornerStyle::Subtle;
+    assert_eq!(icon_bubble_radius(&settings, 40, 2.0), 14.0);
 }
 
 #[test]
@@ -2638,7 +2796,7 @@ fn aumid_first_grouping_separates_hosted_uwp_apps_and_upgrades_identity() {
         pid: 2001,
         title: "Calculator".into(),
         exe_path: host_exe.into(),
-        aumid: String::new(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let initial = build_slots_for(&[], &[unattached], &[], &DockSettings::default());
@@ -2676,7 +2834,7 @@ fn slot_icon_representative_is_stable_when_foreground_window_changes() {
         pid: 1001,
         title: "Main".into(),
         exe_path: r"C:\Apps\Main.exe".into(),
-        aumid: String::new(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let mut secondary = main.clone();
@@ -3058,7 +3216,7 @@ fn deterministic_pin_matching_chrome_and_pwa_never_swap() {
         pid: 4001,
         title: "DevTools - Google Chrome".into(),
         exe_path: chrome_exe.into(),
-        aumid: String::new(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let pwa_win = RunningWindow {
@@ -3150,6 +3308,71 @@ fn executable_path_normalization_preserves_extended_path_semantics() {
         normalized_exe_path(r"C:\Apps.\Contoso.exe"),
         normalized_exe_path(r"\\?\C:\Apps.\Contoso.exe")
     );
+}
+
+#[test]
+fn executable_path_normalization_matches_string_building_reference() {
+    // The previous always-allocating implementation, kept as the reference.
+    fn reference(path: &str) -> String {
+        let trimmed = path.trim();
+        let path = if trimmed.is_ascii() {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed.to_lowercase()
+        };
+        let extended_unc = path
+            .strip_prefix(r"\\?\unc\")
+            .or_else(|| path.strip_prefix(r"\??\unc\"));
+        if let Some(rest) = extended_unc {
+            return if extended_path_segments_are_normalizable(rest) {
+                format!(r"\\{rest}")
+            } else {
+                path
+            };
+        }
+        if let Some(rest) = path
+            .strip_prefix(r"\\?\")
+            .or_else(|| path.strip_prefix(r"\??\"))
+        {
+            let is_drive_path =
+                rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes().get(2) == Some(&b'\\');
+            return if is_drive_path && extended_path_segments_are_normalizable(rest) {
+                rest.trim_end_matches('\\').to_owned()
+            } else {
+                path
+            };
+        }
+        path.replace('/', "\\").trim_end_matches('\\').to_owned()
+    }
+
+    for case in [
+        r"C:\Apps\Contoso.exe",
+        r"\\?\C:\Apps\Contoso.exe",
+        r"\??\C:\Apps\Contoso.exe",
+        r"\\?\UNC\server\share\Contoso.exe",
+        r"\??\UNC\server\share\Contoso.exe",
+        r"\\server\share\Contoso.exe",
+        r"C:\Apps.\Contoso.exe",
+        r"\\?\C:\Apps.\Contoso.exe",
+        r"C:/Apps/Contoso.exe",
+        r"C:\Apps\Contoso.exe\\",
+        r"  C:\Apps\Contoso.exe  ",
+        r"C:\Games\Ðrαҡønÿεɭ.exe",
+        r"C:\Apps\İstanbul.exe",
+        "",
+        "   ",
+    ] {
+        assert_eq!(
+            normalized_exe_path(case).as_ref(),
+            reference(case).as_str(),
+            "case {case:?}"
+        );
+    }
+    // The already-normal form is borrowed instead of copied.
+    assert!(matches!(
+        normalized_exe_path(r"c:\apps\contoso.exe"),
+        std::borrow::Cow::Borrowed(r"c:\apps\contoso.exe")
+    ));
 }
 
 #[test]
@@ -3261,16 +3484,16 @@ fn empty_exe_and_aumid_windows_isolate_by_hwnd_and_keep_hwnd_icon_key() {
         hwnd: 901,
         pid: 7001,
         title: "Task Manager".into(),
-        exe_path: String::new(),
-        aumid: String::new(),
+        exe_path: "".into(),
+        aumid: "".into(),
         is_foreground: true,
     };
     let regedit = RunningWindow {
         hwnd: 902,
         pid: 7002,
         title: "Registry Editor".into(),
-        exe_path: String::new(),
-        aumid: String::new(),
+        exe_path: "".into(),
+        aumid: "".into(),
         is_foreground: false,
     };
 
@@ -4471,7 +4694,7 @@ fn native_dock_visibility_and_corner_policies_cover_all_lifecycle_modes() {
 }
 
 #[test]
-fn window_close_timer_backs_off_to_250ms_when_idle_and_runs_50ms_during_transitions() {
+fn window_close_timer_backs_off_to_one_second_when_idle_and_runs_50ms_during_transitions() {
     let now = Instant::now();
     let want = |suspended, live, transition, fast_until| {
         desired_window_close_timer_ms(suspended, false, live, transition, fast_until, now)
@@ -4526,6 +4749,33 @@ fn visible_widget_ticks_land_on_even_seconds_with_the_clock() {
 }
 
 #[test]
+fn widget_timer_follows_the_earliest_poll_deadline_but_keeps_the_base_cadence() {
+    use super::visual::{
+        WIDGETS_HIDDEN_PERIOD_MS, widgets_timer_delay_ms, widgets_timer_next_delay_ms,
+    };
+    let base = widgets_timer_delay_ms(true, 0, 30);
+    // No deadline, or one beyond the base cadence: the aligned 2 s tick is kept.
+    assert_eq!(widgets_timer_next_delay_ms(true, 0, 30, None), base);
+    assert_eq!(
+        widgets_timer_next_delay_ms(true, 0, 30, Some(base + 5000)),
+        base
+    );
+    // A nearer deadline pulls the wake-up in; a zero delay becomes 1 ms.
+    assert_eq!(widgets_timer_next_delay_ms(true, 0, 30, Some(250)), 250);
+    assert_eq!(widgets_timer_next_delay_ms(true, 0, 30, Some(0)), 1);
+    // A deadline within the slack of the base cadence keeps the shared phase.
+    assert_eq!(
+        widgets_timer_next_delay_ms(true, 0, 30, Some(base - 50)),
+        base
+    );
+    // A hidden dock keeps its 10 s period regardless of poll deadlines.
+    assert_eq!(
+        widgets_timer_next_delay_ms(false, 0, 30, Some(250)),
+        WIDGETS_HIDDEN_PERIOD_MS
+    );
+}
+
+#[test]
 fn hidden_docks_keep_a_twenty_second_refresh() {
     use super::visual::hidden_refresh_due;
     let start = Instant::now();
@@ -4535,6 +4785,19 @@ fn hidden_docks_keep_a_twenty_second_refresh() {
         start + Duration::from_millis(19_600)
     ));
     assert!(hidden_refresh_due(start, start + Duration::from_secs(30)));
+}
+
+#[test]
+fn flyout_background_tick_repaints_only_second_level_chips() {
+    use super::flyouts::background_chip_repaints;
+    // Time-driven chips stay live while the flyout blocks the dock timer.
+    assert!(background_chip_repaints("clock", Some("weather")));
+    assert!(background_chip_repaints("media", None));
+    // The open widget's own chip follows its flyout.
+    assert!(background_chip_repaints("weather", Some("weather")));
+    // Everything else waits for the next full dock tick.
+    assert!(!background_chip_repaints("weather", Some("clock")));
+    assert!(!background_chip_repaints("stats", None));
 }
 
 /// Distinct UI-thread wake-ups in one minute for a set of periodic timers
@@ -4570,7 +4833,9 @@ fn idle_minute_wakeup_budget() {
     // Before: the same timers with a free-running 2 s widget timer and the close timer
     // armed whether or not the dock is on screen; the island ignored suspension.
     let free_widgets = (613, 2000);
-    let close = (401, WINDOW_CLOSE_IDLE_MS);
+    // Historical 4 Hz close watcher: the baseline this budget is measured
+    // against, independent of the current (now 1 Hz) steady cadence.
+    let close = (401, 250);
     let before_clock_only = wakeups_per_minute(&[(911, 1000), free_widgets]);
     let after_clock_only = wakeups_per_minute(&[clock, widgets]);
     let before_hidden = wakeups_per_minute(&[poll, free_widgets, close, island]);
@@ -4606,6 +4871,26 @@ fn working_set_trim_is_throttled_to_one_per_interval() {
         "a request after the full interval is due again"
     );
     assert_eq!(WORKING_SET_TRIM_INTERVAL, Duration::from_secs(45));
+}
+
+#[test]
+fn working_set_trim_stamps_first_and_runs_outside_the_lock() {
+    let last = Mutex::new(None);
+    let now = Instant::now();
+    let mut trims = 0;
+    let mut ran_unlocked = false;
+    trim_working_set_throttled(&last, now, || {
+        trims += 1;
+        ran_unlocked = last.try_lock().is_ok();
+    });
+    assert_eq!(trims, 1);
+    assert!(ran_unlocked, "the trim must not hold the throttle lock");
+    // The stamp happened before the trim, so a request inside the interval is
+    // coalesced even while the first trim is still running.
+    trim_working_set_throttled(&last, now + WORKING_SET_TRIM_INTERVAL / 2, || trims += 1);
+    assert_eq!(trims, 1);
+    trim_working_set_throttled(&last, now + WORKING_SET_TRIM_INTERVAL, || trims += 1);
+    assert_eq!(trims, 2);
 }
 
 #[test]
@@ -5265,13 +5550,39 @@ fn settings_reload_resets_session_max_scale_to_uncapped() {
 #[test]
 fn widget_less_docks_gate_telemetry_ticks_and_quota_alerts() {
     let src = dock_production_sources();
-    assert!(
-        src.contains("if !self.renders_no_widgets() || self.overflow_runtime_settings.is_some() {")
-    );
+    assert!(src.contains("if poll && self.polls_widget_telemetry() {"));
+    assert!(src.contains("!self.renders_no_widgets() || self.overflow_runtime_settings.is_some()"));
     assert!(src.contains("self.widget_runtime.tick(settings);"));
-    assert!(src.contains("!state.renders_no_widgets() && state.check_ai_quota_resets()"));
-    assert!(src.contains("state.evict_expired_genie_snapshots(Instant::now());"));
+    assert!(src.contains("!self.renders_no_widgets() && self.check_ai_quota_resets()"));
+    assert!(src.contains("self.evict_expired_genie_snapshots(Instant::now());"));
     assert!(src.contains("self.release_genie_snapshots_if_disabled();"));
+}
+
+#[test]
+fn interaction_widget_refresh_repaints_without_polling_telemetry() {
+    // WIDGET-14: hover/click requests are coalesced by the 120 ms throttle, so
+    // they must only rebuild chips and geometry; `TIMER_WIDGETS` keeps driving
+    // the telemetry poll.
+    let src = include_str!("visual.rs");
+    let throttled = src
+        .split("pub(crate) fn refresh_widgets_throttled")
+        .nth(1)
+        .expect("throttled refresh exists");
+    assert!(throttled.contains("self.refresh_widgets_interaction()"));
+    let interaction = src
+        .split("pub(crate) fn refresh_widgets_interaction")
+        .nth(1)
+        .and_then(|rest| rest.split("fn refresh_widgets_inner").next())
+        .expect("interaction refresh exists");
+    assert!(interaction.contains("self.refresh_widgets_inner(false)"));
+    let inner = src
+        .split("fn refresh_widgets_inner")
+        .nth(1)
+        .expect("shared refresh exists");
+    assert!(
+        inner.contains("if poll && self.polls_widget_telemetry()"),
+        "the telemetry poll must be conditional on the refresh origin"
+    );
 }
 
 fn flicker_window(hwnd: usize, exe: &str) -> RunningWindow {
@@ -5281,7 +5592,7 @@ fn flicker_window(hwnd: usize, exe: &str) -> RunningWindow {
         title: "Window".into(),
         exe_path: exe.into(),
         is_foreground: false,
-        aumid: String::new(),
+        aumid: "".into(),
     }
 }
 
@@ -5302,16 +5613,20 @@ fn flicker_reconcile(
 
 #[test]
 fn hidden_window_grace_defers_prune_and_stops_flicker_churn() {
-    assert_eq!(WINDOW_HIDDEN_GRACE, layout::WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert_eq!(
+        WINDOW_HIDDEN_GRACE,
+        layout::PERIODIC_WINDOW_SNAPSHOT_RECONCILE
+    );
     let start = Instant::now();
     let after = |ms| start + Duration::from_millis(ms);
     let leaves =
         |alive, visible, since, now| hidden_window_should_leave(alive, visible, since, now);
     assert!(leaves(false, true, None, start));
     assert!(!leaves(true, false, None, start));
+    let grace_ms = WINDOW_HIDDEN_GRACE.as_millis() as u64;
     assert!(!leaves(true, false, Some(start), after(300)));
-    assert!(!leaves(true, false, Some(start), after(700)));
-    assert!(leaves(true, false, Some(start), after(750)));
+    assert!(!leaves(true, false, Some(start), after(grace_ms - 50)));
+    assert!(leaves(true, false, Some(start), after(grace_ms)));
     assert!(!leaves(true, true, Some(start), after(900)));
 
     let mut windows = vec![flicker_window(1, r"C:\Apps\One.exe")];
@@ -5737,9 +6052,9 @@ fn group_slot_identity_is_deterministic_across_rebuilds() {
     let win = |hwnd: usize, exe: &str| RunningWindow {
         hwnd,
         pid: 4000 + hwnd as u32,
-        title: format!("Window {hwnd}"),
-        exe_path: exe.to_owned(),
-        aumid: String::new(),
+        title: format!("Window {hwnd}").into(),
+        exe_path: exe.into(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let running = vec![
@@ -5882,8 +6197,8 @@ fn group_member_matching_is_equivalent_across_cold_and_warm_resolutions() {
         hwnd,
         pid: 5000 + hwnd as u32,
         title: "T".into(),
-        exe_path: exe_path.to_owned(),
-        aumid: aumid.to_owned(),
+        exe_path: exe_path.into(),
+        aumid: aumid.into(),
         is_foreground: false,
     };
     let running = vec![
@@ -5971,4 +6286,201 @@ fn group_member_matching_is_equivalent_across_cold_and_warm_resolutions() {
     );
     assert!(cold_results[11], "identical AppsFolder specs must match");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Only layout and structure generations may evict the cached hit-test
+/// frame; compositor property and surface paint changes are keyed elsewhere
+/// (`VisualNode` state, `last_key`, `theme_painted_generation`).
+#[test]
+fn hit_test_key_tracks_layout_and_structure_only() {
+    use crate::dock::state::{HitTestKey, Invalidation};
+
+    fn key(invalidation: &Invalidation) -> HitTestKey {
+        HitTestKey {
+            layout: invalidation.layout(),
+            structure: invalidation.structure(),
+            slots: 3,
+            stacks: 1,
+            widgets: 2,
+            scroll_offset: 0,
+            scroll_target: 0,
+        }
+    }
+
+    let invalidation = Invalidation::default();
+    let resting = key(&invalidation);
+
+    invalidation.invalidate_layout();
+    let after_layout = key(&invalidation);
+    assert_ne!(after_layout, resting, "layout changes must evict");
+    assert_eq!(
+        after_layout.structure, resting.structure,
+        "layout does not invent a topology change"
+    );
+
+    invalidation.invalidate_structure();
+    let after_structure = key(&invalidation);
+    assert_ne!(after_structure, after_layout, "topology changes must evict");
+    assert!(
+        after_structure.layout > after_layout.layout,
+        "a topology change is also a geometry change"
+    );
+}
+
+#[test]
+fn hidden_dock_polls_slower_and_reveal_reschedules_immediately() {
+    assert_eq!(poll_interval(false), POLL_INTERVAL);
+    assert_eq!(poll_interval(true), POLL_INTERVAL_HIDDEN);
+    // The hidden cadence must actually save wakes, not just rename the interval.
+    assert!(POLL_INTERVAL_HIDDEN >= POLL_INTERVAL * 2);
+
+    // While hidden the poll sits far in the future; revealing pulls it to now
+    // so the dock never shows stale shell or tray state.
+    let now = Instant::now();
+    let mut wakes = wake_scheduler::WakeScheduler::default();
+    wakes.set_at(wake_scheduler::WakeSource::Poll, now + poll_interval(true));
+    assert!(
+        wakes
+            .arm_plan(now, wake_scheduler::WakeBatch::all())
+            .is_some_and(|plan| plan.delay_ms >= 1_000)
+    );
+    wakes.set_at(wake_scheduler::WakeSource::Poll, now);
+    assert_eq!(
+        wakes
+            .arm_plan(now, wake_scheduler::WakeBatch::all())
+            .map(|plan| plan.delay_ms),
+        Some(1)
+    );
+}
+
+/// A running theme transition paints every frame and never rebuilds; the
+/// rebuild happens exactly once on the first presented frame after progress
+/// reaches 1.0, guarded by the painted generation.
+#[test]
+fn theme_transition_paints_every_frame_and_rebuilds_once() {
+    use crate::dock::visual::{ThemeFrameAction, theme_frame_action};
+
+    let generation = 7;
+    for painted in [None, Some(generation - 1)] {
+        for _ in 0..30 {
+            assert_eq!(
+                theme_frame_action(true, true, painted, generation),
+                ThemeFrameAction::Repaint,
+                "an animated frame must paint existing surfaces, never rebuild"
+            );
+        }
+    }
+    assert_eq!(
+        theme_frame_action(false, true, None, generation),
+        ThemeFrameAction::Rebuild,
+        "the settled snapshot needs one full rebuild"
+    );
+    assert_eq!(
+        theme_frame_action(false, true, Some(generation), generation),
+        ThemeFrameAction::None,
+        "the painted generation suppresses a second rebuild"
+    );
+    assert_eq!(
+        theme_frame_action(false, true, Some(generation), generation + 1),
+        ThemeFrameAction::Rebuild,
+        "a later theme change rebuilds once more"
+    );
+    for active in [true, false] {
+        assert_eq!(
+            theme_frame_action(active, false, None, generation),
+            ThemeFrameAction::None,
+            "a hidden dock defers paint and rebuild alike"
+        );
+    }
+}
+
+/// A transition frame only repaints: it must not detach edit chrome, reset
+/// bindings or reconcile the visual tree, and it leaves artwork that cannot
+/// change during the fade untouched. The settled frame does all of it.
+#[test]
+fn theme_transition_frames_do_not_touch_topology() {
+    use crate::dock::visual::ThemeSyncMode;
+
+    let frame = ThemeSyncMode::for_frame(true);
+    assert_eq!(frame, ThemeSyncMode::TransitionFrame);
+    assert!(
+        !frame.rebuilds_tree(),
+        "a fade must paint existing surfaces instead of reconciling the tree"
+    );
+    assert!(
+        !frame.detaches_edit_chrome(),
+        "edit chrome holds its own nodes and must survive a fade frame"
+    );
+    assert!(
+        !frame.resets_bindings(),
+        "cached slot/stack bindings stay valid across a fade"
+    );
+    assert!(
+        !frame.repaints_static_artwork(),
+        "artwork keyed off settled settings cannot change during a fade"
+    );
+
+    let settled = ThemeSyncMode::for_frame(false);
+    assert_eq!(settled, ThemeSyncMode::FullRebuild);
+    assert!(settled.rebuilds_tree());
+    assert!(settled.detaches_edit_chrome());
+    assert!(settled.resets_bindings());
+    assert!(settled.repaints_static_artwork());
+}
+
+#[test]
+fn icon_request_settled_matches_the_request_loop_skip_conditions() {
+    // Reference: the skip conditions inside the request processing loop,
+    // written out independently of the helper.
+    fn loop_skips(
+        loaded_px: Option<u32>,
+        upgrade_prefix_len: usize,
+        hwnd_keyed: bool,
+        size_px: u32,
+    ) -> bool {
+        match loaded_px {
+            Some(px) if px == size_px => {
+                if hwnd_keyed {
+                    // Window-keyed icons never take the upgrade path.
+                    true
+                } else {
+                    // Other keys retry while an upgrade prefix remains.
+                    upgrade_prefix_len == 0
+                }
+            }
+            _ => false,
+        }
+    }
+
+    for size_px in [16, 32] {
+        for loaded_px in [None, Some(16), Some(32)] {
+            for upgrade_prefix_len in [0, 1, 5] {
+                for hwnd_keyed in [false, true] {
+                    assert_eq!(
+                        DockState::icon_request_settled(
+                            loaded_px,
+                            upgrade_prefix_len,
+                            hwnd_keyed,
+                            size_px
+                        ),
+                        loop_skips(loaded_px, upgrade_prefix_len, hwnd_keyed, size_px),
+                        "loaded_px={loaded_px:?} upgrade={upgrade_prefix_len} hwnd={hwnd_keyed} size={size_px}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Bursts of settings broadcasts coalesce into one idle reload: only the
+/// first claim posts the message and only one take consumes the flag.
+#[test]
+fn deferred_reload_requests_coalesce_into_one_message() {
+    let mut pending = false;
+    assert!(layout::claim_deferred_reload(&mut pending));
+    assert!(!layout::claim_deferred_reload(&mut pending));
+    assert!(!layout::claim_deferred_reload(&mut pending));
+    assert!(layout::take_deferred_reload(&mut pending));
+    assert!(!layout::take_deferred_reload(&mut pending));
+    assert!(layout::claim_deferred_reload(&mut pending));
 }

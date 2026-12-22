@@ -1,5 +1,6 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::dock::*;
+use std::sync::Arc;
 
 const DISPLAY_REFRESH_RETRIES: u8 = 3;
 thread_local! {
@@ -174,7 +175,8 @@ impl DockState {
         }
         let mut running = self.window_inventory.clone();
         if self.settings.current_desktop_only {
-            running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
+            Arc::make_mut(&mut running)
+                .retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
         let global_slots = build_slot_list(&self.pins, &running, None, &self.settings);
         let target = global_slots

@@ -213,6 +213,23 @@ fn corner_radius_forms() {
 }
 
 #[test]
+fn interaction_overlay_alphas_keep_hover_below_pressed() {
+    for dark in [true, false] {
+        let hover = InteractionTokens::hover_overlay_alpha(dark);
+        let pressed = InteractionTokens::pressed_overlay_alpha(dark);
+        assert!(hover > 0 && hover < pressed, "dark={dark}");
+    }
+    assert!(
+        InteractionTokens::hover_overlay_alpha(true)
+            > InteractionTokens::hover_overlay_alpha(false)
+    );
+    assert!(
+        InteractionTokens::pressed_overlay_alpha(true)
+            > InteractionTokens::pressed_overlay_alpha(false)
+    );
+}
+
+#[test]
 fn layered_lookup_orders_packs_above_windows() {
     let mut base = TokenMap::new();
     base.insert(
@@ -226,4 +243,16 @@ fn layered_lookup_orders_packs_above_windows() {
     );
     let value = resolve_layered(&[&base, &pack], "AccentBrush");
     assert_eq!(value, Some(&TokenValue::Solid(Rgba::from_rgb(9, 9, 9))));
+}
+
+#[test]
+fn shared_f32_easing_curves_clamp_and_handle_nan() {
+    assert_eq!(cubic_ease_out(-1.0), 0.0);
+    assert_eq!(cubic_ease_out(2.0), 1.0);
+    assert_eq!(cubic_ease_out(f32::NAN), 0.0);
+    assert!(cubic_ease_out(0.5) > 0.5);
+    assert_eq!(ease_in_out_f32(-1.0), 0.0);
+    assert_eq!(ease_in_out_f32(2.0), 1.0);
+    assert_eq!(ease_in_out_f32(f32::NAN), 0.0);
+    assert!((ease_in_out_f32(0.5) - 0.5).abs() < 1e-6);
 }

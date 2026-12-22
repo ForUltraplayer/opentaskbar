@@ -16,6 +16,7 @@ pub struct Spec<'a> {
     pub out_dir: &'a Path,
     pub target: &'a str,
     pub libs: &'a [&'a str],
+    pub cargo_metadata: bool,
 }
 
 fn file_name(path: &Path) -> Result<&OsStr, String> {
@@ -71,8 +72,10 @@ pub fn try_build(spec: &Spec<'_>) -> Result<PathBuf, String> {
         .opt_level(2)
         .warnings(true)
         .debug(false)
-        .cargo_metadata(false)
+        .cargo_metadata(spec.cargo_metadata)
         .out_dir(&output_dir);
+    // Build scripts need compiler environment directives. The release CLI runs
+    // outside Cargo and must keep those directives out of its output.
     let tool = build.try_get_compiler().map_err(|e| {
         format!(
             "could not locate C compiler for {} ({}): {e}",

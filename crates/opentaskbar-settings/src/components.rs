@@ -285,6 +285,60 @@ impl UiTheme {
         background: opentaskbar_core::settings::SurfaceBackground,
         opacity: f64,
     ) -> Self {
+        let mut theme = Self::for_settings_background_inner(is_dark, background, opacity);
+        // High Contrast is never disabled: while it is active, the OpenTaskbar-painted
+        // chrome follows the Windows system pair. PlainUI keeps its own high-contrast
+        // adaptation on top of the bridged theme.
+        if let Some((foreground, background)) =
+            opentaskbar_platform::win32_helpers::forced_window_colors()
+        {
+            theme.apply_forced_colors(gpui_rgba(foreground, 0xff), gpui_rgba(background, 0xff));
+        }
+        theme
+    }
+
+    /// Projects the Windows forced-colours text/background pair onto every
+    /// semantic role. Only called while High Contrast is active.
+    pub(crate) fn apply_forced_colors(&mut self, foreground: u32, background: u32) {
+        self.canvas_bg = background;
+        self.sidebar_bg = background;
+        self.surface = background;
+        self.surface_muted = background;
+        self.surface_hover = foreground;
+        self.popover_bg = background;
+        self.border = foreground;
+        self.separator = foreground;
+        self.line_strong = foreground;
+        self.focus_indicator = foreground;
+        self.text_primary = foreground;
+        self.text_secondary = foreground;
+        self.accent = foreground;
+        self.accent_hover = foreground;
+        self.accent_pressed = foreground;
+        self.accent_soft = background;
+        self.accent_fg = background;
+        self.switch_off = background;
+        self.switch_on = foreground;
+        self.switch_thumb = background;
+        self.destructive = foreground;
+        self.destructive_soft = background;
+        self.destructive_hover = foreground;
+        self.destructive_fg = background;
+        self.destructive_hover_solid = foreground;
+        self.warning = foreground;
+        self.warning_soft = background;
+        self.warning_hover = foreground;
+        self.warning_fg = background;
+        self.success = foreground;
+        self.success_fg = background;
+        self.scrollbar_thumb = foreground;
+    }
+
+    fn for_settings_background_inner(
+        is_dark: bool,
+        background: opentaskbar_core::settings::SurfaceBackground,
+        opacity: f64,
+    ) -> Self {
         use opentaskbar_core::settings::SurfaceBackground;
         // The GPUI theme must follow the same effective-background decision as the
         // glass host: Glass at full opacity is Solid (opaque canvas), Glass at zero
@@ -571,8 +625,13 @@ impl gpui::Element for ViewportPopover {
             position: gpui::Position::Absolute,
             ..Default::default()
         };
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
         style.inset.top = px(0.0).into();
-        style.inset.right = px(0.0).into();
+        if rtl {
+            style.inset.left = px(0.0).into();
+        } else {
+            style.inset.right = px(0.0).into();
+        }
         style.max_size.width = px(avail_w).into();
         style.max_size.height = px(avail_h).into();
         let layout_id = window.request_layout(style, [child_layout_id], cx);
@@ -590,7 +649,8 @@ impl gpui::Element for ViewportPopover {
     ) {
         let child_bounds = window.layout_bounds(*child_layout_id);
         let vp = window.viewport_size();
-        let (x, y, _flipped_up) = compute_popover_placement(
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
+        let (ltr_x, y, _flipped_up) = compute_popover_placement(
             f32::from(bounds.origin.y),
             f32::from(bounds.right()),
             self.trigger_h,
@@ -602,6 +662,13 @@ impl gpui::Element for ViewportPopover {
             self.margin,
             self.top_clearance,
         );
+        let x = if rtl {
+            let max_x = (f32::from(vp.width) - f32::from(child_bounds.size.width) - self.margin)
+                .max(self.margin);
+            f32::from(bounds.left()).min(max_x).max(self.margin)
+        } else {
+            ltr_x
+        };
         let target = gpui::point(px(x.round()), px(y.round()));
         let child = &mut self.child;
         window.with_element_offset(target - child_bounds.origin, |window| {

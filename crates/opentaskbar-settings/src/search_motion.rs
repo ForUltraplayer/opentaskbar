@@ -85,10 +85,10 @@ impl Rows {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
-    Card(&'static str),
-    Heading(&'static str),
+    Card(String),
+    Heading(String),
     General,
 }
 
@@ -142,6 +142,7 @@ impl Grid {
     }
 
     pub fn show(&mut self, key: Key, now: Instant) -> Slot {
+        let is_card = matches!(&key, Key::Card(_));
         let item = self
             .items
             .entry(key)
@@ -155,7 +156,7 @@ impl Grid {
             })
             .or_insert_with(|| {
                 let delay = stagger(self.rank);
-                if matches!(key, Key::Card(_)) {
+                if is_card {
                     self.rank += 1;
                 }
                 Item {
@@ -180,11 +181,7 @@ impl Grid {
         }
     }
 
-    pub fn finish(
-        &mut self,
-        now: Instant,
-        mut exit: impl FnMut(&'static str, Point<Pixels>, f32),
-    ) -> bool {
+    pub fn finish(&mut self, now: Instant, mut exit: impl FnMut(&str, Point<Pixels>, f32)) -> bool {
         let mut active = false;
         self.items.retain(|key, item| {
             if !item.seen {
@@ -199,7 +196,7 @@ impl Grid {
                 if p >= 1.0 || alpha <= 0.0 {
                     return false;
                 }
-                exit(id, item.position.get(), alpha);
+                exit(id.as_str(), item.position.get(), alpha);
             }
             active |= item.started.is_some();
             true
@@ -319,7 +316,7 @@ mod tests {
             state
         });
         cx.run_until_parked();
-        let clock = Key::Card("clock");
+        let clock = Key::Card("clock".to_owned());
         cx.update(|window, app| {
             let state = view.read(app);
             assert!(state.widget_grid.items[&clock].seen);
@@ -353,9 +350,9 @@ mod tests {
     fn grid_reverses_an_exit_without_restarting_on_hover() {
         let now = Instant::now();
         let mut grid = Grid::default();
-        let key = Key::Card("clock");
+        let key = Key::Card("clock".to_owned());
         grid.begin("", false);
-        let initial = grid.show(key, now);
+        let initial = grid.show(key.clone(), now);
         initial.position.set(point(px(70.0), px(80.0)));
         assert!(!grid.finish(now, |_, _, _| unreachable!()));
 
@@ -368,7 +365,7 @@ mod tests {
         assert!(faded > 0.0 && faded < 1.0);
 
         grid.begin("", false);
-        let returning = grid.show(key, next);
+        let returning = grid.show(key.clone(), next);
         assert!((returning.opacity - faded).abs() < f32::EPSILON);
         assert_eq!(returning.from, Some(initial.position.get()));
         assert!(grid.finish(next, |_, _, _| unreachable!()));
@@ -385,21 +382,21 @@ mod tests {
         let mut grid = Grid::default();
         grid.begin("xyz", false);
         grid.begin("", false);
-        let first = grid.show(Key::Card("clock"), now);
-        let second = grid.show(Key::Card("weather"), now);
+        let first = grid.show(Key::Card("clock".to_owned()), now);
+        let second = grid.show(Key::Card("weather".to_owned()), now);
         assert!(first.opacity <= 0.0 && second.opacity <= 0.0);
         assert!(grid.finish(now, |_, _, _| unreachable!()));
         let next = now + Duration::from_millis(20);
         grid.begin("", false);
-        assert!(grid.show(Key::Card("clock"), next).opacity > 0.0);
-        assert!(grid.show(Key::Card("weather"), next).opacity <= 0.0);
+        assert!(grid.show(Key::Card("clock".to_owned()), next).opacity > 0.0);
+        assert!(grid.show(Key::Card("weather".to_owned()), next).opacity <= 0.0);
         grid.begin("xyz", false);
         assert!(grid.finish(next, |_, _, _| {}));
         grid.begin("xyz", true);
         assert!(!grid.finish(next, |_, _, _| unreachable!()));
         assert_eq!(grid.items.len(), 0);
         grid.begin("", true);
-        assert!(grid.show(Key::Card("clock"), next).opacity >= 1.0);
+        assert!(grid.show(Key::Card("clock".to_owned()), next).opacity >= 1.0);
         assert!(!grid.finish(next, |_, _, _| unreachable!()));
     }
 

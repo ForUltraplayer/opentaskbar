@@ -35,23 +35,26 @@ pub(super) fn run() -> Result<(), String> {
         crate::git::resolve().map(crate::git::Git::description),
         &mut failures,
     );
-    println!(
-        "UPX (optional): {}",
-        root.join("tools/upx/upx.exe").is_file()
-    );
     if !cfg!(windows) {
         return Err("Windows is required for release production".to_owned());
     }
-    show(
-        ".NET SDK",
-        probe(Path::new("dotnet"), &["--version"]),
-        &mut failures,
-    );
-    show(
-        "WiX 5.0.2 and UI extension",
-        super::installer::resolve_wix(&root, false).map(|path| path.display().to_string()),
-        &mut failures,
-    );
+    // These independent tool probes both start .NET processes. Keep their
+    // output ordered while allowing the version checks to overlap.
+    let (dotnet, wix) = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("wix-doctor".to_owned())
+            .spawn_scoped(scope, || {
+                super::installer::resolve_wix(&root, false).map(|path| path.display().to_string())
+            })
+            .map_err(|error| format!("cannot start WiX probe: {error}"))?;
+        let dotnet = probe(Path::new("dotnet"), &["--version"]);
+        let wix = worker
+            .join()
+            .map_err(|_| "WiX probe failed unexpectedly".to_owned())?;
+        Ok::<_, String>((dotnet, wix))
+    })?;
+    show(".NET SDK", dotnet, &mut failures);
+    show("WiX 5.0.2 and UI extension", wix, &mut failures);
     show(
         "MakeAppx",
         super::store::sdk_tool().map(|path| path.display().to_string()),

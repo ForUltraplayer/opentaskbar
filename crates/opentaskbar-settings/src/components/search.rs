@@ -113,7 +113,7 @@ pub fn scroll_top_for_active(active: usize, scroll_top: usize, viewport: usize) 
 /// ships all 14 translations). The legacy per-caller message is retained in the
 /// signature for API compatibility but is deliberately not used.
 pub fn no_results_message() -> SharedString {
-    SharedString::from(loc::t("SearchNoResults"))
+    SharedString::from(loc::t(loc::Key::SearchNoResults))
 }
 
 /// Single row builder, reused for every virtualized row (recycling): the element
@@ -268,25 +268,11 @@ pub fn searchable_dropdown_with_state(
 
     let ring = theme.focus_indicator;
 
-    let mut trigger_left = div()
-        .flex()
-        .flex_1()
-        .items_center()
-        .gap(px(8.0))
-        .min_w_0()
-        .overflow_hidden();
-    if let Some(path) = current_flag {
-        trigger_left = trigger_left.child(
-            img(path)
-                .w(px(18.0))
-                .h(px(13.0))
-                .rounded(px(2.5))
-                .flex_shrink_0(),
-        );
-    } else if let Some(glyph) = current_glyph {
-        trigger_left = trigger_left.child(icon_glyph(glyph, 12.0, theme.text_secondary));
-    }
-    trigger_left = trigger_left.child(
+    let trigger_content = super::dropdown::trigger_content(
+        theme,
+        open,
+        current_flag,
+        current_glyph,
         Typography::new(current_label.clone())
             .size(TextSize::Base)
             .weight(Weight::Medium)
@@ -294,27 +280,10 @@ pub fn searchable_dropdown_with_state(
             .style(Style::new().overflow(StyleOverflow::Hidden)),
     );
 
-    let trigger_content = div()
-        .min_w(px((CONTROL_RAIL_WIDTH - 24.0).max(0.0)))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .child(trigger_left)
-        .child(icon_glyph(
-            if open { "\u{E70E}" } else { "\u{E70D}" },
-            10.0,
-            if open {
-                theme.accent
-            } else {
-                theme.text_secondary
-            },
-        ));
-
     let trigger_id = SharedString::from(format!("sdd-trig-{id}"));
     let button_id = trigger_id.clone();
-    let style_override = super::dropdown::trigger_style_override(theme, open);
-    let focus_border = super::dropdown::trigger_focus_border_color(theme, open);
+    let trigger_theme = *theme;
+    let button_label = current_label.clone();
     let trigger = super::dropdown::accessible_trigger(
         trigger_id,
         open,
@@ -323,25 +292,13 @@ pub fn searchable_dropdown_with_state(
         current_label,
         on_toggle,
         move || {
-            plainui::components::Button::with_id(button_id, "")
-                .variant(plainui::components::ButtonVariant::Secondary)
-                .size(plainui::components::ButtonSize::Sm)
-                .style_override(style_override)
-                .style(
-                    Style::new()
-                        .min_w(CONTROL_RAIL_WIDTH)
-                        .h(CONTROL_HEIGHT)
-                        .px(11.0)
-                        .py(0.0)
-                        .rounded(CONTROL_RADIUS)
-                        .border_width(1.0),
-                )
-                .focus_style(
-                    Style::new()
-                        .border_width(1.0)
-                        .border_color(crate::plainui_theme::rgba_u32_to_hsla(focus_border).into()),
-                )
-                .content(trigger_content)
+            super::dropdown::trigger_button(
+                button_id,
+                button_label,
+                &trigger_theme,
+                open,
+                trigger_content,
+            )
         },
     );
 
@@ -592,7 +549,12 @@ pub fn searchable_dropdown_with_state(
             menu_list = menu_list.child(
                 div()
                     .absolute()
-                    .right(px(3.0))
+                    .when(!opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                        d.right(px(3.0))
+                    })
+                    .when(opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                        d.left(px(3.0))
+                    })
                     .top(px(39.0 + fraction * (track - thumb)))
                     .w(px(3.0))
                     .h(px(thumb))

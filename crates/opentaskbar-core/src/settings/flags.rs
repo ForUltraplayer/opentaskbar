@@ -135,11 +135,7 @@ pub fn deserialize_language<'de, D: Deserializer<'de>>(
         },
         _ => default_language(),
     };
-    Ok(if crate::i18n::is_supported(&candidate) {
-        candidate
-    } else {
-        default_language()
-    })
+    Ok(crate::i18n::resolve(&candidate).map_or_else(default_language, str::to_owned))
 }
 
 pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>

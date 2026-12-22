@@ -587,8 +587,15 @@ fn probe_xbox_headset_gip(
     let Some(handle) = OwnedHandle::new(raw) else {
         return;
     };
-    let mut returned = 0u32;
-    let _ = unsafe {
+    // The re-enumeration IOCTL has no input or output payload, but it still
+    // needs an event and OVERLAPPED owner on this asynchronous handle. The
+    // shared helper bounds its wait and transfers an incomplete IRP to the
+    // common reaper instead of falling back to an unbounded synchronous call.
+    let Some(operation) = new_pending_io_operation(&handle, 0) else {
+        return;
+    };
+    let io_timeout = budget.remaining_ms().min(120);
+    if !run_pending_io_without_output(&handle, operation, io_timeout, |operation| unsafe {
         DeviceIoControl(
             handle.raw() as *mut c_void,
             GIP_REENUMERATE_IOCTL,
@@ -596,10 +603,12 @@ fn probe_xbox_headset_gip(
             0,
             std::ptr::null_mut(),
             0,
-            &raw mut returned,
             std::ptr::null_mut(),
+            (&raw mut operation.overlapped).cast(),
         )
-    };
+    }) {
+        return;
+    }
 
     let deadline =
         Instant::now() + Duration::from_millis(u64::from(budget.remaining_ms().min(320)));
@@ -618,7 +627,7 @@ fn probe_xbox_headset_gip(
         if slice_ms < 20 {
             break;
         }
-        let Some(n) = overlapped_io(handle.raw(), false, slice_ms, &[], Some(&mut buf)) else {
+        let Some(n) = overlapped_io(&handle, false, slice_ms, &[], Some(&mut buf)) else {
             break;
         };
         if n < 21 {

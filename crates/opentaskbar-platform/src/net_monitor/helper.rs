@@ -1,8 +1,7 @@
 //! Body of the elevated `--net-monitor` process: runs the trace, publishes the
 //! counters once a second and exits when the dock asks or is gone.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use opentaskbar_core::log;
 use opentaskbar_core::single_instance::{MUTEX_NAME as DOCK_MUTEX_NAME, SingleInstance};
@@ -14,8 +13,8 @@ use windows_sys::Win32::System::Threading::{
 
 use super::etw::{Counters, Session};
 use super::{
-    Handle, INSTANCE_MUTEX_NAME, ProcessTraffic, STOP_EVENT_NAME, STOP_EVENT_SDDL,
-    SecurityDescriptor, SnapshotWriter, wide,
+    Handle, INSTANCE_MUTEX_NAME, STOP_EVENT_NAME, STOP_EVENT_SDDL, SecurityDescriptor,
+    SnapshotWriter, wide,
 };
 
 /// Command-line flag the scheduled task starts the helper with.
@@ -62,35 +61,19 @@ fn process_running(pid: u32) -> bool {
 
 /// Drops exited processes, checking them outside the lock the trace callback takes.
 fn prune_exited(counters: &Counters) {
-    let pids: Vec<u32> = counters
-        .lock()
-        .map(|counters| counters.keys().copied().collect())
-        .unwrap_or_default();
+    let Some(pids) = counters.with_totals(|totals| totals.keys().copied().collect::<Vec<u32>>())
+    else {
+        return;
+    };
     let exited: Vec<u32> = pids
         .into_iter()
         .filter(|&pid| !process_running(pid))
         .collect();
-    if let Ok(mut counters) = counters.lock() {
+    counters.with_totals(|totals| {
         for pid in exited {
-            counters.remove(&pid);
+            totals.remove(&pid);
         }
-    }
-}
-
-fn snapshot(counters: &Counters) -> Vec<ProcessTraffic> {
-    counters
-        .lock()
-        .map(|counters| {
-            counters
-                .iter()
-                .map(|(&pid, &(received, sent))| ProcessTraffic {
-                    pid,
-                    received,
-                    sent,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    });
 }
 
 /// Runs the helper until stopped; returns the process exit code.
@@ -137,7 +120,7 @@ pub fn run() -> i32 {
         log::warn("Network monitor: the shared section could not be created.");
         return 1;
     };
-    let counters: Arc<Counters> = Arc::new(Mutex::new(HashMap::new()));
+    let counters: Arc<Counters> = Arc::new(Counters::default());
     let mut session = match Session::start(Arc::clone(&counters)) {
         Ok(session) => Some(session),
         Err(status) => {
@@ -181,7 +164,7 @@ pub fn run() -> i32 {
         if tick.is_multiple_of(PRUNE_TICKS) {
             prune_exited(&counters);
         }
-        writer.publish(&snapshot(&counters));
+        writer.publish(&counters.snapshot());
     }
     drop(session.take());
     log::info("Network monitor stopped.");

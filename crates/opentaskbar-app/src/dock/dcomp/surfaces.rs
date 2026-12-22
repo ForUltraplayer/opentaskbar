@@ -2,9 +2,147 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::dcomp::counters::{Counter, record};
 use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
 use opentaskbar_ui::motion::Curve;
+
+// Engine-independent DirectWrite objects and the DirectComposition device,
+// shared by every engine built on one thread. A dock per monitor, the Dynamic
+// Island and preview engines all live on the UI thread, so a thread-local
+// cache dedupes the per-monitor device stack without crossing COM apartments.
+// Keys cover every input that shapes the cached objects, so a font, scale,
+// language or graphics-generation change rebuilds them instead of reusing
+// stale state. HWND targets, visuals and the WinRT `Compositor` stay per
+// engine: they are bound to one window, not duplicated work.
+thread_local! {
+    static SHARED_TEXT: RefCell<Option<SharedText>> = const { RefCell::new(None) };
+    static SHARED_DCOMP: RefCell<Option<(u64, IDCompositionDevice)>> = const { RefCell::new(None) };
+}
+
+/// DirectWrite objects that only depend on the UI font, locale and language
+/// direction, never on the engine's device or window.
+#[derive(Clone)]
+struct SharedText {
+    key: TextKey,
+    factory: IDWriteFactory,
+    tooltip: IDWriteTextFormat,
+    fallback: IDWriteTextFormat,
+    tnum: windows::Win32::Graphics::DirectWrite::IDWriteTypography,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TextKey {
+    family: String,
+    locale: String,
+    tooltip_size: u32,
+    fallback_size: u32,
+    rtl: bool,
+}
+
+fn shared_text() -> Result<SharedText> {
+    shared_text_for(TextKey {
+        family: design::fonts::dwrite_ui_family_for_weight(500),
+        locale: design::fonts::ui_locale(),
+        tooltip_size: design::fonts::scaled_size(12.0).to_bits(),
+        fallback_size: design::fonts::scaled_size(18.0).to_bits(),
+        rtl: opentaskbar_core::i18n::direction().is_rtl(),
+    })
+}
+
+fn shared_text_for(key: TextKey) -> Result<SharedText> {
+    SHARED_TEXT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(shared) = slot.as_ref()
+            && shared.key == key
+        {
+            return Ok(shared.clone());
+        }
+        let created = create_shared_text(&key)?;
+        *slot = Some(created.clone());
+        Ok(created)
+    })
+}
+
+fn create_shared_text(key: &TextKey) -> Result<SharedText> {
+    let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let font_name = HSTRING::from(key.family.as_str());
+    let locale = HSTRING::from(key.locale.as_str());
+    let reading = if key.rtl {
+        windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+    } else {
+        windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+    };
+    // SAFETY: the factory is alive for the returned formats and typography;
+    // all objects are created and configured on this thread.
+    unsafe {
+        let tooltip = factory.CreateTextFormat(
+            &font_name,
+            None,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            f32::from_bits(key.tooltip_size),
+            &locale,
+        )?;
+        tooltip.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        tooltip.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        tooltip.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        tooltip.SetReadingDirection(reading)?;
+        let trim = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        if let Ok(ellipsis) = factory.CreateEllipsisTrimmingSign(&tooltip) {
+            let _ = tooltip.SetTrimming(&trim, &ellipsis);
+        }
+        let fallback = factory.CreateTextFormat(
+            &font_name,
+            None,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            f32::from_bits(key.fallback_size),
+            &locale,
+        )?;
+        fallback.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        fallback.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        fallback.SetReadingDirection(reading)?;
+        let tnum = factory.CreateTypography()?;
+        let _ = tnum.AddFontFeature(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE {
+            nameTag: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+            parameter: 1,
+        });
+        Ok(SharedText {
+            key: key.clone(),
+            factory,
+            tooltip,
+            fallback,
+            tnum,
+        })
+    }
+}
+
+/// One DirectComposition device per thread and graphics generation. A device
+/// can serve many HWND targets, so a second monitor no longer creates another
+/// one; a recreated D3D/D2D device bumps the generation and invalidates it.
+fn shared_dcomp_device(d2d_device: &ID2D1Device) -> Result<IDCompositionDevice> {
+    let generation = design::spatial_glass::graphics_generation();
+    SHARED_DCOMP.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((cached_generation, device)) = slot.as_ref()
+            && *cached_generation == generation
+        {
+            return Ok(device.clone());
+        }
+        // SAFETY: the D2D device outlives the DirectComposition device's use on
+        // this thread, and the caller holds the same graphics generation.
+        let device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(d2d_device)? };
+        *slot = Some((generation, device.clone()));
+        Ok(device)
+    })
+}
 
 impl DcompEngine {
     /// Read back a static chip only when a settings tile first becomes visible.
@@ -45,10 +183,20 @@ impl DcompEngine {
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.BeginDraw();
             dc.Clear(None);
-            let result = paint(&dc);
-            let end = dc.EndDraw(None, None);
-            result?;
-            end?;
+            // Always EndDraw before propagating an error so the surface is not
+            // left locked; both failures are classified for recovery.
+            design::d2d::with_surface_draw(
+                || {
+                    paint(&dc).inspect_err(|err| {
+                        self.note_failure(err);
+                    })
+                },
+                || {
+                    dc.EndDraw(None, None).inspect_err(|err| {
+                        self.note_failure(err);
+                    })
+                },
+            )?;
             dc.SetTarget(None);
             props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let staging = dc.CreateBitmap(size, None, 0, &raw const props)?;
@@ -92,59 +240,14 @@ impl DcompEngine {
         // fail with D2DERR_WRONG_FACTORY.
         let (d2d_factory, d2d_device) = design::spatial_glass::shared_d2d_resources()?;
 
-        let dwrite_factory: IDWriteFactory =
-            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let font_name = HSTRING::from(design::fonts::dwrite_ui_family_for_weight(500).as_str());
-        let locale = HSTRING::from(design::fonts::ui_locale().as_str());
-        let tooltip_format = unsafe {
-            let fmt = dwrite_factory.CreateTextFormat(
-                &font_name,
-                None,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                design::fonts::scaled_size(12.0),
-                &locale,
-            )?;
-            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let trim = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            if let Ok(ellipsis) = dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
-                let _ = fmt.SetTrimming(&trim, &ellipsis);
-            }
-            fmt
-        };
-        let fallback_format = unsafe {
-            let fmt = dwrite_factory.CreateTextFormat(
-                &font_name,
-                None,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                design::fonts::scaled_size(18.0),
-                &locale,
-            )?;
-            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt
-        };
-
-        // OpenType `tnum` (tabular lining figures) cached once per engine instance.
-        let tnum_typo = unsafe {
-            let typo = dwrite_factory.CreateTypography()?;
-            let _ = typo
-                .AddFontFeature(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE {
-                nameTag:
-                    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-                parameter: 1,
-            });
-            typo
-        };
+        // One DirectWrite factory, tooltip/fallback format pair and tabular
+        // numerals shared by every engine on this thread; the key rebuilds them
+        // when the UI font, scale or language direction changes.
+        let shared = shared_text()?;
+        let dwrite_factory = shared.factory.clone();
+        let tooltip_format = shared.tooltip.clone();
+        let fallback_format = shared.fallback.clone();
+        let tnum_typo = shared.tnum.clone();
         let stroke_props = D2D1_STROKE_STYLE_PROPERTIES1 {
             startCap: D2D1_CAP_STYLE_ROUND,
             endCap: D2D1_CAP_STYLE_ROUND,
@@ -155,7 +258,7 @@ impl DcompEngine {
         let round_stroke: ID2D1StrokeStyle =
             unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None)?.into() };
 
-        let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(&d2d_device)? };
+        let dcomp_device = shared_dcomp_device(&d2d_device)?;
         let target = hwnd
             .map(|hwnd| {
                 // SAFETY: Only a live dock window supplies a handle. Previews have no HWND target.
@@ -178,18 +281,19 @@ impl DcompEngine {
             root_alpha: Cell::new(None),
             root_x: Cell::new(None),
             root_y: Cell::new(None),
-            glyph_formats: RefCell::default(),
             _d3d_device: d3d_device,
             d2d_factory,
             _d2d_device: d2d_device,
             dwrite_factory,
             tooltip_format,
             fallback_format,
-            text_formats: RefCell::default(),
-            chip_text_widths: RefCell::default(),
+            chip_text_layouts: RefCell::default(),
+            tooltip_layouts: RefCell::default(),
             tnum_typo,
+            widget_icon_bitmaps: RefCell::default(),
             round_stroke,
             dcomp_device,
+            generation: design::spatial_glass::graphics_generation(),
             _target: target,
             root,
         })
@@ -203,6 +307,7 @@ impl DcompEngine {
             let transform = self.dcomp_device.CreateMatrixTransform()?;
             visual.SetTransform(&transform)?;
             let opacity = visual.cast().ok();
+            record(Counter::VisualNodeCreated);
             Ok(VisualNode {
                 visual,
                 transform,
@@ -232,6 +337,7 @@ impl DcompEngine {
                 },
             );
         });
+        record(Counter::ClipCreated);
         Ok(clip)
     }
 
@@ -350,8 +456,31 @@ impl DcompEngine {
         hovered: bool,
         dpi: f32,
     ) -> Result<IDCompositionSurface> {
+        self.draw_surface(width_px, height_px, |dc, w, h| {
+            self.paint_scroll_edge(
+                dc, w, h, is_left, radius_px, pill_rgb, show_scrim, is_dark, hovered, dpi,
+            )
+        })
+    }
+
+    /// Draws one scroll-edge scrim + chevron into any compatible surface.
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+    pub(crate) fn paint_scroll_edge(
+        &self,
+        dc: &ID2D1DeviceContext,
+        w: f32,
+        h: f32,
+        is_left: bool,
+        radius_px: f32,
+        pill_rgb: Rgb,
+        show_scrim: bool,
+        is_dark: bool,
+        hovered: bool,
+        dpi: f32,
+    ) -> Result<()> {
         let pal = design::active_palette(is_dark);
-        self.draw_surface(width_px, height_px, |dc, w, h| unsafe {
+        // SAFETY: the caller supplies a live D2D device context for this surface.
+        unsafe {
             if show_scrim {
                 let (start_x, end_x) = if is_left { (0.0, w) } else { (w, 0.0) };
                 let grad = linear_grad_brush(
@@ -430,21 +559,78 @@ impl DcompEngine {
                 ink,
                 if hovered { 1.0 } else { 0.88 },
             )?;
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
-    pub fn add_child(&self, parent: &IDCompositionVisual, child: &VisualNode) {
+    /// Appends `child` on top of `parent`'s children. Returns false on a COM failure.
+    pub fn add_child(&self, parent: &IDCompositionVisual, child: &VisualNode) -> bool {
         unsafe {
             if parent.AddVisual(&child.visual, false, None).is_ok() {
+                record(Counter::AddVisual);
                 self.dirty.set(true);
+                return true;
             }
         }
+        false
+    }
+
+    /// Inserts `child` directly above `reference`; returns false on a COM failure.
+    fn insert_child_above(
+        &self,
+        parent: &IDCompositionVisual,
+        child: &VisualNode,
+        reference: &VisualNode,
+    ) -> bool {
+        unsafe {
+            if parent
+                .AddVisual(&child.visual, true, Some(&reference.visual))
+                .is_ok()
+            {
+                record(Counter::AddVisual);
+                self.dirty.set(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Inserts `child` directly below `reference`; returns false on a COM failure.
+    fn insert_child_below(
+        &self,
+        parent: &IDCompositionVisual,
+        child: &VisualNode,
+        reference: &VisualNode,
+    ) -> bool {
+        unsafe {
+            if parent
+                .AddVisual(&child.visual, false, Some(&reference.visual))
+                .is_ok()
+            {
+                record(Counter::AddVisual);
+                self.dirty.set(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Detaches one child; returns false on a COM failure.
+    fn remove_child(&self, parent: &IDCompositionVisual, child: &VisualNode) -> bool {
+        unsafe {
+            if parent.RemoveVisual(&child.visual).is_ok() {
+                record(Counter::RemoveVisual);
+                self.dirty.set(true);
+                return true;
+            }
+        }
+        false
     }
 
     pub fn remove_all_children(&self, parent: &IDCompositionVisual) {
         unsafe {
             if parent.RemoveAllVisuals().is_ok() {
+                record(Counter::RemoveAllVisuals);
                 self.dirty.set(true);
             }
         }
@@ -461,9 +647,47 @@ impl DcompEngine {
         !self.dirty.get()
     }
     pub fn commit(&self) {
-        unsafe {
-            self.dirty.set(self.dcomp_device.Commit().is_err());
+        if recovery::suppressed() {
+            // Keep the frame dirty so it is committed after recovery; do not
+            // touch a device whose recovery is already in progress.
+            self.dirty.set(true);
+            return;
         }
+        if self.generation != design::spatial_glass::graphics_generation() {
+            // The shared device was replaced: every GPU object owned by this
+            // engine belongs to an obsolete generation and must not be used.
+            self.dirty.set(true);
+            recovery::report(recovery::Fault::DeviceLost);
+            return;
+        }
+        let injected = recovery::injected_fault();
+        if injected != recovery::Fault::Healthy {
+            // Diagnostic build only (`OPENTASKBAR_FAULT_INJECT`): exercises
+            // the recovery path without a real driver reset.
+            record(Counter::DcompCommit);
+            self.dirty.set(true);
+            recovery::report(injected);
+            return;
+        }
+        let error = unsafe { self.dcomp_device.Commit() }.err();
+        record(Counter::DcompCommit);
+        match error {
+            Some(error) => {
+                // Keep the dirty flag so the next frame retries, but classify
+                // the failure: a lost device must not retry forever.
+                self.dirty.set(true);
+                self.note_failure(&error);
+            }
+            None => self.dirty.set(false),
+        }
+    }
+
+    /// Classifies a failed graphics call and reports it to the dock. The
+    /// device's removed reason is read only after a call already failed.
+    pub(crate) fn note_failure(&self, error: &windows::core::Error) {
+        // SAFETY: the device is owned by this engine and used on its UI thread.
+        let device_removed = unsafe { self._d3d_device.GetDeviceRemovedReason() }.is_err();
+        recovery::report(recovery::classify_failure(error.code(), device_removed));
     }
 
     /// Detaches the visual tree from its HWND target and commits, so DWM drops the
@@ -506,51 +730,22 @@ impl DcompEngine {
     /// Drops every cached chip/island text format so `ui_font_family`, `ui_font_size` and
     /// `InterfaceFont` changes apply on the next redraw instead of after a restart.
     pub fn clear_text_format_cache(&self) {
-        self.glyph_formats.borrow_mut().clear();
-        self.chip_text_widths.borrow_mut().clear();
-        self.text_formats.borrow_mut().clear();
-    }
-
-    /// Animate only the card root. Both properties start on the same commit.
-    pub(crate) fn animate_card(
-        &self,
-        from: f32,
-        to: f32,
-        (x, y): (f32, f32),
-        seconds: f32,
-    ) -> bool {
-        // SAFETY: all animations and the root belong to this device.
+        clear_shared_text_caches();
+        self.chip_text_layouts.borrow_mut().clear();
+        self.tooltip_layouts.borrow_mut().clear();
+        // The tooltip and fallback formats are shared per thread, so a runtime
+        // language switch refreshes the base direction of the one object every
+        // engine sees instead of leaving them shaped for the previous language.
+        let reading = if opentaskbar_core::i18n::direction().is_rtl() {
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+        } else {
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+        };
+        // SAFETY: both formats are owned by this engine and only mutated on the
+        // UI thread between draws.
         unsafe {
-            let curve = |a: f32, b: f32| {
-                let anim = self.dcomp_device.CreateAnimation().ok()?;
-                let v = (b - a) / seconds;
-                let (linear, quadratic, cubic) = if to == 0.0 {
-                    (0.0, v / seconds, 0.0)
-                } else {
-                    (3.0 * v, -3.0 * v / seconds, v / seconds / seconds)
-                };
-                anim.AddCubic(0.0, a, linear, quadratic, cubic).ok()?;
-                anim.End(f64::from(seconds), b).ok()?;
-                Some(anim)
-            };
-            let distance = if x != 0.0 { x } else { y };
-            let (Some(alpha), Some(offset), Ok(root)) = (
-                curve(from, to),
-                curve(distance * (1.0 - from), distance * (1.0 - to)),
-                self.root.cast::<IDCompositionVisual3>(),
-            ) else {
-                return false;
-            };
-            self.root_alpha.set(None);
-            self.root_x.set(None);
-            self.root_y.set(None);
-            self.dirty.set(true);
-            root.SetOpacity(&alpha).is_ok()
-                && if x != 0.0 {
-                    self.root.SetOffsetX(&offset).is_ok()
-                } else {
-                    self.root.SetOffsetY(&offset).is_ok()
-                }
+            let _ = self.tooltip_format.SetReadingDirection(reading);
+            let _ = self.fallback_format.SetReadingDirection(reading);
         }
     }
 
@@ -578,6 +773,26 @@ impl DcompEngine {
         if unsafe { visual.SetOpacity2(to) }.is_ok() {
             self.root_alpha.set(Some(to));
             self.dirty.set(true);
+        }
+    }
+
+    /// Builds one DirectComposition animation curve for `a + b * curve`.
+    fn curve_animation(
+        &self,
+        curve: &Curve,
+        a: f32,
+        b: f32,
+    ) -> Option<windows::Win32::Graphics::DirectComposition::IDCompositionAnimation> {
+        let curve = curve.affine(a, b);
+        // SAFETY: `dcomp_device` is a live UI-thread COM object owned by this engine.
+        unsafe {
+            let anim = self.dcomp_device.CreateAnimation().ok()?;
+            for seg in curve.segments() {
+                anim.AddCubic(f64::from(seg.begin), seg.c0, seg.c1, seg.c2, seg.c3)
+                    .ok()?;
+            }
+            anim.End(f64::from(curve.end.max(0.0)), curve.value).ok()?;
+            Some(anim)
         }
     }
 
@@ -835,25 +1050,30 @@ impl DcompEngine {
         self.cached_text_format_with_mono(size, true, true, 1)
     }
 
-    fn cached_text_format_with_mono(
+    pub(crate) fn cached_text_format_with_mono(
         &self,
         size: f32,
         bold: bool,
         mono: bool,
         align: u8,
     ) -> Result<IDWriteTextFormat> {
-        let key = ((size * 2.0) as u16, bold, mono, align);
-        if let Some(cached) = self.text_formats.borrow_mut().get_mut(&key) {
-            return Ok(cached.clone());
+        let locale = opentaskbar_core::i18n::language();
+        let key = ((size * 2.0) as u16, bold, mono, align, locale);
+        if let Some(cached) = with_text_formats(|cache| cache.get_mut(&key).cloned()) {
+            return Ok(cached);
         }
         let family = if mono {
-            "Cascadia Mono".to_owned()
+            std::borrow::Cow::Borrowed("Cascadia Mono")
         } else {
-            design::fonts::dwrite_ui_family_for_weight(if bold { 600 } else { 500 })
+            std::borrow::Cow::Owned(design::fonts::dwrite_ui_family_for_weight(if bold {
+                600
+            } else {
+                500
+            }))
         };
         unsafe {
             let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(family.as_str()),
+                &HSTRING::from(family.as_ref()),
                 None,
                 if bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -863,7 +1083,7 @@ impl DcompEngine {
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
-                &HSTRING::from(design::fonts::ui_locale().as_str()),
+                &HSTRING::from(locale),
             )?;
             let al = match align {
                 1 => windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -871,6 +1091,11 @@ impl DcompEngine {
                 _ => DWRITE_TEXT_ALIGNMENT_CENTER,
             };
             fmt.SetTextAlignment(al)?;
+            fmt.SetReadingDirection(if opentaskbar_core::i18n::direction_for(locale).is_rtl() {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            })?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             fmt.SetWordWrapping(
                 windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
@@ -884,7 +1109,7 @@ impl DcompEngine {
             if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
                 let _ = fmt.SetTrimming(&trim, &ellipsis);
             }
-            self.text_formats.borrow_mut().insert(key, fmt.clone());
+            with_text_formats(|cache| cache.insert(key, fmt.clone()));
             Ok(fmt)
         }
     }
@@ -939,8 +1164,8 @@ impl DcompEngine {
     ) -> Result<IDCompositionSurface> {
         let pal = design::active_palette(r.is_dark);
         let dpi = r.dpi.max(0.5);
-        let w_px = (r.width_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (r.height_dips * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(r.width_dips, dpi);
+        let h_px = surface_px(r.height_dips, dpi);
         let ink = if r.is_dark {
             (0xff_u8, 0xff_u8, 0xff_u8)
         } else {
@@ -1174,8 +1399,8 @@ impl DcompEngine {
         let pal = design::active_palette(r.is_dark);
         let dpi = r.dpi.max(0.5);
         let layout = r.layout;
-        let w_px = (layout.width * dpi).ceil().max(1.0) as u32;
-        let h_px = (layout.height * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(layout.width, dpi);
+        let h_px = surface_px(layout.height, dpi);
         let ink = if r.is_dark {
             (0xff_u8, 0xff_u8, 0xff_u8)
         } else {
@@ -1391,8 +1616,8 @@ impl DcompEngine {
         let (pl, pt, pr, pb) = layout.panel;
         let panel_w = (pr - pl).max(1.0);
         let panel_h = (pb - pt).max(1.0);
-        let w_px = (panel_w * dpi).ceil().max(1.0) as u32;
-        let h_px = (panel_h * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(panel_w, dpi);
+        let h_px = surface_px(panel_h, dpi);
         let ink = if r.is_dark {
             (0xff_u8, 0xff_u8, 0xff_u8)
         } else {
@@ -1925,7 +2150,7 @@ impl DcompEngine {
                     IslandPack7Detail::FileDrop(fd) => {
                         let title_w = (fd.title.chars().count() as f32 * 7.2 + 8.0).clamp(52.0, 110.0);
                         draw_text(
-                            &fd.title,
+                            fd.title,
                             &fmt_hd,
                             opentaskbar_design::d2d::d2d_rect(hd.left, hd.top, (hd.left + title_w).min(hd.right - 64.0), hd.bottom),
                             &p_brush,
@@ -1942,7 +2167,7 @@ impl DcompEngine {
                                 dc.FillRoundedRectangle(&rounded(cr, 6.0), &fill_brush);
                             }
                             draw_text(
-                                &fd.clear_label,
+                                fd.clear_label,
                                 &fmt_meta_r,
                                 cr,
                                 if fd.files.is_empty() {
@@ -1961,7 +2186,7 @@ impl DcompEngine {
                             let stroke_b = if over { &accent_brush } else { &muted_brush };
                             dc.DrawRoundedRectangle(&rounded(dr, 10.0), stroke_b, 1.0, None);
                             draw_text(
-                                &fd.drop_hint,
+                                fd.drop_hint,
                                 &fmt_small_c,
                                 dr,
                                 if over { &accent_brush } else { &muted_brush },
@@ -1970,7 +2195,7 @@ impl DcompEngine {
                         if fd.files.is_empty() {
                             let empty_t = p7.extra.first().map_or(p7.body.1, |r| r.3 + 8.0);
                             draw_text(
-                                &fd.empty_label,
+                                fd.empty_label,
                                 &fmt_small_c,
                                 local((p7.body.0, empty_t, p7.body.2, p7.body.3)),
                                 &muted_brush,
@@ -2074,7 +2299,7 @@ impl DcompEngine {
                     }
                     IslandPack7Detail::Screenshot(shot) => {
                         // No delay row, no "SON ÇEKİM" label, no Win+Shift+S shortcut badge.
-                        draw_text(&shot.title, &fmt_hd, hd, &p_brush);
+                        draw_text(shot.title, &fmt_hd, hd, &p_brush);
                         let glyphs = ["\u{E7A8}", "\u{E737}", "\u{E7F4}"];
                         for (i, glyph) in glyphs.iter().enumerate() {
                             if let Some(&mr_raw) = layout.buttons.get(i) {
@@ -2109,7 +2334,7 @@ impl DcompEngine {
                                     0.95,
                                 );
                                 draw_text(
-                                    &shot.modes[i],
+                                    shot.modes[i],
                                     &fmt_small_c,
                                     opentaskbar_design::d2d::d2d_rect(mr.left, mcy + 5.0, mr.right, mr.bottom - 6.0),
                                     if pressed {
@@ -2164,9 +2389,7 @@ impl DcompEngine {
                                 );
                             }
                             for (offset, label) in
-                                [shot.copy_label.as_str(), shot.folder_label.as_str()]
-                                    .iter()
-                                    .enumerate()
+                                [shot.copy_label, shot.folder_label].iter().enumerate()
                             {
                                 let idx = 3 + offset;
                                 if let Some(&br_raw) = layout.buttons.get(idx) {
@@ -3963,11 +4186,11 @@ impl DcompEngine {
                         let badge_rc = opentaskbar_design::d2d::d2d_rect((hdr_r - badge_w).max(hdr_l + 24.0), hdr_t + 1.0, hdr_r, hdr_t + hdr_h - 1.0);
                         let (bg_rgb, fg_rgb) = if dev.meta_positive {
                             (pal.success, pal.success)
-                        } else if dev.meta == opentaskbar_core::i18n::t("GitHubActivityWorkflowFailed")
+                        } else if dev.meta == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::GitHubActivityWorkflowFailed)
                         {
                             (pal.danger, pal.danger)
                         } else if dev.meta
-                            == opentaskbar_core::i18n::t("GitHubActivityWorkflowRunning")
+                            == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::GitHubActivityWorkflowRunning)
                         {
                             (pal.warning, pal.warning)
                         } else {
@@ -4010,7 +4233,7 @@ impl DcompEngine {
                         ink.2,
                         if r.is_dark { 0.11 } else { 0.08 },
                     );
-                    let empty_label = opentaskbar_core::i18n::t("GitHubActivityColumnEmpty");
+                    let empty_label = opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::GitHubActivityColumnEmpty);
 
                     let mut btn_idx = 1usize;
                     for (col, col_geo) in columns.iter().zip(&geo.columns) {
@@ -4037,7 +4260,12 @@ impl DcompEngine {
                         draw_text(&count_text, &fmt_gh_count, count_rc, &p_brush);
 
                         if col.items.is_empty() {
-                            draw_text(&empty_label, &fmt_gh_row, local(col_geo.empty_rect), &s_brush);
+                            draw_text(
+                                empty_label,
+                                &fmt_gh_row,
+                                local(col_geo.empty_rect),
+                                &s_brush,
+                            );
                         } else {
                             for (item, &item_rect) in col.items.iter().zip(&col_geo.item_rects) {
                                 let row_rc = local(item_rect);
@@ -4070,7 +4298,7 @@ impl DcompEngine {
                             .spec
                             .actions
                             .first()
-                            .map_or((r.open_full_label, false), |a| (a.label.as_str(), a.primary));
+                            .map_or((r.open_full_label, false), |a| (a.label.as_ref(), a.primary));
                         draw_action_button(0, local(refresh_rect), label, primary)?;
                     }
                     if let Some(&open_rect) = layout.buttons.get(btn_idx) {
@@ -4561,7 +4789,7 @@ impl DcompEngine {
             let links = r.spec.dev.as_ref().map_or(0, |dev| dev.body.github_links().count());
             for (idx, rect) in layout.buttons.iter().enumerate().skip(links) {
                 let (label, primary) = match r.spec.actions.get(idx - links) {
-                    Some(action) => (action.label.as_str(), action.primary),
+                    Some(action) => (action.label.as_ref(), action.primary),
                     None => (r.open_full_label, false),
                 };
                 draw_action_button(idx, local(*rect), label, primary)?;
@@ -4569,5 +4797,276 @@ impl DcompEngine {
             dc.SetTransform(&prev);
             Ok(())
         })
+    }
+}
+
+/// A DirectComposition surface owned by a long-lived dock visual.
+///
+/// Keeps the pixel size it was created with so a theme repaint can redraw the
+/// same texture in place instead of allocating a new GPU surface. Recreation
+/// only happens when the size really changed (DPI, pill height, geometry), or
+/// when the caller replaces the surface explicitly.
+#[derive(Clone)]
+pub(crate) struct OwnedSurface {
+    surface: IDCompositionSurface,
+    width: u32,
+    height: u32,
+}
+
+impl OwnedSurface {
+    pub(crate) fn new(surface: IDCompositionSurface, width: u32, height: u32) -> Self {
+        Self {
+            surface,
+            width: width.max(1),
+            height: height.max(1),
+        }
+    }
+
+    pub(crate) fn surface(&self) -> &IDCompositionSurface {
+        &self.surface
+    }
+
+    /// Repaints `slot` in place when the existing surface matches `(width, height)`,
+    /// otherwise allocates a new `IDCompositionSurface`. Returns `Ok(true)` when a
+    /// new surface was created and the owning `VisualNode` must call `set_content`.
+    pub(crate) fn draw_into<F>(
+        slot: &mut Option<Self>,
+        engine: &DcompEngine,
+        width: u32,
+        height: u32,
+        draw: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce(&windows::Win32::Graphics::Direct2D::ID2D1RenderTarget) -> Result<()>,
+    {
+        let (w, h) = (width.max(1), height.max(1));
+        if let Some(existing) = slot.as_ref()
+            && (w, h) == (existing.width, existing.height)
+        {
+            match engine.repaint_surface(&existing.surface, w, h, |dc, _, _| draw(dc)) {
+                Ok(()) => return Ok(false),
+                Err(error) => {
+                    // Drop the dead surface so the next retry allocates a fresh one
+                    // instead of looping on an invalidated swap backing.
+                    *slot = None;
+                    return Err(error);
+                }
+            }
+        }
+        let surface = engine.draw_surface(w, h, |dc, _, _| draw(dc))?;
+        *slot = Some(Self::new(surface, w, h));
+        Ok(true)
+    }
+
+    /// Repaints on the compatible surface, or recreates it when the pixel size
+    /// changed. Returns whether the surface object was replaced. A failed
+    /// recreation keeps the previous surface (stale but valid) and is logged.
+    pub(crate) fn update(
+        &mut self,
+        engine: &DcompEngine,
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&ID2D1DeviceContext, f32, f32) -> Result<()>,
+    ) -> bool {
+        let (w, h) = (width.max(1), height.max(1));
+        if (w, h) == (self.width, self.height) {
+            if let Err(error) = engine.repaint_surface(&self.surface, w, h, draw) {
+                opentaskbar_core::log::warn(format!("Surface repaint failed ({w}x{h}): {error}"));
+            }
+            return false;
+        }
+        match engine.draw_surface(w, h, draw) {
+            Ok(surface) => {
+                self.surface = surface;
+                self.width = w;
+                self.height = h;
+                true
+            }
+            Err(error) => {
+                opentaskbar_core::log::warn(format!(
+                    "Surface recreation failed ({w}x{h}): {error}"
+                ));
+                false
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for OwnedSurface {
+    type Target = IDCompositionSurface;
+
+    fn deref(&self) -> &Self::Target {
+        &self.surface
+    }
+}
+
+/// Tracks the children attached to one container (bottom to top) so a visual
+/// rebuild can apply only the structural delta instead of clearing the whole
+/// container: unchanged nodes are never detached or re-added.
+#[derive(Default)]
+pub(crate) struct AttachedChildren {
+    children: Vec<VisualNode>,
+    /// A COM call failed: the recorded order may not match the real tree, so
+    /// the next reconcile clears and re-attaches from scratch.
+    invalid: bool,
+}
+
+impl AttachedChildren {
+    /// Reconciles `parent`'s children with `desired` (bottom to top) and
+    /// returns whether the tree changed.
+    ///
+    /// The longest common prefix and suffix are kept; only the middle is
+    /// detached and inserted again. Insertions use the neighbouring attached
+    /// node as the reference, so the final z-order always equals `desired`.
+    pub(crate) fn reconcile(
+        &mut self,
+        dcomp: &DcompEngine,
+        parent: &IDCompositionVisual,
+        desired: &[&VisualNode],
+    ) -> bool {
+        if !self.invalid && self.matches(desired) {
+            return false;
+        }
+        if !self.invalid && self.apply_delta(dcomp, parent, desired) {
+            return true;
+        }
+        self.reattach_all(dcomp, parent, desired);
+        true
+    }
+
+    /// Attached COM identities, bottom to top (tests only).
+    #[cfg(test)]
+    pub(crate) fn attached_ids(&self) -> Vec<*mut core::ffi::c_void> {
+        self.children
+            .iter()
+            .map(|child| child.visual.as_raw())
+            .collect()
+    }
+
+    fn matches(&self, desired: &[&VisualNode]) -> bool {
+        self.children.len() == desired.len()
+            && self
+                .children
+                .iter()
+                .zip(desired)
+                .all(|(attached, wanted)| same_node(attached, wanted))
+    }
+
+    /// Applies only the changed middle. Returns false (leaving `invalid` to the
+    /// caller) when a COM call fails.
+    fn apply_delta(
+        &mut self,
+        dcomp: &DcompEngine,
+        parent: &IDCompositionVisual,
+        desired: &[&VisualNode],
+    ) -> bool {
+        let mut prefix = 0;
+        while prefix < self.children.len()
+            && prefix < desired.len()
+            && same_node(&self.children[prefix], desired[prefix])
+        {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < self.children.len() - prefix
+            && suffix < desired.len() - prefix
+            && same_node(
+                &self.children[self.children.len() - 1 - suffix],
+                desired[desired.len() - 1 - suffix],
+            )
+        {
+            suffix += 1;
+        }
+        let middle_end = self.children.len() - suffix;
+        // Detach top-down so the remaining entries are still attached.
+        for child in self.children[prefix..middle_end].iter().rev() {
+            if !dcomp.remove_child(parent, child) {
+                return false;
+            }
+        }
+        let inserted = &desired[prefix..desired.len() - suffix];
+        let attached = if prefix > 0 {
+            let mut reference = self.children[prefix - 1].clone();
+            for child in inserted {
+                if !dcomp.insert_child_above(parent, child, &reference) {
+                    return false;
+                }
+                reference = (*child).clone();
+            }
+            true
+        } else if suffix > 0 {
+            let mut reference = desired[desired.len() - suffix].clone();
+            for child in inserted.iter().rev() {
+                if !dcomp.insert_child_below(parent, child, &reference) {
+                    return false;
+                }
+                reference = (*child).clone();
+            }
+            true
+        } else {
+            inserted.iter().all(|child| dcomp.add_child(parent, child))
+        };
+        if !attached {
+            return false;
+        }
+        self.children.drain(prefix..middle_end);
+        for (offset, child) in inserted.iter().enumerate() {
+            self.children.insert(prefix + offset, (*child).clone());
+        }
+        true
+    }
+
+    /// Safe fallback: clears the container and attaches `desired` in order.
+    /// Keeps `invalid` set if a call fails so the next reconcile retries.
+    fn reattach_all(
+        &mut self,
+        dcomp: &DcompEngine,
+        parent: &IDCompositionVisual,
+        desired: &[&VisualNode],
+    ) {
+        dcomp.remove_all_children(parent);
+        self.children.clear();
+        self.invalid = false;
+        for child in desired {
+            if !dcomp.add_child(parent, child) {
+                self.invalid = true;
+                return;
+            }
+            self.children.push((*child).clone());
+        }
+    }
+}
+
+/// Identity of an attached visual: clones share the same COM object.
+fn same_node(a: &VisualNode, b: &VisualNode) -> bool {
+    a.visual.as_raw() == b.visual.as_raw()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_text_objects_are_reused_per_key_and_rebuilt_on_change() {
+        let key = TextKey {
+            family: "Segoe UI".to_owned(),
+            locale: "en-us".to_owned(),
+            tooltip_size: 12.0f32.to_bits(),
+            fallback_size: 18.0f32.to_bits(),
+            rtl: false,
+        };
+        let first = shared_text_for(key.clone()).expect("DirectWrite resources");
+        let second = shared_text_for(key.clone()).expect("DirectWrite resources");
+        assert_eq!(
+            first.tooltip.as_raw(),
+            second.tooltip.as_raw(),
+            "an unchanged key must reuse the same shared format"
+        );
+        assert_eq!(first.factory.as_raw(), second.factory.as_raw());
+
+        // Any shaping input (here the language direction) invalidates the cache.
+        let changed = shared_text_for(TextKey { rtl: true, ..key }).expect("DirectWrite resources");
+        assert_ne!(first.tooltip.as_raw(), changed.tooltip.as_raw());
+        assert_ne!(first.fallback.as_raw(), changed.fallback.as_raw());
     }
 }

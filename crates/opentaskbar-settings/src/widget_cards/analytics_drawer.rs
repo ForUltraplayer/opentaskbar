@@ -29,15 +29,15 @@ impl SettingsView {
 
         // Connection status + test & dashboard actions row.
         let status_badge = if is_testing {
-            badge(t, loc::t("AiUsageStatusLoading"), false)
+            badge(t, loc::t(loc::Key::AiUsageStatusLoading), false)
         } else if let Some((ok, msg)) = self.analytics_test_status.get(wid) {
             badge(t, msg.clone(), *ok)
         } else if configured {
-            badge(t, loc::t("AnalyticsStatusConnected"), true)
+            badge(t, loc::t(loc::Key::AnalyticsStatusConnected), true)
         } else if !has_dpapi {
-            badge(t, loc::t("AnalyticsApiKeyMissing"), false)
+            badge(t, loc::t(loc::Key::AnalyticsApiKeyMissing), false)
         } else {
-            badge(t, loc::t("AnalyticsSiteMissing"), false)
+            badge(t, loc::t(loc::Key::AnalyticsSiteMissing), false)
         };
 
         let status_controls = div()
@@ -50,7 +50,7 @@ impl SettingsView {
             .child(button_with_state(
                 SharedString::from(format!("analytics-test-{wid}")),
                 t,
-                loc::t("AnalyticsTestConnection"),
+                loc::t(loc::Key::AnalyticsTestConnection),
                 ButtonVariant::Secondary,
                 configured && !is_testing,
                 cx.listener(move |this, _, _, cx| {
@@ -60,7 +60,7 @@ impl SettingsView {
             .child(button(
                 SharedString::from(format!("analytics-dash-{wid}")),
                 t,
-                loc::t("AiUsageOpenDashboard"),
+                loc::t(loc::Key::AiUsageOpenDashboard),
                 ButtonVariant::Secondary,
                 cx.listener(move |this, _, _, _| {
                     let url = widgets::telemetry::analytics_dashboard_url(wid, &this.settings);
@@ -75,7 +75,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E9D9}"),
-                loc::t("WidgetDetailStatus"),
+                loc::t(loc::Key::WidgetDetailStatus),
                 None,
                 status_controls,
                 SettingRowLayout::Inline,
@@ -126,7 +126,7 @@ impl SettingsView {
                         div()
                             .text_size(px(fonts::scaled_size(11.5)))
                             .text_color(rgba(t.text_secondary))
-                            .child(loc::t("AnalyticsSiteDomainHint")),
+                            .child(loc::t(loc::Key::AnalyticsSiteDomainHint)),
                     )
             };
 
@@ -173,7 +173,7 @@ impl SettingsView {
             let site_input = self.accessible_text_field(
                 TextInput::new(site_inner, site_focus.clone(), cx.entity()),
                 ActiveTextField::PlausibleSiteId,
-                loc::t("AnalyticsSiteDomainHint"),
+                loc::t(loc::Key::AnalyticsSiteDomainHint),
                 site_focus,
                 cx,
             );
@@ -187,7 +187,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from("analytics-plausible-site-save"),
                     t,
-                    loc::t("AiUsageApiKeySave"),
+                    loc::t(loc::Key::AiUsageApiKeySave),
                     ButtonVariant::Primary,
                     can_save_site,
                     cx.listener(|this, _, _, cx| {
@@ -207,8 +207,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E774}"),
-                    loc::t("AnalyticsSiteDomainLabel"),
-                    Some(loc::t("AnalyticsSiteDomainDesc").into()),
+                    loc::t(loc::Key::AnalyticsSiteDomainLabel),
+                    Some(loc::t(loc::Key::AnalyticsSiteDomainDesc).into()),
                     site_controls,
                     SettingRowLayout::Inline,
                 )
@@ -225,9 +225,9 @@ impl SettingsView {
             let has_input = !raw_buf.trim().is_empty();
 
             let placeholder = if has_dpapi {
-                loc::t("AnalyticsApiKeySaved")
+                loc::t(loc::Key::AnalyticsApiKeySaved)
             } else {
-                loc::t("AnalyticsApiKeyLabel")
+                loc::t(loc::Key::AnalyticsApiKeyLabel)
             };
             let secret_input = self.render_secret_input(
                 SharedString::from(format!("analytics-secret-input-{wid}")),
@@ -237,7 +237,7 @@ impl SettingsView {
                 focus_handle,
                 ActiveTextField::AnalyticsSecret(wid),
                 raw_buf,
-                placeholder,
+                placeholder.to_owned(),
                 Some(SharedString::from(format!("analytics-secret-caret-{wid}"))),
                 t,
                 window,
@@ -254,7 +254,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("analytics-key-save-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeySave"),
+                    loc::t(loc::Key::AiUsageApiKeySave),
                     ButtonVariant::Primary,
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
@@ -277,8 +277,10 @@ impl SettingsView {
                                 cx.notify();
                             }
                         } else {
-                            this.analytics_test_status
-                                .insert(wid, (false, loc::t("AnalyticsErrorSaveKey")));
+                            this.analytics_test_status.insert(
+                                wid,
+                                (false, loc::t(loc::Key::AnalyticsErrorSaveKey).to_owned()),
+                            );
                             cx.notify();
                         }
                     }),
@@ -286,7 +288,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("analytics-key-clear-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeyClear"),
+                    loc::t(loc::Key::AiUsageApiKeyClear),
                     ButtonVariant::DangerSubtle,
                     has_dpapi || !raw_buf.is_empty(),
                     cx.listener(move |this, _, _, cx| {
@@ -304,8 +306,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E8D7}"),
-                    loc::t("AnalyticsApiKeyLabel"),
-                    Some(loc::t("AnalyticsConfigureHint").into()),
+                    loc::t(loc::Key::AnalyticsApiKeyLabel),
+                    Some(loc::t(loc::Key::AnalyticsConfigureHint).into()),
                     key_controls,
                     SettingRowLayout::Inline,
                 )

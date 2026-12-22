@@ -1,15 +1,17 @@
 #![allow(clippy::map_unwrap_or)]
 use crate::*;
+use opentaskbar_core::i18n::StrTranslationExt as _;
 use opentaskbar_ui::atmosphere::{DayArcPhase, SkyTime, SurfaceAtmosphere};
 use opentaskbar_ui::flyout::{
     FlyoutButton, GalleryBadge, GalleryInk, GalleryItem, GalleryQuote, GallerySelect,
     GallerySurface, GalleryText,
 };
 use opentaskbar_widgets::telemetry::TrafficWindow;
+use std::borrow::Cow;
 
 /// Shared refresh button for flyout detail specs (row id 1).
 fn refresh_button() -> FlyoutButton {
-    FlyoutButton::new(1, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C)
+    FlyoutButton::new(1, loc::t(loc::Key::AiUsageRefresh), false).with_glyph(0xE72C)
 }
 
 /// One gallery element followed by `gap` DIPs of spacing.
@@ -20,7 +22,7 @@ pub(crate) fn gallery(item: GalleryItem, gap: f32) -> FlyoutBlock {
 pub(crate) fn gallery_spec(surface: GallerySurface, width_dips: f32) -> FlyoutSpec {
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips,
         blocks: vec![gallery(GalleryItem::Surface(surface), 0.0)],
@@ -174,9 +176,9 @@ where
     FL: Fn(u64) -> String,
 {
     let status = if live_count > 0 {
-        loc::t_fmt(live_now_key, &[&live_count.to_string()])
+        loc::t(live_now_key.arg(&live_count.to_string()))
     } else {
-        loc::t(all_offline_key)
+        loc::t(all_offline_key).to_owned()
     };
     let hero_right_value = if let Some(primary) = &primary {
         if primary.is_live {
@@ -193,16 +195,16 @@ where
     let mut blocks = vec![FlyoutBlock::HeroHeader {
         glyph: 0xE93E,
         glyph_color: hero_color,
-        title: loc::t(title_key),
+        title: loc::t(title_key.cow()),
         subtitle: Some(status),
         right_value: Some(hero_right_value),
     }];
     if cache_empty {
-        blocks.push(FlyoutBlock::Note(if cache_error {
-            loc::t("SystemDataUnavailable")
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(if cache_error {
+            loc::t(loc::Key::SystemDataUnavailable)
         } else {
-            loc::t("AiUsageStatusLoading")
-        }));
+            loc::t(loc::Key::AiUsageStatusLoading)
+        })));
     } else {
         for channel in &live {
             let id = 100 + row_logins.len() as u32;
@@ -230,7 +232,7 @@ where
         if !offline.is_empty() {
             blocks.push(FlyoutBlock::Separator);
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t(offline_section_key),
+                label: loc::t(offline_section_key.cow()),
                 value: offline.len().to_string(),
             });
             for channel in &offline {
@@ -250,12 +252,12 @@ where
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::ButtonBar(vec![
         refresh_button(),
-        FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
+        FlyoutButton::new(2, loc::t(loc::Key::Settings), false).with_glyph(0xE713),
     ]));
     (
         FlyoutSpec {
             atmosphere: None,
-            title: loc::t(title_key),
+            title: loc::t(title_key.cow()),
             subtitle: None,
             width_dips: 320.0,
             blocks,
@@ -307,7 +309,11 @@ impl WidgetRuntime {
                 .iter()
                 .enumerate()
                 .map(|(index, (key, period))| {
-                    (10 + index as u32, loc::t(key), display.period == *period)
+                    (
+                        10 + index as u32,
+                        loc::t(key).to_owned(),
+                        display.period == *period,
+                    )
                 })
                 .collect(),
             disabled: false,
@@ -373,13 +379,17 @@ impl WidgetRuntime {
                 _ => flyout::FlyoutStateKind::Error,
             };
             let (action_id, action_label) = match kind {
-                flyout::FlyoutStateKind::Unconfigured => (Some(2), Some(loc::t("Settings"))),
-                flyout::FlyoutStateKind::Error => (Some(1), Some(loc::t("FlyoutRetry"))),
+                flyout::FlyoutStateKind::Unconfigured => {
+                    (Some(2), Some(loc::t(loc::Key::Settings).to_owned()))
+                }
+                flyout::FlyoutStateKind::Error => {
+                    (Some(1), Some(loc::t(loc::Key::FlyoutRetry).to_owned()))
+                }
                 _ => (None, None),
             };
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(display.status_key),
+                title: loc::t(display.status_key.cow()),
                 detail: None,
                 action_id,
                 action_label,
@@ -387,13 +397,13 @@ impl WidgetRuntime {
         } else if display.stale {
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
+                title: Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
                 detail: display
                     .freshness
                     .clone()
-                    .or_else(|| Some(loc::t(display.status_key))),
+                    .or_else(|| Some(loc::t(display.status_key).to_owned())),
                 action_id: Some(1),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         spec
@@ -497,23 +507,23 @@ impl WidgetRuntime {
             };
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(display.status_key),
+                title: loc::t(display.status_key.cow()),
                 detail: None,
                 action_id: (kind == flyout::FlyoutStateKind::Error)
                     .then_some(CRYPTO_ACTION_REFRESH),
                 action_label: (kind == flyout::FlyoutStateKind::Error)
-                    .then(|| loc::t("FlyoutRetry")),
+                    .then(|| loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         } else if display.stale {
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
+                title: Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
                 detail: display
                     .as_of
                     .clone()
-                    .or_else(|| Some(loc::t(display.status_key))),
+                    .or_else(|| Some(loc::t(display.status_key).to_owned())),
                 action_id: Some(CRYPTO_ACTION_REFRESH),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         spec
@@ -560,9 +570,9 @@ impl WidgetRuntime {
         if display.low_30d.is_some() || display.high_30d.is_some() {
             spec.blocks.push(gallery(
                 GalleryItem::Range {
-                    low_label: loc::t("FinanceLow"),
+                    low_label: loc::t(loc::Key::FinanceLow).to_owned(),
                     low: display.low_30d.clone().unwrap_or_else(|| "—".to_owned()),
-                    high_label: loc::t("FinanceHigh"),
+                    high_label: loc::t(loc::Key::FinanceHigh).to_owned(),
                     high: display.high_30d.clone().unwrap_or_else(|| "—".to_owned()),
                 },
                 16.0,
@@ -586,23 +596,23 @@ impl WidgetRuntime {
             };
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(display.status_key),
+                title: loc::t(display.status_key.cow()),
                 detail: None,
                 action_id: (kind == flyout::FlyoutStateKind::Error)
                     .then_some(CURRENCY_ACTION_REFRESH),
                 action_label: (kind == flyout::FlyoutStateKind::Error)
-                    .then(|| loc::t("FlyoutRetry")),
+                    .then(|| loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         } else if display.stale {
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
+                title: Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
                 detail: display
                     .published_on
                     .clone()
-                    .or_else(|| Some(loc::t(display.status_key))),
+                    .or_else(|| Some(loc::t(display.status_key).to_owned())),
                 action_id: Some(CURRENCY_ACTION_REFRESH),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         spec
@@ -653,9 +663,9 @@ impl WidgetRuntime {
         let tones = gallery_tones(is_dark);
         spec.atmosphere = atmosphere;
         let (location, caption) = if city.is_empty() {
-            (loc::t("WidgetWeather"), None)
+            (loc::t(loc::Key::WidgetWeather).to_owned(), None)
         } else {
-            (city, Some(loc::t("WidgetWeather")))
+            (city, Some(loc::t(loc::Key::WidgetWeather).to_owned()))
         };
         spec.blocks.push(gallery(
             GalleryItem::Head {
@@ -679,14 +689,14 @@ impl WidgetRuntime {
                     temp
                 },
                 condition: if snap.condition.is_empty() {
-                    loc::t("WidgetWeather")
+                    loc::t(loc::Key::WidgetWeather).to_owned()
                 } else {
                     snap.condition.clone()
                 },
                 feels: if snap.feels_like.is_empty() {
                     String::new()
                 } else {
-                    format!("{} {feels}", loc::t("FeelsLikeLabel"))
+                    format!("{} {feels}", loc::t(loc::Key::FeelsLikeLabel))
                 },
             },
             16.0,
@@ -726,9 +736,15 @@ impl WidgetRuntime {
         let tail = if state_follows { 16.0 } else { 0.0 };
         spec.blocks.push(gallery(
             GalleryItem::WeatherStats(vec![
-                (loc::t("WeatherToday"), dash_or(&today_range)),
-                (loc::t("WeatherHumidity"), dash_or(&snap.humidity)),
-                (loc::t("WeatherWind"), dash_or(&wind)),
+                (
+                    loc::t(loc::Key::WeatherToday).to_owned(),
+                    dash_or(&today_range),
+                ),
+                (
+                    loc::t(loc::Key::WeatherHumidity).to_owned(),
+                    dash_or(&snap.humidity),
+                ),
+                (loc::t(loc::Key::WeatherWind).to_owned(), dash_or(&wind)),
             ]),
             if days.is_empty() { tail } else { 8.0 },
         ));
@@ -743,7 +759,7 @@ impl WidgetRuntime {
             if snap.loading {
                 spec.blocks.push(FlyoutBlock::StateBanner {
                     kind: flyout::FlyoutStateKind::Loading,
-                    title: loc::t("AiUsageStatusLoading"),
+                    title: Cow::Borrowed(loc::t(loc::Key::AiUsageStatusLoading)),
                     detail: None,
                     action_id: None,
                     action_label: None,
@@ -751,19 +767,19 @@ impl WidgetRuntime {
             } else if snap.fetch_failed {
                 spec.blocks.push(FlyoutBlock::StateBanner {
                     kind: flyout::FlyoutStateKind::Error,
-                    title: loc::t("WeatherUnavailable"),
+                    title: Cow::Borrowed(loc::t(loc::Key::WeatherUnavailable)),
                     detail: None,
                     action_id: Some(1),
-                    action_label: Some(loc::t("FlyoutRetry")),
+                    action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
                 });
             }
         } else if snap.fetch_failed {
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
+                title: Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
                 detail: None,
                 action_id: Some(1),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         spec
@@ -779,7 +795,7 @@ impl WidgetRuntime {
         let mut blocks = vec![FlyoutBlock::HeaderBar {
             glyph: 0xE708,
             glyph_color: amber,
-            title: widget_name("prayer"),
+            title: Cow::Owned(widget_name("prayer")),
             right_text: None,
             right_text_color: None,
             action_id: None,
@@ -842,24 +858,24 @@ impl WidgetRuntime {
                 None
             };
             if let Some(key) = status {
-                blocks.push(FlyoutBlock::Note(loc::t(key)));
+                blocks.push(FlyoutBlock::Note(loc::t(key.cow())));
             }
             if !has_times {
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_accent(amber),
-                    FlyoutButton::new(2, loc::t("Settings"), false),
+                    FlyoutButton::new(1, loc::t(loc::Key::AiUsageRefresh), true).with_accent(amber),
+                    FlyoutButton::new(2, loc::t(loc::Key::Settings), false),
                 ]));
             }
         } else {
             blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(2, loc::t("PrayerChooseCity"), true).with_accent(amber),
+                FlyoutButton::new(2, loc::t(loc::Key::PrayerChooseCity), true).with_accent(amber),
             ]));
         }
         FlyoutSpec {
             atmosphere: self
                 .prayer_period_for_widget(id, settings)
                 .map(SurfaceAtmosphere::Prayer),
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,
             blocks,
@@ -891,28 +907,28 @@ impl WidgetRuntime {
             };
             blocks.push(FlyoutBlock::Hero {
                 value: subs_compact,
-                caption: Some(loc::t("SocialSubscribers")),
-                right_meta: Some(loc::t("WidgetSocialYouTube")),
+                caption: Some(loc::t(loc::Key::SocialSubscribers).to_owned()),
+                right_meta: Some(loc::t(loc::Key::WidgetSocialYouTube).to_owned()),
                 centered: false,
                 large: true,
             });
             blocks.push(FlyoutBlock::MetricTiles(vec![
-                (loc::t("SocialSubscribers"), subs_full),
+                (loc::t(loc::Key::SocialSubscribers).to_owned(), subs_full),
                 (
-                    loc::t("SocialTotalViews"),
+                    loc::t(loc::Key::SocialTotalViews).to_owned(),
                     telemetry::format_social_compact_count(stats.view_count),
                 ),
                 (
-                    loc::t("SocialVideos"),
+                    loc::t(loc::Key::SocialVideos).to_owned(),
                     telemetry::format_grouped_count(stats.video_count),
                 ),
             ]));
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("SocialTotalViews"),
+                label: Cow::Borrowed(loc::t(loc::Key::SocialTotalViews)),
                 value: telemetry::format_grouped_count(stats.view_count),
             });
             if let Some(err) = snap.error {
-                blocks.push(FlyoutBlock::Note(loc::t(err.status_key())));
+                blocks.push(FlyoutBlock::Note(loc::t(err.status_key().cow())));
             }
             (
                 stats.title,
@@ -934,26 +950,26 @@ impl WidgetRuntime {
                     telemetry::SocialError::status_key,
                 )
             };
-            blocks.push(FlyoutBlock::Note(loc::t(status_key)));
+            blocks.push(FlyoutBlock::Note(loc::t(status_key.cow())));
             (
-                loc::t("WidgetSocialYouTube"),
+                loc::t(loc::Key::WidgetSocialYouTube).to_owned(),
                 (!settings.youtube_channel_id.trim().is_empty())
                     .then(|| settings.youtube_channel_id.trim().to_owned()),
             )
         };
         let buttons = if configured {
             vec![
-                FlyoutButton::new(1, loc::t("AiUsageRefresh"), true).with_glyph(0xE72C),
-                FlyoutButton::new(2, loc::t("Settings"), false).with_glyph(0xE713),
+                FlyoutButton::new(1, loc::t(loc::Key::AiUsageRefresh), true).with_glyph(0xE72C),
+                FlyoutButton::new(2, loc::t(loc::Key::Settings), false).with_glyph(0xE713),
             ]
         } else {
-            vec![FlyoutButton::new(2, loc::t("Settings"), true).with_glyph(0xE713)]
+            vec![FlyoutButton::new(2, loc::t(loc::Key::Settings), true).with_glyph(0xE713)]
         };
         blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
             atmosphere: None,
-            title,
+            title: Cow::Owned(title),
             subtitle,
             width_dips: 312.0,
             blocks,
@@ -998,13 +1014,13 @@ impl WidgetRuntime {
             let primary_full = telemetry::format_grouped_count_for_locale(stats.followers, lang);
             blocks.push(FlyoutBlock::Hero {
                 value: primary_compact,
-                caption: Some(loc::t(platform.primary_label_key())),
-                right_meta: Some(loc::t(platform.title_key())),
+                caption: Some(loc::t(platform.primary_label_key()).to_owned()),
+                right_meta: Some(loc::t(platform.title_key()).to_owned()),
                 centered: false,
                 large: true,
             });
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t(platform.primary_label_key()),
+                label: loc::t(platform.primary_label_key().cow()),
                 value: primary_full,
             });
             if platform.has_following() {
@@ -1013,7 +1029,7 @@ impl WidgetRuntime {
                     |c| telemetry::format_grouped_count_for_locale(c, lang),
                 );
                 blocks.push(FlyoutBlock::StatRow {
-                    label: loc::t("SocialFollowingShort"),
+                    label: Cow::Borrowed(loc::t(loc::Key::SocialFollowingShort)),
                     value: following_text,
                 });
             }
@@ -1032,17 +1048,21 @@ impl WidgetRuntime {
                     telemetry::SocialError::status_key,
                 )
             };
-            blocks.push(FlyoutBlock::Note(loc::t(status_key)));
+            blocks.push(FlyoutBlock::Note(loc::t(status_key.cow())));
         }
         let buttons = if configured {
             vec![
-                opentaskbar_ui::flyout::FlyoutButton::new(1, loc::t("AiUsageRefresh"), true),
-                opentaskbar_ui::flyout::FlyoutButton::new(2, loc::t("Settings"), false),
+                opentaskbar_ui::flyout::FlyoutButton::new(
+                    1,
+                    loc::t(loc::Key::AiUsageRefresh),
+                    true,
+                ),
+                opentaskbar_ui::flyout::FlyoutButton::new(2, loc::t(loc::Key::Settings), false),
             ]
         } else {
             vec![opentaskbar_ui::flyout::FlyoutButton::new(
                 2,
-                loc::t("Settings"),
+                loc::t(loc::Key::Settings),
                 true,
             )]
         };
@@ -1050,7 +1070,7 @@ impl WidgetRuntime {
         blocks.push(FlyoutBlock::ButtonBar(buttons));
         FlyoutSpec {
             atmosphere: None,
-            title: platform.platform_name().to_owned(),
+            title: Cow::Owned(platform.platform_name().to_owned()),
             subtitle: configured.then_some(handle),
             width_dips: 312.0,
             blocks,
@@ -1152,7 +1172,9 @@ impl WidgetRuntime {
             live_color,
             offline_color,
             telemetry::format_kick_count,
-            |followers| loc::t_fmt("KickFollowers", &[&telemetry::format_kick_count(followers)]),
+            |followers| {
+                loc::t(loc::Key::KickFollowers.arg(&telemetry::format_kick_count(followers)))
+            },
         )
     }
 
@@ -1177,7 +1199,7 @@ impl WidgetRuntime {
             || trimmed.eq_ignore_ascii_case("SystemSounds")
             || trimmed.eq_ignore_ascii_case("System Sounds")
         {
-            loc::t("SystemSounds")
+            loc::t(loc::Key::SystemSounds).to_owned()
         } else {
             trimmed.to_owned()
         }
@@ -1273,7 +1295,7 @@ impl WidgetRuntime {
                 time_text: time_hm,
                 date_text,
                 today_id: 6,
-                today_label: loc::t("Today"),
+                today_label: loc::t(loc::Key::Today).to_owned(),
             },
             FlyoutBlock::CalendarGrid {
                 year: shown_y,
@@ -1300,7 +1322,7 @@ impl WidgetRuntime {
             atmosphere: Some(SurfaceAtmosphere::Clock(SkyTime::from_minutes(
                 hour * 60 + minute,
             ))),
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,
             blocks,
@@ -1316,30 +1338,41 @@ impl WidgetRuntime {
         is_dark: bool,
         picker: Option<bool>,
     ) -> FlyoutSpec {
+        self.build_audio_mixer_spec_with_sessions(is_dark, picker, &media_ext::list_app_sessions())
+    }
+
+    /// Builds the mixer from an already enumerated session list so a slider
+    /// drag can repaint without walking every audio endpoint and session.
+    pub fn build_audio_mixer_spec_with_sessions(
+        &self,
+        is_dark: bool,
+        picker: Option<bool>,
+        sessions: &[media_ext::AudioAppSession],
+    ) -> FlyoutSpec {
         let tones = gallery_tones(is_dark);
         let (out_vol, out_muted) = get_audio_state();
-        let out_name =
-            telemetry::default_audio_device_name(false).unwrap_or_else(|| loc::t("Speakers"));
+        let out_name = telemetry::default_audio_device_name(false)
+            .unwrap_or_else(|| loc::t(loc::Key::Speakers).to_owned());
         let mic = telemetry::get_mic_state();
         let (in_vol, in_muted) = mic.unwrap_or((0, true));
-        let in_name =
-            telemetry::default_audio_device_name(true).unwrap_or_else(|| loc::t("NoMicDevice"));
+        let in_name = telemetry::default_audio_device_name(true)
+            .unwrap_or_else(|| loc::t(loc::Key::NoMicDevice).to_owned());
 
         let mut blocks = vec![
             FlyoutBlock::PanelHeader {
                 glyph: 0xE767,
                 glyph_color: tones.blue,
-                title: loc::t("AudioMixerTitle"),
+                title: Cow::Borrowed(loc::t(loc::Key::AudioMixerTitle)),
                 subtitle: None,
                 action_id: None,
                 action_glyph: None,
                 action_active: false,
             },
             FlyoutBlock::AudioSliderSection {
-                label: loc::t("AudioOutput"),
+                label: loc::t(loc::Key::AudioOutput).to_owned(),
                 device_name: out_name.clone(),
                 value_text: if out_muted {
-                    loc::t("AudioMuted")
+                    loc::t(loc::Key::AudioMuted).to_owned()
                 } else {
                     format_percent(out_vol)
                 },
@@ -1363,12 +1396,12 @@ impl WidgetRuntime {
             }));
         }
         blocks.push(FlyoutBlock::AudioSliderSection {
-            label: loc::t("AudioInput"),
+            label: loc::t(loc::Key::AudioInput).to_owned(),
             device_name: in_name.clone(),
             value_text: if mic.is_none() {
                 "—".to_owned()
             } else if in_muted {
-                loc::t("AudioMuted")
+                loc::t(loc::Key::AudioMuted).to_owned()
             } else {
                 format_percent(in_vol)
             },
@@ -1396,12 +1429,11 @@ impl WidgetRuntime {
         }
         // Per-app rows are deduplicated in `diagnostics` and rendered as compact single-line
         // mixer rows with real process icons under the Applications heading.
-        let sessions = media_ext::list_app_sessions();
         if !sessions.is_empty() {
             blocks.push(FlyoutBlock::Separator);
             blocks.push(FlyoutBlock::Spacer(6.0));
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("AudioApps"),
+                label: Cow::Borrowed(loc::t(loc::Key::AudioApps)),
                 value: String::new(),
             });
             blocks.push(FlyoutBlock::Spacer(14.0));
@@ -1411,7 +1443,7 @@ impl WidgetRuntime {
                         opentaskbar_ui::flyout::FlyoutIcon {
                             width: raw.width,
                             height: raw.height,
-                            bgra: raw.pixels.to_vec(),
+                            bgra: raw.pixels.clone(),
                         }
                     })
                 });
@@ -1419,7 +1451,7 @@ impl WidgetRuntime {
                     label: String::new(),
                     device_name: Self::friendly_app_session_name(&session.app_name),
                     value_text: if session.muted {
-                        loc::t("AudioMuted")
+                        loc::t(loc::Key::AudioMuted).to_owned()
                     } else {
                         format_percent(session.volume)
                     },
@@ -1432,12 +1464,15 @@ impl WidgetRuntime {
                 });
             }
             if sessions.len() > 6 {
-                blocks.push(FlyoutBlock::Note(format!("+{}", sessions.len() - 6)));
+                blocks.push(FlyoutBlock::Note(Cow::Owned(format!(
+                    "+{}",
+                    sessions.len() - 6
+                ))));
             }
         }
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 380.0,
             blocks,
@@ -1454,18 +1489,23 @@ impl WidgetRuntime {
         let whole = format_mm_secs(self.stopwatch_secs);
         let fraction = format!("{decimal}{:02}", self.stopwatch_cs);
         let toggle_label = if self.stopwatch_running {
-            loc::t("TimedWidgetPause")
+            loc::t(loc::Key::TimedWidgetPause)
         } else if has_elapsed {
-            loc::t("TimedWidgetResume")
+            loc::t(loc::Key::TimedWidgetResume)
         } else {
-            loc::t("TimedWidgetStart")
+            loc::t(loc::Key::TimedWidgetStart)
         };
 
+        let [title, lap_label, reset_label] = loc::t([
+            loc::Key::WidgetStopwatch,
+            loc::Key::StopwatchLap,
+            loc::Key::Reset,
+        ]);
         let mut blocks = vec![
             FlyoutBlock::HeaderBar {
                 glyph: 0xE916,
                 glyph_color: blue,
-                title: loc::t("WidgetStopwatch"),
+                title: Cow::Borrowed(title),
                 right_text: None,
                 right_text_color: None,
                 action_id: None,
@@ -1479,9 +1519,8 @@ impl WidgetRuntime {
             },
             FlyoutBlock::ButtonBar(vec![
                 FlyoutButton::new(1, toggle_label, true).with_accent(tones.accent),
-                FlyoutButton::new(3, loc::t("StopwatchLap"), false)
-                    .with_disabled(!self.stopwatch_running),
-                FlyoutButton::new(2, loc::t("Reset"), false)
+                FlyoutButton::new(3, lap_label, false).with_disabled(!self.stopwatch_running),
+                FlyoutButton::new(2, reset_label, false)
                     .with_disabled(!self.stopwatch_running && !has_elapsed),
             ]),
         ];
@@ -1522,20 +1561,17 @@ impl WidgetRuntime {
                 let best_delta = split_cs[winner].0;
                 let last_total = split_cs.last().map_or(0, |&(_, t)| t);
                 let avg_cs = (last_total + (split_cs.len() as u64 / 2)) / split_cs.len() as u64;
-                loc::t_fmt(
-                    "StopwatchLapSummary",
-                    &[
-                        &(winner + 1).to_string(),
-                        &fmt_cs(best_delta),
-                        &fmt_cs(avg_cs),
-                    ],
-                )
+                loc::t(loc::Key::StopwatchLapSummary.args(&[
+                    &(winner + 1).to_string(),
+                    &fmt_cs(best_delta),
+                    &fmt_cs(avg_cs),
+                ]))
             });
             blocks.push(FlyoutBlock::LapTable {
                 headers: [
-                    loc::t("StopwatchLap"),
-                    loc::t("StopwatchLapTime"),
-                    loc::t("StopwatchTotalTime"),
+                    loc::t(loc::Key::StopwatchLap).to_owned(),
+                    loc::t(loc::Key::StopwatchLapTime).to_owned(),
+                    loc::t(loc::Key::StopwatchTotalTime).to_owned(),
                 ],
                 rows,
                 summary,
@@ -1544,7 +1580,7 @@ impl WidgetRuntime {
 
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,
             blocks,
@@ -1566,16 +1602,16 @@ impl WidgetRuntime {
             && self.countdown_remaining_secs > 0
             && self.countdown_remaining_secs < self.countdown_total_secs;
         let start_label = if self.countdown_running {
-            loc::t("TimedWidgetPause")
+            loc::t(loc::Key::TimedWidgetPause)
         } else if paused {
-            loc::t("TimedWidgetResume")
+            loc::t(loc::Key::TimedWidgetResume)
         } else {
-            loc::t("TimedWidgetStart")
+            loc::t(loc::Key::TimedWidgetStart)
         };
         let status = if self.countdown_duration_invalid {
-            Some(loc::t("TimerDurationInvalid"))
+            Some(loc::t(loc::Key::TimerDurationInvalid).to_owned())
         } else if finished {
-            Some(loc::t("CountdownFinished"))
+            Some(loc::t(loc::Key::CountdownFinished).to_owned())
         } else {
             None
         };
@@ -1583,17 +1619,22 @@ impl WidgetRuntime {
             .countdown_duration_draft
             .clone()
             .unwrap_or_else(|| mins.to_string());
+        let [title, duration_label, reset_label] = loc::t([
+            loc::Key::WidgetCountdown,
+            loc::Key::TimerDurationMinutes,
+            loc::Key::Reset,
+        ]);
 
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,
             blocks: vec![
                 FlyoutBlock::HeaderBar {
                     glyph: 0xE823,
                     glyph_color: blue,
-                    title: loc::t("WidgetCountdown"),
+                    title: Cow::Borrowed(title),
                     right_text: None,
                     right_text_color: None,
                     action_id: None,
@@ -1607,7 +1648,7 @@ impl WidgetRuntime {
                 },
                 FlyoutBlock::InlineNumberInput {
                     id: 50,
-                    label: loc::t("TimerDurationMinutes"),
+                    label: duration_label.to_owned(),
                     value: input_val,
                     min: 1.0,
                     max: 1440.0,
@@ -1617,7 +1658,7 @@ impl WidgetRuntime {
                     FlyoutButton::new(1, start_label, true)
                         .with_accent(tones.accent)
                         .with_disabled(finished || self.countdown_duration_invalid),
-                    FlyoutButton::new(2, loc::t("Reset"), false),
+                    FlyoutButton::new(2, reset_label, false),
                 ]),
             ],
         }
@@ -1659,7 +1700,7 @@ impl WidgetRuntime {
         let tones = gallery_tones(is_dark);
         let elapsed_mins = hour * 60 + minute;
         let day_ratio = (elapsed_mins as f32 / 1440.0).clamp(0.0, 1.0);
-        let fmt_days = |n: u32| loc::t_fmt("PeriodDaysValue", &[&n.to_string()]);
+        let fmt_days = |n: u32| loc::t("PeriodDaysValue".count(i64::from(n)));
         let fmt_pct = |r: f32| format_percent((r.clamp(0.0, 1.0) * 100.0).floor() as u32);
         // Monday-based weekday index (0 = Mon .. 6 = Sun), matching the gallery HTML.
         let mon_idx = (telemetry::weekday_of(year, month, day) + 6) % 7;
@@ -1693,14 +1734,14 @@ impl WidgetRuntime {
                 let remaining = 6 - mon_idx;
                 FlyoutSpec {
                     atmosphere: Some(SurfaceAtmosphere::WeekProgress),
-                    title: String::new(),
+                    title: Cow::Borrowed(""),
                     subtitle: None,
                     width_dips: 360.0,
                     blocks: vec![
                         FlyoutBlock::HeaderBar {
                             glyph: 0xE8C0,
                             glyph_color: mint,
-                            title: loc::t("WidgetWeekProgress"),
+                            title: Cow::Borrowed(loc::t(loc::Key::WidgetWeekProgress)),
                             right_text: None,
                             right_text_color: None,
                             action_id: None,
@@ -1713,9 +1754,9 @@ impl WidgetRuntime {
                             accent: mint,
                         }),
                         FlyoutBlock::PeriodFooter {
-                            left_label: loc::t("PeriodDayOfWeek"),
+                            left_label: Cow::Borrowed(loc::t(loc::Key::PeriodDayOfWeek)),
                             left_value: format!("{} / 7", mon_idx + 1),
-                            right_label: loc::t("PeriodAfterToday"),
+                            right_label: Cow::Borrowed(loc::t(loc::Key::PeriodAfterToday)),
                             right_value: fmt_days(remaining),
                         },
                     ],
@@ -1737,14 +1778,14 @@ impl WidgetRuntime {
                     ((day.saturating_sub(1) as f32) + day_ratio) / (last.max(1) as f32);
                 FlyoutSpec {
                     atmosphere: Some(SurfaceAtmosphere::MonthProgress),
-                    title: String::new(),
+                    title: Cow::Borrowed(""),
                     subtitle: None,
                     width_dips: 360.0,
                     blocks: vec![
                         FlyoutBlock::HeaderBar {
                             glyph: 0xE787,
                             glyph_color: amber,
-                            title: loc::t("WidgetMonthProgress"),
+                            title: Cow::Borrowed(loc::t(loc::Key::WidgetMonthProgress)),
                             right_text: None,
                             right_text_color: None,
                             action_id: None,
@@ -1760,9 +1801,9 @@ impl WidgetRuntime {
                             accent: amber,
                         }),
                         FlyoutBlock::PeriodFooter {
-                            left_label: loc::t("PeriodWeekdaysLeft"),
+                            left_label: Cow::Borrowed(loc::t(loc::Key::PeriodWeekdaysLeft)),
                             left_value: fmt_days(weekdays_left),
-                            right_label: loc::t("PeriodWeekendsLeft"),
+                            right_label: Cow::Borrowed(loc::t(loc::Key::PeriodWeekendsLeft)),
                             right_value: fmt_days(weekends_left),
                         },
                     ],
@@ -1781,14 +1822,14 @@ impl WidgetRuntime {
                 let remaining = u32::from(total.saturating_sub(ordinal));
                 FlyoutSpec {
                     atmosphere: Some(SurfaceAtmosphere::YearProgress),
-                    title: String::new(),
+                    title: Cow::Borrowed(""),
                     subtitle: None,
                     width_dips: 360.0,
                     blocks: vec![
                         FlyoutBlock::HeaderBar {
                             glyph: 0xE81C,
                             glyph_color: violet,
-                            title: loc::t("WidgetYearProgress"),
+                            title: Cow::Borrowed(loc::t(loc::Key::WidgetYearProgress)),
                             right_text: None,
                             right_text_color: None,
                             action_id: None,
@@ -1802,9 +1843,9 @@ impl WidgetRuntime {
                             accent: violet,
                         }),
                         FlyoutBlock::PeriodFooter {
-                            left_label: loc::t("PeriodDayOfYear"),
+                            left_label: Cow::Borrowed(loc::t(loc::Key::PeriodDayOfYear)),
                             left_value: format!("{ordinal} / {total}"),
-                            right_label: loc::t("PeriodAfterToday"),
+                            right_label: Cow::Borrowed(loc::t(loc::Key::PeriodAfterToday)),
                             right_value: fmt_days(remaining),
                         },
                     ],
@@ -1816,13 +1857,10 @@ impl WidgetRuntime {
                 let rem_mins = 1440u32.saturating_sub(elapsed_mins);
                 let fmt_hm = |m: u32| format_period_hm(lang, m / 60, m % 60);
                 let wd_name = telemetry::weekday_name(telemetry::weekday_of(year, month, day));
-                let date_label = loc::t_fmt(
-                    "PeriodDateWithWeekday",
-                    &[
-                        &wd_name,
-                        &telemetry::format_month_day(lang, month, day, false),
-                    ],
-                );
+                let date_label = loc::t(loc::Key::PeriodDateWithWeekday.args(&[
+                    &wd_name,
+                    &telemetry::format_month_day(lang, month, day, false),
+                ]));
                 let phase = if is_night {
                     DayArcPhase::Night
                 } else {
@@ -1830,14 +1868,14 @@ impl WidgetRuntime {
                 };
                 FlyoutSpec {
                     atmosphere: Some(SurfaceAtmosphere::DayProgress(phase)),
-                    title: String::new(),
+                    title: Cow::Borrowed(""),
                     subtitle: None,
                     width_dips: 360.0,
                     blocks: vec![
                         FlyoutBlock::HeaderBar {
                             glyph: 0xE706,
                             glyph_color: amber,
-                            title: loc::t("WidgetDayProgress"),
+                            title: Cow::Borrowed(loc::t(loc::Key::WidgetDayProgress)),
                             right_text: None,
                             right_text_color: None,
                             action_id: None,
@@ -1851,9 +1889,9 @@ impl WidgetRuntime {
                             is_night,
                         }),
                         FlyoutBlock::PeriodFooter {
-                            left_label: loc::t("WidgetDetailElapsed"),
+                            left_label: Cow::Borrowed(loc::t(loc::Key::WidgetDetailElapsed)),
                             left_value: fmt_hm(elapsed_mins),
-                            right_label: loc::t("WidgetDetailRemaining"),
+                            right_label: Cow::Borrowed(loc::t(loc::Key::WidgetDetailRemaining)),
                             right_value: fmt_hm(rem_mins),
                         },
                     ],
@@ -1903,7 +1941,7 @@ impl WidgetRuntime {
         let mut spec = gallery_spec(GallerySurface::Neutral, 360.0);
         let select = GallerySelect {
             id: ANALYTICS_SELECT_ID,
-            value: loc::t(view.period.label_key()),
+            value: loc::t(view.period.label_key()).to_owned(),
             width: 100.0,
             options: telemetry::AnalyticsPeriod::ALL
                 .iter()
@@ -1911,7 +1949,7 @@ impl WidgetRuntime {
                 .map(|(index, period)| {
                     (
                         ANALYTICS_OPTION_ID_BASE + index as u32,
-                        loc::t(period.label_key()),
+                        loc::t(period.label_key()).to_owned(),
                         *period == view.period,
                     )
                 })
@@ -1922,7 +1960,7 @@ impl WidgetRuntime {
             GalleryItem::Head {
                 glyph: 0xe9d2,
                 tone: tones.mint,
-                title: loc::t(meta.primary_metric_key),
+                title: loc::t(meta.primary_metric_key).to_owned(),
                 right: None,
                 select: Some(select),
             },
@@ -1932,7 +1970,7 @@ impl WidgetRuntime {
             let trend = snap.trend_pct.filter(|pct| pct.is_finite()).map(|pct| {
                 let sign = if pct < 0.0 { "\u{2212}" } else { "+" };
                 let number = crate::stock_market::format_number(pct.abs(), 1, false);
-                let text = format!("{sign}{}", loc::t_fmt("Percent", &[&number]));
+                let text = format!("{sign}{}", loc::t(loc::Key::Percent.arg(&number)));
                 GalleryText::new(text, 14.0, true, trend_ink(tones, true, pct >= 0.0))
             });
             let has_bars = !snap.daily.is_empty();
@@ -1996,14 +2034,14 @@ impl WidgetRuntime {
                         };
                         (
                             name.clone(),
-                            loc::t_fmt("Percent", &[&format!("{:.0}", share * 100.0)]),
+                            loc::t(loc::Key::Percent.arg(&format!("{:.0}", share * 100.0))),
                             share,
                         )
                     })
                     .collect();
                 spec.blocks.push(gallery(
                     GalleryItem::Shares {
-                        title: loc::t("AnalyticsTrafficSources"),
+                        title: loc::t(loc::Key::AnalyticsTrafficSources).to_owned(),
                         rows,
                     },
                     tail,
@@ -2013,15 +2051,16 @@ impl WidgetRuntime {
 
         if !configured && snap.primary_count.is_none() {
             let msg = if !telemetry::analytics_has_api_key(meta.id) {
-                loc::t("AnalyticsConfigureHint")
+                loc::t(loc::Key::AnalyticsConfigureHint)
             } else {
-                loc::t("AnalyticsSiteMissing")
+                loc::t(loc::Key::AnalyticsSiteMissing)
             };
-            spec.blocks.push(gallery(GalleryItem::Message(msg), 16.0));
+            spec.blocks
+                .push(gallery(GalleryItem::Message(msg.to_owned()), 16.0));
             spec.blocks.push(gallery(
                 GalleryItem::Button {
                     id: 3,
-                    label: loc::t("Settings"),
+                    label: loc::t(loc::Key::Settings).to_owned(),
                     pressed: false,
                 },
                 9.0,
@@ -2029,7 +2068,7 @@ impl WidgetRuntime {
             spec.blocks.push(gallery(
                 GalleryItem::Button {
                     id: 2,
-                    label: loc::t("AiUsageOpenDashboard"),
+                    label: loc::t(loc::Key::AiUsageOpenDashboard).to_owned(),
                     pressed: false,
                 },
                 0.0,
@@ -2037,7 +2076,7 @@ impl WidgetRuntime {
         } else if snap.loading && snap.primary_count.is_none() {
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Loading,
-                title: loc::t("AiUsageStatusLoading"),
+                title: Cow::Borrowed(loc::t(loc::Key::AiUsageStatusLoading)),
                 detail: None,
                 action_id: None,
                 action_label: None,
@@ -2050,10 +2089,10 @@ impl WidgetRuntime {
             };
             spec.blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(err.status_key()),
+                title: loc::t(err.status_key().cow()),
                 detail: None,
                 action_id: Some(1),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         spec
@@ -2075,13 +2114,12 @@ impl WidgetRuntime {
         let mut blocks = vec![FlyoutBlock::HeroHeader {
             glyph: 0xE706,
             glyph_color: design::active_palette(is_dark).widget_accent,
-            title: loc::t("WidgetBrightness"),
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetBrightness)),
             subtitle: match snap.monitors.as_slice() {
                 [] => None,
                 [only] => Some(only.name.clone()),
-                many => Some(loc::t_fmt(
-                    "BrightnessDisplayCount",
-                    &[&many.len().to_string()],
+                many => Some(loc::t(
+                    loc::Key::BrightnessDisplayCount.arg(&many.len().to_string()),
                 )),
             },
             right_value: Some(
@@ -2091,9 +2129,13 @@ impl WidgetRuntime {
         }];
 
         if !snap.initialized && snap.loading {
-            blocks.push(FlyoutBlock::Note(loc::t("BrightnessDetecting")));
+            blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::BrightnessDetecting,
+            ))));
         } else if snap.monitors.is_empty() {
-            blocks.push(FlyoutBlock::Note(loc::t("BrightnessNoMonitors")));
+            blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::BrightnessNoMonitors,
+            ))));
         } else {
             let show_primary_badge = snap.monitors.len() > 1;
             for mon in &snap.monitors {
@@ -2109,7 +2151,7 @@ impl WidgetRuntime {
                     slider_id: BRIGHTNESS_SLIDERS.start() + slot as u32,
                     name: mon.name.clone(),
                     badge: (mon.is_primary && show_primary_badge)
-                        .then(|| loc::t("BrightnessPrimaryBadge")),
+                        .then(|| loc::t(loc::Key::BrightnessPrimaryBadge).to_owned()),
                     value_text: if supported {
                         format_percent(u32::from(mon.level))
                     } else {
@@ -2122,7 +2164,8 @@ impl WidgetRuntime {
                     },
                     is_internal: mon.is_internal,
                     supported,
-                    unavailable_hint: (!supported).then(|| loc::t("BrightnessDdcUnavailable")),
+                    unavailable_hint: (!supported)
+                        .then(|| loc::t(loc::Key::BrightnessDdcUnavailable).to_owned()),
                 });
             }
         }
@@ -2131,22 +2174,23 @@ impl WidgetRuntime {
         if supported_count >= 2 {
             tools.push(FlyoutButton::new(
                 1,
-                loc::t("BrightnessLinkAll"),
+                loc::t(loc::Key::BrightnessLinkAll),
                 settings.brightness_unison(),
             ));
         }
-        tools.push(FlyoutButton::new(2, loc::t("AiUsageRefresh"), false).with_glyph(0xE72C));
+        tools
+            .push(FlyoutButton::new(2, loc::t(loc::Key::AiUsageRefresh), false).with_glyph(0xE72C));
         blocks.push(FlyoutBlock::ButtonBar(tools));
         blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
             3,
-            loc::t("DisplayOpenSettings"),
+            loc::t(loc::Key::DisplayOpenSettings),
             false,
         )]));
 
         FlyoutSpec {
             atmosphere: None,
             // The hero carries the title; a header strip would repeat it.
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 320.0,
             blocks,
@@ -2157,10 +2201,12 @@ impl WidgetRuntime {
     fn analytics_unavailable_spec(id: &str) -> FlyoutSpec {
         FlyoutSpec {
             atmosphere: None,
-            title: widget_name(id),
+            title: Cow::Owned(widget_name(id)),
             subtitle: None,
             width_dips: 312.0,
-            blocks: vec![FlyoutBlock::Note(loc::t("AnalyticsStatusUnavailable"))],
+            blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::AnalyticsStatusUnavailable,
+            )))],
         }
     }
     /// `open_widget_flyout`'s return value means "persist settings and reload
@@ -2197,21 +2243,30 @@ impl WidgetRuntime {
         let rows = monitor.rows(NET_APPS_LIMIT);
         let (status_label, status_color) = match status {
             NetMonitorStatus::Running => (
-                loc::t_fmt("NetworkAppsActive", &[&rows.len().to_string()]),
+                loc::t(loc::Key::NetworkAppsActive.arg(&rows.len().to_string())),
                 pal.success,
             ),
             NetMonitorStatus::Idle
             | NetMonitorStatus::Checking
             | NetMonitorStatus::Starting
-            | NetMonitorStatus::Configuring(_) => {
-                (loc::t("NetworkAppsStarting"), pal.text_secondary)
+            | NetMonitorStatus::Configuring(_) => (
+                loc::t(loc::Key::NetworkAppsStarting).to_owned(),
+                pal.text_secondary,
+            ),
+            NetMonitorStatus::NotInstalled => (
+                loc::t(loc::Key::WidgetDetailOff).to_owned(),
+                pal.text_secondary,
+            ),
+            NetMonitorStatus::NeedsUpdate => (
+                loc::t(loc::Key::NetworkAppsNeedsUpdate).to_owned(),
+                pal.warning,
+            ),
+            NetMonitorStatus::Failed => {
+                (loc::t(loc::Key::NetworkAppsFailed).to_owned(), pal.danger)
             }
-            NetMonitorStatus::NotInstalled => (loc::t("WidgetDetailOff"), pal.text_secondary),
-            NetMonitorStatus::NeedsUpdate => (loc::t("NetworkAppsNeedsUpdate"), pal.warning),
-            NetMonitorStatus::Failed => (loc::t("NetworkAppsFailed"), pal.danger),
         };
         let mut blocks = vec![FlyoutBlock::StatusHeader {
-            title: loc::t("NetworkAppsTitle"),
+            title: Cow::Borrowed(loc::t(loc::Key::NetworkAppsTitle)),
             status_label,
             status_color,
             action_id: None,
@@ -2224,7 +2279,7 @@ impl WidgetRuntime {
                         glyph: 0xE7FC,
                         glyph_color: pal.text_secondary,
                         icon: None,
-                        label: loc::t("NetworkAppsIdleNow"),
+                        label: loc::t(loc::Key::NetworkAppsIdleNow).to_owned(),
                         detail: None,
                         value: String::new(),
                     });
@@ -2240,13 +2295,13 @@ impl WidgetRuntime {
                                 |raw| opentaskbar_ui::flyout::FlyoutIcon {
                                     width: raw.width,
                                     height: raw.height,
-                                    bgra: raw.pixels.to_vec(),
+                                    bgra: raw.pixels.clone(),
                                 },
                             )
                         }),
                         label: row.name,
                         detail: None,
-                        value: loc::t_fmt("NetworkAppTraffic", &[&received, &sent]),
+                        value: loc::t(loc::Key::NetworkAppTraffic.args(&[&received, &sent])),
                     });
                 }
             }
@@ -2255,8 +2310,8 @@ impl WidgetRuntime {
                     id: NET_APPS_ENABLE_ID,
                     glyph: 0xE774,
                     glyph_color: pal.accent,
-                    title: loc::t("NetworkAppsEnable"),
-                    subtitle: Some(loc::t("NetworkAppsAdminOnce")),
+                    title: loc::t(loc::Key::NetworkAppsEnable).to_owned(),
+                    subtitle: Some(loc::t(loc::Key::NetworkAppsAdminOnce).to_owned()),
                     badge: None,
                 });
             }
@@ -2265,8 +2320,8 @@ impl WidgetRuntime {
                     id: NET_APPS_ENABLE_ID,
                     glyph: 0xE777,
                     glyph_color: pal.warning,
-                    title: loc::t("NetworkAppsUpdate"),
-                    subtitle: Some(loc::t("NetworkAppsAdminOnce")),
+                    title: loc::t(loc::Key::NetworkAppsUpdate).to_owned(),
+                    subtitle: Some(loc::t(loc::Key::NetworkAppsAdminOnce).to_owned()),
                     badge: None,
                 });
             }
@@ -2341,9 +2396,6 @@ fn format_period_hm(lang: &str, hours: u32, mins: u32) -> String {
     if lang.starts_with("tr") {
         format!("{hours} sa {mins} dk")
     } else {
-        loc::t_fmt(
-            "StatsUptimeHoursFormat",
-            &[&hours.to_string(), &format!("{mins:02}")],
-        )
+        loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&hours.to_string(), &format!("{mins:02}")]))
     }
 }

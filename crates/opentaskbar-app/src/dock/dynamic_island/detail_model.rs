@@ -1,11 +1,9 @@
 //! Window-independent core of the expanded Dynamic Island detail card.
 //!
-//! The island and the dock's 1:1 maximized card popup
-//! (`ui::flyout::island_card`) both collect the card content through
-//! [`build_detail_model`] and size it with [`expanded_detail_height`], so the
-//! two windows draw the same `IslandDetailRender` from the same data. Only the
-//! window-local interaction state (hover, press, scroll, selected clock day,
-//! note draft) is passed in by the caller.
+//! Collects card content through [`build_detail_model`] and sizes it with
+//! [`expanded_detail_height`] so layout, rendering, and hit testing share one
+//! snapshot. Only window-local interaction state (hover, press, scroll,
+//! selected clock day, note draft) is passed in by the caller.
 
 use std::fmt::Write as _;
 
@@ -103,26 +101,6 @@ pub(crate) fn expanded_detail_height(
     }
 }
 
-/// Widgets whose expanded card draws its own header, so the compact chip is
-/// hidden above it (pure form of `DynamicIslandWindow::unified_detail_expanded`).
-pub(crate) fn detail_draws_own_header(widget_id: &str) -> bool {
-    let canonical = registry::canonical_widget_id(widget_id);
-    matches!(canonical, "media" | "clock" | "weather" | "prayer")
-        || widgets::island_quotes::is_quote_page(widget_id)
-        || widgets::LivePlatform::from_widget_id(widget_id).is_some()
-        || widgets::island_productivity::is_productivity_page(widget_id)
-        || is_dev_analytics_widget(widget_id)
-        || widgets::island_system::is_system_widget(canonical)
-}
-
-/// Pack 7 cards lay out every action; generic cards cap them at three.
-pub(crate) fn is_pack7_widget(widget_id: &str) -> bool {
-    matches!(
-        registry::canonical_widget_id(widget_id),
-        "email" | "todo" | "filedrop" | "keyboard" | "screenshot"
-    )
-}
-
 fn media_detail(runtime: &mut WidgetRuntime, inputs: &DetailInputs<'_>) -> IslandMediaDetail {
     let snap = runtime.media_snapshot();
     let has_media = !snap.title.is_empty();
@@ -189,11 +167,12 @@ fn prayer_detail(
     if let Some(moment) = runtime.prayer_moment_for(id, settings)
         && let Some(_cache) = runtime.prayer_cache_for(id, settings)
     {
-        detail.day = loc::t(if moment.next_day_index == 0 {
+        loc::t(if moment.next_day_index == 0 {
             "Today"
         } else {
             "PrayerTomorrow"
-        });
+        })
+        .clone_into(&mut detail.day);
         detail.next_row = Some(moment.next.index());
         detail.current_row = moment.current_row_index;
         detail.progress = moment.progress;
@@ -205,9 +184,9 @@ fn prayer_detail(
                 format!(
                     "{} · {}",
                     moment.period.localized(),
-                    loc::t_fmt(
-                        "Percent",
-                        &[&widgets::telemetry::culture_number(f64::from(v) * 100.0, 0)],
+                    loc::t(
+                        loc::Key::Percent
+                            .args(&[&widgets::telemetry::culture_number(f64::from(v) * 100.0, 0)])
                     )
                 )
             },
@@ -239,7 +218,7 @@ fn clock_detail(
     let day_progress_text = format!(
         "{} · {}",
         widgets::day_progress_percent_text(day_ratio),
-        loc::t_fmt("DayProgressRemaining", &[&left_hrs.to_string()]),
+        loc::t(loc::Key::DayProgressRemaining.args(&[&left_hrs.to_string()])),
     );
     let first_day = info.first_day_of_week % 7;
     let weekday_headers =
@@ -304,9 +283,9 @@ fn clock_detail(
         selected_day_notes,
         note_draft: clock.note_draft.to_owned(),
         note_input_focused: clock.note_input_focused,
-        note_placeholder: loc::t("CalendarAddNote"),
-        note_empty_label: loc::t("StickyNotesNone"),
-        note_add_label: loc::t("ReminderSave"),
+        note_placeholder: loc::t(loc::Key::CalendarAddNote).to_owned(),
+        note_empty_label: loc::t(loc::Key::StickyNotesNone).to_owned(),
+        note_add_label: loc::t(loc::Key::ReminderSave).to_owned(),
         hovered_day: clock.hovered_day,
         hovered_close: clock.hovered_drawer_target == Some(ClockDrawerTarget::Close),
         hovered_input: clock.hovered_drawer_target == Some(ClockDrawerTarget::Input),
@@ -333,7 +312,7 @@ fn weather_detail(
         snap.city.clone()
     };
     let condition_text = if snap.condition.is_empty() {
-        loc::t("WeatherUnavailable")
+        loc::t(loc::Key::WeatherUnavailable).to_owned()
     } else {
         snap.condition.clone()
     };
@@ -352,12 +331,12 @@ fn weather_detail(
     let feels_like_pill = if !available || feels_text.is_empty() {
         String::new()
     } else {
-        loc::t_fmt("WeatherFeelsLike", &[&feels_text])
+        loc::t(loc::Key::WeatherFeelsLike.args(&[&feels_text]))
     };
     let humidity_pill = if snap.humidity.is_empty() {
         String::new()
     } else {
-        format!("{} {}", loc::t("WeatherHumidity"), snap.humidity)
+        format!("{} {}", loc::t(loc::Key::WeatherHumidity), snap.humidity)
     };
     let wind_pill = snap.formatted_wind(unit);
 
@@ -432,7 +411,7 @@ fn weather_detail(
         feels_like_pill,
         humidity_pill,
         wind_pill,
-        forecast_title: loc::t("WeatherForecast3Days"),
+        forecast_title: loc::t(loc::Key::WeatherForecast3Days).to_owned(),
         forecast,
     }
 }
@@ -440,11 +419,14 @@ fn weather_detail(
 /// Drops status rows that only repeat the headline or subtitle. Without rows the text column
 /// takes the full card width, so the one message left is not cut off.
 fn drop_repeated_status_rows(spec: &mut IslandDetailSpec) {
-    let labels = [loc::t("WidgetDetailStatus"), loc::t("WidgetDetailState")];
+    let labels = [
+        loc::t(loc::Key::WidgetDetailStatus),
+        loc::t(loc::Key::WidgetDetailState),
+    ];
     let (headline, subtitle) = (&spec.headline, &spec.subtitle);
     spec.rows.retain(|row| {
         row.progress.is_some()
-            || !labels.contains(&row.label)
+            || !labels.contains(&row.label.as_ref())
             || (row.value != *headline && row.value != *subtitle)
     });
 }
@@ -457,20 +439,6 @@ pub(crate) fn build_detail_model(
 ) -> DetailModel {
     let quotes = runtime.island_quotes(registry::canonical_widget_id(id), inputs.settings);
     build_model(runtime, id, inputs, quotes)
-}
-
-/// [`build_detail_model`] for the Dock's card popup. Markets is its own Dock widget with its
-/// own quotes, while the Island shows the stock list on that page.
-pub(crate) fn build_dock_detail_model(
-    runtime: &mut WidgetRuntime,
-    id: &str,
-    inputs: &DetailInputs<'_>,
-) -> DetailModel {
-    if registry::canonical_widget_id(id) == "markets" {
-        let quotes = runtime.dock_market_quotes(inputs.settings);
-        return build_model(runtime, id, inputs, Some(quotes));
-    }
-    build_detail_model(runtime, id, inputs)
 }
 
 fn build_model(
@@ -518,11 +486,11 @@ fn build_model(
         None
     };
     let measured = if let Some(empty) = &spec.empty {
-        let label = open_full.then(|| loc::t("WidgetOpenDetails"));
+        let label = open_full.then(|| loc::t(loc::Key::WidgetOpenDetails));
         Some(card_kit::empty_state_layout(
             &spec,
             empty,
-            label.as_deref(),
+            label,
             width,
             bottom_inset,
         ))
@@ -532,7 +500,7 @@ fn build_model(
     {
         let converter = match spec.actions.as_slice() {
             [amount, unit] if amount.id == "amount" && unit.id == "unit" => {
-                Some((amount.label.as_str(), unit.label.as_str()))
+                Some((amount.label.as_ref(), unit.label.as_ref()))
             }
             _ => None,
         };
@@ -556,15 +524,15 @@ fn build_model(
         let refresh_label = spec
             .actions
             .first()
-            .map_or_else(|| loc::t("AiUsageRefresh"), |a| a.label.clone());
-        let open_label = open_full.then(|| loc::t("WidgetOpenDetails"));
+            .map_or_else(|| loc::t(loc::Key::AiUsageRefresh), |a| a.label.as_ref());
+        let open_label = open_full.then(|| loc::t(loc::Key::WidgetOpenDetails));
         Some(island_github_columns_layout(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
             bottom_inset,
             columns,
-            &refresh_label,
-            open_label.as_deref(),
+            refresh_label,
+            open_label,
         ))
     } else {
         None
@@ -721,10 +689,12 @@ impl DetailModel {
         }
     }
 
-    /// Surface cache key: an unchanged key skips the redraw.
+    /// Writes the surface cache key: an unchanged key skips the redraw. The
+    /// caller's buffer is cleared first so its capacity is reused across renders.
     #[allow(clippy::too_many_arguments)] // every input is part of the drawn pixels
-    pub(crate) fn cache_key(
+    pub(crate) fn write_cache_key(
         &self,
+        key: &mut String,
         id: &str,
         dpi: f32,
         is_dark: bool,
@@ -732,9 +702,9 @@ impl DetailModel {
         hovered_action: Option<usize>,
         pressed_action: Option<usize>,
         clock_hovered_drawer_target: Option<ClockDrawerTarget>,
-    ) -> String {
+    ) {
+        key.clear();
         let (spec, open_full, layout) = (&self.spec, self.open_full, &self.layout);
-        let mut key = String::with_capacity(512);
         let _ = write!(
             key,
             "detail|{id}|{spec:?}|{open_full}|{layout:?}|{dpi}|{is_dark}|{glass_host_active}|{hovered_action:?}|{pressed_action:?}",
@@ -808,7 +778,6 @@ impl DetailModel {
         if let Some(ref pack7) = self.pack7 {
             let _ = write!(key, "|pack7={pack7:?}");
         }
-        key
     }
 
     /// The spec as drawn: rows and generic actions trimmed to the card's slots.

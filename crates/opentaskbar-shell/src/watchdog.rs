@@ -3,14 +3,12 @@
 //! The embedded PE is built for the exact target architecture by `build.rs`.
 //!
 //! Because it has its own process name, force-killing `OpenTaskBar.exe` never kills
-//! the watchdog, so Windows' native taskbar is always restored reliably.
+//! the watchdog. Recovery still depends on Explorer responding.
 //!
 //! The C watchdog waits on three handles: a clean-exit event, the parent process
 //! handle, and a heartbeat event. `OpenTaskbar.Heartbeat.<pid>.<token>` must be
-//! signalled while the dock is alive; after three 4 s timeouts with no pulse the
-//! watchdog restores Explorer's taskbar on its own. This module owns that pulse
-//! thread and stops it on a clean exit so no stale signal can ever keep a dead
-//! dock "alive".
+//! signalled only when the dock UI has reported a recent message-loop tick.
+//! The watchdog checks the owning dock window before acting on a lost heartbeat.
 //!
 //! # Trusted watchdog location
 //!
@@ -59,7 +57,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -86,6 +84,7 @@ const WAIT_OBJECT_0: u32 = 0;
 #[cfg(not(feature = "store"))]
 const WATCHDOG_BYTES: &[u8] = include_bytes!(env!("OT_WATCHDOG_EXE"));
 const EVENT_PREFIX: &str = r"Local\OpenTaskbar.CleanExit.";
+const FINAL_EXIT_PREFIX: &str = r"Local\OpenTaskbar.FinalExit.";
 const HEARTBEAT_PREFIX: &str = r"Local\OpenTaskbar.Heartbeat.";
 /// Well below the C watchdog's 4 s timeout / 3-miss budget.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -138,10 +137,56 @@ impl EventHandle {
     }
 }
 
+/// Condvar-backed shutdown signal so `opentaskbar-heartbeat` wakes immediately
+/// instead of blocking clean exit inside `thread::sleep(HEARTBEAT_INTERVAL)`.
+#[derive(Clone, Default)]
+struct HeartbeatStop(Arc<(Mutex<bool>, Condvar)>);
+
+impl HeartbeatStop {
+    fn is_stopped(&self) -> bool {
+        *self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn request(&self) {
+        let mut stopped = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *stopped = true;
+        drop(stopped);
+        self.0.1.notify_all();
+    }
+
+    /// Waits up to `interval`, returning `true` if stop was requested.
+    fn wait_timeout(&self, interval: Duration) -> bool {
+        let stopped = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *stopped {
+            return true;
+        }
+        let (guard, _) = self
+            .0
+            .1
+            .wait_timeout(stopped, interval)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard
+    }
+}
+
 struct WatchdogState {
     clean_exit: EventHandle,
-    heartbeat: EventHandle,
-    stop: Arc<AtomicBool>,
+    final_exit: EventHandle,
+    _heartbeat: EventHandle,
+    ui_pulse: Arc<AtomicBool>,
+    stop: HeartbeatStop,
     pulse_thread: Option<JoinHandle<()>>,
     /// The `OpenTaskbarWatchdog.exe` process. Kept (not dropped after spawn)
     /// so liveness can be checked with `try_wait`: a slot that merely holds
@@ -1083,9 +1128,23 @@ const HEARTBEAT_MAX_SIGNAL_FAILURES: u32 = 3;
 
 /// Pulses the named heartbeat event until `stop` is set. Factored out of the
 /// process spawn so the thread can be exercised directly in tests.
-fn heartbeat_loop(heartbeat: EventHandle, stop: Arc<AtomicBool>, interval: Duration) {
+fn heartbeat_loop(
+    heartbeat: EventHandle,
+    stop: HeartbeatStop,
+    interval: Duration,
+    ui_pulse: Option<Arc<AtomicBool>>,
+) {
     let mut failures = 0u32;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.is_stopped() {
+        if ui_pulse
+            .as_ref()
+            .is_some_and(|pulse| !pulse.swap(false, Ordering::AcqRel))
+        {
+            if stop.wait_timeout(interval) {
+                break;
+            }
+            continue;
+        }
         if heartbeat.signal() {
             failures = 0;
         } else {
@@ -1101,25 +1160,28 @@ fn heartbeat_loop(heartbeat: EventHandle, stop: Arc<AtomicBool>, interval: Durat
                 break;
             }
         }
-        thread::sleep(interval);
+        if stop.wait_timeout(interval) {
+            break;
+        }
     }
 }
 
 fn spawn_heartbeat(
     heartbeat: EventHandle,
-    stop: Arc<AtomicBool>,
+    stop: HeartbeatStop,
     interval: Duration,
+    ui_pulse: Option<Arc<AtomicBool>>,
 ) -> Option<JoinHandle<()>> {
     thread::Builder::new()
         .name("opentaskbar-heartbeat".into())
-        .spawn(move || heartbeat_loop(heartbeat, stop, interval))
+        .spawn(move || heartbeat_loop(heartbeat, stop, interval, ui_pulse))
         .ok()
 }
 
 /// Stops the heartbeat before signalling clean exit, so no pulse can keep a
 /// dock that has already restored Explorer's taskbar "alive".
 fn stop_heartbeat_and_signal(state: &mut WatchdogState) -> bool {
-    state.stop.store(true, Ordering::Relaxed);
+    state.stop.request();
     if let Some(thread) = state.pulse_thread.take() {
         let _ = thread.join();
     }
@@ -1150,7 +1212,7 @@ fn watchdog_state_is_live(state: &mut WatchdogState) -> bool {
 /// reaps the child if it is somehow still running (child alive but pulse
 /// dead). Event handles close when the state drops.
 fn discard_watchdog_state(state: &mut WatchdogState) {
-    state.stop.store(true, Ordering::Relaxed);
+    state.stop.request();
     if let Some(thread) = state.pulse_thread.take() {
         let _ = thread.join();
     }
@@ -1158,6 +1220,201 @@ fn discard_watchdog_state(state: &mut WatchdogState) {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Startup preparation of the watchdog image.
+///
+/// `begin_replacement` may only hide the native taskbar after `arm()` succeeded
+/// (fail closed), and `arm()` used to materialize and verify
+/// `OpenTaskbarWatchdog.exe` on that critical path. Materialization, byte
+/// verification and the trusted-ancestry checks do not depend on a replacement
+/// session, so they run on a worker as soon as the replacement decision is
+/// known; `arm()` then only creates the events, spawns the child and starts the
+/// pulse.
+///
+/// The prepared image keeps its handles (deny write/delete on the executable,
+/// deny delete on every verified ancestor) until the child exists. Holding them
+/// across the gap is what keeps "verified image" and "spawned child" TOCTOU-free
+/// even though the two steps are now seconds apart.
+struct Preparation {
+    shared: Arc<PreparationShared>,
+}
+
+struct PreparationShared {
+    slot: Mutex<PreparationSlot>,
+    /// Notified whenever `slot.phase` leaves `Preparing`.
+    settled: Condvar,
+}
+
+struct PreparationSlot {
+    phase: PreparationPhase,
+    /// Bumped by `cancel`; a worker whose generation is stale discards its
+    /// result instead of publishing it after shutdown.
+    generation: u64,
+}
+
+enum PreparationPhase {
+    Idle,
+    Preparing,
+    Ready(WatchdogImage),
+    Failed,
+}
+
+impl Preparation {
+    fn new() -> Self {
+        Self {
+            shared: Arc::new(PreparationShared {
+                slot: Mutex::new(PreparationSlot {
+                    phase: PreparationPhase::Idle,
+                    generation: 0,
+                }),
+                settled: Condvar::new(),
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PreparationSlot> {
+        self.shared
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Starts the worker unless an image is already prepared, a preparation is
+    /// already running, or the last attempt failed. Single-flight: repeated
+    /// calls (second monitor, re-arm, another thread) never duplicate the work.
+    fn start(&self, work: impl FnOnce() -> Option<WatchdogImage> + Send + 'static) {
+        let generation = {
+            let mut slot = self.lock();
+            match slot.phase {
+                PreparationPhase::Idle => {
+                    slot.phase = PreparationPhase::Preparing;
+                    slot.generation
+                }
+                _ => return,
+            }
+        };
+        let shared = Arc::clone(&self.shared);
+        let spawned = thread::Builder::new()
+            .name("opentaskbar-watchdog-prep".into())
+            .spawn(move || {
+                // A panicking worker must not strand the phase at `Preparing`:
+                // every later `take` would wait for a result that never comes.
+                let prepared =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
+                let mut slot = shared
+                    .slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.phase = if slot.generation == generation {
+                    match prepared {
+                        Some(image) => PreparationPhase::Ready(image),
+                        None => PreparationPhase::Failed,
+                    }
+                } else {
+                    // Cancelled while preparing: the image is dropped here.
+                    PreparationPhase::Idle
+                };
+                drop(slot);
+                shared.settled.notify_all();
+            });
+        if let Err(error) = spawned {
+            log::warn(format!(
+                "Could not start the watchdog preparation worker ({error}); \
+                 arming will prepare the image synchronously."
+            ));
+            let mut slot = self.lock();
+            if slot.generation == generation {
+                slot.phase = PreparationPhase::Idle;
+            }
+            drop(slot);
+            self.shared.settled.notify_all();
+        }
+    }
+
+    /// Takes the prepared image, first joining an in-flight preparation
+    /// instead of duplicating it. `None` when nothing was prepared, the
+    /// preparation failed or it was cancelled; the caller then falls back to
+    /// the synchronous path.
+    fn take(&self) -> Option<WatchdogImage> {
+        let mut slot = self.lock();
+        loop {
+            match std::mem::replace(&mut slot.phase, PreparationPhase::Idle) {
+                PreparationPhase::Preparing => {
+                    slot.phase = PreparationPhase::Preparing;
+                    slot = self
+                        .shared
+                        .settled
+                        .wait(slot)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                PreparationPhase::Ready(image) => return Some(image),
+                PreparationPhase::Failed | PreparationPhase::Idle => return None,
+            }
+        }
+    }
+
+    /// Drops a prepared image and makes an in-flight worker discard its
+    /// result. Called on shutdown so no verified-image handle outlives the
+    /// session that needed it.
+    fn cancel(&self) {
+        let mut slot = self.lock();
+        slot.generation = slot.generation.wrapping_add(1);
+        if matches!(
+            &slot.phase,
+            PreparationPhase::Ready(_) | PreparationPhase::Failed
+        ) {
+            slot.phase = PreparationPhase::Idle;
+        }
+        drop(slot);
+        self.shared.settled.notify_all();
+    }
+
+    #[cfg(test)]
+    fn wait_settled(&self) {
+        let mut slot = self.lock();
+        while matches!(&slot.phase, PreparationPhase::Preparing) {
+            slot = self
+                .shared
+                .settled
+                .wait(slot)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(slot);
+    }
+}
+
+/// Process-wide watchdog preparation; lazily initialized because
+/// `Preparation` owns a heap allocation and cannot be built in a const.
+static PREPARATION: OnceLock<Preparation> = OnceLock::new();
+
+fn preparation() -> &'static Preparation {
+    PREPARATION.get_or_init(Preparation::new)
+}
+
+/// Starts materializing and verifying the watchdog image on a worker.
+///
+/// Call once the taskbar-replacement decision is known. `arm()` joins this
+/// work, so the fail-closed gate before hiding the native taskbar waits as
+/// little as possible. Repeated calls are no-ops while a preparation is
+/// running or complete.
+pub fn prepare() {
+    preparation().start(ensure_watchdog_exe);
+}
+
+/// Releases a prepared watchdog image on shutdown. A worker that is still
+/// preparing discards its result when it finishes.
+pub fn cancel_preparation() {
+    if let Some(preparation) = PREPARATION.get() {
+        preparation.cancel();
+    }
+}
+
+/// Joins an in-flight preparation and takes its image. `None` when nothing was
+/// prepared (or it failed/was cancelled): `arm` then prepares synchronously
+/// exactly as before.
+fn take_prepared_image() -> Option<WatchdogImage> {
+    PREPARATION.get()?.take()
 }
 
 /// Arms the watchdog and starts the heartbeat pulse. Idempotent.
@@ -1184,7 +1441,11 @@ pub fn arm() {
             discard_watchdog_state(state);
         }
     }
-    let Some(image) = ensure_watchdog_exe() else {
+    // Join an in-flight startup preparation instead of repeating its work;
+    // fall back to preparing synchronously when none was started (or it
+    // failed/cancelled). The preparation worker never takes the watchdog slot
+    // lock, so waiting here cannot deadlock.
+    let Some(image) = take_prepared_image().or_else(ensure_watchdog_exe) else {
         #[cfg(not(feature = "store"))]
         log::warn("Failed to materialize native OpenTaskbarWatchdog.exe.");
         return;
@@ -1197,6 +1458,9 @@ pub fn arm() {
     let low = hasher.hash_one(high ^ u64::from(pid));
     let token = format!("{high:016x}{low:016x}");
     let Some(clean_exit) = create_event(&format!("{EVENT_PREFIX}{pid}.{token}"), true) else {
+        return;
+    };
+    let Some(final_exit) = create_event(&format!("{FINAL_EXIT_PREFIX}{pid}.{token}"), true) else {
         return;
     };
     let Some(heartbeat) = create_event(&format!("{HEARTBEAT_PREFIX}{pid}.{token}"), false) else {
@@ -1235,10 +1499,14 @@ pub fn arm() {
     drop(image);
     match spawned {
         Ok(child) => {
-            let stop = Arc::new(AtomicBool::new(false));
-            let Some(pulse_thread) =
-                spawn_heartbeat(heartbeat.clone(), Arc::clone(&stop), HEARTBEAT_INTERVAL)
-            else {
+            let stop = HeartbeatStop::default();
+            let ui_pulse = Arc::new(AtomicBool::new(true));
+            let Some(pulse_thread) = spawn_heartbeat(
+                heartbeat.clone(),
+                stop.clone(),
+                HEARTBEAT_INTERVAL,
+                Some(Arc::clone(&ui_pulse)),
+            ) else {
                 // Without the pulse thread the child would restore the
                 // taskbar under a live dock after ~12 s; leave the slot
                 // empty (not armed) so a later `arm()` can retry cleanly.
@@ -1253,7 +1521,9 @@ pub fn arm() {
             };
             *slot = Some(WatchdogState {
                 clean_exit,
-                heartbeat,
+                final_exit,
+                _heartbeat: heartbeat,
+                ui_pulse,
                 stop,
                 pulse_thread: Some(pulse_thread),
                 child: Some(child),
@@ -1264,13 +1534,13 @@ pub fn arm() {
     }
 }
 
-/// Signals one heartbeat pulse manually (useful when the UI loop drives recovery).
-/// The dedicated pulse thread already does this once per second; extra pulses are harmless.
+/// Records a tick from the dock UI thread. The pulse worker never signals the
+/// watchdog indefinitely on behalf of a blocked message loop.
 pub fn heartbeat() {
     if let Ok(state) = WATCHDOG.lock()
         && let Some(state) = state.as_ref()
     {
-        state.heartbeat.signal();
+        state.ui_pulse.store(true, Ordering::Release);
     }
 }
 
@@ -1292,6 +1562,14 @@ pub fn is_armed() -> bool {
 /// verifies first, then calls this again; that second call is the one that
 /// actually releases the watchdog.
 pub fn notify_clean_exit() {
+    notify_exit(false);
+}
+
+pub fn notify_final_exit() {
+    notify_exit(true);
+}
+
+fn notify_exit(final_shutdown: bool) {
     if !clean_exit_permitted(RESTORE_VERIFIED.load(Ordering::SeqCst)) {
         log::info("Clean-exit signal deferred: native taskbar restore not verified yet.");
         return;
@@ -1302,6 +1580,13 @@ pub fn notify_clean_exit() {
     let Some(mut watchdog) = state.take() else {
         return;
     };
+    if final_shutdown && !watchdog.final_exit.signal() {
+        // Do not tell the watchdog to exit before the process if the final
+        // handoff could not be delivered. It will recover on process exit.
+        log::warn("Could not signal final shell recovery handoff.");
+        *state = Some(watchdog);
+        return;
+    }
     if stop_heartbeat_and_signal(&mut watchdog) {
         log::info("Watchdog clean-exit signalled; heartbeat stopped.");
     }

@@ -170,7 +170,10 @@ fn search_debounce_settles_before_reusing_the_filter() {
 #[test]
 fn no_results_uses_the_shared_search_no_results_key() {
     let message = no_results_message();
-    assert_eq!(&message[..], super::loc::t("SearchNoResults"));
+    assert_eq!(
+        &message[..],
+        super::loc::t(super::loc::Key::SearchNoResults)
+    );
     assert_ne!(message.len(), 0);
 }
 
@@ -538,7 +541,7 @@ fn text_segments_follow_arrow_keys(cx: &mut gpui::TestAppContext) {
                 "Scope",
                 self.focus.clone(),
                 self.selected,
-                [("first", "One".into()), ("second", "Two".into())],
+                [("first", "One"), ("second", "Two")],
                 move |index, win, app| select(&index, win, app),
             )
         }
@@ -982,4 +985,21 @@ fn focus_policy_distinguishes_focus_visible_controls_from_text_inputs() {
     assert!(!is_keyboard_focus_trigger("escape", false, false, false));
     assert!(!is_keyboard_focus_trigger("shift", false, false, false));
     assert!(!is_keyboard_focus_trigger("a", false, false, false));
+}
+
+#[test]
+fn forced_colors_project_onto_every_semantic_role() {
+    use super::UiTheme;
+
+    let mut theme = UiTheme::new(true);
+    theme.apply_forced_colors(0xffff_ffff, 0x0000_00ff);
+    assert_eq!(theme.canvas_bg, 0x0000_00ff);
+    assert_eq!(theme.surface, 0x0000_00ff);
+    assert_eq!(theme.border, 0xffff_ffff);
+    assert_eq!(theme.text_primary, 0xffff_ffff);
+    assert_eq!(theme.text_secondary, 0xffff_ffff);
+    assert_eq!(theme.accent, 0xffff_ffff);
+    assert_eq!(theme.accent_fg, 0x0000_00ff);
+    assert_eq!(theme.destructive_fg, 0x0000_00ff);
+    assert_eq!(theme.scrollbar_thumb, 0xffff_ffff);
 }

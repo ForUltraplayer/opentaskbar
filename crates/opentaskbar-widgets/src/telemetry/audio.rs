@@ -60,16 +60,23 @@ pub fn default_audio_device_name(capture: bool) -> Option<String> {
 /// path below invalidates immediately.
 const ENDPOINT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a cached `(volume, muted)` pair may be reused. Spec rebuilds and click
+/// bursts read the same state several times per refresh; every write path below
+/// invalidates immediately, so only externally changed volume can lag by this TTL.
+const STATE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(1);
+
 thread_local! {
     static CACHED_RENDER_ENDPOINT: std::cell::RefCell<
         Option<(std::time::Instant, IAudioEndpointVolume)>,
     > = const { std::cell::RefCell::new(None) };
+    static CACHED_AUDIO_STATE: TtlMemo<(u32, bool)> = const { TtlMemo::new(STATE_CACHE_TTL) };
 }
 
 fn invalidate_cached_render_endpoint() {
     CACHED_RENDER_ENDPOINT.with(|cell| {
         *cell.borrow_mut() = None;
     });
+    CACHED_AUDIO_STATE.with(TtlMemo::invalidate);
 }
 
 fn cached_render_endpoint() -> Option<IAudioEndpointVolume> {
@@ -87,6 +94,10 @@ fn cached_render_endpoint() -> Option<IAudioEndpointVolume> {
 }
 
 pub fn get_audio_state() -> (u32, bool) {
+    CACHED_AUDIO_STATE.with(|state| state.get_or_sample(read_audio_state))
+}
+
+fn read_audio_state() -> (u32, bool) {
     let _com = AudioComGuard::new();
     let Some(ep) = cached_render_endpoint() else {
         return (0, false);

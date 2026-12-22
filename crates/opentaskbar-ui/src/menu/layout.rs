@@ -16,9 +16,31 @@ pub fn compute_popup_origin(
     dpi: f32,
     anchor: Option<MenuAnchor>,
 ) -> (i32, i32) {
+    compute_popup_origin_for(
+        cursor,
+        menu_w,
+        menu_h,
+        work,
+        dpi,
+        anchor,
+        crate::direction::direction(),
+    )
+}
+
+/// Direction-explicit variant of [`compute_popup_origin`] for deterministic LTR/RTL testing.
+pub fn compute_popup_origin_for(
+    cursor: POINT,
+    menu_w: i32,
+    menu_h: i32,
+    work: ScreenRect,
+    dpi: f32,
+    anchor: Option<MenuAnchor>,
+    dir: crate::direction::Direction,
+) -> (i32, i32) {
     let dpi = dpi.max(0.5);
     let margin = (8.0 * dpi).round() as i32;
     let gap = (DOCK_POPUP_GAP_DIPS * dpi).round() as i32;
+    let rtl = dir.is_rtl();
     let (anchor_rect, preferred_side, alignment, flip_when_needed) = if let Some(MenuAnchor {
         visible_rect,
         edge: Some(edge),
@@ -31,6 +53,13 @@ pub fn compute_popup_origin(
             MenuEdge::Right => PopupSide::Left,
         };
         let alignment = match edge {
+            MenuEdge::Bottom | MenuEdge::Top if rtl => {
+                if cursor.x.saturating_sub(menu_w) >= work.left + margin {
+                    PopupAlignment::Before(cursor.x)
+                } else {
+                    PopupAlignment::At(cursor.x)
+                }
+            }
             MenuEdge::Bottom | MenuEdge::Top
                 if cursor.x.saturating_add(menu_w) > work.right - margin =>
             {
@@ -61,7 +90,13 @@ pub fn compute_popup_origin(
         } else {
             PopupSide::Above
         };
-        let alignment = if cursor.x.saturating_add(menu_w) <= work.right - margin {
+        let alignment = if rtl {
+            if cursor.x.saturating_sub(menu_w) >= work.left + margin {
+                PopupAlignment::End
+            } else {
+                PopupAlignment::Start
+            }
+        } else if cursor.x.saturating_add(menu_w) <= work.right - margin {
             PopupAlignment::Start
         } else {
             PopupAlignment::End

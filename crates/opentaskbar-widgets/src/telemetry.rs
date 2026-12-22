@@ -12,8 +12,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opentaskbar_core::i18n as loc;
@@ -29,7 +29,7 @@ use windows::Win32::System::Com::{
     STGM_READ,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FARPROC, FILETIME, FreeLibrary, HMODULE, LocalFree, SYSTEMTIME,
+    CloseHandle, FARPROC, FILETIME, FreeLibrary, HMODULE, LocalFree, SYSTEMTIME, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Globalization::{
     GetLocaleInfoW, LOCALE_SISO639LANGNAME, LOCALE_SLOCALIZEDDISPLAYNAME,
@@ -48,15 +48,16 @@ use windows_sys::Win32::System::ProcessStatus::{
     EnumProcesses, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, RegCloseKey, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, RegCloseKey, RegNotifyChangeKeyValue,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::SystemInformation::{
     GetLocalTime, GetSystemTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_VM_READ, QueryFullProcessImageNameW,
+    CreateEventW, GetProcessTimes, GetSystemTimes, INFINITE, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, GetKeyboardLayoutList, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
@@ -104,6 +105,7 @@ mod model;
 mod network;
 mod night_light;
 mod prayer;
+mod sample_cache;
 mod seek;
 mod smtc;
 mod social;
@@ -111,6 +113,7 @@ mod stock_market;
 mod storage_cleanup;
 mod twitch;
 mod weather;
+mod worker_pool;
 mod worldclock;
 
 pub use self::ai::*;
@@ -134,6 +137,7 @@ pub use self::model::*;
 pub use self::network::*;
 pub use self::night_light::*;
 pub use self::prayer::*;
+pub use self::sample_cache::*;
 pub use self::seek::*;
 pub use self::smtc::*;
 pub use self::social::*;
@@ -141,6 +145,7 @@ pub use self::stock_market::*;
 pub use self::storage_cleanup::*;
 pub use self::twitch::*;
 pub use self::weather::*;
+pub use self::worker_pool::shutdown as shutdown_worker_pool;
 pub use self::worldclock::*;
 
 #[cfg(test)]

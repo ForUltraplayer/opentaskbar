@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="ar-SA">
+  <String Id="ProductLanguage" Value="1025" />
+  <String Id="DowngradeError" Value="إصدار أحدث من OpenTaskbar مثبت بالفعل." />
+  <String Id="PerUserOnlyError" Value="يثبّت OpenTaskbar للمستخدم الحالي فقط. أزل خيار ALLUSERS وأعد تشغيل المثبّت." />
+  <String Id="LaunchAfterInstall" Value="تشغيل OpenTaskbar" />
+  <String Id="ShortcutDescription" Value="شريط إرساء وشريط مهام قابل للتخصيص لنظام Windows." />
+</WixLocalization>

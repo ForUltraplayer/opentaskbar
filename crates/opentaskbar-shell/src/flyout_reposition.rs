@@ -49,11 +49,12 @@ pub use model::{Anchor, CORE_WINDOW_CLASS, EscDelivery, FlyoutKind, START_MENU_E
 pub use state::{anchor_pending, is_anchored, is_enabled, mark_closed, mark_opened, set_enabled};
 #[cfg(test)]
 pub(crate) use workers::{
-    SearchStability, consistent_edge, fast_canvas_eligible, search_monitor_action,
+    SearchStability, configured_edge, consistent_edge, fast_canvas_eligible, search_monitor_action,
     search_rect_is_panel,
 };
 pub use workers::{
     apply_cached_search_window, apply_cached_start_canvas, reposition_flyout, reposition_start,
+    set_configured_edge,
 };
 
 // Test-only aliases: the relocated unit module uses `use super::*` and must see

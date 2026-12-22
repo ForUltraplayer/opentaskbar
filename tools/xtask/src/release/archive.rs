@@ -2,36 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
-fn hash(mut reader: impl Read) -> Result<String, String> {
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024];
-    loop {
-        let count = reader
-            .read(&mut buffer)
-            .map_err(|error| error.to_string())?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(64);
-    for byte in digest.finalize() {
-        write!(&mut hex, "{byte:02x}").map_err(|error| error.to_string())?;
-    }
-    Ok(hex)
-}
-
-pub(super) fn file_hash(path: &Path) -> Result<String, String> {
-    hash(File::open(path).map_err(|error| format!("{}: {error}", path.display()))?)
-}
+use super::artifact_cache::{file_hash, hash};
 
 fn archive(path: &Path, entries: &[(&str, &Path)]) -> Result<(), String> {
     let mut writer = zip::ZipWriter::new(File::create(path).map_err(|e| e.to_string())?);
@@ -46,15 +24,57 @@ fn archive(path: &Path, entries: &[(&str, &Path)]) -> Result<(), String> {
         io::copy(&mut file, &mut writer).map_err(|e| e.to_string())?;
     }
     writer.finish().map_err(|e| e.to_string())?;
+    verify_archive(path, entries)
+}
+
+fn verify_archive(path: &Path, entries: &[(&str, &Path)]) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(File::open(path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    for (name, source) in entries {
-        let entry = zip.by_name(name).map_err(|e| e.to_string())?;
+    if zip.len() != entries.len() {
+        return Err("ZIP entry count differs from the expected inventory".to_owned());
+    }
+    for (index, (name, source)) in entries.iter().enumerate() {
+        let entry = zip.by_index(index).map_err(|e| e.to_string())?;
+        if entry.name().map_err(|error| error.to_string())? != *name
+            || entry.compression() != zip::CompressionMethod::Deflated
+        {
+            return Err(format!(
+                "ZIP entry differs from the expected inventory: {name}"
+            ));
+        }
         if hash(entry)? != file_hash(source)? {
             return Err(format!("ZIP integrity failure: {name}"));
         }
     }
     Ok(())
+}
+
+fn cached_archive(
+    path: &Path,
+    previous: &Path,
+    stamp: &Path,
+    entries: &[(&str, &Path)],
+) -> Result<bool, String> {
+    let mut hash = Sha256::new();
+    super::artifact_cache::add_field(
+        &mut hash,
+        env!("OPENTASKBAR_ARCHIVE_GENERATOR_HASH").as_bytes(),
+    );
+    for (name, source) in entries {
+        super::artifact_cache::add_field(&mut hash, name.as_bytes());
+        super::artifact_cache::add_field(&mut hash, file_hash(source)?.as_bytes());
+    }
+    let key = super::artifact_cache::key(hash)?;
+    if super::artifact_cache::current("zip-v1", &key, stamp, previous)? {
+        fs::copy(previous, path).map_err(|error| error.to_string())?;
+        verify_archive(path, entries)?;
+        return Ok(true);
+    }
+    archive(path, entries)?;
+    // A failed bundle promotion leaves the old archive in place. Its hash must
+    // still match this stamp before it can be reused.
+    super::artifact_cache::save("zip-v1", &key, stamp, path)?;
+    Ok(false)
 }
 
 fn asset(path: &Path, arch: &str, kind: &str) -> Result<Value, String> {
@@ -141,6 +161,67 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Fingerprint the inputs to a complete bundle, including its provenance and
+/// generator. The release EXEs are both inputs and published outputs.
+fn complete_inputs(
+    root: &Path,
+    tag: &str,
+    version: &str,
+    commit: &str,
+    prerelease: bool,
+) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    for value in [
+        "complete-bundle-v1",
+        env!("OPENTASKBAR_ARCHIVE_GENERATOR_HASH"),
+        tag,
+        version,
+        commit,
+        if prerelease { "prerelease" } else { "stable" },
+    ] {
+        super::artifact_cache::add_field(&mut digest, value.as_bytes());
+    }
+    let mut sources = vec![
+        root.join("README.md"),
+        root.join("LICENSE"),
+        root.join("CHANGELOG.md"),
+    ];
+    for arch in ["x64", "x86"] {
+        sources.extend([
+            root.join("artifacts/release").join(super::exe_name(arch)),
+            root.join("artifacts/msi-rust").join(super::msi_name(arch)),
+            root.join("artifacts/msix-rust")
+                .join(super::msix_name(version, arch)),
+        ]);
+    }
+    for source in sources {
+        super::artifact_cache::add_field(&mut digest, file_hash(&source)?.as_bytes());
+    }
+    super::artifact_cache::key(digest)
+}
+
+fn current_complete(root: &Path, key: &str, tag: &str, commit: &str) -> Result<bool, String> {
+    let manifest = root.join("artifacts/release/release-manifest.json");
+    let stamp = root.join("artifacts/bundle-cache/complete.stamp");
+    if !super::artifact_cache::current("complete-bundle-v1", key, &stamp, &manifest)? {
+        return Ok(false);
+    }
+    // The stamp authenticates the manifest. Verify the complete live inventory,
+    // descriptors and notes before accepting any cached output.
+    let args = [
+        "--complete".to_owned(),
+        "--tag".to_owned(),
+        tag.to_owned(),
+        "--commit".to_owned(),
+        commit.to_owned(),
+    ];
+    if let Err(error) = verify_command(&args) {
+        eprintln!("warning: cached release failed verification; rebuilding: {error}");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 pub(super) fn package(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
@@ -166,6 +247,24 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         return Err("--commit does not match the source checkout".to_owned());
     }
     let live = root.join("artifacts/release");
+    let complete = crate::flag(args, "complete");
+    let prerelease = crate::flag(args, "prerelease");
+    let bundle_key = if complete {
+        Some(complete_inputs(&root, &tag, version, &commit, prerelease)?)
+    } else {
+        None
+    };
+    if let Some(key) = &bundle_key
+        && current_complete(&root, key, &tag, &commit)?
+    {
+        if complete_inputs(&root, &tag, version, &commit, prerelease)? != *key
+            || super::source_commit(&root)? != commit
+        {
+            return Err("release inputs changed during validation".to_owned());
+        }
+        println!("Complete release bundle is current.");
+        return Ok(());
+    }
     let stage = super::workspace::Stage::new(&root.join("artifacts"), "release-stage")?;
     let output = stage.path();
     for (arch, machine) in [("x64", 0x8664), ("x86", 0x014c)] {
@@ -179,14 +278,22 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         // The staging EXE already carries its fixed public name.
         let exe = output.join(super::exe_name(arch));
         let zip = output.join(super::zip_name(arch));
-        archive(
+        let zip_name = super::zip_name(arch);
+        let cached = cached_archive(
             &zip,
+            &live.join(&zip_name),
+            &root
+                .join("artifacts/zip-cache")
+                .join(format!("{arch}.stamp")),
             &[
                 ("OpenTaskBar.exe", &exe),
                 ("README.md", &root.join("README.md")),
                 ("LICENSE", &root.join("LICENSE")),
             ],
         )?;
+        if cached {
+            println!("ZIP is current: {zip_name}");
+        }
         assets.push(asset(&exe, arch, "rust-executable")?);
         assets.push(asset(&zip, arch, "rust-archive")?);
         let msi = root.join("artifacts/msi-rust").join(super::msi_name(arch));
@@ -250,7 +357,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         "technicalArtifactsNote": "Retained as a CI artifact (90-day retention), not published as release assets. The package-manager descriptors are deterministically regenerable from checksums.txt and the tag via `cargo xtask release manifests --tag <tag>`.",
         "rustPort": {
             "manifest": "Cargo.toml", "crateVersion": env!("CARGO_PKG_VERSION"),
-            "locales": 15, "keyParity": true,
+            "locales": crate::locale::language_count(), "keyParity": true,
             "watchdog": { "embedded": true, "architectureValidatedBy": "crates/opentaskbar-shell/build.rs",
                 "runtimeExtraction": "shared app-data directory for crash recovery" }
         },
@@ -267,7 +374,7 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
             "folderSelection": "WixUI_InstallDir Destination Folder with Browse",
             "defaultDirectory": "%LOCALAPPDATA%\\Programs\\OpenTaskbar",
             "startMenu": "Start Menu and desktop shortcuts; removable from Settings > Apps",
-            "localization": "en-US MSI with 13 embedded language transforms (_Storages)",
+            "localization": format!("en-US MSI with {} embedded language transforms (_Storages)", super::installer::cultures(&crate::repo_root())?.len().saturating_sub(1)),
             "upgrade": "AllowSameVersionUpgrades with afterInstallExecute removal and forced file replacement; custom install folder preserved"
         });
         manifest["verification"]["msi"] =
@@ -283,14 +390,29 @@ pub(super) fn package(args: &[String]) -> Result<(), String> {
         &output.join("release-notes.md"),
         &notes(&changelog, &tag, version),
     )?;
-    verify(output)?;
     if crate::flag(args, "complete") {
-        super::descriptors::generate(output, &tag)?;
+        super::descriptors::generate_complete(output, &tag)?;
+    } else {
+        verify(output)?;
     }
     if super::source_commit(&root)? != commit {
         return Err("source changed during packaging".to_owned());
     }
-    stage.promote(&live)
+    if let Some(key) = &bundle_key
+        && complete_inputs(&root, &tag, version, &commit, prerelease)? != *key
+    {
+        return Err("release inputs changed during packaging".to_owned());
+    }
+    stage.promote(&live)?;
+    if let Some(key) = bundle_key {
+        super::artifact_cache::save(
+            "complete-bundle-v1",
+            &key,
+            &root.join("artifacts/bundle-cache/complete.stamp"),
+            &live.join("release-manifest.json"),
+        )?;
+    }
+    Ok(())
 }
 
 fn parse_checksums(text: &str) -> Result<BTreeMap<String, String>, String> {
@@ -459,6 +581,53 @@ mod tests {
     }
 
     #[test]
+    fn complete_bundle_key_tracks_provenance_and_every_input() {
+        let stage = super::super::workspace::Stage::new(&std::env::temp_dir(), "bundle-key-test")
+            .expect("temporary test directory");
+        let root = stage.path();
+        let mut inputs = vec![
+            root.join("README.md"),
+            root.join("LICENSE"),
+            root.join("CHANGELOG.md"),
+        ];
+        for arch in ["x64", "x86"] {
+            inputs.extend([
+                root.join("artifacts/release")
+                    .join(super::super::exe_name(arch)),
+                root.join("artifacts/msi-rust")
+                    .join(super::super::msi_name(arch)),
+                root.join("artifacts/msix-rust")
+                    .join(super::super::msix_name("1.2.3", arch)),
+            ]);
+        }
+        for input in &inputs {
+            fs::create_dir_all(input.parent().expect("parent")).expect("directory");
+            fs::write(input, b"original").expect("fixture");
+        }
+        let key = || complete_inputs(root, "v1.2.3-stable", "1.2.3", "commit", false);
+        let original = key().expect("original key");
+        for input in inputs {
+            fs::write(&input, b"changed").expect("change input");
+            assert_ne!(key().expect("changed key"), original);
+            fs::write(&input, b"original").expect("restore input");
+        }
+        assert_ne!(
+            complete_inputs(root, "v1.2.3-beta", "1.2.3", "commit", false).expect("tag"),
+            original
+        );
+        assert_ne!(
+            complete_inputs(root, "v1.2.3-stable", "1.2.3", "other", false).expect("commit"),
+            original
+        );
+        assert_ne!(
+            key().expect("key"),
+            complete_inputs(root, "v1.2.3-stable", "1.2.3", "commit", true).expect("prerelease")
+        );
+        fs::remove_file(root.join("LICENSE")).expect("remove input");
+        assert!(key().is_err());
+    }
+
+    #[test]
     fn notes_include_download_table_with_full_urls() {
         let rendered = notes("## 1.0.0\n\nFix\n", "v1.0.0-stable", "1.0.0");
         let base = "https://github.com/alztrk/opentaskbar/releases/download/v1.0.0-stable";
@@ -503,6 +672,31 @@ mod tests {
         archive(&first, &[("payload.txt", &input)]).expect("first archive");
         archive(&second, &[("payload.txt", &input)]).expect("second archive");
         assert_eq!(file_hash(&first), file_hash(&second));
+    }
+
+    #[test]
+    fn archive_cache_checks_inputs_and_output() {
+        let stage = super::super::workspace::Stage::new(&std::env::temp_dir(), "zip-cache-test")
+            .expect("temporary test directory");
+        let root = stage.path();
+        let source = root.join("input");
+        let previous = root.join("previous.zip");
+        let output = root.join("output.zip");
+        let stamp = root.join("cache/arch.stamp");
+        fs::write(&source, b"first payload").expect("source");
+        let entries = [("payload", source.as_path())];
+        assert!(!cached_archive(&output, &previous, &stamp, &entries).expect("initial archive"));
+        fs::copy(&output, &previous).expect("previous archive");
+        assert!(cached_archive(&output, &previous, &stamp, &entries).expect("cached archive"));
+        fs::write(&previous, b"corrupted archive").expect("corrupt archive");
+        assert!(!cached_archive(&output, &previous, &stamp, &entries).expect("repair archive"));
+        fs::copy(&output, &previous).expect("repaired archive");
+        fs::write(&source, b"changed payload").expect("change source");
+        assert!(verify_archive(&previous, &entries).is_err());
+        assert!(!cached_archive(&output, &previous, &stamp, &entries).expect("changed input"));
+        fs::copy(&output, &previous).expect("changed archive");
+        let renamed = [("renamed", source.as_path())];
+        assert!(!cached_archive(&output, &previous, &stamp, &renamed).expect("changed entry name"));
     }
 
     #[test]

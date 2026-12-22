@@ -71,6 +71,8 @@ static JUMPLIST_READ_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new()
 static JUMPLIST_READY: OnceLock<Condvar> = OnceLock::new();
 static JUMPLIST_READ_BROKER: OnceLock<Mutex<Option<SyncSender<JumpListReadRequest>>>> =
     OnceLock::new();
+/// Join handle of the lazily started broker, taken by [`stop_read_broker`].
+static JUMPLIST_BROKER_JOIN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
 fn jump_list_cache() -> &'static Mutex<HashMap<String, JumpListCacheEntry>> {
     JUMPLIST_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -93,55 +95,81 @@ pub fn jump_list_key(window_hwnd: usize, shortcut_path: &str, taskbar_generation
 
 pub fn cached_jump_list(key: &str) -> Option<std::sync::Arc<CachedJumpList>> {
     let now = Instant::now();
-    let mut cache = jump_list_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    invalidate_stale_jump_lists(&mut cache, crate::live_tray::taskbar_generation());
-    prune_expired_jump_lists(&mut cache, now);
-    cache.get_mut(key).map(|entry| {
-        entry.last_used = now;
-        entry.list.clone()
-    })
+    let (hit, evicted) = {
+        let mut cache = jump_list_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let evicted =
+            take_stale_jump_lists(&mut cache, crate::live_tray::taskbar_generation(), now);
+        let hit = cache.get_mut(key).map(|entry| {
+            entry.last_used = now;
+            entry.list.clone()
+        });
+        drop(cache);
+        (hit, evicted)
+    };
+    // Releasing a cached list drops its shell session; do it outside the lock.
+    drop(evicted);
+    hit
 }
 
 fn reserve_jump_list_cache_slot(key: &str) {
     let now = Instant::now();
-    let mut cache = jump_list_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    invalidate_stale_jump_lists(&mut cache, crate::live_tray::taskbar_generation());
-    prune_expired_jump_lists(&mut cache, now);
-    if cache
-        .get(key)
-        .is_some_and(|entry| std::sync::Arc::strong_count(&entry.list) == 1)
-        && let Some(entry) = cache.remove(key)
+    let mut evicted = Vec::new();
     {
-        drop(entry);
-    }
-    while cache.len() >= JUMPLIST_CACHE_CAPACITY {
-        let oldest = cache
-            .iter()
-            .filter(|(_, entry)| std::sync::Arc::strong_count(&entry.list) == 1)
-            .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(key, _)| key.clone());
-        let Some(oldest) = oldest else {
-            break;
-        };
-        if let Some(entry) = cache.remove(&oldest) {
-            drop(entry);
+        let mut cache = jump_list_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        evicted.extend(take_stale_jump_lists(
+            &mut cache,
+            crate::live_tray::taskbar_generation(),
+            now,
+        ));
+        if cache
+            .get(key)
+            .is_some_and(|entry| std::sync::Arc::strong_count(&entry.list) == 1)
+            && let Some(entry) = cache.remove(key)
+        {
+            evicted.push(entry);
+        }
+        while cache.len() >= JUMPLIST_CACHE_CAPACITY {
+            let oldest = cache
+                .iter()
+                .filter(|(_, entry)| std::sync::Arc::strong_count(&entry.list) == 1)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            if let Some(entry) = cache.remove(&oldest) {
+                evicted.push(entry);
+            }
         }
     }
+    // Releasing a cached list drops its shell session; do it outside the lock.
+    drop(evicted);
 }
 
-fn prune_expired_jump_lists(cache: &mut HashMap<String, JumpListCacheEntry>, now: Instant) {
-    cache.retain(|_, entry| entry.expires_at > now);
-}
-
-pub fn invalidate_stale_jump_lists<S: std::hash::BuildHasher>(
-    cache: &mut HashMap<String, JumpListCacheEntry, S>,
+/// Removes entries from another taskbar generation or past their expiry and
+/// returns them. `CachedJumpList::drop` releases a shell session (locking
+/// `SESSIONS`), so callers must drop the returned entries only after releasing
+/// the cache lock.
+fn take_stale_jump_lists(
+    cache: &mut HashMap<String, JumpListCacheEntry>,
     taskbar_generation: usize,
-) {
-    cache.retain(|_, entry| entry.taskbar_generation == taskbar_generation);
+    now: Instant,
+) -> Vec<JumpListCacheEntry> {
+    let stale: Vec<String> = cache
+        .iter()
+        .filter(|(_, entry)| {
+            entry.taskbar_generation != taskbar_generation || entry.expires_at <= now
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    stale
+        .into_iter()
+        .filter_map(|key| cache.remove(&key))
+        .collect()
 }
 
 fn cache_jump_list(
@@ -158,27 +186,31 @@ fn cache_jump_list(
         | crate::jumplist::JumpListStatus::Unsupported
         | crate::jumplist::JumpListStatus::Unavailable => Duration::from_secs(5),
     };
-    let mut cache = jump_list_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    invalidate_stale_jump_lists(&mut cache, taskbar_generation);
-    prune_expired_jump_lists(&mut cache, now);
-    if let Some(previous) = cache.insert(
-        key,
-        JumpListCacheEntry {
-            list: std::sync::Arc::new(CachedJumpList { list }),
-            expires_at: now + lifetime,
-            last_used: now,
-            taskbar_generation,
-        },
-    ) {
-        drop(previous);
+    let mut evicted = Vec::new();
+    {
+        let mut cache = jump_list_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        evicted.extend(take_stale_jump_lists(&mut cache, taskbar_generation, now));
+        if let Some(previous) = cache.insert(
+            key,
+            JumpListCacheEntry {
+                list: std::sync::Arc::new(CachedJumpList { list }),
+                expires_at: now + lifetime,
+                last_used: now,
+                taskbar_generation,
+            },
+        ) {
+            evicted.push(previous);
+        }
     }
+    // Releasing a cached list drops its shell session; do it outside the lock.
+    drop(evicted);
 }
 
 fn spawn_jump_list_broker() -> Option<SyncSender<JumpListReadRequest>> {
     let (tx, rx) = mpsc::sync_channel::<JumpListReadRequest>(1);
-    std::thread::Builder::new()
+    let join = std::thread::Builder::new()
         .name("opentaskbar-jumplist-broker".into())
         .spawn(move || {
             while let Ok(request) = rx.recv() {
@@ -214,8 +246,11 @@ fn spawn_jump_list_broker() -> Option<SyncSender<JumpListReadRequest>> {
                 }
             }
         })
-        .ok()
-        .map(|_| tx)
+        .ok()?;
+    if let Ok(mut slot) = JUMPLIST_BROKER_JOIN.lock() {
+        *slot = Some(join);
+    }
+    Some(tx)
 }
 
 fn submit_jump_list_request(request: JumpListReadRequest) -> bool {
@@ -241,6 +276,21 @@ fn submit_jump_list_request(request: JumpListReadRequest) -> bool {
         }
     }
     false
+}
+
+/// Drops the broker's request sender and joins it within `timeout`. The broker
+/// finishes its current request and exits on the closed queue. Idempotent; a
+/// later request starts a fresh broker.
+pub fn stop_read_broker(timeout: std::time::Duration) -> bool {
+    let sender = JUMPLIST_READ_BROKER
+        .get()
+        .and_then(|state| state.lock().ok().and_then(|mut slot| slot.take()));
+    drop(sender);
+    let handle = JUMPLIST_BROKER_JOIN
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    handle.is_none_or(|handle| opentaskbar_core::threads::join_with_deadline(handle, timeout))
 }
 
 struct JumpListPendingGuard(String);
@@ -614,9 +664,72 @@ mod tests {
             },
         )]);
 
-        invalidate_stale_jump_lists(&mut cache, 8);
+        let evicted = take_stale_jump_lists(&mut cache, 8, Instant::now());
 
         assert!(cache.is_empty());
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].taskbar_generation, 7);
+    }
+
+    #[test]
+    fn evicted_jump_lists_drop_after_the_cache_lock_is_released() {
+        use crate::jumplist::{ApplicationJumpList, JumpListStatus, lock_sessions};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        fn empty_list() -> ApplicationJumpList {
+            ApplicationJumpList {
+                session_id: i64::MAX,
+                status: JumpListStatus::Empty,
+                groups: Vec::new(),
+            }
+        }
+
+        let stale_key = "test-evict-drop-stale".to_owned();
+        let fresh_key = "test-evict-drop-fresh".to_owned();
+        // Warm the cache with an entry from an older taskbar generation.
+        cache_jump_list(stale_key.clone(), 1, empty_list());
+
+        // Hold SESSIONS so the evicted entry's Drop blocks inside release_session.
+        let sessions = lock_sessions();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_fresh_key = fresh_key.clone();
+        let worker = std::thread::spawn(move || {
+            cache_jump_list(worker_fresh_key, 2, empty_list());
+            let _ = done_tx.send(());
+        });
+
+        // While the evicted entry is still dropping on the worker thread, the
+        // cache lock must already be free and the fresh entry visible.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(cache) = jump_list_cache().try_lock()
+                && cache.contains_key(&fresh_key)
+                && !cache.contains_key(&stale_key)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the cache lock is still held while an evicted entry is dropping"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "the worker should still be blocked dropping the evicted entry"
+        );
+
+        drop(sessions);
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker finishes once SESSIONS is released");
+        worker.join().unwrap();
+        let fresh = jump_list_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&fresh_key);
+        drop(fresh);
     }
 
     #[test]

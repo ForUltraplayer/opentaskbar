@@ -1,6 +1,6 @@
 use super::{
-    GIT_BRANCH_PATH, GITHUB_ISSUE_PATH, GITHUB_PR_PATH, GITHUB_STAR_PATH, brand_path_data,
-    parse_stream_geometry,
+    GIT_BRANCH_PATH, GITHUB_ISSUE_PATH, GITHUB_PR_PATH, GITHUB_STAR_PATH, GeometryLru,
+    PATH_GEOMETRY_CACHE_CAPACITY, brand_path_data, parse_stream_geometry,
 };
 
 #[test]
@@ -105,4 +105,47 @@ fn malformed_path_data_is_rejected_instead_of_drawn_partially() {
     // Valid input is still fully consumed.
     let (_, _, consumed) = parse_stream_geometry("M0 0 L10 10 Z");
     assert_eq!(consumed, "M0 0 L10 10 Z".len());
+}
+
+#[test]
+fn geometry_lru_is_bounded_and_keeps_recently_used_entries() {
+    let mut lru: GeometryLru<u32> = GeometryLru::default();
+    for key in 0..PATH_GEOMETRY_CACHE_CAPACITY as u64 {
+        lru.insert((key, false), key as u32);
+    }
+    assert_eq!(lru.len(), PATH_GEOMETRY_CACHE_CAPACITY);
+    assert_eq!(
+        lru.get((0, false)),
+        Some(&0),
+        "a hit returns the cached geometry"
+    );
+
+    lru.insert((PATH_GEOMETRY_CACHE_CAPACITY as u64, false), 999);
+    assert_eq!(
+        lru.len(),
+        PATH_GEOMETRY_CACHE_CAPACITY,
+        "cache stays bounded"
+    );
+    assert_eq!(
+        lru.get((0, false)),
+        Some(&0),
+        "recently used entry survives"
+    );
+    assert_eq!(
+        lru.get((1, false)),
+        None,
+        "least recently used entry is evicted"
+    );
+    assert_eq!(
+        lru.get((PATH_GEOMETRY_CACHE_CAPACITY as u64, false)),
+        Some(&999)
+    );
+    assert_eq!(
+        lru.get((2, true)),
+        None,
+        "outline and fill geometries never share a key"
+    );
+
+    lru.clear();
+    assert_eq!(lru.len(), 0, "a new factory generation starts empty");
 }

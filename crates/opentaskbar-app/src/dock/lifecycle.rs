@@ -42,6 +42,9 @@ pub(crate) enum RebuildReason {
     DisplayTopology = 2,
     Dpi,
     Settings,
+    /// The GPU device was lost; every dock window and graphics resource is
+    /// recreated from the same settings.
+    Graphics,
 }
 
 impl RebuildReason {
@@ -50,6 +53,7 @@ impl RebuildReason {
             Self::DisplayTopology => "display topology",
             Self::Dpi => "DPI",
             Self::Settings => "settings",
+            Self::Graphics => "graphics device",
         }
     }
 }
@@ -106,6 +110,7 @@ impl Lifecycle {
             }
             value if value == RebuildReason::Dpi as u8 => RebuildReason::Dpi,
             value if value == RebuildReason::Settings as u8 => RebuildReason::Settings,
+            value if value == RebuildReason::Graphics as u8 => RebuildReason::Graphics,
             _ => return None,
         };
         self.0

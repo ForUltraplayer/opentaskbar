@@ -21,7 +21,7 @@ fn email_disconnect_label_key(account_count: usize, client_id_changed: bool) -> 
 
 fn email_advanced_toggle_label(open: bool) -> String {
     let arrow = if open { "▾" } else { "▸" };
-    format!("{arrow} {}", loc::t("ThemeSectionAdvanced"))
+    format!("{arrow} {}", loc::t(loc::Key::ThemeSectionAdvanced))
 }
 
 fn email_consent_button_height() -> f32 {
@@ -79,13 +79,15 @@ impl SettingsView {
         if client_id.is_empty() && google_client_id.is_empty() {
             self.email_accounts.clear();
             self.email_client_id_changed = false;
-            self.email_status = Some(loc::t("EmailClientIdMissing"));
+            self.email_status = Some(loc::t(loc::Key::EmailClientIdMissing).to_owned());
             return;
         }
 
         match widgets::telemetry::connected_email_accounts(&client_id, &google_client_id) {
             Ok(accounts) => {
-                self.email_status = accounts.is_empty().then(|| loc::t("EmailNotConnected"));
+                self.email_status = accounts
+                    .is_empty()
+                    .then(|| loc::t(loc::Key::EmailNotConnected).to_owned());
                 self.email_accounts = accounts;
                 self.email_client_id_changed = false;
             }
@@ -93,7 +95,8 @@ impl SettingsView {
                 self.email_accounts.clear();
                 self.email_client_id_changed =
                     state == widgets::telemetry::EmailActivityState::ClientIdChanged;
-                self.email_status = Some(loc::t(widgets::email_activity_state_key(state)));
+                self.email_status =
+                    Some(loc::t(widgets::email_activity_state_key(state)).to_owned());
             }
         }
     }
@@ -103,13 +106,13 @@ impl SettingsView {
             return;
         }
         let current = self.settings.custom_email_client_id().unwrap_or_default();
-        let title = loc::t("EmailClientId");
-        let hint = loc::t("EmailClientIdDescription");
+        let title = loc::t(loc::Key::EmailClientId);
+        let hint = loc::t(loc::Key::EmailClientIdDescription);
         let is_dark = self.is_dark();
         let owner = Self::window_hwnd(window);
         run_modal_then(
             cx,
-            move || prompt::ask_name(owner, is_dark, &title, &hint, &current),
+            move || prompt::ask_name(owner, is_dark, title, hint, &current),
             move |this, entered, cx| {
                 let Some(entered) = entered else {
                     return;
@@ -122,7 +125,7 @@ impl SettingsView {
                     this.settings.clear_email_client_id();
                 } else {
                     let Some(client_id) = settings::normalized_microsoft_client_id(value) else {
-                        this.email_status = Some(loc::t("EmailClientIdInvalid"));
+                        this.email_status = Some(loc::t(loc::Key::EmailClientIdInvalid).to_owned());
                         cx.notify();
                         return;
                     };
@@ -148,13 +151,13 @@ impl SettingsView {
             .settings
             .custom_google_email_client_id()
             .unwrap_or_default();
-        let title = loc::t("GoogleEmailClientId");
-        let hint = loc::t("GoogleEmailClientIdDescription");
+        let title = loc::t(loc::Key::GoogleEmailClientId);
+        let hint = loc::t(loc::Key::GoogleEmailClientIdDescription);
         let is_dark = self.is_dark();
         let owner = Self::window_hwnd(window);
         run_modal_then(
             cx,
-            move || prompt::ask_name(owner, is_dark, &title, &hint, &current),
+            move || prompt::ask_name(owner, is_dark, title, hint, &current),
             move |this, entered, cx| {
                 let Some(entered) = entered else {
                     return;
@@ -167,7 +170,8 @@ impl SettingsView {
                     this.settings.clear_google_email_client_id();
                 } else {
                     let Some(client_id) = settings::normalized_google_client_id(value) else {
-                        this.email_status = Some(loc::t("GoogleEmailClientIdInvalid"));
+                        this.email_status =
+                            Some(loc::t(loc::Key::GoogleEmailClientIdInvalid).to_owned());
                         cx.notify();
                         return;
                     };
@@ -196,7 +200,7 @@ impl SettingsView {
         };
         self.email_connect_focus.focus(window, cx);
         self.email_connecting = true;
-        self.email_status = Some(loc::t("EmailConnecting"));
+        self.email_status = Some(loc::t(loc::Key::EmailConnecting).to_owned());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -217,7 +221,8 @@ impl SettingsView {
                     }
                     Err(state) => {
                         view.refresh_email_account_summary();
-                        view.email_status = Some(loc::t(widgets::email_activity_state_key(state)));
+                        view.email_status =
+                            Some(loc::t(widgets::email_activity_state_key(state)).to_owned());
                     }
                 }
                 cx.notify();
@@ -231,7 +236,7 @@ impl SettingsView {
             return;
         }
         if self.email_client_id_changed {
-            self.email_status = Some(loc::t("EmailClientIdChanged"));
+            self.email_status = Some(loc::t(loc::Key::EmailClientIdChanged).to_owned());
             cx.notify();
             return;
         }
@@ -252,7 +257,7 @@ impl SettingsView {
         let client_id = self.settings.email_client_id();
         let Some(client_id) = settings::normalized_microsoft_client_id(&client_id) else {
             self.email_consent_open = false;
-            self.email_status = Some(loc::t("EmailClientIdMissing"));
+            self.email_status = Some(loc::t(loc::Key::EmailClientIdMissing).to_owned());
             cx.notify();
             return;
         };
@@ -260,7 +265,7 @@ impl SettingsView {
         self.email_consent_open = false;
         self.email_connect_focus.focus(window, cx);
         self.email_connecting = true;
-        self.email_status = Some(loc::t("EmailConnecting"));
+        self.email_status = Some(loc::t(loc::Key::EmailConnecting).to_owned());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -281,7 +286,8 @@ impl SettingsView {
                     }
                     Err(state) => {
                         view.refresh_email_account_summary();
-                        view.email_status = Some(loc::t(widgets::email_activity_state_key(state)));
+                        view.email_status =
+                            Some(loc::t(widgets::email_activity_state_key(state)).to_owned());
                     }
                 }
                 cx.notify();
@@ -297,7 +303,7 @@ impl SettingsView {
         let outlook_ok = widgets::telemetry::disconnect_outlook_accounts();
         let gmail_ok = widgets::telemetry::disconnect_gmail_accounts();
         if !outlook_ok || !gmail_ok {
-            self.email_status = Some(loc::t("EmailFailed"));
+            self.email_status = Some(loc::t(loc::Key::EmailFailed).to_owned());
             cx.notify();
             return;
         }
@@ -305,7 +311,7 @@ impl SettingsView {
         self.email_credentials_present = false;
         self.email_client_id_changed = false;
         self.settings.mark_email_credentials_changed();
-        self.email_status = Some(loc::t("EmailNotConnected"));
+        self.email_status = Some(loc::t(loc::Key::EmailNotConnected).to_owned());
         self.auto_save(cx);
         cx.notify();
     }
@@ -318,7 +324,7 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let writable = self.settings_unreadable.is_none();
         let gmail_connect_button =
-            Button::with_id("gmail-account-connect", loc::t("EmailConnectGmail"))
+            Button::with_id("gmail-account-connect", loc::t(loc::Key::EmailConnectGmail))
                 .variant(PlainButtonVariant::Secondary)
                 .size(PlainButtonSize::Md)
                 .disabled(!writable || self.email_connecting)
@@ -327,21 +333,24 @@ impl SettingsView {
                     cx.listener(|this, _, window, cx| this.connect_gmail_account_flow(window, cx)),
                 );
         let connect_enabled = writable && !self.email_connecting && !self.email_client_id_changed;
-        let connect_button = Button::with_id("email-account-connect", loc::t("EmailConnect"))
-            .variant(PlainButtonVariant::Solid)
-            .size(PlainButtonSize::Md)
-            .disabled(!connect_enabled)
-            .focus_handle(self.email_connect_focus.clone())
-            // PlainUI keeps a disabled button with an explicit focus handle in the
-            // tab order; drop it so Tab skips the inactive Connect button.
-            .customize(move |element| {
-                if connect_enabled {
-                    element
-                } else {
-                    element.tab_stop(false)
-                }
-            })
-            .on_click(cx.listener(|this, _, window, cx| this.begin_email_connection(window, cx)));
+        let connect_button =
+            Button::with_id("email-account-connect", loc::t(loc::Key::EmailConnect))
+                .variant(PlainButtonVariant::Solid)
+                .size(PlainButtonSize::Md)
+                .disabled(!connect_enabled)
+                .focus_handle(self.email_connect_focus.clone())
+                // PlainUI keeps a disabled button with an explicit focus handle in the
+                // tab order; drop it so Tab skips the inactive Connect button.
+                .customize(move |element| {
+                    if connect_enabled {
+                        element
+                    } else {
+                        element.tab_stop(false)
+                    }
+                })
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.begin_email_connection(window, cx)),
+                );
         let disconnect_button = Button::with_id(
             "email-account-disconnect",
             loc::t(email_disconnect_label_key(
@@ -368,12 +377,9 @@ impl SettingsView {
         let account_description = if let Some(status) = &self.email_status {
             status.clone()
         } else if !self.email_accounts.is_empty() {
-            loc::t_fmt(
-                "EmailConnectedAccounts",
-                &[&self.email_accounts.len().to_string()],
-            )
+            loc::t(loc::Key::EmailConnectedAccounts.arg(&self.email_accounts.len().to_string()))
         } else {
-            loc::t("EmailNotConnected")
+            loc::t(loc::Key::EmailNotConnected).to_owned()
         };
         let mut rows = if self.page == SettingsPage::AiAccounts {
             vec![
@@ -381,7 +387,7 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E77B}"),
-                    loc::t("GitHubActivityAccount"),
+                    loc::t(loc::Key::GitHubActivityAccount),
                     Some(account_description.into()),
                     account_controls,
                     SettingRowLayout::Inline,
@@ -389,7 +395,7 @@ impl SettingsView {
                 .into_any_element(),
             ]
         } else {
-            vec![self.account_link_row("email", loc::t("WidgetEmail"), t, cx)]
+            vec![self.account_link_row("email", loc::t(loc::Key::WidgetEmail).to_owned(), t, cx)]
         };
         if self.page == SettingsPage::AiAccounts {
             for account in &self.email_accounts {
@@ -432,13 +438,13 @@ impl SettingsView {
             if self.email_advanced_open {
                 let client_id = self.settings.custom_email_client_id();
                 let client_id_description = if client_id.is_none() {
-                    loc::t("EmailClientIdDescription")
+                    loc::t(loc::Key::EmailClientIdDescription)
                 } else {
-                    loc::t("EmailClientIdConfigured")
+                    loc::t(loc::Key::EmailClientIdConfigured)
                 };
                 let client_id_button = Button::with_id(
                     "email-client-id-configure",
-                    loc::t("EmailConfigureClientId"),
+                    loc::t(loc::Key::EmailConfigureClientId),
                 )
                 .variant(PlainButtonVariant::Secondary)
                 .size(PlainButtonSize::Md)
@@ -447,13 +453,13 @@ impl SettingsView {
                 .on_click(cx.listener(|this, _, window, cx| this.edit_email_client_id(window, cx)));
                 let google_client_id = self.settings.custom_google_email_client_id();
                 let google_client_id_description = if google_client_id.is_none() {
-                    loc::t("GoogleEmailClientIdDescription")
+                    loc::t(loc::Key::GoogleEmailClientIdDescription)
                 } else {
-                    loc::t("EmailClientIdConfigured")
+                    loc::t(loc::Key::EmailClientIdConfigured)
                 };
                 let google_client_id_button = Button::with_id(
                     "google-email-client-id-configure",
-                    loc::t("EmailConfigureClientId"),
+                    loc::t(loc::Key::EmailConfigureClientId),
                 )
                 .variant(PlainButtonVariant::Secondary)
                 .size(PlainButtonSize::Md)
@@ -468,7 +474,7 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8D7}"),
-                        loc::t("EmailClientId"),
+                        loc::t(loc::Key::EmailClientId),
                         Some(client_id_description.into()),
                         client_id_button,
                         SettingRowLayout::Inline,
@@ -478,7 +484,7 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8D7}"),
-                        loc::t("GoogleEmailClientId"),
+                        loc::t(loc::Key::GoogleEmailClientId),
                         Some(google_client_id_description.into()),
                         google_client_id_button,
                         SettingRowLayout::Inline,
@@ -491,15 +497,20 @@ impl SettingsView {
         if self.page != SettingsPage::AiAccounts {
             let refresh_options = [5_u32, 15, 30, 60]
                 .into_iter()
-                .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
+                .map(|minutes| {
+                    (
+                        loc::t(loc::Key::MinutesShort.arg(&minutes.to_string())),
+                        minutes,
+                    )
+                })
                 .collect();
             rows.push(
                 self.setting_row(
                     None,
                     t,
                     Some("\u{E895}"),
-                    loc::t("GitHubActivityRefresh"),
-                    Some(loc::t("EmailRefreshDescription").into()),
+                    loc::t(loc::Key::GitHubActivityRefresh),
+                    Some(loc::t(loc::Key::EmailRefreshDescription).into()),
                     self.enum_dropdown(
                         "email-refresh-interval",
                         t,
@@ -520,8 +531,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E7F4}"),
-                    loc::t("EmailUnreadOnly"),
-                    Some(loc::t("EmailUnreadOnlyDescription").into()),
+                    loc::t(loc::Key::EmailUnreadOnly),
+                    Some(loc::t(loc::Key::EmailUnreadOnlyDescription).into()),
                     div(),
                     SettingRowLayout::Inline,
                 )
@@ -532,8 +543,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E8A5}"),
-                    loc::t("EmailPreviewsUnavailable"),
-                    Some(loc::t("EmailPreviewsUnavailableDescription").into()),
+                    loc::t(loc::Key::EmailPreviewsUnavailable),
+                    Some(loc::t(loc::Key::EmailPreviewsUnavailableDescription).into()),
                     div(),
                     SettingRowLayout::Inline,
                 )
@@ -599,7 +610,7 @@ impl SettingsView {
             );
         let modal = modal.child(
             div().flex_shrink_0().mt(px(10.0)).child(
-                Typography::title(loc::t("EmailConsentTitle"))
+                Typography::title(loc::t(loc::Key::EmailConsentTitle))
                     .weight(Weight::SemiBold)
                     .color(SemanticColor::Foreground)
                     .style(
@@ -624,7 +635,7 @@ impl SettingsView {
                 .flex_col()
                 .gap(px(14.0))
                 .child(
-                    Typography::new(loc::t("EmailConsentBody"))
+                    Typography::new(loc::t(loc::Key::EmailConsentBody))
                         .color(SemanticColor::Foreground)
                         .style(
                             Style::new()
@@ -633,11 +644,12 @@ impl SettingsView {
                         ),
                 )
                 .child(
-                    Typography::caption(loc::t("EmailPreviewsUnavailableDescription")).style(
-                        Style::new()
-                            .font_size(fonts::scaled_role_size(TypeRole::Caption))
-                            .line_height(fonts::scaled_role_line_height(TypeRole::Caption)),
-                    ),
+                    Typography::caption(loc::t(loc::Key::EmailPreviewsUnavailableDescription))
+                        .style(
+                            Style::new()
+                                .font_size(fonts::scaled_role_size(TypeRole::Caption))
+                                .line_height(fonts::scaled_role_line_height(TypeRole::Caption)),
+                        ),
                 ),
         );
         let cancel_focused = self.email_consent_cancel_focus.is_focused(window);
@@ -650,7 +662,7 @@ impl SettingsView {
             .child(email_consent_action_button(
                 "email-consent-cancel",
                 t,
-                loc::t("Cancel"),
+                loc::t(loc::Key::Cancel),
                 self.email_consent_cancel_focus.clone(),
                 cancel_focused,
                 cx.listener(|this, _, window, cx| {
@@ -662,7 +674,7 @@ impl SettingsView {
             .child(email_consent_action_button(
                 "email-consent-continue",
                 t,
-                loc::t("EmailConsentContinue"),
+                loc::t(loc::Key::EmailConsentContinue),
                 self.email_consent_continue_focus.clone(),
                 continue_focused,
                 cx.listener(|this, _, window, cx| this.connect_email_account(window, cx)),

@@ -272,7 +272,7 @@ fn probe_gsp370_serial(budget: &Budget, cancel: &AtomicBool, emit: &dyn Fn(Wirel
         }
         let write_ms = budget.remaining_ms().min(100);
         if write_ms < 25
-            || overlapped_io(handle.raw(), true, write_ms, &GSP370_BATTERY_REQUEST, None)
+            || overlapped_io(&handle, true, write_ms, &GSP370_BATTERY_REQUEST, None)
                 .is_none_or(|n| n == 0)
         {
             continue;
@@ -289,7 +289,7 @@ fn probe_gsp370_serial(budget: &Budget, cancel: &AtomicBool, emit: &dyn Fn(Wirel
             if slice_ms < 20 {
                 break;
             }
-            if let Some(n) = overlapped_io(handle.raw(), false, slice_ms, &[], Some(&mut chunk))
+            if let Some(n) = overlapped_io(&handle, false, slice_ms, &[], Some(&mut chunk))
                 && n > 0
             {
                 acc.extend_from_slice(&chunk[..n]);

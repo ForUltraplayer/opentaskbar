@@ -1,3 +1,4 @@
+use super::poll::ProbeQueue;
 use super::*;
 
 #[test]
@@ -135,6 +136,49 @@ fn reads_reference_bom_and_pascalcase_cache_fields() {
 }
 
 #[test]
+fn unchanged_cache_is_not_rewritten() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "ot-wb-unchanged-cache-{}-{unique}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("wireless-battery-cache.json");
+    let mut aggregator =
+        WirelessBatteryAggregator::new(AggregatorSettings::default()).with_cache_path(path.clone());
+    let now = Instant::now();
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let id = "hid:0040:0001";
+    aggregator.cache.insert(
+        physical_key(id),
+        BatteryReading::new(id, "Mouse", 55, false, BatterySource::Bluetooth),
+    );
+    aggregator.save_at(now, wall);
+    let first_modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    aggregator.save_at(now, wall);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        first_modified,
+        "an unchanged document must not be rewritten"
+    );
+
+    // A changed reading still persists.
+    aggregator.cache.get_mut(&physical_key(id)).unwrap().level = 42;
+    aggregator.save_at(now, wall);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("\"BatteryLevel\":42"), "{saved}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn reference_timestamp_parser_handles_offsets() {
     assert_eq!(
         reference_timestamp_secs("2026-11-27T12:34:56+00:00"),
@@ -262,6 +306,112 @@ fn steelseries_step_scaling_and_protocol_parsing() {
     assert!((parsed.level - 1.0).abs() < f32::EPSILON);
     assert!(parsed.connected && !parsed.charging);
     assert_eq!(parsed.spare, Some(0.5));
+}
+
+#[test]
+fn probe_queue_hands_every_source_to_exactly_one_worker() {
+    // The bounded fan-out replaced one thread per source: every enabled source must
+    // still be probed exactly once per poll, however many workers drain the queue.
+    let sources = ALL_SOURCES.to_vec();
+    let queue = Arc::new(ProbeQueue::new(sources.clone()));
+    let popped = Arc::new(Mutex::new(Vec::new()));
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let queue = Arc::clone(&queue);
+            let popped = Arc::clone(&popped);
+            std::thread::spawn(move || {
+                while let Some(source) = queue.pop() {
+                    popped.lock().unwrap().push(source);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let mut popped = popped.lock().unwrap().clone();
+    popped.sort_by_key(|source| *source as usize);
+    let mut expected = sources;
+    expected.sort_by_key(|source| *source as usize);
+    assert_eq!(popped, expected, "each source must be dispatched once");
+}
+
+#[test]
+fn probe_queue_stops_dispatching_after_cancel() {
+    let queue = ProbeQueue::new(vec![BatterySource::XInput, BatterySource::RazerHid]);
+    assert_eq!(queue.pop(), Some(BatterySource::XInput));
+    queue.cancel();
+    assert_eq!(
+        queue.pop(),
+        None,
+        "a cancelled poll must not start more probes"
+    );
+}
+
+fn test_reading(id: &str, sampled_at: Instant) -> WirelessReading {
+    WirelessReading {
+        id: id.to_owned(),
+        name: "Sync batch device".to_owned(),
+        level_01: 0.5,
+        sampled_at,
+        is_connected: false,
+        is_charging: false,
+        source: BatterySource::StandardHid,
+        stale: true,
+        device_kind: WirelessDeviceKind::Mouse,
+        secondary_level: None,
+    }
+}
+
+#[test]
+fn expired_cache_entries_are_tombstoned_after_the_cache_lock_is_released() {
+    let reading = test_reading(
+        "test:sync-batch:expired",
+        Instant::now()
+            .checked_sub(STALE_WINDOW + Duration::from_secs(1))
+            .expect("the test clock is past the stale window"),
+    );
+    let key = canonical_key(&reading);
+    lock_cache().insert(
+        key.clone(),
+        CachedReading {
+            sampled_at: reading.sampled_at,
+            reading,
+        },
+    );
+    lock_tombstones().remove(&key);
+
+    let _ = cached_snapshot();
+
+    assert!(!lock_cache().contains_key(&key), "expired entry evicted");
+    assert!(
+        lock_tombstones().contains(&key),
+        "evicted key remembered so it cannot be resurrected"
+    );
+    lock_tombstones().remove(&key);
+}
+
+#[test]
+fn a_tombstoned_stale_report_is_not_resurrected_and_a_live_one_clears_it() {
+    let retained = test_reading("test:sync-batch:tombstone", Instant::now());
+    let key = canonical_key(&retained);
+    lock_cache().remove(&key);
+    lock_tombstones().insert(key.clone());
+
+    // A stale re-report is dropped instead of seeding the cache again.
+    let reported = finalize(vec![retained.clone()]);
+    assert!(reported.iter().all(|r| canonical_key(r) != key));
+    assert!(!lock_cache().contains_key(&key));
+
+    // A live reading clears the tombstone and is published.
+    let mut live = retained;
+    live.is_connected = true;
+    live.stale = false;
+    let reported = finalize(vec![live]);
+    assert!(reported.iter().any(|r| canonical_key(r) == key));
+    assert!(!lock_tombstones().contains(&key));
+
+    lock_cache().remove(&key);
 }
 
 fn nova_pro_collection(

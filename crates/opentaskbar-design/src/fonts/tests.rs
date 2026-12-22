@@ -8,7 +8,16 @@ fn native_face_is_non_empty_and_list_has_fallbacks() {
     let list = ui_family_list();
     assert!(list.starts_with(INTER_FAMILY), "{list}");
     assert!(list.contains(','), "{list}");
-    assert!(list.to_ascii_lowercase().contains("arial"), "{list}");
+    for expected in [
+        "Segoe UI",
+        "Nirmala UI",
+        "Yu Gothic UI",
+        "Microsoft YaHei UI",
+        "Microsoft JhengHei UI",
+        "Malgun Gothic",
+    ] {
+        assert!(list.contains(expected), "{list} missing {expected}");
+    }
     assert_eq!(ui_locale().len(), 5);
 }
 
@@ -71,6 +80,21 @@ fn installed_fonts_contains_system_face() {
             .iter()
             .any(|f| f.eq_ignore_ascii_case(system_menu_face()))
     );
+}
+
+#[test]
+fn family_membership_agrees_with_the_full_installed_list() {
+    let list = installed_fonts();
+    for family in list.iter().take(8) {
+        assert!(
+            font_family_installed(family),
+            "membership probe missed {family:?}"
+        );
+        let canonical = installed_family(family).expect("canonical name for an installed family");
+        assert!(canonical.eq_ignore_ascii_case(family));
+    }
+    assert!(!font_family_installed("OpenTaskbar Missing Family"));
+    assert_eq!(installed_family("OpenTaskbar Missing Family"), None);
 }
 
 #[test]

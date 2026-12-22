@@ -29,4 +29,5 @@ pub mod session;
 pub mod taskbar;
 pub mod tracker;
 pub mod watchdog;
+pub mod window_events;
 pub mod window_rules;

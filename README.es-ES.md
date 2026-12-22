@@ -84,7 +84,7 @@ La propia ventana de Ajustes tiene un aspecto plano y neutro: esquinas pequeñas
 
 Necesitas Windows 10 (versión 2004 o posterior) o Windows 11. Consulta [Instalación](docs/guides/installing.md) para transformaciones de idioma, despliegue silencioso y notas de gestores de paquetes.
 
-Para cambiar el idioma o el aspecto, abre **Ajustes → Apariencia**. Hay 15 idiomas, incluido el chino tradicional (Taiwán); consulta [Idiomas](docs/guides/localization.md).
+Para cambiar el idioma o el aspecto, abre **Ajustes → Apariencia**. Hay 25 idiomas, incluido el chino tradicional (Taiwán); consulta [Idiomas](docs/guides/localization.md).
 
 ## Privacidad y licencia
 

@@ -1,8 +1,8 @@
 [build]
 target-dir = "artifacts/cargo"
-# One-shot agent builds never reuse incremental state, and per-worktree
-# incremental caches otherwise grow without bound. Keep it off by default.
-incremental = false
+# Incremental defaults are declared per Cargo profile in the workspace
+# manifest. CI can disable them with CARGO_INCREMENTAL=0 without changing
+# developer or release profile policy.
 
 [alias]
 xtask = "run --locked --quiet -p opentaskbar-xtask --"

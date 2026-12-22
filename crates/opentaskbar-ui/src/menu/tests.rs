@@ -1645,3 +1645,27 @@ fn native_app_commands_do_not_wait_for_the_app() {
         "the app still receives the command"
     );
 }
+
+#[test]
+fn menu_entry_and_option_cow_sizes_stay_bounded() {
+    use std::borrow::Cow;
+    use std::mem::size_of;
+
+    let cow = size_of::<Cow<'static, str>>();
+    let opt_cow = size_of::<Option<Cow<'static, str>>>();
+    let entry = size_of::<MenuEntry>();
+    // String is 24 bytes on 64-bit targets; Option<Cow<'static, str>> can carry
+    // an extra tag word if Cow's discriminant consumes the niche.
+    assert!(
+        cow <= size_of::<String>(),
+        "Cow<'static, str> grew to {cow} bytes"
+    );
+    assert!(
+        opt_cow <= cow + size_of::<usize>(),
+        "Option<Cow<'static, str>> grew to {opt_cow} bytes (Cow={cow})"
+    );
+    assert!(
+        entry <= 96,
+        "MenuEntry grew to {entry} bytes (Option<Cow>={opt_cow})"
+    );
+}

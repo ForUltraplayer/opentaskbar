@@ -46,14 +46,25 @@ fn selects_both_legacy_versioned_and_fixed_short_asset_names() {
         let root: Value = serde_json::from_str(json).unwrap();
         let assets = root["assets"].as_array().unwrap();
         assert_eq!(
-            select_asset(assets, "x64").unwrap()["browser_download_url"],
+            select_asset(assets, "x64", root["tag_name"].as_str().unwrap()).unwrap()["browser_download_url"],
             x64_url
         );
         assert_eq!(
-            select_asset(assets, "x86").unwrap()["browser_download_url"],
+            select_asset(assets, "x86", root["tag_name"].as_str().unwrap()).unwrap()["browser_download_url"],
             x86_url
         );
     }
+}
+
+#[test]
+fn asset_selection_rejects_unbound_executables_and_unversioned_architecture() {
+    let assets: Vec<Value> = serde_json::from_str(
+        r#"[{"name":"OpenTaskbar.exe"},{"name":"OpenTaskbar-x86.exe"},{"name":"OpenTaskbar-v9.9.9-win-x64.exe"},{"name":"Other-x64.exe"}]"#,
+    )
+    .unwrap();
+    assert!(select_asset(&assets, "x64", "v1.2.3").is_none());
+    assert!(select_asset(&assets, "x86", "v1.2.3").is_some());
+    assert_eq!(release_page_for_tag("v1.2.3/../../other"), releases_page());
 }
 
 #[test]

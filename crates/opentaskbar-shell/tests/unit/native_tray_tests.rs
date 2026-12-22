@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+#[ignore = "requires an interactive Windows 11 desktop with a visible XAML taskbar"]
+fn interactive_native_start_is_recognized() {
+    let lease = try_acquire().expect("native taskbar");
+    assert!(query_xaml_start(lease), "UIA query did not recognize Start");
+    assert!(
+        xaml_start_present(&lease),
+        "bounded query did not recognize Start"
+    );
+    let content = primary_content(&lease, 0).expect("primary tray");
+    assert!(
+        content_is_ready_for_replacement(content),
+        "content mask: {content}"
+    );
+}
+
+#[test]
+fn visible_tray_does_not_verify_missing_recorded_content() {
+    let expected = START_CONTENT | TASK_LIST_CONTENT | TASK_BAND_CONTENT;
+    assert!(!content_is_restored(expected, Some(START_CONTENT)));
+    assert!(!content_is_restored(expected, Some(TASK_LIST_CONTENT)));
+    assert!(!content_is_restored(0, None));
+    assert!(content_is_restored(expected, Some(expected)));
+    assert!(!content_is_restored(0, Some(0)));
+    assert!(!content_is_restored(0, Some(START_CONTENT)));
+    assert!(!content_is_restored(START_CONTENT, Some(START_CONTENT)));
+    assert!(content_is_restored(
+        0,
+        Some(START_CONTENT | TASK_BAND_CONTENT)
+    ));
+    assert!(!content_is_restored(
+        XAML_START_CONTENT | TASK_BAND_CONTENT,
+        Some(TASK_BAND_CONTENT)
+    ));
+    assert!(content_is_restored(
+        XAML_START_CONTENT | TASK_BAND_CONTENT,
+        Some(XAML_START_CONTENT | TASK_BAND_CONTENT)
+    ));
+}
+
+#[test]
+fn restored_start_can_change_its_shell_representation() {
+    assert!(content_is_restored(
+        START_CONTENT | TASK_BAND_CONTENT,
+        Some(XAML_START_CONTENT | TASK_BAND_CONTENT)
+    ));
+    assert!(content_is_restored(
+        XAML_START_CONTENT | TASK_BAND_CONTENT,
+        Some(START_CONTENT | TASK_BAND_CONTENT)
+    ));
+    assert!(!content_is_restored(
+        START_CONTENT | TASK_BAND_CONTENT,
+        Some(XAML_START_CONTENT | TASK_LIST_CONTENT)
+    ));
+}
+
+#[test]
+fn replacement_requires_start_and_task_content() {
+    assert!(!content_is_ready_for_replacement(0));
+    assert!(!content_is_ready_for_replacement(START_CONTENT));
+    assert!(!content_is_ready_for_replacement(
+        TASK_LIST_CONTENT | TASK_BAND_CONTENT
+    ));
+    assert!(content_is_ready_for_replacement(
+        START_CONTENT | TASK_LIST_CONTENT
+    ));
+    assert!(content_is_ready_for_replacement(
+        START_CONTENT | TASK_BAND_CONTENT
+    ));
+    assert!(!content_is_ready_for_replacement(XAML_START_CONTENT));
+    assert!(content_is_ready_for_replacement(
+        XAML_START_CONTENT | TASK_BAND_CONTENT
+    ));
+}
+
+#[test]
 fn lease_rejects_our_own_process_and_null_handles() {
     let ours = TaskbarLease {
         hwnd: 1,
@@ -38,4 +113,157 @@ fn only_the_shell_process_owns_the_taskbar() {
     // No shell running: nothing qualifies.
     assert!(!is_shell_owned(2564, 0));
     assert!(!is_shell_owned(0, 0));
+}
+
+fn lease(hwnd: usize, pid: u32) -> TaskbarLease {
+    TaskbarLease { hwnd, pid }
+}
+
+#[test]
+fn discovery_cache_reuses_entries_that_still_validate() {
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = 0;
+    let shell_pid = 4242;
+    for _ in 0..3 {
+        let entries = cache.resolve(
+            |entry| entry.hwnd != 0 && entry.pid == shell_pid,
+            || {
+                discoveries += 1;
+                vec![lease(0x100, shell_pid), lease(0x200, shell_pid)]
+            },
+        );
+        assert_eq!(entries.len(), 2);
+    }
+    // Three lookups, one enumeration: the validated leases were reused.
+    assert_eq!(discoveries, 1);
+}
+
+#[test]
+fn discovery_cache_rediscovers_after_explorer_restart() {
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = 0;
+    let first_shell = 1000;
+    let restarted_shell = 2000;
+    let first = cache.resolve(
+        |entry| entry.pid == first_shell,
+        || {
+            discoveries += 1;
+            vec![lease(0x100, first_shell)]
+        },
+    );
+    assert_eq!(first[0].pid, first_shell);
+    // Explorer restarted: the cached HWND now belongs to the old shell (or is
+    // gone), so the cache must not be served and the new instance is queried.
+    let second = cache.resolve(
+        |entry| entry.pid == restarted_shell,
+        || {
+            discoveries += 1;
+            vec![lease(0x300, restarted_shell)]
+        },
+    );
+    assert_eq!(second[0].hwnd, 0x300);
+    assert_eq!(second[0].pid, restarted_shell);
+    assert_eq!(discoveries, 2);
+}
+
+#[test]
+fn discovery_cache_rediscovers_when_a_cached_handle_dies() {
+    use std::cell::Cell;
+    let alive = Cell::new(0x100usize);
+    let discoveries = Cell::new(0u32);
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let resolve = |cache: &mut ValidatedCache<TaskbarLease>| {
+        cache.resolve(
+            |entry| entry.hwnd == alive.get(),
+            || {
+                discoveries.set(discoveries.get() + 1);
+                vec![lease(alive.get(), 4242)]
+            },
+        )
+    };
+    assert_eq!(resolve(&mut cache)[0].hwnd, 0x100);
+    assert_eq!(resolve(&mut cache)[0].hwnd, 0x100);
+    assert_eq!(discoveries.get(), 1);
+    // The tray was destroyed and its handle recycled to a different window.
+    alive.set(0x300);
+    assert_eq!(resolve(&mut cache)[0].hwnd, 0x300);
+    assert_eq!(discoveries.get(), 2);
+}
+
+#[test]
+fn primary_cache_reuses_a_valid_lease_and_rediscovers_a_stale_one() {
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = 0;
+    let first = cache.resolve_one(
+        |entry| entry.hwnd == 0x100,
+        || {
+            discoveries += 1;
+            Some(lease(0x100, 4242))
+        },
+    );
+    assert_eq!(first.map(|entry| entry.hwnd), Some(0x100));
+    let again = cache.resolve_one(
+        |entry| entry.hwnd == 0x100,
+        || {
+            discoveries += 1;
+            Some(lease(0x100, 4242))
+        },
+    );
+    assert_eq!(again.map(|entry| entry.hwnd), Some(0x100));
+    assert_eq!(discoveries, 1);
+    // The cached HWND was recycled: validation fails and discovery runs again.
+    let replaced = cache.resolve_one(
+        |entry| entry.hwnd == 0x300,
+        || {
+            discoveries += 1;
+            Some(lease(0x300, 4242))
+        },
+    );
+    assert_eq!(replaced.map(|entry| entry.hwnd), Some(0x300));
+    assert_eq!(discoveries, 2);
+}
+
+#[test]
+fn discovery_cache_retries_an_empty_shell() {
+    // Explorer restarting: no tray exists yet. An empty discovery must not be
+    // cached as "no trays", or every later lookup would keep returning none.
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = 0;
+    for _ in 0..2 {
+        let found = cache.resolve(
+            |_| false,
+            || {
+                discoveries += 1;
+                Vec::new()
+            },
+        );
+        assert!(found.is_empty());
+    }
+    assert_eq!(discoveries, 2);
+}
+
+#[test]
+fn discovery_cache_invalidation_forces_rediscovery() {
+    fn resolve(cache: &mut ValidatedCache<TaskbarLease>, discoveries: &mut u32) -> usize {
+        cache
+            .resolve(
+                |_| true,
+                || {
+                    *discoveries += 1;
+                    vec![lease(0x100, 4242)]
+                },
+            )
+            .len()
+    }
+
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = 0;
+    assert_eq!(resolve(&mut cache, &mut discoveries), 1);
+    assert_eq!(resolve(&mut cache, &mut discoveries), 1);
+    assert_eq!(discoveries, 1);
+    // TaskbarCreated / display change / session change: even a lease that
+    // would still validate must be dropped in favour of fresh discovery.
+    cache.invalidate();
+    assert_eq!(resolve(&mut cache, &mut discoveries), 1);
+    assert_eq!(discoveries, 2);
 }

@@ -7,7 +7,6 @@
 //! runs before the widget is enabled; the runtime state is owned by `widgets::model`.
 
 use crate::telemetry::*;
-use opentaskbar_platform::connectivity::SpawnInherited as _;
 
 /// One of the six daily prayer timetable boundaries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, PartialOrd, Ord)]
@@ -52,7 +51,7 @@ impl PrayerPeriod {
     }
 
     pub fn localized(self) -> String {
-        loc::t(self.locale_key()).clone()
+        loc::t(self.locale_key()).to_owned()
     }
 
     /// Aladhan `timings` JSON field of this boundary.
@@ -263,9 +262,9 @@ pub fn format_prayer_time(utc_min: i64, offset_min: i16, use_24_hour: bool) -> S
         format!("{h:02}:{m:02}")
     } else {
         let am_pm = if h < 12 {
-            loc::t("ClockAm")
+            loc::t(loc::Key::ClockAm)
         } else {
-            loc::t("ClockPm")
+            loc::t(loc::Key::ClockPm)
         };
         let h12 = match h % 12 {
             0 => 12,
@@ -548,16 +547,13 @@ pub fn prayer_remaining_text(settings: &DockSettings, remaining_min: u16) -> Str
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !show_hours {
-        return loc::t_fmt("PrayerRemaining", &[&remaining_min.to_string()]);
+        return loc::t(loc::Key::PrayerRemaining.args(&[&remaining_min.to_string()]));
     }
     let (hours, minutes) = (remaining_min / 60, remaining_min % 60);
     if hours == 0 {
-        loc::t_fmt("PrayerRemainingMinutesLeft", &[&minutes.to_string()])
+        loc::t(loc::Key::PrayerRemainingMinutesLeft.args(&[&minutes.to_string()]))
     } else {
-        loc::t_fmt(
-            "PrayerRemainingHoursLeft",
-            &[&hours.to_string(), &minutes.to_string()],
-        )
+        loc::t(loc::Key::PrayerRemainingHoursLeft.args(&[&hours.to_string(), &minutes.to_string()]))
     }
 }
 
@@ -992,14 +988,25 @@ pub enum PrayerStore {
 }
 
 impl PrayerRuntime {
+    /// Reads the matching two-day pair from disk without touching a runtime, so a
+    /// caller can do the file I/O before taking the runtime lock.
+    #[must_use]
+    pub fn read_disk_cache(store: PrayerStore, key: &PrayerRefreshKey) -> Option<PrayerCache> {
+        match store {
+            PrayerStore::PerLocation => load_prayer_cache_for(&key.country, &key.city, key.method),
+            PrayerStore::Legacy => load_prayer_cache(&key.country, &key.city, key.method),
+        }
+    }
+
+    /// Publishes a cache read by [`Self::read_disk_cache`], dropping any prior error.
+    pub fn apply_disk_cache(&mut self, cache: Option<PrayerCache>) {
+        self.cache = cache;
+        self.error = None;
+    }
+
     /// Loads the matching two-day pair from disk for a selection (startup consumption).
     pub fn load_from_disk(&mut self, key: &PrayerRefreshKey) {
-        self.cache = if self.store == PrayerStore::PerLocation {
-            load_prayer_cache_for(&key.country, &key.city, key.method)
-        } else {
-            load_prayer_cache(&key.country, &key.city, key.method)
-        };
-        self.error = None;
+        self.apply_disk_cache(Self::read_disk_cache(self.store, key));
     }
 
     /// `true` when a manual refresh request is accepted: cooldown elapsed and not already
@@ -1217,9 +1224,9 @@ pub fn request_prayer_refresh_with<F>(
         return;
     };
     let on_notify = Arc::new(on_notify);
-    let spawned = std::thread::Builder::new()
-        .name("opentaskbar-prayer".to_owned())
-        .spawn_inherited({
+    let spawned = spawn_named(
+        "opentaskbar-prayer".to_owned(),
+        Box::new({
             let state = Arc::clone(state);
             let on_notify = Arc::clone(&on_notify);
             move || {
@@ -1270,8 +1277,9 @@ pub fn request_prayer_refresh_with<F>(
                     return;
                 }
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
     if !spawned {
         release_prayer_claim(state);
         on_notify();

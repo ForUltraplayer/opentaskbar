@@ -24,6 +24,7 @@ pub mod atmosphere;
 pub mod atmosphere_motif;
 pub mod chip_spec;
 pub mod context_menu;
+pub mod direction;
 #[cfg(feature = "gpui")]
 pub mod drag;
 pub mod file_thumbnail;

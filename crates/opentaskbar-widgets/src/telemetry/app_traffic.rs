@@ -79,6 +79,21 @@ impl AppTrafficTracker {
         samples: &[(u32, u64, u64)],
         mut identify: impl FnMut(u32) -> AppIdentity,
     ) {
+        let identities: Vec<AppIdentity> =
+            samples.iter().map(|&(pid, _, _)| identify(pid)).collect();
+        self.update_with_identities(now, samples, &identities);
+    }
+
+    /// [`Self::update`] with the process identities already resolved:
+    /// `identities[i]` belongs to `samples[i]`. Lets a caller do the expensive
+    /// identity lookup off the thread that owns the tracker.
+    pub fn update_with_identities(
+        &mut self,
+        now: Instant,
+        samples: &[(u32, u64, u64)],
+        identities: &[AppIdentity],
+    ) {
+        debug_assert_eq!(samples.len(), identities.len());
         let started = *self.started.get_or_insert(now);
         let baseline_only = self.last.is_none();
         let elapsed = self.last.map_or(0.0, |last| {
@@ -89,8 +104,7 @@ impl AppTrafficTracker {
 
         let mut deltas: HashMap<String, (u64, u64)> = HashMap::new();
         let mut live: HashMap<u32, ProcessCounters> = HashMap::with_capacity(samples.len());
-        for &(pid, received, sent) in samples {
-            let curr_id = identify(pid);
+        for (&(pid, received, sent), curr_id) in samples.iter().zip(identities) {
             let (app, delta) = if let Some(previous) = self.processes.remove(&pid) {
                 // A counter that went down belongs to a restarted monitor: all of it is new.
                 // Also check if the exe_path changed for this PID — if so, treat it as a

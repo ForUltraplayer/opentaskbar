@@ -1,4 +1,5 @@
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
+use crate::dock::dcomp::counters::{Counter, record};
 use crate::dock::dcomp::*;
 use opentaskbar_ui::motion::{MotionChannel, MotionPreset, ScalarSpringParams};
 use windows::Win32::Graphics::DirectComposition::{
@@ -141,6 +142,10 @@ pub(crate) const TOOLTIP_MIN_H_DIPS: f32 = 26.0;
 pub(crate) const TOOLTIP_TEXT_PAD_DIPS: f32 = 11.0;
 pub(crate) const TOOLTIP_V_PAD_DIPS: f32 = 10.0;
 pub(crate) const TOOLTIP_RADIUS_DIPS: f32 = 8.0;
+/// Probe height for measuring a tooltip's text: tall enough that
+/// `DWRITE_TEXT_METRICS` reports every explicit line of a multi-line label
+/// instead of clipping the layout box before the pill height is derived.
+const TOOLTIP_PROBE_H_DIPS: f32 = 4096.0;
 
 impl DcompEngine {
     pub(crate) fn draw_surface(
@@ -159,8 +164,44 @@ impl DcompEngine {
                 DXGI_ALPHA_MODE_PREMULTIPLIED,
             )?
         };
+        record(Counter::SurfaceCreated);
+        self.paint_into(&surface, w, h, draw_fn)?;
+        Ok(surface)
+    }
+
+    /// Repaints an existing surface in place. Only valid for the same pixel
+    /// size the surface was created with; callers own that invariant.
+    pub(crate) fn repaint_surface(
+        &self,
+        surface: &IDCompositionSurface,
+        width: u32,
+        height: u32,
+        draw_fn: impl FnOnce(&ID2D1DeviceContext, f32, f32) -> Result<()>,
+    ) -> Result<()> {
+        let res = self.paint_into(surface, width.max(1), height.max(1), draw_fn);
+        if res.is_ok() {
+            // An in-place surface repaint does not call `SetContent`, so mark the
+            // engine dirty to guarantee `commit_if_dirty()` flushes the new frame.
+            self.dirty.set(true);
+        }
+        res
+    }
+
+    fn paint_into(
+        &self,
+        surface: &IDCompositionSurface,
+        w: u32,
+        h: u32,
+        draw_fn: impl FnOnce(&ID2D1DeviceContext, f32, f32) -> Result<()>,
+    ) -> Result<()> {
         let mut offset = POINT::default();
-        let dc: ID2D1DeviceContext = unsafe { surface.BeginDraw(None, &mut offset)? };
+        let dc: ID2D1DeviceContext = match unsafe { surface.BeginDraw(None, &mut offset) } {
+            Ok(dc) => dc,
+            Err(error) => {
+                self.note_failure(&error);
+                return Err(error);
+            }
+        };
         unsafe {
             dc.SetDpi(96.0, 96.0);
             dc.SetTextAntialiasMode(
@@ -176,14 +217,15 @@ impl DcompEngine {
         }
         let draw_res = draw_fn(&dc, w as f32, h as f32);
         let end_res = unsafe { surface.EndDraw() };
+        record(Counter::SurfaceRepainted);
         if let Err(ref err) = end_res {
+            self.note_failure(err);
             opentaskbar_core::log::error(format!(
                 "DirectComposition EndDraw failed ({w}x{h}): {err}"
             ));
         }
         draw_res?;
-        end_res?;
-        Ok(surface)
+        end_res
     }
 
     /// Creates a 3-piece horizontal pill (left cap, 1px stretchable center, right cap) so
@@ -201,128 +243,22 @@ impl DcompEngine {
         border_width_dips: f32,
         flat: bool,
     ) -> Result<PillNodes> {
+        let paint = PillPaint::new(
+            radius_px,
+            pill_h_px,
+            bg,
+            border,
+            dpi,
+            border_width_dips,
+            flat,
+        );
         let h = pill_h_px.ceil().max(4.0) as u32;
-        let r = radius_px.clamp(0.0, (pill_h_px * 0.5).max(0.0));
-        let cap_w = (r.ceil() as u32).max(2);
-        // Specular hairline thickness: never below one device pixel, so the
-        // highlight stays visible at sub-100% dock scales.
-        let bw = dpi.max(1.0);
-        let stroke_w = (border_width_dips * dpi).max(0.0);
-        // The fill owns the whole surface; the border stroke is centered on its
-        // own inner path so it never pulls the fill inward (BUG-01).
-        let stroke_half = stroke_w * 0.5;
-        let is_dark = (u16::from(bg.0) + u16::from(bg.1) + u16::from(bg.2)) < 384;
-        let top_bg = if flat {
-            color_rgba(bg.0, bg.1, bg.2, bg.3)
-        } else {
-            color_rgba(
-                bg.0.saturating_add(if is_dark { 10 } else { 6 }),
-                bg.1.saturating_add(if is_dark { 10 } else { 6 }),
-                bg.2.saturating_add(if is_dark { 12 } else { 6 }),
-                bg.3,
-            )
-        };
-        let bot_bg = color_rgba(bg.0, bg.1, bg.2, bg.3);
-        let bd_col = color_rgba(border.0, border.1, border.2, border.3);
-        let spec_alpha = if flat || bg.3 <= 0.0 {
-            0.0_f32
-        } else if is_dark {
-            0.14_f32
-        } else {
-            0.72_f32
-        };
-        let spec_col = color_rgba(0xff, 0xff, 0xff, spec_alpha);
+        let cap_w = (paint.r.ceil() as u32).max(2);
 
-        let make_spec_grad = |dc: &ID2D1DeviceContext, fh: f32| unsafe {
-            linear_grad_brush(
-                dc,
-                (0.0, bw),
-                (0.0, (fh * 0.62).max(bw + 1.0)),
-                &[
-                    (0.0, color_rgba(0xff, 0xff, 0xff, spec_alpha)),
-                    (0.55, color_rgba(0xff, 0xff, 0xff, spec_alpha * 0.36)),
-                    (1.0, color_rgba(0xff, 0xff, 0xff, 0.0)),
-                ],
-            )
-        };
-        let make_grad = |dc: &ID2D1DeviceContext, fh: f32| unsafe {
-            linear_grad_brush(dc, (0.0, 0.0), (0.0, fh), &[(0.0, top_bg), (1.0, bot_bg)])
-        };
-        let draw_cap = |is_left: bool| {
-            self.draw_surface(cap_w, h, |dc, w, fh| unsafe {
-                let bg_brush = make_grad(dc, fh)?;
-                let bd_brush = dc.CreateSolidColorBrush(&bd_col, None)?;
-                let spec_brush = make_spec_grad(dc, fh)?;
-                // Fill: the real surface extent (only the pill's own rounded
-                // corners shape it). Specular and stroke: one hairline / half
-                // stroke inside the *outer* edge; the cap's inner edge stays
-                // open so it joins the center piece seamlessly.
-                let (fill_l, fill_r, spec_l, spec_r, stroke_l, stroke_r) = if is_left {
-                    (0.0, w + r * 2.0, bw, w + r * 2.0, stroke_half, w + r * 2.0)
-                } else {
-                    (
-                        -(r * 2.0),
-                        w,
-                        -(r * 2.0),
-                        w - bw,
-                        -(r * 2.0),
-                        w - stroke_half,
-                    )
-                };
-                let rr = rrect(fill_l, 0.0, fill_r, fh, r);
-                let spec_rr = rrect(spec_l, bw, spec_r, fh - bw, (r - bw).max(0.5));
-                let stroke_rr = rrect(
-                    stroke_l,
-                    stroke_half,
-                    stroke_r,
-                    fh - stroke_half,
-                    (r - stroke_half).max(0.5),
-                );
-                dc.PushAxisAlignedClip(
-                    &rect(0.0, 0.0, w, fh),
-                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                );
-                dc.FillRoundedRectangle(&rr, &bg_brush);
-                if spec_alpha > 0.0 {
-                    dc.DrawRoundedRectangle(&spec_rr, &spec_brush, bw, None);
-                }
-                if border.3 > 0.0 && stroke_w > 0.0 {
-                    dc.DrawRoundedRectangle(&stroke_rr, &bd_brush, stroke_w, None);
-                }
-                dc.PopAxisAlignedClip();
-                Ok(())
-            })
-        };
-
-        let left_surf = draw_cap(true)?;
-        let center_surf = self.draw_surface(1, h, |dc, _w, fh| unsafe {
-            let bg_brush = make_grad(dc, fh)?;
-            let bd_brush = dc.CreateSolidColorBrush(&bd_col, None)?;
-            let spec_brush = dc.CreateSolidColorBrush(&spec_col, None)?;
-            dc.FillRectangle(&rect(0.0, 0.0, 1.0, fh), &bg_brush);
-            if spec_alpha > 0.0 {
-                dc.DrawLine(
-                    Vector2 { X: 0.0, Y: bw },
-                    Vector2 { X: 1.0, Y: bw },
-                    &spec_brush,
-                    bw,
-                    None,
-                );
-            }
-            if border.3 > 0.0 && stroke_w > 0.0 {
-                for y in [stroke_half, fh - stroke_half] {
-                    dc.DrawLine(
-                        Vector2 { X: 0.0, Y: y },
-                        Vector2 { X: 1.0, Y: y },
-                        &bd_brush,
-                        stroke_w,
-                        None,
-                    );
-                }
-            }
-            Ok(())
-        })?;
-        let right_surf = draw_cap(false)?;
+        let left_surf = self.draw_surface(cap_w, h, |dc, w, fh| paint.draw_cap(dc, w, fh, true))?;
+        let center_surf = self.draw_surface(1, h, |dc, _w, fh| paint.draw_center(dc, fh))?;
+        let right_surf =
+            self.draw_surface(cap_w, h, |dc, w, fh| paint.draw_cap(dc, w, fh, false))?;
 
         let left = self.create_node()?;
         let center = self.create_node()?;
@@ -349,7 +285,75 @@ impl DcompEngine {
             center,
             right,
             cap_w_px: cap_w as f32,
+            height_px: h,
+            surfaces: [left_surf, center_surf, right_surf],
         })
+    }
+
+    /// Repaints a pill in place. The three visual nodes stay attached to their
+    /// parent; a surface is recreated only when its pixel size changed (pill
+    /// height or the cap radius crossing a device pixel). Returns whether a
+    /// surface was recreated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn repaint_pill_nodes(
+        &self,
+        pill: &mut PillNodes,
+        radius_px: f32,
+        pill_h_px: f32,
+        bg: (u8, u8, u8, f32),
+        border: (u8, u8, u8, f32),
+        dpi: f32,
+        border_width_dips: f32,
+        flat: bool,
+    ) -> bool {
+        let paint = PillPaint::new(
+            radius_px,
+            pill_h_px,
+            bg,
+            border,
+            dpi,
+            border_width_dips,
+            flat,
+        );
+        let h = pill_h_px.ceil().max(4.0) as u32;
+        let cap_w = (paint.r.ceil() as u32).max(2);
+        let recreated = h != pill.height_px || cap_w as f32 != pill.cap_w_px;
+        let pieces: [(u32, bool); 3] = [(cap_w, true), (1, false), (cap_w, false)];
+        for (index, (w, is_left)) in pieces.into_iter().enumerate() {
+            let node = match index {
+                0 => &pill.left,
+                1 => &pill.center,
+                _ => &pill.right,
+            };
+            let draw = |dc: &ID2D1DeviceContext, width: f32, height: f32| match index {
+                0 => paint.draw_cap(dc, width, height, is_left),
+                1 => paint.draw_center(dc, height),
+                _ => paint.draw_cap(dc, width, height, is_left),
+            };
+            if recreated {
+                match self.draw_surface(w, h, draw) {
+                    Ok(surface) => {
+                        node.set_content(Some(&surface));
+                        pill.surfaces[index] = surface;
+                    }
+                    Err(error) => {
+                        opentaskbar_core::log::warn(format!(
+                            "Pill surface recreation failed ({w}x{h}): {error}"
+                        ));
+                        return false;
+                    }
+                }
+            } else if let Err(error) = self.repaint_surface(&pill.surfaces[index], w, h, draw) {
+                opentaskbar_core::log::warn(format!(
+                    "Pill surface repaint failed ({w}x{h}): {error}"
+                ));
+            }
+        }
+        if recreated {
+            pill.height_px = h;
+            pill.cap_w_px = cap_w as f32;
+        }
+        recreated
     }
 
     pub fn create_rounded_rect_surface(
@@ -359,8 +363,23 @@ impl DcompEngine {
         radius: f32,
         rgba: (u8, u8, u8, f32),
     ) -> Result<IDCompositionSurface> {
+        self.draw_surface(width, height, |dc, w, h| {
+            self.paint_rounded_rect(dc, w, h, radius, rgba)
+        })
+    }
+
+    /// Draws a filled rounded rectangle into any compatible surface.
+    pub(crate) fn paint_rounded_rect(
+        &self,
+        dc: &ID2D1DeviceContext,
+        w: f32,
+        h: f32,
+        radius: f32,
+        rgba: (u8, u8, u8, f32),
+    ) -> Result<()> {
         let col = color_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
-        self.draw_surface(width, height, |dc, w, h| unsafe {
+        // SAFETY: the caller supplies a live D2D device context for this surface.
+        unsafe {
             let brush = dc.CreateSolidColorBrush(&col, None)?;
             let rx = radius.min(w * 0.5);
             let ry = radius.min(h * 0.5);
@@ -375,8 +394,8 @@ impl DcompEngine {
                 radiusY: ry,
             };
             dc.FillRoundedRectangle(&rr, &brush);
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
     pub(crate) fn create_keyboard_focus_surface(
@@ -415,57 +434,72 @@ impl DcompEngine {
         opacity: f32,
         frosted: bool,
     ) -> Result<IDCompositionSurface> {
+        self.draw_surface(size_px, size_px, |dc, w, h| {
+            self.paint_icon_bubble(dc, w, h, radius_px, rgb, opacity, frosted)
+        })
+    }
+
+    /// Draws the icon-container bubble into any compatible surface.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_icon_bubble(
+        &self,
+        dc: &ID2D1DeviceContext,
+        w: f32,
+        h: f32,
+        radius_px: f32,
+        rgb: (u8, u8, u8),
+        opacity: f32,
+        frosted: bool,
+    ) -> Result<()> {
         let opacity = opacity.clamp(0.0, 1.0);
         let (red, green, blue) = rgb;
-        self.draw_surface(size_px, size_px, |dc, w, h| {
-            // SAFETY: draw_surface supplies the live D2D device context for this surface.
-            unsafe {
-                let inset = 0.6;
-                let radius = radius_px.min(w * 0.5).min(h * 0.5);
-                let shape = rrect(
-                    inset,
-                    inset,
-                    w - inset,
-                    h - inset,
-                    (radius - inset).max(0.0),
-                );
-                if frosted {
-                    let fill = linear_grad_brush(
-                        dc,
-                        (0.0, 0.0),
-                        (0.0, h),
-                        &[
-                            (
-                                0.0,
-                                color_rgba(
-                                    red.saturating_add(40),
-                                    green.saturating_add(40),
-                                    blue.saturating_add(40),
-                                    opacity,
-                                ),
-                            ),
-                            (1.0, color_rgba(red, green, blue, opacity * 0.7)),
-                        ],
-                    )?;
-                    dc.FillRoundedRectangle(&shape, &fill);
-                } else {
-                    let fill =
-                        dc.CreateSolidColorBrush(&color_rgba(red, green, blue, opacity), None)?;
-                    dc.FillRoundedRectangle(&shape, &fill);
-                }
-                let rim = linear_grad_brush(
+        // SAFETY: the caller supplies a live D2D device context for this surface.
+        unsafe {
+            let inset = 0.6;
+            let radius = radius_px.min(w * 0.5).min(h * 0.5);
+            let shape = rrect(
+                inset,
+                inset,
+                w - inset,
+                h - inset,
+                (radius - inset).max(0.0),
+            );
+            if frosted {
+                let fill = linear_grad_brush(
                     dc,
                     (0.0, 0.0),
                     (0.0, h),
                     &[
-                        (0.0, color_rgba(255, 255, 255, opacity * 0.66)),
-                        (1.0, color_rgba(255, 255, 255, opacity * 0.15)),
+                        (
+                            0.0,
+                            color_rgba(
+                                red.saturating_add(40),
+                                green.saturating_add(40),
+                                blue.saturating_add(40),
+                                opacity,
+                            ),
+                        ),
+                        (1.0, color_rgba(red, green, blue, opacity * 0.7)),
                     ],
                 )?;
-                dc.DrawRoundedRectangle(&shape, &rim, 1.2, None);
-                Ok(())
+                dc.FillRoundedRectangle(&shape, &fill);
+            } else {
+                let fill =
+                    dc.CreateSolidColorBrush(&color_rgba(red, green, blue, opacity), None)?;
+                dc.FillRoundedRectangle(&shape, &fill);
             }
-        })
+            let rim = linear_grad_brush(
+                dc,
+                (0.0, 0.0),
+                (0.0, h),
+                &[
+                    (0.0, color_rgba(255, 255, 255, opacity * 0.66)),
+                    (1.0, color_rgba(255, 255, 255, opacity * 0.15)),
+                ],
+            )?;
+            dc.DrawRoundedRectangle(&shape, &rim, 1.2, None);
+            Ok(())
+        }
     }
 
     /// Layered luminous glass pill backdrop for system shell buttons (Start / Search / Task View /
@@ -480,7 +514,26 @@ impl DcompEngine {
         pressed: bool,
         accent: (u8, u8, u8),
     ) -> Result<IDCompositionSurface> {
-        self.draw_surface(size, size, |dc, w, h| unsafe {
+        self.draw_surface(size, size, |dc, w, h| {
+            self.paint_shell_pill(dc, w, h, radius, base_rgba, is_dark, pressed, accent)
+        })
+    }
+
+    /// Draws the shell hover/press pill into any compatible surface.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_shell_pill(
+        &self,
+        dc: &ID2D1DeviceContext,
+        w: f32,
+        h: f32,
+        radius: f32,
+        base_rgba: (u8, u8, u8, f32),
+        is_dark: bool,
+        pressed: bool,
+        accent: (u8, u8, u8),
+    ) -> Result<()> {
+        // SAFETY: the caller supplies a live D2D device context for this surface.
+        unsafe {
             let rx = radius.min(w * 0.5);
             let ry = radius.min(h * 0.5);
             let rr = D2D1_ROUNDED_RECT {
@@ -567,8 +620,8 @@ impl DcompEngine {
                 ],
             )?;
             dc.DrawRoundedRectangle(&rr, &rim, 1.0, None);
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
     pub fn create_shell_glyph_surface(
@@ -589,9 +642,25 @@ impl DcompEngine {
         is_dark: bool,
         tint: Option<design::tokens::Rgba>,
     ) -> Result<IDCompositionSurface> {
-        let pal = design::active_palette(is_dark);
+        self.draw_surface(size_px, size_px, |dc, w, h| {
+            self.paint_shell_glyph(dc, w, h, kind, is_dark, tint)
+        })
+    }
 
-        self.draw_surface(size_px, size_px, |dc, w, h| unsafe {
+    /// Draws a shell glyph into any compatible square surface.
+    pub(crate) fn paint_shell_glyph(
+        &self,
+        dc: &ID2D1DeviceContext,
+        w: f32,
+        h: f32,
+        kind: ShellGlyph,
+        is_dark: bool,
+        tint: Option<design::tokens::Rgba>,
+    ) -> Result<()> {
+        let pal = design::active_palette(is_dark);
+        // The surface is square; the layout helper takes its pixel size.
+        let size_px = w.round().max(1.0) as u32;
+        unsafe {
             if kind == ShellGlyph::Start {
                 // 4-pane Start glyph with diagonal sky-to-azure gradient, snapped
                 // to whole device pixels so every straight pane edge renders crisp.
@@ -706,7 +775,7 @@ impl DcompEngine {
                 alpha,
             )?;
             Ok(())
-        })
+        }
     }
 
     /// Pure artwork surface for an extracted icon: no disc, no halo baked in.
@@ -899,22 +968,40 @@ impl DcompEngine {
         })
     }
 
-    /// Tooltip pill height in DIPs for `text`, from the same DirectWrite
-    /// metrics the in-window surface uses (single line, no wrapping). The dock
-    /// tooltip popup shares it so both renderers agree exactly.
-    pub(crate) fn tooltip_height_dips(&self, text: &str) -> Option<f32> {
+    /// Shaped tooltip layout for `text`, reused by height measurement and drawing.
+    fn tooltip_layout(&self, text: &str) -> Result<IDWriteTextLayout> {
+        if let Some(layout) = self.tooltip_layouts.borrow_mut().get_mut(text) {
+            return Ok(layout.clone());
+        }
         let wide: Vec<u16> = text.encode_utf16().collect();
-        // SAFETY: COM calls on live factory/format; the layout is local.
+        // SAFETY: the factory and tooltip format are live COM objects owned by this engine.
         let layout = unsafe {
             self.dwrite_factory.CreateTextLayout(
                 &wide,
                 &self.tooltip_format,
                 TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
-                28.0,
+                TOOLTIP_PROBE_H_DIPS,
             )
+        }?;
+        self.tooltip_layouts
+            .borrow_mut()
+            .insert(text.to_owned(), layout.clone());
+        Ok(layout)
+    }
+
+    /// Tooltip pill height in DIPs for `text`, from the same DirectWrite
+    /// metrics the in-window surface uses (no wrapping; explicit lines kept).
+    /// The dock tooltip popup shares it so both renderers agree exactly.
+    pub(crate) fn tooltip_height_dips(&self, text: &str) -> Option<f32> {
+        let layout = self.tooltip_layout(text).ok()?;
+        // Re-apply the probe constraints: a cached layout may have been resized
+        // for drawing since it was shaped.
+        unsafe {
+            let _ = layout.SetMaxWidth(TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0);
+            let _ = layout.SetMaxHeight(TOOLTIP_PROBE_H_DIPS);
         }
-        .ok()?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: the layout is live and the metrics struct is local.
         unsafe {
             layout.GetMetrics(&mut metrics).ok()?;
         }
@@ -934,15 +1021,27 @@ impl DcompEngine {
         border_rgb: Rgb,
         border_width_dips: f32,
     ) -> Result<(IDCompositionSurface, f32, f32)> {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let layout = unsafe {
-            self.dwrite_factory.CreateTextLayout(
-                &wide,
-                &self.tooltip_format,
-                TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
-                28.0,
-            )?
-        };
+        let layout = self.tooltip_layout(text)?;
+        // Measure at the probe constraints, whatever the cached layout was last used for.
+        unsafe {
+            let _ = layout.SetMaxWidth(TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0);
+            let _ = layout.SetMaxHeight(TOOLTIP_PROBE_H_DIPS);
+        }
+        // Multi-line labels read as a list: keep every line on the same left
+        // edge instead of centering each one. Single-line pills hug their text,
+        // so their look is unchanged.
+        unsafe {
+            layout.SetTextAlignment(
+                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            // The format is created once at startup; set the base direction per
+            // layout so a runtime language switch still shapes the tooltip.
+            layout.SetReadingDirection(if opentaskbar_core::i18n::direction().is_rtl() {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            })?;
+        }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         unsafe {
             layout.GetMetrics(&mut metrics)?;
@@ -1079,6 +1178,176 @@ pub(crate) fn start_logo_layout_px(size_px: u32) -> StartLogoLayout {
         pane: pane as f32,
         gap: gap as f32,
         radius,
+    }
+}
+
+/// Shared paint inputs for the three pieces of a dock pill. Kept as one value
+/// so a repaint and a fresh creation can never derive different colours.
+struct PillPaint {
+    r: f32,
+    bw: f32,
+    stroke_w: f32,
+    stroke_half: f32,
+    top_bg: D2D1_COLOR_F,
+    bot_bg: D2D1_COLOR_F,
+    bd_col: D2D1_COLOR_F,
+    spec_alpha: f32,
+    spec_col: D2D1_COLOR_F,
+    border_alpha: f32,
+}
+
+impl PillPaint {
+    fn new(
+        radius_px: f32,
+        pill_h_px: f32,
+        bg: (u8, u8, u8, f32),
+        border: (u8, u8, u8, f32),
+        dpi: f32,
+        border_width_dips: f32,
+        flat: bool,
+    ) -> Self {
+        let is_dark = (u16::from(bg.0) + u16::from(bg.1) + u16::from(bg.2)) < 384;
+        let top_bg = if flat {
+            color_rgba(bg.0, bg.1, bg.2, bg.3)
+        } else {
+            color_rgba(
+                bg.0.saturating_add(if is_dark { 10 } else { 6 }),
+                bg.1.saturating_add(if is_dark { 10 } else { 6 }),
+                bg.2.saturating_add(if is_dark { 12 } else { 6 }),
+                bg.3,
+            )
+        };
+        let spec_alpha = if flat || bg.3 <= 0.0 {
+            0.0
+        } else if is_dark {
+            0.14
+        } else {
+            0.72
+        };
+        let stroke_w = (border_width_dips * dpi).max(0.0);
+        Self {
+            r: radius_px.clamp(0.0, (pill_h_px * 0.5).max(0.0)),
+            // Specular hairline thickness: never below one device pixel, so the
+            // highlight stays visible at sub-100% dock scales.
+            bw: dpi.max(1.0),
+            stroke_w,
+            stroke_half: stroke_w * 0.5,
+            top_bg,
+            bot_bg: color_rgba(bg.0, bg.1, bg.2, bg.3),
+            bd_col: color_rgba(border.0, border.1, border.2, border.3),
+            spec_alpha,
+            spec_col: color_rgba(0xff, 0xff, 0xff, spec_alpha),
+            border_alpha: border.3,
+        }
+    }
+
+    /// One rounded cap. Fill owns the whole surface; specular and stroke sit on
+    /// their own inner path so the border never pulls the fill inward (BUG-01).
+    /// The inner edge stays open so it joins the center piece seamlessly.
+    fn draw_cap(&self, dc: &ID2D1DeviceContext, w: f32, fh: f32, is_left: bool) -> Result<()> {
+        unsafe {
+            let bg_brush = linear_grad_brush(
+                dc,
+                (0.0, 0.0),
+                (0.0, fh),
+                &[(0.0, self.top_bg), (1.0, self.bot_bg)],
+            )?;
+            let bd_brush = dc.CreateSolidColorBrush(&self.bd_col, None)?;
+            let spec_brush = linear_grad_brush(
+                dc,
+                (0.0, self.bw),
+                (0.0, (fh * 0.62).max(self.bw + 1.0)),
+                &[
+                    (0.0, color_rgba(0xff, 0xff, 0xff, self.spec_alpha)),
+                    (0.55, color_rgba(0xff, 0xff, 0xff, self.spec_alpha * 0.36)),
+                    (1.0, color_rgba(0xff, 0xff, 0xff, 0.0)),
+                ],
+            )?;
+            let r = self.r;
+            let (fill_l, fill_r, spec_l, spec_r, stroke_l, stroke_r) = if is_left {
+                (
+                    0.0,
+                    w + r * 2.0,
+                    self.bw,
+                    w + r * 2.0,
+                    self.stroke_half,
+                    w + r * 2.0,
+                )
+            } else {
+                (
+                    -(r * 2.0),
+                    w,
+                    -(r * 2.0),
+                    w - self.bw,
+                    -(r * 2.0),
+                    w - self.stroke_half,
+                )
+            };
+            let rr = rrect(fill_l, 0.0, fill_r, fh, r);
+            let spec_rr = rrect(
+                spec_l,
+                self.bw,
+                spec_r,
+                fh - self.bw,
+                (r - self.bw).max(0.5),
+            );
+            let stroke_rr = rrect(
+                stroke_l,
+                self.stroke_half,
+                stroke_r,
+                fh - self.stroke_half,
+                (r - self.stroke_half).max(0.5),
+            );
+            dc.PushAxisAlignedClip(
+                &rect(0.0, 0.0, w, fh),
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            dc.FillRoundedRectangle(&rr, &bg_brush);
+            if self.spec_alpha > 0.0 {
+                dc.DrawRoundedRectangle(&spec_rr, &spec_brush, self.bw, None);
+            }
+            if self.border_alpha > 0.0 && self.stroke_w > 0.0 {
+                dc.DrawRoundedRectangle(&stroke_rr, &bd_brush, self.stroke_w, None);
+            }
+            dc.PopAxisAlignedClip();
+        }
+        Ok(())
+    }
+
+    /// The 1px stretchable middle strip.
+    fn draw_center(&self, dc: &ID2D1DeviceContext, fh: f32) -> Result<()> {
+        unsafe {
+            let bg_brush = linear_grad_brush(
+                dc,
+                (0.0, 0.0),
+                (0.0, fh),
+                &[(0.0, self.top_bg), (1.0, self.bot_bg)],
+            )?;
+            let bd_brush = dc.CreateSolidColorBrush(&self.bd_col, None)?;
+            let spec_brush = dc.CreateSolidColorBrush(&self.spec_col, None)?;
+            dc.FillRectangle(&rect(0.0, 0.0, 1.0, fh), &bg_brush);
+            if self.spec_alpha > 0.0 {
+                dc.DrawLine(
+                    Vector2 { X: 0.0, Y: self.bw },
+                    Vector2 { X: 1.0, Y: self.bw },
+                    &spec_brush,
+                    self.bw,
+                    None,
+                );
+            }
+            if self.border_alpha > 0.0 && self.stroke_w > 0.0 {
+                for y in [self.stroke_half, fh - self.stroke_half] {
+                    dc.DrawLine(
+                        Vector2 { X: 0.0, Y: y },
+                        Vector2 { X: 1.0, Y: y },
+                        &bd_brush,
+                        self.stroke_w,
+                        None,
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }
 

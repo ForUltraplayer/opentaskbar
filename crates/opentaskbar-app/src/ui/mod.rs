@@ -20,10 +20,10 @@ pub use opentaskbar_ui::{hotkey_capture, menu, prompt, settings_search};
 pub(crate) fn search_widget_refs() -> Vec<settings_search::SearchWidgetRef> {
     crate::widgets::catalog_widgets()
         .map(|widget| settings_search::SearchWidgetRef {
-            id: widget.id,
-            name: crate::widgets::widget_name(widget.id),
-            category: widget.category,
-            category_label: crate::ui::settings::category_label(widget.category),
+            id: widget.id.to_string(),
+            name: crate::widgets::widget_name(widget.id.as_ref()),
+            category: widget.category.to_string(),
+            category_label: crate::ui::settings::category_label(widget.category.as_ref()),
         })
         .collect()
 }

@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="id-ID">
+  <String Id="ProductLanguage" Value="1057" />
+  <String Id="DowngradeError" Value="Versi OpenTaskbar yang lebih baru sudah terpasang." />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar hanya dipasang untuk pengguna saat ini. Hapus opsi ALLUSERS lalu jalankan ulang penginstal." />
+  <String Id="LaunchAfterInstall" Value="Jalankan OpenTaskbar" />
+  <String Id="ShortcutDescription" Value="Dock dan taskbar yang dapat disesuaikan untuk Windows." />
+  <!-- WixUI wizard strings. The WiX UI extension ships no localization for this
+       culture, so these mirror its en-US variables for the dialogs used by
+       WixUI_InstallDir (install, repair, modify and remove). [ProductName] is
+       expanded by Windows Installer; keep the placeholders and font prefixes. -->
+  <String Id="BrowseDlgComboLabel" Value="&amp;Lihat di:" />
+  <String Id="BrowseDlgDescription" Value="Telusuri ke folder tujuan" />
+  <String Id="BrowseDlgNewFolderTooltip" Value="Buat folder baru" />
+  <String Id="BrowseDlgPathLabel" Value="Nama &amp;folder:" />
+  <String Id="BrowseDlgTitle" Value="{\WixUI_Font_Title}Ubah folder tujuan" />
+  <String Id="BrowseDlgWixUI_Bmp_UpTooltip" Value="Naik satu tingkat" />
+  <String Id="BrowseDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="CancelDlgIconTooltip" Value="Ikon informasi" />
+  <String Id="CancelDlgText" Value="Yakin ingin membatalkan pemasangan [ProductName]?" />
+  <String Id="CancelDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="DiskCostDlgDescription" Value="Ruang disk yang diperlukan untuk memasang fitur yang dipilih." />
+  <String Id="DiskCostDlgText" Value="Volume yang disorot tidak memiliki cukup ruang disk untuk fitur yang dipilih. Anda dapat menghapus beberapa file dari volume yang disorot, memasang lebih sedikit fitur, atau memilih drive tujuan lain." />
+  <String Id="DiskCostDlgTitle" Value="{\WixUI_Font_Title}Kebutuhan Ruang Disk" />
+  <String Id="DiskCostDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="ErrorDlgErrorIconTooltip" Value="Ikon informasi" />
+  <String Id="ErrorDlgErrorText" Value="Teks informasi" />
+  <String Id="ErrorDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="ExitDialogDescription" Value="Klik tombol Selesai untuk keluar dari Wizard Penyiapan." />
+  <String Id="ExitDialogTitle" Value="{\WixUI_Font_Bigger}Wizard Penyiapan [ProductName] selesai" />
+  <String Id="ExitDialog_Title" Value="Penyiapan [ProductName]" />
+  <String Id="FatalErrorDescription1" Value="Wizard Penyiapan [ProductName] berhenti sebelum waktunya karena kesalahan. Sistem Anda belum diubah. Untuk memasang program ini nanti, jalankan lagi Wizard Penyiapan." />
+  <String Id="FatalErrorDescription2" Value="Klik tombol Selesai untuk keluar dari Wizard Penyiapan." />
+  <String Id="FatalErrorTitle" Value="{\WixUI_Font_Bigger}Wizard Penyiapan [ProductName] berhenti sebelum waktunya" />
+  <String Id="FatalError_Title" Value="Penyiapan [ProductName]" />
+  <String Id="FilesInUseDescription" Value="Beberapa file yang perlu diperbarui sedang digunakan." />
+  <String Id="FilesInUseExit" Value="&amp;Keluar" />
+  <String Id="FilesInUseText" Value="Aplikasi berikut sedang menggunakan file yang perlu diperbarui oleh penyiapan ini. Tutup aplikasi tersebut, lalu klik &amp;Coba lagi untuk melanjutkan penyiapan atau Keluar untuk keluar." />
+  <String Id="FilesInUseTitle" Value="{\WixUI_Font_Title}File Sedang Digunakan" />
+  <String Id="FilesInUse_Title" Value="Penyiapan [ProductName]" />
+  <String Id="InstallDirDlgChange" Value="&amp;Ubah..." />
+  <String Id="InstallDirDlgDescription" Value="Klik Berikutnya untuk memasang ke folder default atau klik Ubah untuk memilih folder lain." />
+  <String Id="InstallDirDlgFolderLabel" Value="Pasang [ProductName] ke:" />
+  <String Id="InstallDirDlgTitle" Value="{\WixUI_Font_Title}Folder Tujuan" />
+  <String Id="InstallDirDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="InvalidDirDlgIconTooltip" Value="Ikon informasi" />
+  <String Id="InvalidDirDlgText" Value="Direktori pemasangan harus berada di hard disk lokal." />
+  <String Id="InvalidDirDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="LicenseAgreementDlgDescription" Value="Harap baca perjanjian lisensi berikut dengan saksama" />
+  <String Id="LicenseAgreementDlgLicenseAcceptedCheckBox" Value="Saya &amp;menerima ketentuan dalam Perjanjian Lisensi" />
+  <String Id="LicenseAgreementDlgTitle" Value="{\WixUI_Font_Title}Perjanjian Lisensi Pengguna Akhir" />
+  <String Id="LicenseAgreementDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="MaintenanceTypeDlgChangeButton" Value="&amp;Ubah" />
+  <String Id="MaintenanceTypeDlgChangeButtonTooltip" Value="Ubah Pemasangan" />
+  <String Id="MaintenanceTypeDlgChangeDisabledText" Value="[ProductName] tidak memiliki fitur yang dapat dipilih secara terpisah." />
+  <String Id="MaintenanceTypeDlgChangeText" Value="Memungkinkan Anda mengubah cara fitur dipasang." />
+  <String Id="MaintenanceTypeDlgDescription" Value="Pilih operasi yang ingin Anda lakukan." />
+  <String Id="MaintenanceTypeDlgRemoveButton" Value="&amp;Hapus" />
+  <String Id="MaintenanceTypeDlgRemoveButtonTooltip" Value="Hapus Pemasangan" />
+  <String Id="MaintenanceTypeDlgRemoveDisabledText" Value="[ProductName] tidak dapat dihapus." />
+  <String Id="MaintenanceTypeDlgRemoveText" Value="Menghapus [ProductName] dari komputer Anda." />
+  <String Id="MaintenanceTypeDlgRepairButton" Value="&amp;Perbaiki" />
+  <String Id="MaintenanceTypeDlgRepairButtonTooltip" Value="Perbaiki Pemasangan" />
+  <String Id="MaintenanceTypeDlgRepairDisabledText" Value="[ProductName] tidak dapat diperbaiki." />
+  <String Id="MaintenanceTypeDlgRepairText" Value="Memperbaiki kesalahan pada pemasangan terbaru dengan memperbaiki file, pintasan, dan entri registri yang hilang atau rusak." />
+  <String Id="MaintenanceTypeDlgTitle" Value="{\WixUI_Font_Title}Ubah, perbaiki, atau hapus pemasangan" />
+  <String Id="MaintenanceTypeDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="MaintenanceWelcomeDlgDescription" Value="Wizard Penyiapan memungkinkan Anda mengubah cara fitur [ProductName] dipasang di komputer Anda atau menghapusnya. Klik Berikutnya untuk melanjutkan atau Batal untuk keluar dari Wizard Penyiapan." />
+  <String Id="MaintenanceWelcomeDlgTitle" Value="{\WixUI_Font_Bigger}Selamat datang di Wizard Penyiapan [ProductName]" />
+  <String Id="MaintenanceWelcomeDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="MsiRMFilesInUseDescription" Value="Beberapa file yang perlu diperbarui sedang digunakan." />
+  <String Id="MsiRMFilesInUseText" Value="Aplikasi berikut sedang menggunakan file yang perlu diperbarui oleh penyiapan ini. Anda dapat membiarkan Wizard Penyiapan menutupnya dan mencoba memulainya kembali, atau memulai ulang komputer nanti." />
+  <String Id="MsiRMFilesInUseTitle" Value="{\WixUI_Font_Title}File Sedang Digunakan" />
+  <String Id="MsiRMFilesInUse_Title" Value="Penyiapan [ProductName]" />
+  <String Id="OutOfDiskDlgDescription" Value="Ruang disk yang diperlukan untuk pemasangan melebihi ruang disk yang tersedia." />
+  <String Id="OutOfDiskDlgText" Value="Volume yang disorot tidak memiliki cukup ruang disk untuk fitur yang dipilih saat ini. Anda dapat menghapus beberapa file dari volume yang disorot, memasang lebih sedikit fitur, atau memilih drive tujuan lain." />
+  <String Id="OutOfDiskDlgTitle" Value="{\WixUI_Font_Title}Ruang Disk Habis" />
+  <String Id="OutOfDiskDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="OutOfRbDiskDlgDescription" Value="Ruang disk yang diperlukan untuk pemasangan melebihi ruang disk yang tersedia." />
+  <String Id="OutOfRbDiskDlgText" Value="Volume yang disorot tidak memiliki cukup ruang disk untuk fitur yang dipilih saat ini. Anda dapat menghapus beberapa file dari volume yang disorot, memasang lebih sedikit fitur, atau memilih drive tujuan lain." />
+  <String Id="OutOfRbDiskDlgText2" Value="Sebagai alternatif, Anda dapat memilih untuk menonaktifkan fungsi rollback penginstal. Menonaktifkan rollback mencegah penginstal memulihkan keadaan komputer Anda semula jika pemasangan terputus dengan cara apa pun. Klik Ya jika Anda ingin mengambil risiko menonaktifkan rollback." />
+  <String Id="OutOfRbDiskDlgTitle" Value="{\WixUI_Font_Title}Ruang Disk Habis" />
+  <String Id="OutOfRbDiskDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="PrepareDlgDescription" Value="Harap tunggu saat Wizard Penyiapan bersiap memandu Anda melalui pemasangan." />
+  <String Id="PrepareDlgTitle" Value="{\WixUI_Font_Bigger}Selamat datang di Wizard Penyiapan [ProductName]" />
+  <String Id="PrepareDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="ProgressDlgProgressBar" Value="Kemajuan selesai" />
+  <String Id="ProgressDlgStatusLabel" Value="Status:" />
+  <String Id="ProgressDlgTextChanging" Value="Harap tunggu saat Wizard Penyiapan mengubah [ProductName]." />
+  <String Id="ProgressDlgTextInstalling" Value="Harap tunggu saat Wizard Penyiapan memasang [ProductName]." />
+  <String Id="ProgressDlgTextRemoving" Value="Harap tunggu saat Wizard Penyiapan menghapus [ProductName]." />
+  <String Id="ProgressDlgTextRepairing" Value="Harap tunggu saat Wizard Penyiapan memperbaiki [ProductName]." />
+  <String Id="ProgressDlgTextUpdating" Value="Harap tunggu saat Wizard Penyiapan memperbarui [ProductName]." />
+  <String Id="ProgressDlgTitleChanging" Value="{\WixUI_Font_Title}Mengubah [ProductName]" />
+  <String Id="ProgressDlgTitleInstalling" Value="{\WixUI_Font_Title}Memasang [ProductName]" />
+  <String Id="ProgressDlgTitleRemoving" Value="{\WixUI_Font_Title}Menghapus [ProductName]" />
+  <String Id="ProgressDlgTitleRepairing" Value="{\WixUI_Font_Title}Memperbaiki [ProductName]" />
+  <String Id="ProgressDlgTitleUpdating" Value="{\WixUI_Font_Title}Memperbarui [ProductName]" />
+  <String Id="ProgressDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="ResumeDlgDescription" Value="Wizard Penyiapan akan menyelesaikan pemasangan [ProductName] di komputer Anda. Klik Instal untuk melanjutkan atau Batal untuk keluar dari Wizard Penyiapan." />
+  <String Id="ResumeDlgInstall" Value="&amp;Instal" />
+  <String Id="ResumeDlgTitle" Value="{\WixUI_Font_Bigger}Melanjutkan Wizard Penyiapan [ProductName]" />
+  <String Id="ResumeDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="UserExitDescription1" Value="Penyiapan [ProductName] terputus. Sistem Anda belum diubah. Untuk memasang program ini nanti, jalankan lagi pemasangan." />
+  <String Id="UserExitDescription2" Value="Klik tombol Selesai untuk keluar dari Wizard Penyiapan." />
+  <String Id="UserExitTitle" Value="{\WixUI_Font_Bigger}Wizard Penyiapan [ProductName] terputus" />
+  <String Id="UserExit_Title" Value="Penyiapan [ProductName]" />
+  <String Id="VerifyReadyDlgChange" Value="&amp;Ubah" />
+  <String Id="VerifyReadyDlgChangeText" Value="Klik Ubah untuk memulai pemasangan. Klik Kembali untuk meninjau atau mengubah pengaturan pemasangan Anda. Klik Batal untuk keluar dari wizard." />
+  <String Id="VerifyReadyDlgChangeTitle" Value="{\WixUI_Font_Title}Siap mengubah [ProductName]" />
+  <String Id="VerifyReadyDlgInstall" Value="&amp;Instal" />
+  <String Id="VerifyReadyDlgInstallText" Value="Klik Instal untuk memulai pemasangan. Klik Kembali untuk meninjau atau mengubah pengaturan pemasangan Anda. Klik Batal untuk keluar dari wizard." />
+  <String Id="VerifyReadyDlgInstallTitle" Value="{\WixUI_Font_Title}Siap memasang [ProductName]" />
+  <String Id="VerifyReadyDlgRemove" Value="&amp;Hapus" />
+  <String Id="VerifyReadyDlgRemoveText" Value="Klik Hapus untuk menghapus [ProductName] dari komputer Anda. Klik Kembali untuk meninjau atau mengubah pengaturan pemasangan Anda. Klik Batal untuk keluar dari wizard." />
+  <String Id="VerifyReadyDlgRemoveTitle" Value="{\WixUI_Font_Title}Siap menghapus [ProductName]" />
+  <String Id="VerifyReadyDlgRepair" Value="&amp;Perbaiki" />
+  <String Id="VerifyReadyDlgRepairText" Value="Klik Perbaiki untuk memperbaiki pemasangan [ProductName]. Klik Kembali untuk meninjau atau mengubah pengaturan pemasangan Anda. Klik Batal untuk keluar dari wizard." />
+  <String Id="VerifyReadyDlgRepairTitle" Value="{\WixUI_Font_Title}Siap memperbaiki [ProductName]" />
+  <String Id="VerifyReadyDlgUpdate" Value="Perba&amp;rui" />
+  <String Id="VerifyReadyDlgUpdateText" Value="Klik Perbarui untuk memperbarui [ProductName] di komputer Anda. Klik Kembali untuk meninjau atau mengubah pengaturan pemasangan Anda. Klik Batal untuk keluar dari wizard." />
+  <String Id="VerifyReadyDlgUpdateTitle" Value="{\WixUI_Font_Title}Siap memperbarui [ProductName]" />
+  <String Id="VerifyReadyDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="WaitForCostingDlgIconTooltip" Value="Ikon tanda seru" />
+  <String Id="WaitForCostingDlgReturn" Value="&amp;Kembali" />
+  <String Id="WaitForCostingDlgText" Value="Harap tunggu saat penginstal selesai menentukan kebutuhan ruang disk Anda." />
+  <String Id="WaitForCostingDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="WelcomeDlgDescription" Value="Wizard Penyiapan akan memasang [ProductName] di komputer Anda. Klik Berikutnya untuk melanjutkan atau Batal untuk keluar dari Wizard Penyiapan." />
+  <String Id="WelcomeDlgTitle" Value="{\WixUI_Font_Bigger}Selamat datang di Wizard Penyiapan [ProductName]" />
+  <String Id="WelcomeDlg_Title" Value="Penyiapan [ProductName]" />
+  <String Id="WelcomeUpdateDlgDescriptionUpdate" Value="Wizard Penyiapan akan memperbarui [ProductName] di komputer Anda. Klik Berikutnya untuk melanjutkan atau Batal untuk keluar dari Wizard Penyiapan." />
+  <String Id="WixUIBack" Value="&amp;Kembali" />
+  <String Id="WixUICancel" Value="Batal" />
+  <String Id="WixUIFinish" Value="&amp;Selesai" />
+  <String Id="WixUIIgnore" Value="&amp;Abaikan" />
+  <String Id="WixUINext" Value="&amp;Berikutnya" />
+  <String Id="WixUINo" Value="&amp;Tidak" />
+  <String Id="WixUIOK" Value="OK" />
+  <String Id="WixUIPrint" Value="&amp;Cetak" />
+  <String Id="WixUIRetry" Value="&amp;Coba lagi" />
+  <String Id="WixUIYes" Value="&amp;Ya" />
+</WixLocalization>

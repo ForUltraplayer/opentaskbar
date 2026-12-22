@@ -1082,9 +1082,9 @@ impl Session {
         windows.push(RunningWindow {
             hwnd: 0,
             pid: 0,
-            title: i18n::t("Desktop"),
-            exe_path: String::new(),
-            aumid: String::new(),
+            title: i18n::t(i18n::Key::Desktop).into(),
+            exe_path: "".into(),
+            aumid: "".into(),
             is_foreground: false,
         });
         let current = windows
@@ -1400,7 +1400,7 @@ impl Session {
             false
         });
         if close_unconfirmed {
-            super::tray::show_action_error(0, &i18n::t("WindowCloseStillOpen"));
+            super::tray::show_action_error(0, i18n::t(i18n::Key::WindowCloseStillOpen));
         }
         if removed.is_empty() {
             return Ok(false);
@@ -1507,8 +1507,8 @@ impl Session {
                 Err(tracker::WindowCloseRequestError::MessageRejected(error)) => {
                     log::warn(format!("Alt+Tab close message rejected (Win32 {error})."));
                     let (hwnd, pid) = (window.hwnd, window.pid);
-                    let message = i18n::t("WindowCloseStillOpen");
-                    let worker_message = message.clone();
+                    let message = i18n::t(i18n::Key::WindowCloseStillOpen);
+                    let worker_message = message;
                     // UI Automation can block on an external provider. Keep the switcher
                     // responsive and leave the card in place until liveness confirms closure.
                     if let Err(error) = thread::Builder::new()
@@ -1517,12 +1517,12 @@ impl Session {
                             if !crate::platform::win32_helpers::close_window_via_uia(hwnd, pid)
                                 && tracker::window_identity_matches(hwnd, pid)
                             {
-                                super::tray::show_action_error(0, &worker_message);
+                                super::tray::show_action_error(0, worker_message);
                             }
                         })
                     {
                         log::warn(format!("Could not start Alt+Tab close worker: {error}"));
-                        super::tray::show_action_error(0, &message);
+                        super::tray::show_action_error(0, message);
                     }
                 }
             }
@@ -1667,8 +1667,11 @@ fn handle(
         if ACTIVE.load(Ordering::Acquire) != l as usize && !current_activation_gesture(l as usize) {
             return Ok(None);
         }
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
         let step = match w as u16 {
+            VK_LEFT if rtl => Move::Next,
             VK_LEFT => Move::Previous,
+            VK_RIGHT if rtl => Move::Previous,
             VK_UP => Move::Up,
             VK_DOWN => Move::Down,
             VK_HOME => Move::Home,

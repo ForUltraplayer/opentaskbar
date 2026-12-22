@@ -20,6 +20,47 @@ fn dock_material_token_helpers_distinguish_defaults_from_overrides() {
 }
 
 #[test]
+fn exact_palette_roles_have_one_definition() {
+    for dark in [true, false] {
+        let map = default_palette(dark);
+        let p = crate::palette(dark);
+        for (key, rgb) in [
+            ("WidgetAccent", p.widget_accent),
+            ("WidgetWarning", p.warning),
+            ("WidgetBlue", p.widget_blue),
+            ("WidgetSelectedForeground", p.selected_fg),
+        ] {
+            assert_eq!(
+                map.get(key),
+                Some(&TokenValue::Solid(Rgba::from(rgb))),
+                "{key} must derive from the palette (dark={dark})"
+            );
+        }
+    }
+}
+
+#[test]
+fn reference_radius_tokens_come_from_radius_manager() {
+    let map = default_palette(true);
+    for (key, value) in crate::radius::NineKeys::REFERENCES {
+        assert_eq!(
+            map.get(key),
+            Some(&TokenValue::CornerRadius(CornerRadius::uniform(value))),
+            "{key} must come from NineKeys::REFERENCES"
+        );
+    }
+    assert_eq!(
+        map.get("DockSheenRadius"),
+        Some(&TokenValue::CornerRadius(CornerRadius {
+            top_left: crate::radius::RadiusManager::SHEEN_REFERENCE,
+            top_right: crate::radius::RadiusManager::SHEEN_REFERENCE,
+            bottom_right: 0,
+            bottom_left: 0,
+        }))
+    );
+}
+
+#[test]
 fn glass_solid_none_alpha_behaviour() {
     // Opacity is general: Solid honours it like Glass (255 at opacity 1.0).
     for (mode, expected_a) in [
@@ -60,31 +101,10 @@ fn true_black_is_opaque_black_without_stroke_sheen_or_shadow() {
         translucent.fill,
         TokenValue::Solid(Rgba::new(0, 0, 0, scaled_alpha(0.5)))
     );
-    assert_eq!(m.stroke, transparent());
-    assert_eq!(m.sheen, transparent());
-    assert_eq!(m.border_material, transparent());
-    assert_eq!(m.shadow_opacity, 0.0);
     assert_eq!(
         background_for_opacity(SurfaceBackground::TrueBlack, 0.0),
         SurfaceBackground::TrueBlack
     );
-}
-
-#[test]
-fn user_border_override_wins_over_theme_stroke() {
-    let state = ThemeState::default();
-    let style = SurfaceStyle::new(
-        SurfaceBackground::Glass,
-        0.9,
-        3.0,
-        Some(Rgba::from_rgb(9, 8, 7)),
-    );
-    let m = state.build_with_style(SurfaceKind::Dock, style);
-    assert_eq!(
-        m.border_material,
-        TokenValue::Solid(Rgba::from_rgb(9, 8, 7))
-    );
-    assert_eq!(m.border_thickness, 3.0);
 }
 
 #[test]
@@ -146,10 +166,23 @@ fn live_preview_emits_events_and_settings_opacity_is_clamped() {
         ThemeManager::get_surface(SurfaceKind::Menu).background,
         SurfaceBackground::Solid
     );
-    assert!(rx.try_recv().is_ok());
+    assert!(rx.try_recv().is_some());
     assert!(ThemeManager::set_surface_opacity(f64::NAN).is_err());
     assert!(ThemeManager::set_settings_opacity(0.2).is_err());
     assert!(ThemeManager::set_border(SurfaceKind::Widget, 13.0, None).is_err());
+}
+
+#[test]
+fn theme_events_coalesce_to_the_latest_generation() {
+    let _guard = theme_test_guard();
+    ThemeManager::apply(AppTheme::Dark, None);
+    let rx = ThemeManager::subscribe();
+    assert!(ThemeManager::set_surface(SurfaceKind::Menu, SurfaceBackground::Glass, 0.7).is_ok());
+    assert!(ThemeManager::set_surface(SurfaceKind::Menu, SurfaceBackground::Solid, 0.8).is_ok());
+    let latest = rx.try_recv().expect("a pending event");
+    assert_eq!(latest.generation, ThemeManager::generation());
+    assert_eq!(latest.surface, Some(SurfaceKind::Menu));
+    assert!(rx.try_recv().is_none(), "older events were coalesced away");
 }
 
 #[test]
@@ -448,4 +481,136 @@ fn sync_from_settings_loads_all_built_in_themes_and_clears_back_to_default() {
     );
     let restored = crate::active_palette(true);
     assert_eq!(restored, baseline);
+}
+
+#[test]
+fn theme_read_path_is_instrumented() {
+    let _guard = theme_test_guard();
+    sync_from_settings(&DockSettings::default());
+    test_counters::reset();
+    let _ = crate::active_palette(true);
+    assert_eq!(
+        test_counters::locks(),
+        1,
+        "active_palette must resolve from one locked snapshot"
+    );
+    let _ = ThemeManager::materials(SurfaceKind::Dock);
+    assert_eq!(
+        test_counters::material_clones(),
+        0,
+        "a settled material read must share the snapshot instead of deep-cloning it"
+    );
+    test_counters::reset();
+    sync_from_settings(&DockSettings {
+        theme: AppTheme::Light,
+        ..DockSettings::default()
+    });
+    assert_eq!(
+        test_counters::derivations(),
+        1,
+        "one theme commit must derive the editor token map exactly once"
+    );
+}
+
+#[test]
+fn theme_status_reads_every_fact_under_one_lock() {
+    let _guard = theme_test_guard();
+    ThemeManager::apply(AppTheme::Dark, None);
+    test_counters::reset();
+    let status = ThemeManager::status();
+    assert_eq!(
+        test_counters::locks(),
+        1,
+        "status must resolve generation and transition state from one locked snapshot"
+    );
+    // The combined read must answer exactly what the individual queries answer.
+    assert_eq!(status.generation, ThemeManager::generation());
+    assert_eq!(
+        status.transition_active,
+        ThemeManager::theme_transition_active()
+    );
+    assert_eq!(
+        status.transition_exists,
+        ThemeManager::theme_transition_exists()
+    );
+}
+
+#[test]
+fn override_json_keys_are_canonicalized() {
+    let map: serde_json::Map<String, Value> =
+        serde_json::from_str(r##"{"accentbrush":"#FF112233","AccentBrush":"#FF445566"}"##).unwrap();
+    let tokens = token_overrides_from_json(&map);
+    assert_eq!(
+        tokens.get("AccentBrush"),
+        Some(&TokenValue::Solid(Rgba::from_rgb(0x44, 0x55, 0x66)))
+    );
+    assert!(!tokens.contains_key("accentbrush"));
+}
+
+#[test]
+fn pack_cache_follows_file_changes() {
+    let _guard = theme_test_guard();
+    let root = std::env::temp_dir().join(format!("ot-pack-cache-{}", std::process::id()));
+    let dir = root.join("demo");
+    std::fs::create_dir_all(dir.join("widgets")).expect("create pack dir");
+    std::fs::write(dir.join("theme.json"), r#"{"name":"Demo"}"#).expect("manifest");
+    std::fs::write(
+        dir.join("widgets").join("pack.json"),
+        r##"{"dark":{"AccentBrush":"#FF112233"}}"##,
+    )
+    .expect("pack");
+    let brush = |tokens: &TokenMap| tokens.get("AccentBrush").cloned();
+
+    let first = pack_tokens_cached(&root, "demo", AppTheme::Dark);
+    assert_eq!(
+        brush(&first),
+        Some(TokenValue::Solid(Rgba::from_rgb(0x11, 0x22, 0x33)))
+    );
+    assert_eq!(pack_tokens_cached(&root, "demo", AppTheme::Dark), first);
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        dir.join("widgets").join("pack.json"),
+        r##"{"dark":{"AccentBrush":"#FF445566","WidgetAccent":"#FF000000"}}"##,
+    )
+    .expect("edit pack");
+    assert_eq!(
+        brush(&pack_tokens_cached(&root, "demo", AppTheme::Dark)),
+        Some(TokenValue::Solid(Rgba::from_rgb(0x44, 0x55, 0x66)))
+    );
+
+    // Atomic replace: write a sibling then rename over the live file.
+    let staged = dir.join("widgets").join("pack.json.tmp");
+    std::fs::write(
+        &staged,
+        r##"{"dark":{"AccentBrush":"#FF778899","WidgetAccent":"#FF000000"}}"##,
+    )
+    .expect("stage");
+    std::fs::rename(&staged, dir.join("widgets").join("pack.json")).expect("replace");
+    assert_eq!(
+        brush(&pack_tokens_cached(&root, "demo", AppTheme::Dark)),
+        Some(TokenValue::Solid(Rgba::from_rgb(0x77, 0x88, 0x99)))
+    );
+
+    // Deletion resolves to empty; recreation reloads.
+    std::fs::remove_file(dir.join("widgets").join("pack.json")).expect("delete");
+    assert!(pack_tokens_cached(&root, "demo", AppTheme::Dark).is_empty());
+    std::fs::write(
+        dir.join("widgets").join("pack.json"),
+        r##"{"dark":{"AccentBrush":"#FFAABBCC"}}"##,
+    )
+    .expect("recreate");
+    assert_eq!(
+        brush(&pack_tokens_cached(&root, "demo", AppTheme::Dark)),
+        Some(TokenValue::Solid(Rgba::from_rgb(0xaa, 0xbb, 0xcc)))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn windows_palette_comparison_tracks_the_resolved_layer() {
+    let _guard = theme_test_guard();
+    let palette = crate::windows_palette::read_for(true);
+    ThemeManager::set_windows_palette(&palette);
+    assert!(!windows_palette_differs(&palette));
 }

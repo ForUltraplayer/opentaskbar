@@ -388,9 +388,9 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 fn respond_to_browser(stream: &mut TcpStream, succeeded: bool) {
     let message = if succeeded {
-        opentaskbar_core::i18n::t("EmailBrowserAuthSuccess")
+        opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::EmailBrowserAuthSuccess)
     } else {
-        opentaskbar_core::i18n::t("EmailBrowserAuthFailure")
+        opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::EmailBrowserAuthFailure)
     };
     let message = message
         .replace('&', "&amp;")

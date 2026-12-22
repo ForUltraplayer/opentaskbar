@@ -62,10 +62,10 @@ pub fn git_status_chip_text(
     } else {
         display.repository_name.clone()
     }
-    .unwrap_or_else(|| loc::t("WidgetGitStatus"));
+    .unwrap_or_else(|| loc::t(loc::Key::WidgetGitStatus).to_owned());
 
     let Some(changed_files) = display.changed_files else {
-        return (primary, loc::t(display.state_key));
+        return (primary, loc::t(display.state_key).to_owned());
     };
     let mut details = Vec::new();
     if let (Some(ahead), Some(behind)) = (display.ahead, display.behind) {
@@ -79,16 +79,16 @@ pub fn git_status_chip_text(
     }
     if settings.git_status_show_changes() {
         details.push(if changed_files == 0 {
-            loc::t("GitStatusClean")
+            loc::t(loc::Key::GitStatusClean).to_owned()
         } else {
-            loc::t_fmt("GitStatusChangedFiles", &[&changed_files.to_string()])
+            loc::t(loc::Key::GitStatusChangedFiles.arg(&changed_files.to_string()))
         });
     }
     if display.stale {
-        details.push(loc::t(display.state_key));
+        details.push(loc::t(display.state_key).to_owned());
     }
     let secondary = if details.is_empty() {
-        loc::t(display.state_key)
+        loc::t(display.state_key).to_owned()
     } else {
         details.join(" · ")
     };
@@ -192,9 +192,9 @@ impl WidgetRuntime {
         use opentaskbar_ui::flyout::{GalleryInk, GalleryItem, GallerySurface, GalleryText};
         let tones = crate::flyout_detail::gallery_tones(is_dark);
         let status_summary = match display.changed_files {
-            Some(0) => loc::t("GitStatusClean"),
-            Some(count) => loc::t_fmt("GitStatusChangedFiles", &[&count.to_string()]),
-            None => loc::t(display.state_key),
+            Some(0) => loc::t(loc::Key::GitStatusClean).to_owned(),
+            Some(count) => loc::t(loc::Key::GitStatusChangedFiles.arg(&count.to_string())),
+            None => loc::t(display.state_key).to_owned(),
         };
         let status_ink = match display.changed_files {
             Some(0) => GalleryInk::Tint(tones.mint),
@@ -207,7 +207,7 @@ impl WidgetRuntime {
             title: display
                 .repository_name
                 .clone()
-                .unwrap_or_else(|| loc::t("WidgetGitStatus")),
+                .unwrap_or_else(|| loc::t(loc::Key::WidgetGitStatus).to_owned()),
             right: None,
             select: None,
         }];
@@ -223,7 +223,7 @@ impl WidgetRuntime {
         if let (Some(ahead), Some(behind)) = (display.ahead, display.behind) {
             items.push(GalleryItem::Spread {
                 left: GalleryText::new(
-                    loc::t("GitStatusAheadBehind"),
+                    loc::t(loc::Key::GitStatusAheadBehind),
                     14.0,
                     false,
                     GalleryInk::Sub,
@@ -265,19 +265,19 @@ impl WidgetRuntime {
             };
             blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(display.state_key),
+                title: std::borrow::Cow::Borrowed(loc::t(display.state_key)),
                 detail: None,
                 action_id: (kind == flyout::FlyoutStateKind::Error).then_some(2),
                 action_label: (kind == flyout::FlyoutStateKind::Error)
-                    .then(|| loc::t("FlyoutRetry")),
+                    .then(|| loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         } else if display.stale {
             blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
-                detail: Some(loc::t(display.state_key)),
+                title: std::borrow::Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
+                detail: Some(loc::t(display.state_key).to_owned()),
                 action_id: Some(2),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         spec

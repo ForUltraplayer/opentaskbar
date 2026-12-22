@@ -5,6 +5,7 @@
 //! renderer, the hit tester and the tests share one source of truth.
 use crate::*;
 use media_ambient::AmbientPalette;
+use opentaskbar_core::i18n::StrTranslationExt as _;
 
 pub use opentaskbar_ui::chip_spec::{LiveAmbient, LiveChannelPill, VideoPlaybackPill};
 
@@ -308,10 +309,10 @@ pub fn channel_monogram(name: &str) -> String {
 
 /// `Live · 01:24` (hours:minutes since the broadcast started) or `Live` when unknown.
 fn live_meta(elapsed: Option<u64>) -> String {
-    let live = loc::t("MediaLive");
+    let live = loc::t(loc::Key::MediaLive);
     match elapsed {
         Some(secs) => format!("{live} · {:02}:{:02}", secs / 3600, (secs / 60) % 60),
-        None => live,
+        None => live.to_owned(),
     }
 }
 
@@ -404,7 +405,12 @@ fn stream_card(
         LivePlatform::Twitch | LivePlatform::YouTube => "WidgetTwitch",
     });
     let Some(first_configured) = configured.first() else {
-        return status_card(platform, brand_name, loc::t(unconfigured_key), None);
+        return status_card(
+            platform,
+            brand_name.to_owned(),
+            loc::t(unconfigured_key).to_owned(),
+            None,
+        );
     };
     let Some(channel) = primary else {
         let status = loc::t(if error {
@@ -415,7 +421,7 @@ fn stream_card(
         return status_card(
             platform,
             first_configured.clone(),
-            status,
+            status.to_owned(),
             Some(link(format!("{host}/{first_configured}"))),
         );
     };
@@ -423,10 +429,10 @@ fn stream_card(
     let name = channel.display_name.to_owned();
     let followers_text = channel
         .followers
-        .map(|followers| loc::t_fmt(followers_key, &[&telemetry::format_twitch_count(followers)]));
+        .map(|followers| loc::t(followers_key.arg(&telemetry::format_twitch_count(followers))));
     if !channel.is_live {
         return IslandLiveDetail {
-            meta: loc::t(offline_key),
+            meta: loc::t(offline_key).to_owned(),
             eyebrow: followers_text.unwrap_or_default(),
             ..status_card(platform, name.clone(), name, link)
         };
@@ -517,14 +523,19 @@ pub fn youtube_live_detail(
     snap: &telemetry::SocialWidgetSnapshot<telemetry::YouTubeStats>,
     media: &telemetry::MediaSessionSnapshot,
 ) -> IslandLiveDetail {
-    let brand = loc::t("WidgetSocialYouTube");
+    let brand = loc::t(loc::Key::WidgetSocialYouTube);
     if !configured {
         let status_key = if snap.error == Some(telemetry::SocialError::ApiKeyRequired) {
             "SocialStatusApiKeyRequired"
         } else {
             "SocialStatusConfigure"
         };
-        return status_card(LivePlatform::YouTube, brand, loc::t(status_key), None);
+        return status_card(
+            LivePlatform::YouTube,
+            brand.to_owned(),
+            loc::t(status_key).to_owned(),
+            None,
+        );
     }
     let link = youtube_channel_link(channel_id);
     let Some(stats) = snap.data.as_ref() else {
@@ -536,24 +547,33 @@ pub fn youtube_live_detail(
                 telemetry::SocialError::status_key,
             )
         };
-        return status_card(LivePlatform::YouTube, brand, loc::t(status_key), link);
+        return status_card(
+            LivePlatform::YouTube,
+            brand.to_owned(),
+            loc::t(status_key).to_owned(),
+            link,
+        );
     };
     let subscribers = if stats.hidden_subscriber_count {
         "—".to_owned()
     } else {
         telemetry::format_social_compact_count(stats.subscriber_count)
     };
+    let [subscribers_label, videos_label, nothing_playing] = loc::t([
+        loc::Key::SocialSubscribers,
+        loc::Key::SocialVideos,
+        loc::Key::MediaNothingPlaying,
+    ]);
     let base = IslandLiveDetail {
-        meta: format!("{subscribers} {}", loc::t("SocialSubscribers")),
+        meta: format!("{subscribers} {subscribers_label}"),
         eyebrow: format!(
-            "{} {}",
+            "{} {videos_label}",
             telemetry::format_grouped_count(stats.video_count),
-            loc::t("SocialVideos")
         ),
         ..status_card(
             LivePlatform::YouTube,
             stats.title.clone(),
-            loc::t("MediaNothingPlaying"),
+            nothing_playing.to_owned(),
             link,
         )
     };
@@ -746,10 +766,10 @@ mod tests {
 
         let setup = twitch_live_detail(&[], &cache, NOW);
         assert!(!setup.active && setup.link.is_none() && setup.timeline.is_none());
-        assert_eq!(setup.title, loc::t("TwitchUnconfigured"));
+        assert_eq!(setup.title, loc::t(loc::Key::TwitchUnconfigured));
 
         let loading = twitch_live_detail(&configured, &cache, NOW);
-        assert_eq!(loading.title, loc::t("AiUsageStatusLoading"));
+        assert_eq!(loading.title, loc::t(loc::Key::AiUsageStatusLoading));
         assert_eq!(
             loading.link.as_ref().map(|l| l.label.as_str()),
             Some("twitch.tv/denizplays")
@@ -757,13 +777,13 @@ mod tests {
         cache.error = true;
         assert_eq!(
             twitch_live_detail(&configured, &cache, NOW).title,
-            loc::t("SystemDataUnavailable")
+            loc::t(loc::Key::SystemDataUnavailable)
         );
 
         cache.channels = vec![twitch("denizplays", false, None)];
         let offline = twitch_live_detail(&configured, &cache, NOW);
         assert!(!offline.active);
-        assert_eq!(offline.meta, loc::t("TwitchOfflineSection"));
+        assert_eq!(offline.meta, loc::t(loc::Key::TwitchOfflineSection));
         assert!(offline.viewers.is_none() && offline.timeline.is_none());
 
         cache.channels = vec![twitch("denizplays", true, Some(NOW - 5_050))];
@@ -774,7 +794,10 @@ mod tests {
         assert_eq!(live.title, "Night shift");
         assert_eq!(live.eyebrow, "VALORANT");
         assert_eq!(live.viewers.as_deref(), Some("2,418"));
-        assert_eq!(live.meta, format!("{} · 01:24", loc::t("MediaLive")));
+        assert_eq!(
+            live.meta,
+            format!("{} · 01:24", loc::t(loc::Key::MediaLive))
+        );
         assert_eq!(live.timeline.as_ref().unwrap().elapsed, "01:24:10");
         assert_eq!(
             live.link.as_ref().map(|l| l.url.as_str()),
@@ -784,7 +807,7 @@ mod tests {
         // Unknown start time: still live, without a fabricated timeline.
         cache.channels = vec![twitch("denizplays", true, None)];
         let unknown = twitch_live_detail(&configured, &cache, NOW);
-        assert_eq!(unknown.meta, loc::t("MediaLive"));
+        assert_eq!(unknown.meta, loc::t(loc::Key::MediaLive));
         assert!(unknown.timeline.is_none());
         assert_eq!(live_channel_pill(&unknown).unwrap().viewers, "2,418");
     }
@@ -817,7 +840,7 @@ mod tests {
         cache.channels[0].is_live = false;
         let offline = kick_live_detail(&["eceatolye".to_owned()], &cache, NOW);
         assert_eq!(live_channel_pill(&offline), None);
-        assert_eq!(offline.meta, loc::t("KickOfflineSection"));
+        assert_eq!(offline.meta, loc::t(loc::Key::KickOfflineSection));
     }
 
     #[test]
@@ -851,12 +874,12 @@ mod tests {
         media.artwork_revision = 7;
 
         let setup = youtube_live_detail(false, "@kentarsivi", &snap, &media);
-        assert_eq!(setup.title, loc::t("SocialStatusConfigure"));
+        assert_eq!(setup.title, loc::t(loc::Key::SocialStatusConfigure));
         assert!(setup.link.is_none());
 
         snap.loading = true;
         let loading = youtube_live_detail(true, "@kentarsivi", &snap, &media);
-        assert_eq!(loading.title, loc::t("AiUsageStatusLoading"));
+        assert_eq!(loading.title, loc::t(loc::Key::AiUsageStatusLoading));
         assert!(loading.link.is_some());
 
         snap.loading = false;
@@ -883,7 +906,7 @@ mod tests {
         media.artist = "Someone else".to_owned();
         let idle = youtube_live_detail(true, "@kentarsivi", &snap, &media);
         assert!(!idle.active && idle.timeline.is_none() && idle.thumbnail.is_none());
-        assert_eq!(idle.title, loc::t("MediaNothingPlaying"));
+        assert_eq!(idle.title, loc::t(loc::Key::MediaNothingPlaying));
         assert_eq!(video_playback_pill(&idle), None);
     }
 

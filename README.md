@@ -93,7 +93,7 @@ Prefer not to install anything? Download [`OpenTaskbar-x64.exe`](https://github.
 
 You need Windows 10 (version 2004 or newer) or Windows 11. See [Installing](docs/guides/installing.md) for language transforms, silent deployment and package-manager notes.
 
-To change the language or the look, open **Settings → Appearance**. There are 15 languages, including Traditional Chinese (Taiwan); see [Languages](docs/guides/localization.md).
+To change the language or the look, open **Settings → Appearance**. There are 25 languages, including Traditional Chinese (Taiwan); see [Languages](docs/guides/localization.md).
 
 If you have trouble restoring windows that run as administrator, the MSI and portable builds offer an optional sign-in prompt. In **Settings → Preferences**, enable **Start with Windows**, then **Request administrator privileges at sign-in**. Windows asks for approval at each sign-in. Decline to start with standard permissions. Leave this off unless needed, as apps launched by an elevated dock may inherit its privileges. Manual launches are unchanged.
 
@@ -126,6 +126,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 cargo xtask gate locale
+cargo xtask gate source
 cargo xtask gate version
 ```
 
@@ -200,7 +201,7 @@ The built-in catalog is generated from `crates/opentaskbar-app/src/widgets/regis
 
 | Crate | Responsibility |
 | :--- | :--- |
-| `opentaskbar-core` | Settings schema, i18n (15 catalogs), paths, logging, deterministic logic |
+| `opentaskbar-core` | Settings schema, i18n (25 catalogs), paths, logging, deterministic logic |
 | `opentaskbar-shell` | Taskbar journal, AppBar reservation, flyout repositioning, watchdog |
 | `opentaskbar-app` | DirectComposition dock and GPUI Settings UI, widget catalog, Win32 platform layer |
 

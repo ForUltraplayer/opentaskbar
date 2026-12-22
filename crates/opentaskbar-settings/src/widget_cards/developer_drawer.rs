@@ -14,7 +14,7 @@ impl SettingsView {
         let action = button(
             SharedString::from(format!("account-link-{provider}")),
             t,
-            loc::t("AiAccountsHeading"),
+            loc::t(loc::Key::AiAccountsHeading),
             ButtonVariant::Secondary,
             cx.listener(move |this, _, _, cx| {
                 this.open_account_provider(provider, cx);
@@ -44,10 +44,12 @@ impl SettingsView {
         let placeholder = spec.placeholder.clone();
         let password = spec.password;
         let theme = spec.theme.clone();
+        let paragraph_dir = spec.paragraph_direction;
         cx.new(|cx| {
             let mut input = plainui::components::TextInputState::new(cx)
                 .placeholder(placeholder.clone())
                 .accessible_label(placeholder)
+                .paragraph_direction(paragraph_dir)
                 .password(password)
                 .style(
                     plainui::style::Style::new()
@@ -77,8 +79,9 @@ impl SettingsView {
     /// Shared PlainUI `TextInputState` builder cached on `SettingsView` by `key`.
     /// Syncs programmatic buffer changes (e.g., Clear/Save) into the entity,
     /// mirrors user edits back into `SettingsView`'s `ActiveTextField` buffer,
-    /// and re-applies masking/theme (or rebuilds the entity when the placeholder
-    /// changes) so a reused key or a theme switch never keeps stale presentation.
+    /// and re-applies masking/direction/theme (or rebuilds the entity when the
+    /// placeholder changes) so a reused key or a theme/locale switch never keeps
+    /// stale presentation.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plain_text_input(
         &self,
@@ -96,7 +99,10 @@ impl SettingsView {
         let key = key.into();
         let mut theme = crate::plainui_theme::from_ui_theme(t, self.resolve_is_dark());
         theme.colors.input = crate::plainui_theme::rgba_u32_to_hsla(t.surface);
-        let spec = PlainInputSpec::new(&placeholder, password, theme);
+        let paragraph_dir = plainui::text::text_engine::ParagraphDirection::from_style_direction(
+            crate::render::style_direction(),
+        );
+        let spec = PlainInputSpec::new(&placeholder, password, theme, paragraph_dir);
         let entity = {
             let mut map = self.plain_inputs.borrow_mut();
             match map.entry(key) {
@@ -117,8 +123,15 @@ impl SettingsView {
                         entity
                     } else {
                         let theme = spec.theme.clone();
+                        let dir_changed =
+                            cached.spec.paragraph_direction != spec.paragraph_direction;
+                        let direction = spec.paragraph_direction;
                         cached.entity.update(cx, |state, cx| {
                             state.set_password(spec.password);
+                            if dir_changed {
+                                state.set_paragraph_direction(direction);
+                                cx.notify();
+                            }
                             state.set_theme(theme, cx);
                         });
                         cached.spec = spec;
@@ -238,7 +251,7 @@ impl DeveloperField {
     fn placeholder(self, settings: &DockSettings) -> String {
         match self {
             Self::Secret { key, .. } if telemetry::has_dpapi_secret(key) => {
-                loc::t("AiUsageApiKeySaved")
+                loc::t(loc::Key::AiUsageApiKeySaved).to_owned()
             }
             Self::ProjectRef if !settings.supabase_project_ref.is_empty() => {
                 settings.supabase_project_ref.clone()
@@ -246,7 +259,7 @@ impl DeveloperField {
             Self::Username if !settings.leetcode_username.is_empty() => {
                 settings.leetcode_username.clone()
             }
-            _ => loc::t(self.label()),
+            _ => loc::t(self.label()).to_owned(),
         }
     }
 
@@ -354,7 +367,7 @@ impl SettingsView {
             .child(button_with_state(
                 SharedString::from(format!("developer-save-{key}")),
                 t,
-                loc::t("AiUsageApiKeySave"),
+                loc::t(loc::Key::AiUsageApiKeySave),
                 ButtonVariant::Primary,
                 has_draft && valid,
                 cx.listener(move |this, _, _, cx| {
@@ -368,7 +381,7 @@ impl SettingsView {
             .child(button_with_state(
                 SharedString::from(format!("developer-clear-{key}")),
                 t,
-                loc::t("AiUsageApiKeyClear"),
+                loc::t(loc::Key::AiUsageApiKeyClear),
                 ButtonVariant::DangerSubtle,
                 can_clear,
                 cx.listener(move |this, _, _, cx| {
@@ -401,7 +414,7 @@ impl SettingsView {
                     telemetry::save_dpapi_secret(key, &value)
                 };
                 if !saved {
-                    self.save_error = Some(loc::t("ErrorAiUsageApiKey"));
+                    self.save_error = Some(loc::t(loc::Key::ErrorAiUsageApiKey).to_owned());
                     cx.notify();
                     return;
                 }

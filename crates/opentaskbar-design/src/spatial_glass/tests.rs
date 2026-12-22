@@ -117,6 +117,52 @@ fn with_theme_tint_applies_only_in_glass_mode() {
 
 #[cfg(windows)]
 #[test]
+fn generation_guard_bounds_refresh_attempts_without_ignoring_later_generations() {
+    use imp::{GenerationGuard, SurfaceRetry};
+
+    let mut guard = GenerationGuard::new(7);
+    assert!(!guard.is_stale(7));
+    assert!(!guard.needs_refresh(7), "same generation needs nothing");
+    assert!(guard.needs_refresh(8), "a device replacement is detected");
+    guard.mark_attempt(8);
+    assert!(guard.is_stale(8));
+    assert!(
+        !guard.needs_refresh(8),
+        "a failed refresh is not retried on every call"
+    );
+    guard.mark_recovered(8);
+    assert!(!guard.is_stale(8));
+    assert!(
+        guard.needs_refresh(9),
+        "a later generation is attempted again"
+    );
+
+    let mut retry = SurfaceRetry::new();
+    assert!(retry.ready());
+    retry.on_failure();
+    for _ in 0..SurfaceRetry::BACKOFF_FRAMES {
+        assert!(!retry.ready());
+    }
+    assert!(
+        retry.ready(),
+        "a failed rebuild is retried after the backoff, never permanently suppressed"
+    );
+    retry.on_failure();
+    let mut waited = 0;
+    while !retry.ready() && waited < 1000 {
+        waited += 1;
+    }
+    assert!(
+        waited > SurfaceRetry::BACKOFF_FRAMES as usize,
+        "repeated failures back off further"
+    );
+    assert!(retry.ready());
+    retry.on_success();
+    assert!(retry.ready());
+}
+
+#[cfg(windows)]
+#[test]
 fn release_thread_resources_clears_dispatcher_queue_before_com_uninitialize() {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 

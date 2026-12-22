@@ -94,6 +94,22 @@ fn mdl2_fallback_list_is_the_nine_win10_codepoints() {
 }
 
 #[test]
+fn fluent_font_probe_agrees_with_the_installed_family_list() {
+    let listed = crate::fonts::installed_fonts()
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("Segoe Fluent Icons"));
+    assert_eq!(super::fluent_font_installed(), listed);
+    let expected = if listed {
+        "Segoe Fluent Icons"
+    } else {
+        "Segoe MDL2 Assets"
+    };
+    assert_eq!(super::icon_font_family(), expected);
+    // Repeated calls must stay stable (cached boolean, not a rescanned list).
+    assert_eq!(super::fluent_font_installed(), listed);
+}
+
+#[test]
 fn all_ninety_four_lucide_paths_parse_cleanly() {
     let names: Vec<_> = lucide_names().collect();
     assert_eq!(names.len(), 94, "expected 94 ported Lucide paths");

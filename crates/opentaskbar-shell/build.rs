@@ -51,6 +51,7 @@ mod embedded {
     }
 
     pub fn build() {
+        println!("cargo:rerun-if-changed=../../tools/build-support/native_exe.rs");
         // A C compiler and the Windows SDK are host tools; cross-compiling the
         // native watchdog from a non-Windows host is not supported.
         const {
@@ -82,7 +83,16 @@ mod embedded {
             source: &source,
             out_dir: &out_dir,
             target: &target,
-            libs: &["user32", "shell32"],
+            cargo_metadata: true,
+            libs: &[
+                "user32",
+                "shell32",
+                "dwmapi",
+                "ole32",
+                "oleaut32",
+                "uiautomationcore",
+                "uuid",
+            ],
         })
         .unwrap_or_else(|err| panic!("{err}"));
 

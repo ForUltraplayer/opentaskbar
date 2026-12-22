@@ -49,6 +49,7 @@ pub mod quick_network;
 pub mod radio;
 pub mod render_mode;
 pub mod screen_time;
+pub mod session_state;
 pub mod shell_files;
 pub mod shell_shortcuts_ex;
 pub mod start_menu_state;

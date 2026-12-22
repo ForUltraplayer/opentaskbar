@@ -637,16 +637,18 @@ fn oticon09_invalidates_legacy_magics_and_rejects_zero_alpha_payloads() {
 #[test]
 fn instant_generic_icon_for_path_returns_visible_icons_without_touching_disk() {
     let fake_dir = Path::new(r"Z:\NonExistent\OneDriveCloudOnly\Folder");
-    let (dw, dh, dpixels) =
-        instant_generic_icon_for_path(fake_dir, true).expect("generic folder icon");
-    assert_eq!((dw, dh), (ICON_PX, ICON_PX));
-    assert!(has_visible_pixels(&dpixels, dw, dh));
+    let folder = instant_generic_icon_for_path(fake_dir, true).expect("generic folder icon");
+    assert_eq!((folder.width, folder.height), (ICON_PX, ICON_PX));
+    assert!(has_visible_pixels(
+        &folder.pixels,
+        folder.width,
+        folder.height
+    ));
 
     let fake_file = Path::new(r"Z:\NonExistent\OneDriveCloudOnly\document.txt");
-    let (fw, fh, fpixels) =
-        instant_generic_icon_for_path(fake_file, false).expect("generic txt icon");
-    assert_eq!((fw, fh), (ICON_PX, ICON_PX));
-    assert!(has_visible_pixels(&fpixels, fw, fh));
+    let file = instant_generic_icon_for_path(fake_file, false).expect("generic txt icon");
+    assert_eq!((file.width, file.height), (ICON_PX, ICON_PX));
+    assert!(has_visible_pixels(&file.pixels, file.width, file.height));
 }
 
 #[test]
@@ -756,6 +758,112 @@ fn concurrent_disk_cache_writes_publish_one_intact_entry() {
 }
 
 #[test]
+fn write_locks_are_per_cache_entry() {
+    let dir = std::env::temp_dir().join(format!("opentaskbar-icon-locks-{}", std::process::id()));
+    let first = dir.join("first_40.oticon");
+    let second = dir.join("second_40.oticon");
+    let first_lock = write_lock_for(&first);
+    let held = first_lock.lock().unwrap();
+
+    // The same destination shares one lock, so its writes stay serialized...
+    let same = write_lock_for(&first);
+    assert!(Arc::ptr_eq(&first_lock, &same));
+    assert!(
+        same.try_lock().is_err(),
+        "a second writer of the same icon must wait"
+    );
+    drop(same);
+
+    // ...while a different icon never waits for it.
+    let other = write_lock_for(&second);
+    assert!(!Arc::ptr_eq(&first_lock, &other));
+    assert!(
+        other.try_lock().is_ok(),
+        "a different icon must not share the write lock"
+    );
+
+    drop(held);
+}
+
+#[test]
+fn write_lock_registry_reclaims_finished_entries() {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-icon-lock-registry-{}",
+        std::process::id()
+    ));
+    let finished = dir.join("finished_40.oticon");
+    drop(write_lock_for(&finished));
+
+    // Creating a lock for another key reaps slots whose writers are gone.
+    let live_path = dir.join("live_40.oticon");
+    let live = write_lock_for(&live_path);
+    let locks = WRITE_LOCKS
+        .get()
+        .expect("registry initialized")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(
+        !locks.contains_key(&finished),
+        "a finished writer's lock must not stay in the registry"
+    );
+    assert!(locks.contains_key(&live_path));
+    drop(locks);
+    drop(live);
+}
+
+#[test]
+fn disk_cache_write_of_one_icon_does_not_block_another() {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-icon-write-parallel-{}-{:x}",
+        std::process::id(),
+        hash_key(&format!("{:?}", std::time::SystemTime::now()))
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let first_exe = dir.join("first.exe");
+    let second_exe = dir.join("second.exe");
+    fs::write(&first_exe, b"payload").unwrap();
+    fs::write(&second_exe, b"payload").unwrap();
+    let first_spec = first_exe.to_string_lossy().into_owned();
+    let second_spec = second_exe.to_string_lossy().into_owned();
+    let icon = RawIcon {
+        width: 16,
+        height: 16,
+        pixels: Arc::from(vec![255u8; 16 * 16 * 4]),
+    };
+
+    // Simulate a slow writer that is mid-write for the first icon.
+    let first_lock = write_lock_for(&cache_path_for_size(&first_spec, 16));
+    let held = first_lock.lock().unwrap();
+    let blocked_icon = icon.clone();
+    let blocked_spec = first_spec.clone();
+    let blocked = std::thread::spawn(move || write_cached_sized(&blocked_spec, 16, &blocked_icon));
+    let (done_tx, done_rx) = mpsc::channel();
+    let other_icon = icon;
+    let other_spec = second_spec.clone();
+    let other = std::thread::spawn(move || {
+        write_cached_sized(&other_spec, 16, &other_icon);
+        let _ = done_tx.send(());
+    });
+
+    let finished = done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
+    drop(held);
+    blocked.join().unwrap();
+    other.join().unwrap();
+
+    assert!(
+        finished,
+        "writing one icon must not wait for another icon's writer"
+    );
+    assert!(read_cached_sized(&first_spec, 16).is_some());
+    assert!(read_cached_sized(&second_spec, 16).is_some());
+    for spec in [&first_spec, &second_spec] {
+        let _ = fs::remove_file(cache_path_for_size(spec, 16));
+        let _ = fs::remove_file(cache_path_for_size(spec, 16).with_extension("tmp"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn normalize_square_removes_asymmetric_transparent_padding() {
     // Content fills its bounding box except one quadrant, so the cropped
     // coverage (0.75) stays below the opaque-square padding threshold and
@@ -781,4 +889,110 @@ fn normalize_square_removes_asymmetric_transparent_padding() {
     assert_eq!(normalized.pixels[(8 * 16) * 4 + 3], 255);
     // ...while the removed quadrant stays transparent at the corner it maps to.
     assert_eq!(normalized.pixels[(15 * 16 + 15) * 4 + 3], 0);
+}
+
+#[test]
+fn default_folder_icon_is_extracted_once_and_cached() {
+    let spec = imageres_spec(-3);
+    let key = MemoryCacheKey {
+        spec_lower: spec.to_ascii_lowercase(),
+        size: ICON_PX,
+    };
+    if let Ok(mut cache) = memory_cache().write() {
+        cache.entries.remove(&key);
+    }
+    FOLDER_ICON_EXTRACTIONS.store(0, Ordering::Relaxed);
+    let first = extract_default_folder_icon();
+    let second = extract_default_folder_icon();
+    assert!(first.is_some(), "imageres.dll folder icon must extract");
+    assert_eq!(
+        first.map(|icon| icon.pixels),
+        second.map(|icon| icon.pixels)
+    );
+    assert_eq!(
+        FOLDER_ICON_EXTRACTIONS.load(Ordering::Relaxed),
+        1,
+        "the second call must hit the bounded icon cache"
+    );
+}
+
+#[test]
+fn worker_frames_are_accepted_only_when_already_normalized() {
+    let pixels: Arc<[u8]> = Arc::from(vec![255u8; 4 * 4 * 4]);
+    let square = RawIcon {
+        width: 4,
+        height: 4,
+        pixels: Arc::clone(&pixels),
+    };
+    let accepted = accept_worker_icon(Some(square), 4).expect("square worker frame is accepted");
+    assert!(
+        Arc::ptr_eq(&accepted.pixels, &pixels),
+        "an already-normalized frame must pass through without another normalize/copy"
+    );
+    let wide = RawIcon {
+        width: 4,
+        height: 2,
+        pixels: Arc::from(vec![255u8; 4 * 2 * 4]),
+    };
+    assert!(
+        accept_worker_icon(Some(wide), 4).is_none(),
+        "a mis-sized worker frame is still rejected"
+    );
+    assert!(accept_worker_icon(None, 4).is_none());
+}
+
+fn dummy_worker_child() -> Option<Worker> {
+    // A cheap long-lived child with both pipes: `more` copies stdin to stdout
+    // and blocks until the parent closes stdin, exactly like the real worker.
+    let child = Command::new("cmd.exe")
+        .args(["/C", "more"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    Worker::from_child(child)
+}
+
+#[test]
+fn worker_leases_are_recycled_and_the_idle_pool_is_bounded() {
+    let pool = || {
+        WORKER_POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    pool().idle.clear();
+
+    let mut first = WorkerLease::new();
+    let Some(worker) = dummy_worker_child() else {
+        return; // process creation is environment-dependent; nothing to assert
+    };
+    let pid = worker.child.id();
+    first.worker = Some(worker);
+    drop(first);
+
+    let mut second = WorkerLease::new();
+    let reused = second.get_or_spawn().map(|worker| worker.child.id());
+    assert_eq!(
+        reused,
+        Some(pid),
+        "a finished lease must hand its process to the next resolve call"
+    );
+    second.discard();
+
+    for _ in 0..=WORKER_POOL_CAPACITY {
+        let Some(worker) = dummy_worker_child() else {
+            return;
+        };
+        let mut lease = WorkerLease::new();
+        lease.worker = Some(worker);
+        drop(lease);
+    }
+    assert_eq!(
+        pool().idle.len(),
+        WORKER_POOL_CAPACITY,
+        "idle extractor processes must stay bounded"
+    );
+    pool().idle.clear();
 }

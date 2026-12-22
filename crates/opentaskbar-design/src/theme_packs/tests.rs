@@ -220,3 +220,40 @@ fn import_rejects_unsafe_and_invalid_archives() {
     assert!(export_theme(&root, "../escape", &temp.path().join("x.ottheme")).is_err());
     assert!(export_theme(&root, "missing", &temp.path().join("x.ottheme")).is_err());
 }
+
+#[test]
+fn validation_rejects_merged_token_overflow_but_accepts_a_working_pack() {
+    let base = std::env::temp_dir().join(format!("ot-theme-limit-{}", unique_suffix()));
+    let dir = base.join("pack");
+    fs::create_dir_all(dir.join("widgets")).expect("create theme dir");
+    fs::write(dir.join("theme.json"), r#"{"name":"Limit"}"#).expect("write manifest");
+
+    let write_pack = |shared: usize, variant: usize| {
+        let mut tokens = serde_json::Map::new();
+        for i in 0..shared {
+            tokens.insert(format!("Shared{i}"), Value::from("#FF000000"));
+        }
+        let mut dark = serde_json::Map::new();
+        for i in 0..variant {
+            dark.insert(format!("Dark{i}"), Value::from("#FFFFFFFF"));
+        }
+        let mut pack = serde_json::Map::new();
+        pack.insert("tokens".into(), Value::Object(tokens));
+        pack.insert("dark".into(), Value::Object(dark));
+        fs::write(
+            dir.join("widgets").join("pack.json"),
+            Value::Object(pack).to_string(),
+        )
+        .expect("write pack");
+    };
+
+    // 200 shared + 200 dark = 400 merged > 256: the runtime would drop it whole.
+    write_pack(200, 200);
+    assert!(validate_theme(&dir).is_err());
+
+    // 200 shared + 56 dark = 256 merged: exactly at the runtime limit, accepted.
+    write_pack(200, 56);
+    assert!(validate_theme(&dir).is_ok());
+
+    let _ = fs::remove_dir_all(&base);
+}

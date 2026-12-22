@@ -84,7 +84,7 @@ Hiçbir şey kurmamayı mı tercih ediyorsunuz? Bunun yerine [`OpenTaskbar-x64.e
 
 Windows 10 (2004 ya da üzeri) veya Windows 11 gerekir. Dil transformları, sessiz dağıtım ve paket yöneticisi notları için bkz. [Kurulum](docs/guides/installing.md).
 
-Dili ya da görünümü değiştirmek için **Ayarlar → Görünüm**’ü açın. Geleneksel Çince (Tayvan) dahil 15 dil vardır; bkz. [Diller](docs/guides/localization.md).
+Dili ya da görünümü değiştirmek için **Ayarlar → Görünüm**’ü açın. Geleneksel Çince (Tayvan) dahil 25 dil vardır; bkz. [Diller](docs/guides/localization.md).
 
 ## Gizlilik ve lisans
 

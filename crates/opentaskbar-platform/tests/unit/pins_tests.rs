@@ -432,3 +432,221 @@ fn packaged_app_resolution_is_stable_across_memo_warmup() {
         assert_eq!(pin.target_exe, first.target_exe);
     }
 }
+
+#[test]
+fn pin_cache_roundtrips_and_revalidates_entries() {
+    let root = std::env::temp_dir().join(format!("otb-pin-cache-{}", std::process::id()));
+    let cache_path = root.join("nested").join("pin-cache.json");
+    let shortcut = root.join("App.lnk");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&shortcut, b"shortcut-bytes").unwrap();
+    let launch_path = shortcut.to_string_lossy().into_owned();
+    let meta = std::fs::metadata(&shortcut).unwrap();
+    let language = "en-US";
+
+    // Missing cache is a miss.
+    let mut cache = PinCache::load(&cache_path);
+    assert!(cache.cached(&launch_path, &meta, language).is_none());
+
+    // Store and persist atomically (the directory is created on demand).
+    let entry = PinCacheEntry {
+        schema: PIN_CACHE_SCHEMA,
+        launch_path: launch_path.clone(),
+        lnk_len: meta.len(),
+        lnk_mtime_ns: file_mtime_ns(&meta),
+        language: language.to_owned(),
+        resolved_at: now_unix(),
+        name: "App".to_owned(),
+        target_exe: None,
+        aumid: Some("Otb.Test_abcdefghjk1me!App".to_owned()),
+        icon_source: "shell:AppsFolder\\Otb.Test_abcdefghjk1me!App".to_owned(),
+    };
+    cache
+        .entries
+        .insert(launch_path.to_lowercase(), entry.clone());
+    cache.dirty = true;
+    cache.save(&cache_path);
+    assert!(cache_path.is_file());
+
+    let cache = PinCache::load(&cache_path);
+    assert_eq!(cache.cached(&launch_path, &meta, language), Some(&entry));
+    // A different UI language must not reuse the localized name.
+    assert!(cache.cached(&launch_path, &meta, "tr-TR").is_none());
+
+    // An entry older than the TTL is a miss even when everything else matches.
+    let mut stale = PinCache::load(&cache_path);
+    stale
+        .entries
+        .get_mut(&launch_path.to_lowercase())
+        .unwrap()
+        .resolved_at = now_unix() - PIN_CACHE_MAX_AGE_SECS - 1;
+    assert!(stale.cached(&launch_path, &meta, language).is_none());
+
+    // A changed shortcut (different length) is a miss.
+    std::fs::write(&shortcut, b"shortcut-bytes-changed").unwrap();
+    let changed = std::fs::metadata(&shortcut).unwrap();
+    assert!(cache.cached(&launch_path, &changed, language).is_none());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pin_cache_ignores_corrupt_or_foreign_schema_files() {
+    let root = std::env::temp_dir().join(format!("otb-pin-cache-corrupt-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let cache_path = root.join("pin-cache.json");
+
+    std::fs::write(&cache_path, b"{not json").unwrap();
+    let cache = PinCache::load(&cache_path);
+    assert!(cache.entries.is_empty());
+    assert!(cache.dirty, "a corrupt cache must be rewritten on save");
+
+    std::fs::write(
+        &cache_path,
+        format!(r#"{{"schema":{},"entries":[]}}"#, PIN_CACHE_SCHEMA + 1),
+    )
+    .unwrap();
+    let cache = PinCache::load(&cache_path);
+    assert!(cache.dirty, "a foreign schema must be rewritten on save");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pin_cache_rejects_entries_whose_target_disappeared() {
+    let root = std::env::temp_dir().join(format!("otb-pin-cache-target-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let shortcut = root.join("App.lnk");
+    std::fs::write(&shortcut, b"x").unwrap();
+    let meta = std::fs::metadata(&shortcut).unwrap();
+    let launch_path = shortcut.to_string_lossy().into_owned();
+    let missing_target = root.join("gone.exe");
+
+    let mut cache = PinCache::default();
+    cache.entries.insert(
+        launch_path.to_lowercase(),
+        PinCacheEntry {
+            schema: PIN_CACHE_SCHEMA,
+            launch_path: launch_path.clone(),
+            lnk_len: meta.len(),
+            lnk_mtime_ns: file_mtime_ns(&meta),
+            language: "en-US".to_owned(),
+            resolved_at: now_unix(),
+            name: "App".to_owned(),
+            target_exe: Some(missing_target.to_string_lossy().into_owned()),
+            aumid: None,
+            icon_source: "App.exe".to_owned(),
+        },
+    );
+    assert!(
+        cache.cached(&launch_path, &meta, "en-US").is_none(),
+        "an uninstalled target must force a live re-resolution"
+    );
+    std::fs::write(&missing_target, b"").unwrap();
+    assert!(cache.cached(&launch_path, &meta, "en-US").is_some());
+
+    // WindowsApps targets are ACL-protected: a non-elevated process cannot
+    // stat them even when installed, so they must not invalidate the entry.
+    cache
+        .entries
+        .get_mut(&launch_path.to_lowercase())
+        .unwrap()
+        .target_exe = Some(r"C:\Program Files\WindowsApps\Pkg_1.0_x64__abc\App.exe".to_owned());
+    assert!(cache.cached(&launch_path, &meta, "en-US").is_some());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn test_cache_entry(target_exe: Option<&str>, aumid: Option<&str>) -> PinCacheEntry {
+    PinCacheEntry {
+        schema: PIN_CACHE_SCHEMA,
+        launch_path: r"C:\App.lnk".to_owned(),
+        lnk_len: 1,
+        lnk_mtime_ns: 1,
+        language: "en-US".to_owned(),
+        resolved_at: 1_000,
+        name: "App".to_owned(),
+        target_exe: target_exe.map(str::to_owned),
+        aumid: aumid.map(str::to_owned),
+        icon_source: String::new(),
+    }
+}
+
+#[test]
+fn pin_cache_fallback_entries_expire_sooner_and_future_stamps_never_count_as_fresh() {
+    let complete = test_cache_entry(Some(r"C:\App.exe"), None);
+    let fallback = test_cache_entry(None, None);
+    let now = complete.resolved_at;
+    // A complete entry lives for the full TTL.
+    assert!(entry_fresh(&complete, now));
+    assert!(entry_fresh(&complete, now + PIN_CACHE_MAX_AGE_SECS - 1));
+    assert!(!entry_fresh(&complete, now + PIN_CACHE_MAX_AGE_SECS));
+    // A fallback (nothing resolved) is retried after an hour.
+    assert!(entry_fresh(
+        &fallback,
+        now + PIN_CACHE_FALLBACK_MAX_AGE_SECS - 1
+    ));
+    assert!(!entry_fresh(
+        &fallback,
+        now + PIN_CACHE_FALLBACK_MAX_AGE_SECS
+    ));
+    // A future timestamp (clock moved back) is expired, not age zero.
+    assert!(!entry_fresh(&complete, now - 1));
+}
+
+#[test]
+fn pin_cache_evicts_the_oldest_entry_instead_of_clearing() {
+    let mut cache = PinCache::default();
+    for index in 0..PIN_CACHE_MAX_ENTRIES {
+        let mut entry = test_cache_entry(Some(r"C:\App.exe"), None);
+        entry.launch_path = format!(r"C:\pin-{index:04}.lnk");
+        entry.resolved_at = 1_000 + index as u64;
+        cache
+            .entries
+            .insert(entry.launch_path.to_lowercase(), entry);
+    }
+    cache.evict_for_insert(r"c:\new.lnk");
+    assert_eq!(cache.entries.len(), PIN_CACHE_MAX_ENTRIES - 1);
+    assert!(!cache.entries.contains_key(r"c:\pin-0000.lnk"));
+    assert!(cache.entries.contains_key(r"c:\pin-0001.lnk"));
+    // Inserting an existing key never evicts.
+    let existing = cache.entries.keys().next().unwrap().clone();
+    cache.evict_for_insert(&existing);
+    assert_eq!(cache.entries.len(), PIN_CACHE_MAX_ENTRIES - 1);
+}
+
+#[test]
+fn pin_cache_load_bounds_file_size_and_entry_count() {
+    let root = std::env::temp_dir().join(format!("otb-pin-cache-bounds-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("pin-cache.json");
+
+    // An oversized file is rejected without being deserialized.
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(PIN_CACHE_MAX_BYTES + 1).unwrap();
+    drop(file);
+    let cache = PinCache::load(&path);
+    assert!(cache.entries.is_empty());
+    assert!(cache.dirty);
+
+    // More entries than the cap are truncated, with the excess scheduled for
+    // rewrite.
+    let entries: Vec<PinCacheEntry> = (0..PIN_CACHE_MAX_ENTRIES + 5)
+        .map(|index| {
+            let mut entry = test_cache_entry(Some(r"C:\App.exe"), None);
+            entry.launch_path = format!(r"C:\pin-{index}.lnk");
+            entry
+        })
+        .collect();
+    let json = serde_json::to_vec(&PinCacheFile {
+        schema: PIN_CACHE_SCHEMA,
+        entries,
+    })
+    .unwrap();
+    std::fs::write(&path, json).unwrap();
+    let cache = PinCache::load(&path);
+    assert_eq!(cache.entries.len(), PIN_CACHE_MAX_ENTRIES);
+    assert!(cache.dirty);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

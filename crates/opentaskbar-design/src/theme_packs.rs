@@ -595,6 +595,25 @@ fn validate_theme(directory: &Path) -> Result<(), String> {
                 return Err("ErrorThemeInvalid: too many widget tokens".to_string());
             }
         }
+        // The runtime drops the whole pack when tokens + the active variant exceed
+        // MAX_TOKENS, so reject it at import instead of importing a pack that
+        // silently applies nothing. Count unique case-insensitive keys: that is
+        // exactly what the runtime resolves after canonicalization, so no pack
+        // that works today is rejected.
+        let merged_len = |layer: &str| -> usize {
+            let mut keys = std::collections::BTreeSet::new();
+            for key in ["tokens", layer] {
+                if let Some(map) = json_get_ci(&value, key).and_then(Value::as_object) {
+                    keys.extend(map.keys().map(|key| key.to_ascii_lowercase()));
+                }
+            }
+            keys.len()
+        };
+        if merged_len("dark") > crate::widget_pack::MAX_TOKENS
+            || merged_len("light") > crate::widget_pack::MAX_TOKENS
+        {
+            return Err("ErrorThemeInvalid: merged widget tokens exceed the 256 limit".to_string());
+        }
     }
     Ok(())
 }
@@ -1384,42 +1403,11 @@ fn effective_preview_theme(theme: AppTheme) -> AppTheme {
     }
 }
 
-/// Stock palette layer for the preview. It mirrors the roles
-/// `theme::default_palette` seeds from `palette()`; that full reference default
-/// map is private to `theme`, so this layer covers the keys a card summarizes.
+/// Stock palette layer for the preview: the same map the live engine seeds, so
+/// the two resolvers cannot drift.
 fn preview_base_tokens(is_dark: bool) -> TokenMap {
-    let palette = crate::palette(is_dark);
-    let solid =
-        |color: crate::Rgb| TokenValue::Solid(TokenRgba::from_rgb(color.0, color.1, color.2));
-    let mut tokens = TokenMap::new();
-    let dock = TokenRgba::from_rgb(
-        palette.dock_pill.0,
-        palette.dock_pill.1,
-        palette.dock_pill.2,
-    );
-    let canvas = TokenRgba::from_rgb(palette.canvas.0, palette.canvas.1, palette.canvas.2);
-    tokens.insert(
-        "DockMaterial".to_owned(),
-        TokenValue::Gradient(Gradient::vertical(dock, canvas)),
-    );
-    for (key, color) in [
-        ("SettingsBackground", palette.canvas),
-        ("SettingsControl", palette.elevated),
-        ("WidgetCard", palette.elevated),
-        ("AccentBrush", palette.accent),
-        ("WidgetAccent", palette.widget_accent),
-        ("TextPrimary", palette.text_primary),
-        ("DockBorderMaterial", palette.border_rgb),
-        ("StrokeSubtle", palette.border_rgb),
-        ("WidgetCardStroke", palette.border_rgb),
-    ] {
-        tokens.insert(key.to_owned(), solid(color));
-    }
-    tokens
+    crate::theme::default_palette(is_dark)
 }
-
-/// Dock chrome keys hidden when `DockBackgroundMode = None`.
-const PREVIEW_DOCK_CHROME_KEYS: [&str; 2] = ["DockBorderMaterial", "DockHighlight"];
 
 /// Reusable preview inputs for one theme polarity: the stock palette layer and
 /// the Windows personalization layer. Build it once per gallery fill and
@@ -1484,46 +1472,18 @@ impl ThemePreviewLayers {
     }
 }
 
-fn preview_layer_value<'a>(layers: &[&'a TokenMap], key: &str) -> Option<&'a TokenValue> {
-    layers.iter().rev().find_map(|layer| layer.get(key))
-}
-
 fn resolve_preview_swatch(layers: &[&TokenMap], keys: &[&str], visible: bool) -> PreviewSwatch {
-    // Mirrors `ThemeState::dock_chrome_suppressed`: `DockBackgroundMode = None`
-    // removes dock chrome whichever layer authored it.
-    let dock_chrome_suppressed = matches!(
-        preview_layer_value(layers, "DockBackgroundMode"),
-        Some(TokenValue::Mode(mode)) if mode == "None"
-    );
-    let mut suppressed = false;
-    for layer in layers.iter().rev() {
-        for key in keys {
-            if dock_chrome_suppressed && PREVIEW_DOCK_CHROME_KEYS.contains(key) {
-                suppressed = true;
-                continue;
-            }
-            let Some(value) = layer.get(*key) else {
-                continue;
-            };
-            let swatch = match value {
-                TokenValue::Solid(color) | TokenValue::Color(color) => PreviewSwatch::Solid(*color),
-                TokenValue::Gradient(gradient) => PreviewSwatch::Gradient(gradient.clone()),
-                TokenValue::RadialGradient(gradient) => PreviewSwatch::Radial(gradient.clone()),
-                _ => continue,
-            };
-            // Ink roles (accent/text) cannot render alpha 0. The live resolver
-            // decides that from `token_rgba`, i.e. a gradient's first stop, so
-            // use the same summary here instead of inspecting every stop.
-            if visible && swatch.summary_rgba().a == 0 {
-                continue;
-            }
-            return swatch;
-        }
-    }
-    if suppressed {
-        PreviewSwatch::Solid(TokenRgba::new(0, 0, 0, 0))
+    // Same layer-first alias and dock-chrome suppression policy as the live theme.
+    let resolved = if visible {
+        crate::theme::stack_resolve_alias_visible(layers, keys)
     } else {
-        PreviewSwatch::default()
+        crate::theme::stack_resolve_alias(layers, keys)
+    };
+    match resolved {
+        Some(TokenValue::Solid(color) | TokenValue::Color(color)) => PreviewSwatch::Solid(color),
+        Some(TokenValue::Gradient(gradient)) => PreviewSwatch::Gradient(gradient),
+        Some(TokenValue::RadialGradient(gradient)) => PreviewSwatch::Radial(gradient),
+        _ => PreviewSwatch::default(),
     }
 }
 

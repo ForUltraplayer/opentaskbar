@@ -108,11 +108,10 @@ impl ShutdownTimer {
     /// menu entry; `None` when nothing is scheduled by us.
     pub fn pending_label(&self, now: Instant, use_24_hour: bool) -> Option<String> {
         match self.current(now) {
-            Schedule::At { minute, .. } => Some(loc::t_fmt(
-                "ShutdownAt",
-                &[&time_of_day_text(minute, use_24_hour)],
+            Schedule::At { minute, .. } => Some(loc::t(
+                loc::Key::ShutdownAt.arg(&time_of_day_text(minute, use_24_hour)),
             )),
-            Schedule::Elsewhere => Some(loc::t("ShutdownElsewhere")),
+            Schedule::Elsewhere => Some(loc::t(loc::Key::ShutdownElsewhere).to_owned()),
             Schedule::None => None,
         }
     }
@@ -186,11 +185,11 @@ impl ShutdownTimer {
         let pal = opentaskbar_design::active_palette(is_dark);
         let schedule = self.current(now);
         let subtitle = match schedule {
-            Schedule::None => loc::t("QuickOff"),
+            Schedule::None => loc::t(loc::Key::QuickOff).to_owned(),
             Schedule::At { minute, .. } => {
-                loc::t_fmt("ShutdownAt", &[&time_of_day_text(minute, use_24_hour)])
+                loc::t(loc::Key::ShutdownAt.arg(&time_of_day_text(minute, use_24_hour)))
             }
-            Schedule::Elsewhere => loc::t("ShutdownElsewhere"),
+            Schedule::Elsewhere => loc::t(loc::Key::ShutdownElsewhere).to_owned(),
         };
         let mut blocks = vec![FlyoutBlock::GlyphActionRow {
             id: SECTION_ID,
@@ -200,41 +199,44 @@ impl ShutdownTimer {
             } else {
                 pal.accent
             },
-            title: loc::t("ScheduleShutdown"),
+            title: loc::t(loc::Key::ScheduleShutdown).to_owned(),
             subtitle: Some(subtitle),
             badge: None,
         }];
         if schedule != Schedule::None {
             blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 CANCEL_ID,
-                loc::t("ShutdownCancel"),
+                loc::t(loc::Key::ShutdownCancel),
                 false,
             )]));
         } else if self.open {
             let minute = self.target(now_seconds / 60);
             blocks.push(FlyoutBlock::TextInput {
                 id: SHUTDOWN_TIME_ID,
-                label: loc::t("ShutdownTime"),
+                label: std::borrow::Cow::Borrowed(loc::t(loc::Key::ShutdownTime)),
                 value: time_of_day_text(minute, use_24_hour),
                 numeric: false,
                 password: false,
                 min: 0.0,
                 max: 0.0,
             });
-            blocks.push(FlyoutBlock::Note(loc::t_fmt(
-                "ShutdownIn",
-                &[&duration_text(seconds_until(now_seconds, minute))],
-            )));
+            blocks.push(FlyoutBlock::Note(std::borrow::Cow::Owned(loc::t(
+                loc::Key::ShutdownIn.arg(&duration_text(seconds_until(now_seconds, minute))),
+            ))));
             blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
                 SCHEDULE_ID,
-                loc::t("ShutdownStart"),
+                loc::t(loc::Key::ShutdownStart),
                 true,
             )]));
         }
         match self.notice {
             Notice::None => {}
-            Notice::Failed => blocks.push(FlyoutBlock::Note(loc::t("ShutdownFailed"))),
-            Notice::InvalidTime => blocks.push(FlyoutBlock::Note(loc::t("ShutdownTimeInvalid"))),
+            Notice::Failed => blocks.push(FlyoutBlock::Note(std::borrow::Cow::Borrowed(loc::t(
+                loc::Key::ShutdownFailed,
+            )))),
+            Notice::InvalidTime => blocks.push(FlyoutBlock::Note(std::borrow::Cow::Borrowed(
+                loc::t(loc::Key::ShutdownTimeInvalid),
+            ))),
         }
         blocks
     }
@@ -302,8 +304,8 @@ pub(super) fn parse_time(text: &str) -> Option<u32> {
 /// Splits an AM/PM suffix off `text`; `Some(true)` means PM.
 fn split_meridiem(text: &str) -> (&str, Option<bool>) {
     let suffixes = [
-        (loc::t("ClockPm").to_lowercase(), true),
-        (loc::t("ClockAm").to_lowercase(), false),
+        (loc::t(loc::Key::ClockPm).to_lowercase(), true),
+        (loc::t(loc::Key::ClockAm).to_lowercase(), false),
         ("pm".to_owned(), true),
         ("am".to_owned(), false),
     ];
@@ -332,11 +334,11 @@ fn seconds_until(now_seconds: u32, minute: u32) -> u32 {
 fn duration_text(seconds: u32) -> String {
     let minutes = seconds.div_ceil(60);
     if minutes < 60 {
-        loc::t_fmt("MinutesFormat", &[&minutes.to_string()])
+        loc::t(loc::Key::MinutesFormat.arg(&minutes.to_string()))
     } else {
-        loc::t_fmt(
-            "HoursMinutesFormat",
-            &[&(minutes / 60).to_string(), &(minutes % 60).to_string()],
+        loc::t(
+            loc::Key::HoursMinutesFormat
+                .args(&[&(minutes / 60).to_string(), &(minutes % 60).to_string()]),
         )
     }
 }

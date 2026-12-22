@@ -19,11 +19,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, WM_APP, WM_TIMER, WNDCLASSEXW,
 };
 
-/// Dock poll timer id (owner-message classification; the dock re-exports it).
-pub const TIMER_POLL: usize = 1;
+/// Dock scheduler timer id (owner-message classification; the dock re-exports it).
+pub const TIMER_SCHEDULER: usize = 21;
 /// One-shot follow-up scan after `HSHELL_WINDOWCREATED` (see dock timers).
 pub const TIMER_WINDOW_CREATION: usize = 15;
-/// Window enumeration reply ready; drain it without waiting for `TIMER_POLL`.
+/// Window enumeration reply ready; drain it without waiting for the scheduler tick.
 pub const WM_APP_WINDOW_SNAPSHOT: u32 = WM_APP + 9;
 /// Tray icon change notification (`WM_APP + 2` in the dock's message range).
 pub const WM_APP_ICONS: u32 = WM_APP + 2;
@@ -39,7 +39,7 @@ pub fn tray_flyout_owner_message(message: u32, wparam: usize) -> bool {
     matches!(
         message,
         WM_APP_WINDOW_SNAPSHOT | WM_APP_ICONS | WM_APP_VSYNC
-    ) || (message == WM_TIMER && matches!(wparam, TIMER_POLL | TIMER_WINDOW_CREATION))
+    ) || (message == WM_TIMER && matches!(wparam, TIMER_SCHEDULER | TIMER_WINDOW_CREATION))
         || (message != 0 && message == SHELLHOOK_MSG.load(Ordering::Relaxed))
 }
 
@@ -145,7 +145,7 @@ pub fn modal_loop(mut is_done: impl FnMut() -> bool, mut step: impl FnMut(&MSG) 
     }
     // A context menu / prompt can make Explorer briefly reassert its taskbar
     // while our modal loop owns the thread. Re-hide once the popup is gone,
-    // matching the dock's periodic `ensure_hidden` on TIMER_POLL.
+    // matching the dock's periodic `ensure_hidden` on the scheduler tick.
     let _ = opentaskbar_shell::taskbar::ensure_hidden();
 }
 

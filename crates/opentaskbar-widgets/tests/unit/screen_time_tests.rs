@@ -5,9 +5,36 @@ use super::*;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn temp_store_path(tag: &str) -> PathBuf {
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("otb-st-{tag}-{}-{n}.json", std::process::id()))
+struct TempStore {
+    directory: PathBuf,
+}
+
+impl TempStore {
+    fn new(tag: &str) -> Self {
+        for _ in 0..1000 {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!(
+                "otb-screen-time-test-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            match fs::create_dir(&directory) {
+                Ok(()) => return Self { directory },
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("cannot create isolated screen time test directory: {error}"),
+            }
+        }
+        panic!("cannot allocate an isolated screen time test directory");
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.join("store.json")
+    }
+}
+
+impl Drop for TempStore {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
 }
 
 fn app(key: &str, name: &str) -> ForegroundApp {
@@ -34,7 +61,8 @@ fn civil_date_roundtrips_leap_years_and_weekdays() {
 
 #[test]
 fn foreground_switches_accumulate_and_group_by_executable() {
-    let path = temp_store_path("group");
+    let fixture = TempStore::new("group");
+    let path = fixture.path();
     let day = CivilDate::new(2026, 11, 26);
     let t0 = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), day);
@@ -69,13 +97,12 @@ fn foreground_switches_accumulate_and_group_by_executable() {
     assert_eq!(top[0].seconds, 150);
     assert_eq!(top[1].display_name, "Browser");
     assert_eq!(top[1].seconds, 60);
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn idle_time_is_not_counted_and_tail_rolls_back() {
-    let path = temp_store_path("idle");
+    let fixture = TempStore::new("idle");
+    let path = fixture.path();
     let day = CivilDate::new(2026, 11, 26);
     let t0 = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), day);
@@ -108,13 +135,12 @@ fn idle_time_is_not_counted_and_tail_rolls_back() {
     assert!(!tracker.is_paused());
     tracker.observe_activity(t0 + Duration::from_secs(1_030), day, 37_030, 50);
     assert_eq!(tracker.store().day_total_secs(day), 90);
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn lock_display_off_and_suspend_pause_and_flush() {
-    let path = temp_store_path("pause");
+    let fixture = TempStore::new("pause");
+    let path = fixture.path();
     let day = CivilDate::new(2026, 11, 26);
     let t0 = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), day);
@@ -153,13 +179,12 @@ fn lock_display_off_and_suspend_pause_and_flush() {
     assert_eq!(load_from(&path).unwrap().day_total_secs(day), 95);
     tracker.on_resume(t0 + Duration::from_secs(4_000), day);
     assert_eq!(tracker.store().day_total_secs(day), 95);
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn midnight_rollover_splits_span_and_prunes_older_than_seven_days() {
-    let path = temp_store_path("midnight");
+    let fixture = TempStore::new("midnight");
+    let path = fixture.path();
     let day1 = CivilDate::new(2026, 11, 20);
     let day7 = CivilDate::new(2026, 11, 26);
     let day8 = CivilDate::new(2026, 11, 27);
@@ -192,13 +217,12 @@ fn midnight_rollover_splits_span_and_prunes_older_than_seven_days() {
     // Day 1 (Nov 20) is outside [Nov 21..=Nov 27] and must be pruned along with its app meta.
     assert_eq!(tracker.store().day_total_secs(day1), 0);
     assert!(!tracker.store().apps.contains_key(r"c:\apps\old.exe"));
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn clock_change_uses_monotonic_duration_never_inflated_or_negative() {
-    let path = temp_store_path("clock");
+    let fixture = TempStore::new("clock");
+    let path = fixture.path();
     let day = CivilDate::new(2026, 11, 26);
     let t0 = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), day);
@@ -218,13 +242,12 @@ fn clock_change_uses_monotonic_duration_never_inflated_or_negative() {
     let earlier = CivilDate::new(2026, 11, 23);
     tracker.on_clock_change(t0 + Duration::from_secs(25), earlier, 1_000, 0);
     assert_eq!(tracker.store().day_total_secs(earlier), 10);
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn writes_are_batched_until_flush_interval_and_external_clear_syncs() {
-    let path = temp_store_path("batch");
+    let fixture = TempStore::new("batch");
+    let path = fixture.path();
     let day = CivilDate::new(2026, 11, 26);
     let t0 = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), day);
@@ -261,13 +284,12 @@ fn writes_are_batched_until_flush_interval_and_external_clear_syncs() {
     assert!(tracker.sync_external_clear(t0 + Duration::from_secs(200), day));
     assert_eq!(tracker.store().day_total_secs(day), 0);
     assert_eq!(tracker.store().top_apps_for_day(day, 5).len(), 0);
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn seven_day_average_and_pill_revision_only_bump_on_visible_minute() {
-    let path = temp_store_path("avg");
+    let fixture = TempStore::new("avg");
+    let path = fixture.path();
     let today = CivilDate::new(2026, 11, 26);
     let t0 = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), today);
@@ -296,13 +318,12 @@ fn seven_day_average_and_pill_revision_only_bump_on_visible_minute() {
     let pill_changed = tracker.observe_activity(t0 + Duration::from_secs(65), today, 50_065, 0);
     assert!(pill_changed);
     assert_ne!(tracker.pill_revision(), rev_before);
-
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn inactive_tail_follows_the_original_app_across_midnight_and_focus_changes() {
-    let path = temp_store_path("night");
+    let fixture = TempStore::new("night");
+    let path = fixture.path();
     let date = CivilDate::new(2026, 1, 31);
     let next = date.next_day();
     let start = Instant::now();
@@ -321,12 +342,12 @@ fn inactive_tail_follows_the_original_app_across_midnight_and_focus_changes() {
     assert_eq!(tracker.store().day_total_secs(date), 10);
     assert_eq!(tracker.store().day_total_secs(next), 0);
     drop(tracker);
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn clearing_before_a_batched_save_keeps_only_new_usage_with_the_original_name() {
-    let path = temp_store_path("clear");
+    let fixture = TempStore::new("clear");
+    let path = fixture.path();
     let date = CivilDate::new(2026, 12, 1);
     let start = Instant::now();
     let mut tracker = ScreenTimeTracker::open_at(path.clone(), date);
@@ -344,5 +365,4 @@ fn clearing_before_a_batched_save_keeps_only_new_usage_with_the_original_name() 
         saved.top_apps_for_day(date, 1)[0].display_name,
         "Text Editor"
     );
-    let _ = fs::remove_file(path);
 }

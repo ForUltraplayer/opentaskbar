@@ -67,6 +67,33 @@ fn glass_body_weights(config: SpatialGlassConfig, transparency_enabled: bool) ->
     (1.0 - tint, tint)
 }
 
+/// The part of the glass configuration baked into the effect graph. A change
+/// here needs a new `CompositionEffectFactory`; the tint and point-light
+/// colours are paint-only and are updated on the existing brushes instead.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EffectGraphKey {
+    blur_sigma: u32,
+    saturation: u32,
+    readability: u32,
+    is_dark: bool,
+    tint_has_rgb: bool,
+    body_weights: (u32, u32),
+}
+
+#[cfg(any(windows, test))]
+fn effect_graph_key(config: SpatialGlassConfig, transparency_enabled: bool) -> EffectGraphKey {
+    let (c2, c3) = glass_body_weights(config, transparency_enabled);
+    EffectGraphKey {
+        blur_sigma: config.blur_sigma.to_bits(),
+        saturation: config.saturation.to_bits(),
+        readability: config.readability.to_bits(),
+        is_dark: config.is_dark,
+        tint_has_rgb: config.tint_rgb.is_some(),
+        body_weights: (c2.to_bits(), c3.to_bits()),
+    }
+}
+
 /// Arithmetic-composite weights `(c1, c2, c3, c4)` that reshape the blurred backdrop,
 /// fed to both inputs, as `c1*x*x + (c2 + c3)*x + c4` per channel so it cannot wash out the
 /// glass text. Dark glass uses `x - k*x*x`: slope 1 at black, so dark and mid wallpaper tones
@@ -178,6 +205,44 @@ fn dark_glass_keeps_its_smoked_tint_with_system_transparency_off() {
             false,
         )
         .enabled
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn only_graph_inputs_invalidate_the_glass_effect() {
+    let base = SpatialGlassConfig::default_glass(true, 0.4);
+    let tinted = base.with_theme_tint(Some((10, 20, 30)), Some((200, 100, 50)));
+    let retinted = base.with_theme_tint(Some((40, 50, 60)), Some((10, 20, 30)));
+    assert_eq!(
+        effect_graph_key(tinted, true),
+        effect_graph_key(retinted, true),
+        "tint and rim colour values are paint-only"
+    );
+    assert_ne!(
+        effect_graph_key(base, true),
+        effect_graph_key(tinted, true),
+        "introducing a tint changes the composite weights"
+    );
+    let mut alpha = tinted;
+    alpha.tint_alpha += 0.01;
+    assert_ne!(
+        effect_graph_key(tinted, true),
+        effect_graph_key(alpha, true)
+    );
+    let mut blur = tinted;
+    blur.blur_sigma += 1.0;
+    assert_ne!(effect_graph_key(tinted, true), effect_graph_key(blur, true));
+    let mut light = tinted;
+    light.is_dark = false;
+    assert_ne!(
+        effect_graph_key(tinted, true),
+        effect_graph_key(light, true)
+    );
+    assert_ne!(
+        effect_graph_key(tinted, true),
+        effect_graph_key(tinted, false),
+        "system transparency changes the composite weights"
     );
 }
 
@@ -407,6 +472,9 @@ mod imp {
     }
 
     static RENDERING_RESOURCES: OnceLock<Mutex<Option<RenderingResources>>> = OnceLock::new();
+    /// Bumped whenever the shared device pair is replaced, so engines and
+    /// caches built from an older device can be identified as stale.
+    static GRAPHICS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     fn create_d3d11_device() -> WinResult<ID3D11Device> {
         let levels = [
@@ -431,22 +499,40 @@ mod imp {
         device.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
     }
 
-    /// Returns the D3D11 device shared with the process-wide D2D resources.
-    /// Exposed for DirectComposition surfaces that need the same device generation.
-    pub fn shared_d3d11_device() -> WinResult<ID3D11Device> {
-        // Ensure the shared generation exists before reading its D3D device.
-        shared_d2d_resources()?;
-        let slot = RENDERING_RESOURCES.get_or_init(|| Mutex::new(None));
-        let guard = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Validates the shared device pair and recreates both when the device was
+    /// removed (or never created). The caller's guard stays held across
+    /// creation so concurrent hosts cannot publish two generations.
+    fn ensure_rendering_resources(guard: &mut Option<RenderingResources>) -> WinResult<()> {
         if let Some(resources) = guard.as_ref()
             && unsafe { resources.d3d.GetDeviceRemovedReason() }.is_ok()
         {
-            return Ok(resources.d3d.clone());
+            return Ok(());
         }
-        drop(guard);
-        create_d3d11_device()
+        // Keep the D3D and D2D devices from the same generation. A new host must
+        // never inherit the removed device from a previous graphics session.
+        *guard = None;
+        let d3d = create_d3d11_device()?;
+        let factory: ID2D1Factory1 =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? };
+        let dxgi_device: IDXGIDevice = d3d.cast()?;
+        let d2d = unsafe { factory.CreateDevice(&dxgi_device)? };
+        *guard = Some(RenderingResources { d2d, factory, d3d });
+        GRAPHICS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Returns the D3D11 device shared with the process-wide D2D resources.
+    /// Exposed for DirectComposition surfaces that need the same device generation.
+    pub fn shared_d3d11_device() -> WinResult<ID3D11Device> {
+        let slot = RENDERING_RESOURCES.get_or_init(|| Mutex::new(None));
+        let mut guard = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure_rendering_resources(&mut guard)?;
+        guard
+            .as_ref()
+            .map(|resources| resources.d3d.clone())
+            .ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
     }
 
     /// Returns the process-wide multithreaded Direct2D factory and device.
@@ -457,27 +543,18 @@ mod imp {
         let resource_slot = RENDERING_RESOURCES.get_or_init(|| Mutex::new(None));
         let mut resource_guard = resource_slot
             .lock()
-            .map_err(|_| windows::Win32::Foundation::E_FAIL)?;
-        if let Some(resources) = resource_guard.as_ref()
-            && unsafe { resources.d3d.GetDeviceRemovedReason() }.is_ok()
-        {
-            return Ok((resources.factory.clone(), resources.d2d.clone()));
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure_rendering_resources(&mut resource_guard)?;
+        let resources = resource_guard
+            .as_ref()
+            .ok_or(windows::Win32::Foundation::E_FAIL)?;
+        Ok((resources.factory.clone(), resources.d2d.clone()))
+    }
 
-        // Keep the D3D and D2D devices from the same generation. A new host must
-        // never inherit the removed device from a previous graphics session.
-        *resource_guard = None;
-        let d3d = create_d3d11_device()?;
-        let factory: ID2D1Factory1 =
-            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? };
-        let dxgi_device: IDXGIDevice = d3d.cast()?;
-        let d2d = unsafe { factory.CreateDevice(&dxgi_device)? };
-        *resource_guard = Some(RenderingResources {
-            d3d,
-            factory: factory.clone(),
-            d2d: d2d.clone(),
-        });
-        Ok((factory, d2d))
+    /// Current shared graphics generation. It changes only when the device
+    /// pair is recreated, so an engine can detect that its device is stale.
+    pub fn graphics_generation() -> u64 {
+        GRAPHICS_GENERATION.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn ensure_dispatcher_queue() -> WinResult<()> {
@@ -553,6 +630,16 @@ mod imp {
         let mix =
             |c: u8| -> u8 { (f32::from(c) * w + 255.0 * inv).round().clamp(0.0, 255.0) as u8 };
         (mix(rgb.0), mix(rgb.1), mix(rgb.2))
+    }
+
+    fn tint_color(config: SpatialGlassConfig) -> Color {
+        if let Some((r, g, b)) = config.tint_rgb {
+            ui_color(255, r, g, b)
+        } else if config.is_dark {
+            ui_color(255, 18, 22, 30)
+        } else {
+            ui_color(255, 246, 248, 252)
+        }
     }
 
     fn point_light_color(config: SpatialGlassConfig) -> Color {
@@ -908,6 +995,72 @@ mod imp {
         }};
     }
 
+    /// Generation tracking for one host: the shared device generation it was
+    /// built from and the generation whose refresh was already attempted.
+    /// Bounded - a failed refresh is not retried until the generation changes
+    /// again, while a later device replacement is never ignored.
+    pub(super) struct GenerationGuard {
+        generation: u64,
+        attempted: Option<u64>,
+    }
+
+    impl GenerationGuard {
+        pub(super) fn new(generation: u64) -> Self {
+            Self {
+                generation,
+                attempted: None,
+            }
+        }
+        pub(super) fn is_stale(&self, current: u64) -> bool {
+            self.generation != current
+        }
+        pub(super) fn needs_refresh(&self, current: u64) -> bool {
+            self.is_stale(current) && self.attempted != Some(current)
+        }
+        pub(super) fn mark_attempt(&mut self, current: u64) {
+            self.attempted = Some(current);
+        }
+        pub(super) fn mark_recovered(&mut self, current: u64) {
+            self.generation = current;
+            self.attempted = None;
+        }
+    }
+
+    /// Bounded retry spacing for a failed rebuild: never every frame, and
+    /// never permanent - a broken surface is retried with growing backoff.
+    pub(super) struct SurfaceRetry {
+        failures: u32,
+        wait: u32,
+    }
+
+    impl SurfaceRetry {
+        /// Frames waited after the first failure, multiplied by the failure count.
+        pub(super) const BACKOFF_FRAMES: u32 = 30;
+        const MAX_FAILURES: u32 = 5;
+
+        pub(super) fn new() -> Self {
+            Self {
+                failures: 0,
+                wait: 0,
+            }
+        }
+        /// Whether a rebuild may run now; consumes one frame of the backoff.
+        pub(super) fn ready(&mut self) -> bool {
+            if self.wait == 0 {
+                return true;
+            }
+            self.wait -= 1;
+            false
+        }
+        pub(super) fn on_failure(&mut self) {
+            self.failures = (self.failures + 1).min(Self::MAX_FAILURES);
+            self.wait = Self::BACKOFF_FRAMES * self.failures;
+        }
+        pub(super) fn on_success(&mut self) {
+            *self = Self::new();
+        }
+    }
+
     /// Live `Windows.UI.Composition` Clear Crystal glass host bound to one HWND.
     pub struct SpatialGlassHost {
         // Declared in reverse dependency order (leaves -> root -> target -> compositor)
@@ -925,6 +1078,12 @@ mod imp {
         compositor: Compositor,
         _d2d_device: ID2D1Device,
         config: SpatialGlassConfig,
+        /// Shared device generation this host's graphics device belongs to.
+        generation: GenerationGuard,
+        /// Bounded retry state for a failed effect-brush rebuild.
+        brush_retry: SurfaceRetry,
+        /// Effect-graph inputs of `config` when the graph was last built.
+        effect_key: Option<super::EffectGraphKey>,
         brush_dirty: bool,
         last_dpi: f32,
         /// Last successfully committed root slide offset (`&self` setter → `Cell`).
@@ -1075,6 +1234,9 @@ mod imp {
                 compositor,
                 _d2d_device: d2d_device,
                 config,
+                generation: GenerationGuard::new(super::graphics_generation()),
+                brush_retry: SurfaceRetry::new(),
+                effect_key: None,
                 brush_dirty: true,
                 last_dpi: 1.0,
                 last_root_offset: Cell::new(None),
@@ -1113,8 +1275,23 @@ mod imp {
             if self.config == config {
                 return;
             }
+            let graph_key = super::effect_graph_key(
+                config,
+                crate::windows_palette::system_transparency_enabled(),
+            );
+            let graph_changed = self.effect_key != Some(graph_key);
+            self.effect_key = Some(graph_key);
             self.config = config;
-            self.brush_dirty = true;
+            if graph_changed {
+                self.brush_dirty = true;
+            } else {
+                // Only paint inputs (tint / rim colour) changed: update the
+                // existing brushes instead of rebuilding the effect graph.
+                if let Some(brush) = &self.tint_brush {
+                    let _ = brush.SetColor(tint_color(config));
+                }
+                let _ = self.point_light.SetColor(point_light_color(config));
+            }
             self.dirty.set(true);
             let _ = self.root.SetIsVisible(config.enabled);
             self.primary.apply_config(config);
@@ -1130,6 +1307,46 @@ mod imp {
                 self.last_light_intensity = 1.0;
                 let _ = self.point_light.SetIntensity(1.0);
                 self.dirty.set(true);
+            }
+        }
+
+        /// Moves the host onto the current shared graphics generation after the
+        /// device pair was replaced (GPU recovery). Only device-bound resources
+        /// are renewed: the composition graphics device and every drawing
+        /// surface. Compositor objects (visuals, brushes, effect graph) do not
+        /// belong to a D3D generation and are kept. Bounded to one attempt per
+        /// generation; the old surfaces are replaced by the next sync.
+        fn refresh_generation(&mut self) {
+            let current = super::graphics_generation();
+            if !self.generation.needs_refresh(current) {
+                return;
+            }
+            self.generation.mark_attempt(current);
+            let prepared = (|| -> WinResult<(ID2D1Device, CompositionGraphicsDevice)> {
+                let (_, d2d) = super::shared_d2d_resources()?;
+                let interop: ICompositorInterop = self.compositor.cast()?;
+                let gfx = unsafe { interop.CreateGraphicsDevice(&d2d)? };
+                Ok((d2d, gfx))
+            })();
+            match prepared {
+                Ok((d2d, gfx)) => {
+                    // The host's reference to the old device is dropped here; the
+                    // old drawing surfaces keep it alive until the next sync
+                    // replaces them, so nothing closed is still in use.
+                    let _old = std::mem::replace(&mut self.gfx_device, gfx);
+                    self._d2d_device = d2d;
+                    self.generation.mark_recovered(current);
+                    self.primary.invalidate_surfaces();
+                    if let Some(secondary) = &mut self.secondary {
+                        secondary.invalidate_surfaces();
+                    }
+                    opentaskbar_core::log::info(format!(
+                        "glass host refreshed for graphics generation {current}"
+                    ));
+                }
+                Err(error) => opentaskbar_core::log::warn(format!(
+                    "glass host generation refresh failed: {error}"
+                )),
             }
         }
 
@@ -1285,13 +1502,18 @@ mod imp {
             if !self.config.enabled {
                 return;
             }
+            self.refresh_generation();
             if self.brush_dirty {
+                if !self.brush_retry.ready() {
+                    return;
+                }
                 if let Err(error) = self.rebuild_glass_brush() {
-                    // Retried on the next config change rather than every frame.
-                    self.brush_dirty = false;
+                    // Kept dirty: retried after the bounded backoff, not suppressed.
+                    self.brush_retry.on_failure();
                     opentaskbar_core::log::warn(format!("glass brush rebuild failed: {error}"));
                     return;
                 }
+                self.brush_retry.on_success();
                 self.dirty.set(true);
             }
             self.primary
@@ -1313,13 +1535,7 @@ mod imp {
 
         fn rebuild_glass_brush(&mut self) -> WinResult<()> {
             let p = self.config;
-            let tint_rgb = if let Some((r, g, b)) = p.tint_rgb {
-                ui_color(255, r, g, b)
-            } else if p.is_dark {
-                ui_color(255, 18, 22, 30)
-            } else {
-                ui_color(255, 246, 248, 252)
-            };
+            let tint_rgb = tint_color(p);
             let tint_brush: CompositionColorBrush =
                 self.compositor.CreateColorBrushWithColor(tint_rgb)?;
             let tint_brush_guard = {
@@ -1455,6 +1671,8 @@ mod imp {
         /// Last successfully committed clip geometry (`w, h, radius, top_flush`).
         last_geom: Option<(u32, u32, u32, bool)>,
         surface_key: Option<SurfaceKey>,
+        /// Bounded retry state for a failed surface rebuild.
+        retry: SurfaceRetry,
         config: SpatialGlassConfig,
         closed: bool,
     }
@@ -1575,6 +1793,7 @@ mod imp {
                 last_geom: None,
                 last_layout: None,
                 surface_key: None,
+                retry: SurfaceRetry::new(),
                 config,
                 closed: false,
             })
@@ -1630,7 +1849,15 @@ mod imp {
                 || previous.pointer_light != config.pointer_light
             {
                 self.surface_key = None;
+                self.retry = SurfaceRetry::new();
             }
+        }
+
+        /// Forces the next sync to rebuild every drawing surface on the
+        /// (possibly new) composition graphics device.
+        fn invalidate_surfaces(&mut self) {
+            self.surface_key = None;
+            self.retry = SurfaceRetry::new();
         }
 
         fn bind(&self, effect: Option<&CompositionEffectBrush>) -> WinResult<()> {
@@ -1728,11 +1955,22 @@ mod imp {
             }
             if self.surface_key != Some(key)
                 && (!animating || self.surface_key.is_none())
-                && self
-                    .rebuild_geometry_surfaces(compositor, gfx, rw, rh, rr, dpi)
-                    .is_ok()
+                && self.retry.ready()
             {
-                self.surface_key = Some(key);
+                match self.rebuild_geometry_surfaces(compositor, gfx, rw, rh, rr, dpi) {
+                    Ok(()) => {
+                        self.surface_key = Some(key);
+                        self.retry.on_success();
+                    }
+                    Err(error) => {
+                        // Keep the previous surfaces and retry with backoff:
+                        // neither every frame nor suppressed forever.
+                        self.retry.on_failure();
+                        opentaskbar_core::log::warn(format!(
+                            "glass surface rebuild failed: {error}"
+                        ));
+                    }
+                }
             }
         }
 
@@ -2706,7 +2944,8 @@ mod imp {
 pub use imp::{DCompForeground, SpatialGlassHost, configure_host_backdrop_window};
 #[cfg(windows)]
 pub use imp::{
-    release_shared_resources, release_thread_resources, shared_d2d_resources, shared_d3d11_device,
+    graphics_generation, release_shared_resources, release_thread_resources, shared_d2d_resources,
+    shared_d3d11_device,
 };
 
 #[cfg(test)]

@@ -163,8 +163,10 @@ fn stable_monitor_ids_can_be_queried_across_apartment_lifetimes() {
     // Use a fresh thread so each call can initialize and uninitialize its own STA.
     // A headless session or unavailable display API may legitimately return no IDs.
     std::thread::spawn(|| {
-        let _ = super::stable_monitor_ids();
-        let _ = super::stable_monitor_ids();
+        // An empty request never short-circuits on the session cache, so each
+        // call still acquires a fresh factory in its own apartment lifetime.
+        let _ = super::stable_monitor_ids(&[]);
+        let _ = super::stable_monitor_ids(&[]);
     })
     .join()
     .unwrap();
@@ -352,29 +354,73 @@ fn single_pass_fullscreen_walk_matches_per_monitor_walks() {
 }
 
 #[test]
-fn fullscreen_scan_cache_is_shared_for_its_ttl_and_forced_rescans_bypass_it() {
+fn fullscreen_scan_cache_is_shared_until_generation_or_fallback_expires() {
     let mut cache = FullscreenScanCache::default();
     let mut scans = 0;
     let start = std::time::Instant::now();
-    let mut scan_at = |cache: &mut FullscreenScanCache, at, force, pid| {
+    let mut scan_at = |cache: &mut FullscreenScanCache, at, force, generation, pid| {
         cache
-            .tops_with(at, force, || {
+            .tops_with(at, force, generation, || {
                 scans += 1;
                 vec![(1, pid)]
             })
             .to_vec()
     };
-    assert_eq!(scan_at(&mut cache, start, false, 7), vec![(1, 7)]);
-    // Every other dock (and the island) inside the TTL reuses the same walk.
-    let inside = start + FULLSCREEN_SCAN_CACHE_TTL / 2;
-    assert_eq!(scan_at(&mut cache, inside, false, 8), vec![(1, 7)]);
+    assert_eq!(scan_at(&mut cache, start, false, 1, 7), vec![(1, 7)]);
+    // Every other dock (and the island) reuses the same walk while the shell is quiet.
+    let inside = start + FULLSCREEN_SCAN_FALLBACK_TTL / 2;
+    assert_eq!(scan_at(&mut cache, inside, false, 1, 8), vec![(1, 7)]);
+    // A window-set change reported by the shell refreshes on the next call.
+    assert_eq!(scan_at(&mut cache, inside, false, 2, 9), vec![(1, 9)]);
     // An explicit recheck refreshes immediately.
-    assert_eq!(scan_at(&mut cache, inside, true, 9), vec![(1, 9)]);
-    // An expired walk is refreshed.
-    let expired = inside + FULLSCREEN_SCAN_CACHE_TTL;
-    assert_eq!(scan_at(&mut cache, expired, false, 0), vec![(1, 0)]);
+    assert_eq!(scan_at(&mut cache, inside, true, 2, 10), vec![(1, 10)]);
+    // The fallback covers events the shell did not deliver.
+    let expired = inside + FULLSCREEN_SCAN_FALLBACK_TTL;
+    assert_eq!(scan_at(&mut cache, expired, false, 2, 0), vec![(1, 0)]);
     let _ = scan_at;
-    assert_eq!(scans, 3);
+    assert_eq!(scans, 4);
+}
+
+#[test]
+fn capture_scan_reuses_its_answer_between_shell_changes_and_rate_limits_storms() {
+    let start = std::time::Instant::now();
+    let entry = |at, generation| {
+        Some(CaptureScanEntry {
+            at,
+            monitor: 1,
+            generation,
+            found: true,
+        })
+    };
+    assert_eq!(capture_scan_cached(None, start, 1, 1), None);
+    // Within the rate floor even a changed window set reuses the answer.
+    assert_eq!(
+        capture_scan_cached(entry(start, 1), start + Duration::from_millis(100), 1, 2),
+        Some(true)
+    );
+    // A quiet shell keeps the answer until the slow fallback expires.
+    let quiet = start + CAPTURE_SCAN_MIN_INTERVAL;
+    assert_eq!(
+        capture_scan_cached(entry(start, 1), quiet, 1, 1),
+        Some(true)
+    );
+    assert_eq!(
+        capture_scan_cached(
+            entry(start, 1),
+            start + CAPTURE_SCAN_FALLBACK_TTL - Duration::from_millis(1),
+            1,
+            1
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        capture_scan_cached(entry(start, 1), start + CAPTURE_SCAN_FALLBACK_TTL, 1, 1),
+        None
+    );
+    // A shell change past the floor scans again.
+    assert_eq!(capture_scan_cached(entry(start, 1), quiet, 1, 2), None);
+    // Another monitor never reuses the entry.
+    assert_eq!(capture_scan_cached(entry(start, 1), quiet, 2, 1), None);
 }
 
 #[test]
@@ -468,6 +514,45 @@ fn desktop_and_shell_classes_classify_as_desktop_or_empty() {
 }
 
 #[test]
+fn saved_monitor_migration_reports_only_real_rewrites() -> std::io::Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-monitors-saved-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let path = dir.join("settings.json");
+    let mut monitor = monitor_from_raw(1, r"\\.\DISPLAY1".into(), (0, 0, 1920, 1080), 96, true);
+    monitor.stable_id = Some("monitor-aabb".into());
+
+    let legacy = DockSettings {
+        target_display: Some(monitor.device_name.clone()),
+        ..DockSettings::default()
+    };
+    opentaskbar_core::settings::save_to(&path, &legacy)?;
+    assert!(migrate_saved_monitor_bindings(
+        &path,
+        std::slice::from_ref(&monitor)
+    ));
+    assert_eq!(
+        opentaskbar_core::settings::try_load_from(&path)?
+            .target_display
+            .as_deref(),
+        Some("monitor-aabb")
+    );
+    // Already migrated: the call reads but reports no rewrite.
+    assert!(!migrate_saved_monitor_bindings(
+        &path,
+        std::slice::from_ref(&monitor)
+    ));
+
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn click_through_transparent_overlays_do_not_trigger_capture_passthrough() {
     let mon = MonitorInfo {
         handle: 1,
@@ -502,4 +587,42 @@ fn click_through_transparent_overlays_do_not_trigger_capture_passthrough() {
         full,
         &mon
     ));
+}
+
+#[test]
+fn stable_id_cache_skips_the_winrt_query_when_every_path_is_known() {
+    use std::collections::HashMap;
+
+    let mut cache = HashMap::from([("path-a".to_owned(), "id-a".to_owned())]);
+    let resolved = cached_stable_ids(&mut cache, &["path-a".to_owned()], || {
+        panic!("a fully cached request must not query WinRT")
+    });
+    assert_eq!(resolved["path-a"], "id-a");
+
+    let resolved = cached_stable_ids(
+        &mut cache,
+        &["path-a".to_owned(), "path-b".to_owned()],
+        || HashMap::from([("path-b".to_owned(), "id-b".to_owned())]),
+    );
+    assert_eq!(resolved["path-b"], "id-b");
+    assert_eq!(
+        resolved["path-a"], "id-a",
+        "existing entries survive a merge"
+    );
+}
+
+#[test]
+fn stable_id_cache_retries_paths_a_failed_query_could_not_resolve() {
+    use std::collections::HashMap;
+
+    let mut cache = HashMap::new();
+    let first = cached_stable_ids(&mut cache, &["path-a".to_owned()], HashMap::new);
+    assert!(first.is_empty());
+    let mut queried = false;
+    let second = cached_stable_ids(&mut cache, &["path-a".to_owned()], || {
+        queried = true;
+        HashMap::from([("path-a".to_owned(), "id-a".to_owned())])
+    });
+    assert!(queried, "an unresolved path must be retried");
+    assert_eq!(second["path-a"], "id-a");
 }

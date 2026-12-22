@@ -84,7 +84,7 @@ Wolisz nic nie instalować? Pobierz [`OpenTaskbar-x64.exe`](https://github.com/a
 
 Potrzebujesz Windows 10 (wersja 2004 lub nowsza) albo Windows 11. Zobacz [Instalacja](docs/guides/installing.md), aby poznać transformacje językowe, ciche wdrażanie i uwagi dotyczące menedżerów pakietów.
 
-Aby zmienić język lub wygląd, otwórz **Ustawienia → Wygląd**. Dostępnych jest 15 języków, w tym chiński tradycyjny (Tajwan); zobacz [Języki](docs/guides/localization.md).
+Aby zmienić język lub wygląd, otwórz **Ustawienia → Wygląd**. Dostępnych jest 25 języków, w tym chiński tradycyjny (Tajwan); zobacz [Języki](docs/guides/localization.md).
 
 ## Prywatność i licencja
 

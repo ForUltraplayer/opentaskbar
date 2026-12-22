@@ -37,6 +37,11 @@ seviyeli istemciye ulaşabilir (UIPI).
 
 ### 1.2 `Shell_NotifyIcon` yaşam döngüsü
 
+- `SHELLTRAYDATA` içindeki `NOTIFYICONDATAW` alanlarının ofsetleri 32 ve 64 bit
+  düzenlerinde farklıdır. Ayrıştırıcı, bildirilen yapı boyutunu ve çakışan eski
+  boyutlarda pencere tanıtıcısının hizalamasını kullanır. Bildirilen boyutu
+  karşılamayan paketleri reddeder. Bu aktarım biçimi belgelenmemiş Windows
+  davranışına bağlıdır ve Windows sürümlerinde canlı olarak doğrulanmalıdır.
 - Vista+ için `cbSize = sizeof(NOTIFYICONDATA)`; `NIM_ADD`'den hemen sonra **`NIM_SETVERSION(NOTIFYICON_VERSION_4)`** çağrılmalıdır.
 - Kimlik: `hWnd + uID` (klasik) veya **`guidItem` + `NIF_GUID`** (Win7+ önerilen). GUID, exe yolu
   değişse bile tek kaydı korur; MSIX/güncelleme/taşıma sonrası "promoted" seçimi kaybolmaz.
@@ -236,10 +241,10 @@ cargo xtask gate version --tag v0.3.5-dev
 | :--- | :--- |
 | `crates/opentaskbar-core/tests/shell_recovery.rs` | Journal satır ayrıştırma, retry/backoff, watchdog argümanları, `finally` modifier semantiği, 3 denemeli restore doğrulaması |
 | `crates/opentaskbar-core/tests/dock_layout_extra.rs` | Yay fiziği, raised-cosine falloff, overlap guard, gap/height çözümü, sabitlenmiş grup sırası |
-| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 15 × 1841 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
+| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 25 × 1968 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
 | `crates/opentaskbar-shell/src/journal.rs` (unit) | Bozuk/eski journal, `*.tmp` atomic yazım, desteklenen bit maskesi |
 | `crates/opentaskbar-shell/src/watchdog.rs` (unit) | `--watchdog` argümanı, heartbeat token'ı, clean-exit sinyali |
-| `cargo xtask gate locale` | 15 × 1841 Rust anahtarı, gerekli sözleşme anahtarları |
+| `cargo xtask gate locale` | 25 × 1968 Rust anahtarı, gerekli sözleşme anahtarları |
 | `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.5` ↔ MSIX `0.3.5.0` |
 
 ### Canlı smoke kontrol listesi

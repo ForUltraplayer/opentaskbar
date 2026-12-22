@@ -21,6 +21,9 @@ use sha2::{Digest, Sha256};
 
 #[path = "update_transaction.rs"]
 mod transaction;
+#[cfg(not(feature = "store"))]
+#[path = "update_transport.rs"]
+mod transport;
 
 /// Inspect the native updater's durable record without modifying the installation.
 pub fn inspect_update_transaction() {
@@ -293,6 +296,8 @@ fn http_get<F: FnMut(&[u8])>(
 ) -> Option<u32> {
     let mut cfg = http::HttpCfg::new(format!("OpenTaskbar/{CURRENT_VERSION}"));
     cfg.timeouts = [5_000, 5_000, 300_000, 300_000];
+    // The API endpoint is fixed. A redirect must not change its origin.
+    cfg.follow_redirects = false;
     cfg.headers = headers
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -300,33 +305,32 @@ fn http_get<F: FnMut(&[u8])>(
     http::request(&cfg, host, path, "GET", sink)
 }
 
-fn select_asset<'a>(assets: &'a [Value], architecture: &str) -> Option<&'a Value> {
-    let suffix = format!("-{architecture}.exe");
-    let marker = format!("-win-{architecture}.");
-    let mut first_exe = None;
-    let mut legacy = None;
-    let mut matching = None;
-    for asset in assets {
+fn select_asset<'a>(assets: &'a [Value], architecture: &str, tag: &str) -> Option<&'a Value> {
+    let short = format!("OpenTaskbar-{architecture}.exe");
+    let versioned = format!("OpenTaskbar-{tag}-win-{architecture}.exe");
+    assets.iter().find(|asset| {
         let Some(name) = asset.get("name").and_then(Value::as_str) else {
-            continue;
+            return false;
         };
-        if name.eq_ignore_ascii_case("OpenTaskbar.exe") && legacy.is_none() {
-            legacy = Some(asset);
-        }
-        if !name.to_ascii_lowercase().ends_with(".exe") {
-            continue;
-        }
-        if first_exe.is_none() {
-            first_exe = Some(asset);
-        }
-        if matching.is_none()
-            && (name.to_ascii_lowercase().ends_with(&suffix)
-                || name.to_ascii_lowercase().contains(&marker))
-        {
-            matching = Some(asset);
-        }
+        name == short || name == versioned
+    })
+}
+
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && tag.starts_with('v')
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        && Version::parse(tag).is_some()
+}
+
+fn release_page_for_tag(tag: &str) -> String {
+    if valid_tag(tag) {
+        return format!("https://github.com/{REPOSITORY}/releases/tag/{tag}");
     }
-    matching.or(legacy).or(first_exe)
+    releases_page()
 }
 
 fn parse_release_candidate(root: &Value) -> Option<(Version, Release)> {
@@ -339,11 +343,7 @@ fn parse_release_candidate(root: &Value) -> Option<(Version, Release)> {
         .unwrap_or("")
         .to_owned();
     let parsed = Version::parse(&tag)?;
-    let url = root
-        .get("html_url")
-        .and_then(Value::as_str)
-        .unwrap_or(RELEASES_PAGE)
-        .to_owned();
+    let url = release_page_for_tag(&tag);
     let architecture = if cfg!(target_arch = "x86_64") {
         "x64"
     } else {
@@ -352,7 +352,7 @@ fn parse_release_candidate(root: &Value) -> Option<(Version, Release)> {
     let asset = root
         .get("assets")
         .and_then(Value::as_array)
-        .and_then(|assets| select_asset(assets, architecture));
+        .and_then(|assets| select_asset(assets, architecture, &tag));
     Some((
         parsed,
         Release {
@@ -856,15 +856,11 @@ pub fn parse_release_detailed(
     {
         return None;
     }
-    let url = root
-        .get("html_url")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(releases_page);
+    let url = release_page_for_tag(&tag);
     let (download_url, size, sha256) = root
         .get("assets")
         .and_then(Value::as_array)
-        .and_then(|assets| select_asset(assets, arch.unwrap_or(architecture())))
+        .and_then(|assets| select_asset(assets, arch.unwrap_or(architecture()), &tag))
         .map(|asset| {
             (
                 asset
@@ -1207,6 +1203,55 @@ pub fn apply_with_elevation(release: &DetailedRelease) -> UpdateOutcome {
 #[cfg(feature = "store")]
 pub fn start_background_watcher() {}
 
+/// Wake source for the background update watcher: its 15 s startup settle and
+/// 4 h check interval become interruptible waits instead of threads parked in
+/// `sleep`, so a shutdown request exits immediately.
+#[cfg(not(feature = "store"))]
+static UPDATE_WATCH_STOP: std::sync::OnceLock<opentaskbar_core::threads::StopSignal> =
+    std::sync::OnceLock::new();
+
+#[cfg(not(feature = "store"))]
+fn update_watch_stop() -> &'static opentaskbar_core::threads::StopSignal {
+    UPDATE_WATCH_STOP.get_or_init(opentaskbar_core::threads::StopSignal::new)
+}
+
+/// Join handle of the background update watcher, taken by
+/// [`stop_background_watcher`].
+#[cfg(not(feature = "store"))]
+static UPDATE_WATCH_JOIN: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+/// Stops the background update watcher, if it started, and joins it within
+/// `timeout`. Idempotent. The watcher's waits are [`StopSignal`] waits, so a
+/// parked thread exits immediately instead of sleeping out its interval.
+///
+/// [`StopSignal`]: opentaskbar_core::threads::StopSignal
+#[cfg(not(feature = "store"))]
+pub fn stop_background_watcher(timeout: std::time::Duration) -> bool {
+    if let Some(stop) = UPDATE_WATCH_STOP.get() {
+        stop.request();
+    }
+    let handle = UPDATE_WATCH_JOIN
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    handle.is_none_or(|handle| opentaskbar_core::threads::join_with_deadline(handle, timeout))
+}
+
+/// Store builds receive updates through Microsoft Store; there is no watcher.
+#[cfg(feature = "store")]
+pub fn stop_background_watcher(_timeout: std::time::Duration) -> bool {
+    true
+}
+
+/// Whether the background update watcher should attempt a network check now. While the
+/// system has confirmed it is offline the attempt is skipped instead of waiting for
+/// resolve/connect timeouts that cannot succeed.
+#[cfg(not(feature = "store"))]
+fn should_check_for_update(check_updates: bool, offline: bool) -> bool {
+    check_updates && !offline
+}
+
 /// Starts the lightweight background update watcher thread (0% idle CPU).
 ///
 /// Checks shortly after startup and every 4 hours thereafter while `CheckUpdates` is enabled.
@@ -1220,15 +1265,25 @@ pub fn start_background_watcher() {
     if !supports_in_app_updates() {
         return;
     }
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("opentaskbar-updater".into())
         .spawn(|| {
             use std::time::Duration;
+            let stop = update_watch_stop();
+            // The watcher is background polling: while the machine is confirmed offline the
+            // shared HTTP client holds its requests back instead of resolving and connecting.
+            let _background = crate::connectivity::background_scope(true);
             // Reclaim staging directories an aborted updater hand-off left in
             // the temp folder before this process starts a new attempt.
             cleanup_stale_update_dirs();
             // Let the dock settle on startup before hitting the network.
-            std::thread::sleep(Duration::from_secs(15));
+            if stop.wait_timeout(Duration::from_secs(15)) {
+                return;
+            }
+            const CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+            // While locked or display-off, retry cheaply so the deferred check runs
+            // soon after resume instead of a whole interval later.
+            const SUSPENDED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
             let mut last_notified_tag: Option<String> = None;
             loop {
                 let settings = opentaskbar_core::settings::try_load_from(
@@ -1236,7 +1291,10 @@ pub fn start_background_watcher() {
                 )
                 .ok();
                 let check_updates = settings.as_ref().is_none_or(|s| s.check_updates);
-                if check_updates && let Ok(Some(release)) = find_newer() {
+                let suspended = crate::session_state::is_suspended();
+                let due = should_check_for_update(check_updates, crate::connectivity::is_offline())
+                    && !suspended;
+                if due && let Ok(Some(release)) = find_newer() {
                     if settings.is_some_and(|settings| settings.auto_update) {
                         opentaskbar_core::log::info(format!(
                             "Auto-update found {}, downloading and verifying...",
@@ -1248,7 +1306,9 @@ pub fn start_background_watcher() {
                                 "Native updater launched for {}; waiting for clean shutdown.",
                                 release.version
                             ));
-                            std::thread::sleep(Duration::from_secs(4 * 60 * 60));
+                            if stop.wait_timeout(Duration::from_secs(4 * 60 * 60)) {
+                                return;
+                            }
                             continue;
                         }
                         opentaskbar_core::log::warn(format!(
@@ -1257,18 +1317,33 @@ pub fn start_background_watcher() {
                         ));
                     }
                     if last_notified_tag.as_deref() != Some(release.tag.as_str()) {
-                        let title = opentaskbar_core::i18n::t("UpdateAvailableTitle");
-                        let body =
-                            opentaskbar_core::i18n::t_fmt("UpdateToastBody", &[&release.version]);
-                        let action =
-                            opentaskbar_core::i18n::t_fmt("UpdateDownload", &[&release.version]);
-                        crate::toast::show_update_toast(&title, &body, &action, &release.url);
+                        let title = opentaskbar_core::i18n::t(
+                            opentaskbar_core::i18n::Key::UpdateAvailableTitle,
+                        );
+                        let body = opentaskbar_core::i18n::t(
+                            opentaskbar_core::i18n::Key::UpdateToastBody.args(&[&release.version]),
+                        );
+                        let action = opentaskbar_core::i18n::t(
+                            opentaskbar_core::i18n::Key::UpdateDownload.args(&[&release.version]),
+                        );
+                        crate::toast::show_update_toast(title, &body, &action, &release.url);
                         last_notified_tag = Some(release.tag);
                     }
                 }
-                std::thread::sleep(Duration::from_secs(4 * 60 * 60));
+                if stop.wait_timeout(if suspended {
+                    SUSPENDED_RETRY_INTERVAL
+                } else {
+                    CHECK_INTERVAL
+                }) {
+                    return;
+                }
             }
         });
+    if let Ok(handle) = spawned
+        && let Ok(mut slot) = UPDATE_WATCH_JOIN.lock()
+    {
+        *slot = Some(handle);
+    }
 }
 
 #[cfg(not(feature = "store"))]
@@ -1291,7 +1366,15 @@ fn startup_failed_for_digest(target: &Path, digest: &str) -> bool {
 
 #[cfg(all(test, not(feature = "store")))]
 mod startup_failure_tests {
-    use super::{acquire_update_lock, startup_failed_for_digest};
+    use super::{acquire_update_lock, should_check_for_update, startup_failed_for_digest};
+
+    #[test]
+    fn update_checks_skip_while_offline() {
+        assert!(should_check_for_update(true, false));
+        assert!(!should_check_for_update(true, true));
+        assert!(!should_check_for_update(false, false));
+        assert!(!should_check_for_update(false, true));
+    }
 
     #[cfg(windows)]
     #[test]
@@ -1376,6 +1459,16 @@ fn apply_update(
             }
         }
         return UpdateOutcome::failure("ErrorUpdateBinaryMissing", None);
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "x86" => "x86",
+        _ => return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None),
+    };
+    let Some(asset_url) =
+        transport::initial_url(url, &release.tag, release.version, Version::current(), arch)
+    else {
+        return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
     };
     if !is_valid_sha256_digest(release.sha256.as_deref()) {
         return UpdateOutcome::failure("ErrorUpdateExecutableInvalid", None);
@@ -1465,7 +1558,7 @@ fn apply_update(
         return UpdateOutcome::failure("ErrorUpdateFailed", None);
     }
 
-    let (status, bytes) = match http_get_detailed(url, release.size) {
+    let (status, bytes) = match http_get_detailed(asset_url, release.size) {
         Ok(result) => result,
         Err(_) => return UpdateOutcome::failure("ErrorUpdateFailed", None),
     };
@@ -1955,12 +2048,9 @@ fn launch_updater(
 /// Minimal synchronous HTTPS GET via the shared WinHTTP core (status + body).
 #[cfg(not(feature = "store"))]
 fn http_get_detailed(
-    url: &str,
+    initial: transport::AssetUrl<'_>,
     expected_size: Option<i64>,
 ) -> Result<(u16, Vec<u8>), &'static str> {
-    let (host, port, true, path) = http::parse_url(url).ok_or("Invalid update URL")? else {
-        return Err("Update URL requires HTTPS");
-    };
     let limit = expected_size
         .filter(|&size| size > 0)
         .map_or(MAX_PAYLOAD_BYTES, |size| {
@@ -1968,21 +2058,37 @@ fn http_get_detailed(
         });
     let mut cfg = http::HttpCfg::new(format!("{USER_AGENT}/{}", Version::current()));
     cfg.proxy = Proxy::Default;
-    cfg.port = port;
-    let mut body = Vec::new();
-    let mut exceeded = false;
-    let (status, _) = http::request_with_meta(&cfg, &host, &path, "GET", false, |chunk| {
-        exceeded = chunk.len() > limit - body.len() || body.try_reserve(chunk.len()).is_err();
-        if !exceeded {
-            body.extend_from_slice(chunk);
+    cfg.follow_redirects = false;
+    let mut host = initial.host.to_owned();
+    let mut path = initial.path.to_owned();
+    for hop in 0..=transport::MAX_REDIRECTS {
+        let mut body = Vec::new();
+        let mut exceeded = false;
+        let (status, location) = http::request_with_location(&cfg, &host, &path, |chunk| {
+            exceeded = chunk.len() > limit.saturating_sub(body.len())
+                || body.try_reserve(chunk.len()).is_err();
+            if !exceeded {
+                body.extend_from_slice(chunk);
+            }
+            !exceeded
+        })
+        .ok_or("WinHTTP request failed")?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hop == transport::MAX_REDIRECTS {
+                return Err("Too many update redirects");
+            }
+            let location = location.as_deref().ok_or("Missing update redirect")?;
+            let next = transport::redirect_url(location).ok_or("Invalid update redirect")?;
+            next.host.clone_into(&mut host);
+            next.path.clone_into(&mut path);
+            continue;
         }
-        !exceeded
-    })
-    .ok_or("WinHTTP request failed")?;
-    if exceeded && (200..300).contains(&status) {
-        return Err("Update response exceeded the download limit");
+        if exceeded {
+            return Err("Update response exceeded the download limit");
+        }
+        return Ok((status as u16, body));
     }
-    Ok((status as u16, body))
+    Err("Too many update redirects")
 }
 
 /// SHA-256 of release bytes, used to verify GitHub asset digests.

@@ -1,5 +1,4 @@
 use crate::telemetry::*;
-use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, OnceLock};
 
@@ -80,8 +79,8 @@ impl Default for CurrencyCache {
 }
 
 pub(super) type EcbRates = BTreeMap<String, BTreeMap<String, f64>>;
-/// Refreshes all configured currency pairs in a single batched ECB request and hydrates
-/// empty caches immediately from the last verified on-disk ECB snapshot when available.
+/// Refreshes all configured currency pairs in a single batched ECB request; empty caches are
+/// hydrated from the last verified on-disk snapshot on the worker thread when available.
 pub fn refresh_currency_batch(
     entries: &[(
         String,
@@ -94,12 +93,9 @@ pub fn refresh_currency_batch(
     if entries.is_empty() {
         return;
     }
-    // Instant startup hydration from the last verified on-disk snapshots (stale-while-revalidate).
     let needs_hydration = entries
         .iter()
         .any(|(_, _, cache)| cache.lock().is_ok_and(|g| g.snapshot.is_none()));
-    let disk_rates = needs_hydration.then(load_disk_ecb_rates).flatten();
-    let disk_open_er = needs_hydration.then(load_disk_open_er).flatten();
 
     let now = Instant::now();
     let interval = std::time::Duration::from_secs(u64::from(refresh_minutes.clamp(15, 120)) * 60);
@@ -126,23 +122,6 @@ pub fn refresh_currency_batch(
             invalidate_currency_cache(&mut guard);
             guard.base.clone_from(&base);
             guard.quote.clone_from(&quote);
-        }
-        if guard.snapshot.is_none()
-            && let Some(snapshot) = disk_rates
-                .as_ref()
-                .and_then(|rates| build_currency_snapshot(rates, &base, &quote))
-                .or_else(|| {
-                    disk_open_er
-                        .as_ref()
-                        .and_then(|fx| build_open_er_snapshot(fx, &base, &quote))
-                })
-        {
-            guard.status = if snapshot.published_on < snapshot.latest_reference_date {
-                CurrencyStatus::Stale
-            } else {
-                CurrencyStatus::Available
-            };
-            guard.snapshot = Some(snapshot);
         }
         let retry_due = guard.retry_at.is_some_and(|retry_at| now >= retry_at);
         let refresh_due = guard.retry_at.is_none()
@@ -173,9 +152,18 @@ pub fn refresh_currency_batch(
 
     let path = ecb_batch_path(&codes);
     let worker_claimed = claimed.clone();
-    let spawned = std::thread::Builder::new()
-        .name("opentaskbar-currency".to_owned())
-        .spawn_inherited(move || {
+    let spawned = spawn_named(
+        "opentaskbar-currency".to_owned(),
+        Box::new(move || {
+            // Hydrate empty caches from the last verified on-disk snapshots here, off the UI
+            // thread, so a restart still shows data before the network answers.
+            if needs_hydration {
+                hydrate_currency_caches(
+                    &worker_claimed,
+                    load_disk_ecb_rates().as_ref(),
+                    load_disk_open_er().as_ref(),
+                );
+            }
             let ecb_fetched = winhttp_get_catalog(ECB_HOST, &path, &[("Accept", "text/csv")])
                 .ok_or_else(|| "ECB request failed".to_owned())
                 .and_then(|(status, body)| {
@@ -249,8 +237,9 @@ pub fn refresh_currency_batch(
                 };
                 complete_currency_fetch(&cache, generation, &base, &quote, result, done_at);
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
 
     if !spawned {
         for (base, quote, generation, cache) in claimed {
@@ -280,6 +269,39 @@ fn invalidate_currency_cache(cache: &mut CurrencyCache) {
     cache.last_success = None;
     cache.retry_at = None;
     cache.failures = 0;
+}
+
+/// Fills caches that still have no snapshot from the last verified on-disk reads. Runs on
+/// the currency worker, never on the UI thread.
+fn hydrate_currency_caches(
+    entries: &[(
+        String,
+        String,
+        u64,
+        std::sync::Arc<std::sync::Mutex<CurrencyCache>>,
+    )],
+    disk_rates: Option<&EcbRates>,
+    disk_open_er: Option<&OpenErSnapshot>,
+) {
+    for (base, quote, generation, cache) in entries {
+        let Ok(mut guard) = cache.lock() else {
+            continue;
+        };
+        if guard.generation != *generation || guard.snapshot.is_some() {
+            continue;
+        }
+        if let Some(snapshot) = disk_rates
+            .and_then(|rates| build_currency_snapshot(rates, base, quote))
+            .or_else(|| disk_open_er.and_then(|fx| build_open_er_snapshot(fx, base, quote)))
+        {
+            guard.status = if snapshot.published_on < snapshot.latest_reference_date {
+                CurrencyStatus::Stale
+            } else {
+                CurrencyStatus::Available
+            };
+            guard.snapshot = Some(snapshot);
+        }
+    }
 }
 
 fn complete_currency_fetch(
@@ -727,6 +749,10 @@ fn save_disk_open_er(body: &str) {
 }
 
 fn fetch_open_er_snapshot() -> Result<OpenErSnapshot, String> {
+    let now = Instant::now();
+    if let Some(body) = cached_open_er_body("EUR", now) {
+        return parse_open_er_json(&body);
+    }
     let (status, body) = winhttp_get_catalog(
         FX_OPEN_HOST,
         FX_OPEN_PATH,
@@ -738,7 +764,40 @@ fn fetch_open_er_snapshot() -> Result<OpenErSnapshot, String> {
     }
     let parsed = parse_open_er_json(&body)?;
     save_disk_open_er(&body);
+    publish_open_er_body("EUR", now, &body);
     Ok(parsed)
+}
+
+/// One shared `open.er-api.com` response body per base currency for the currency and
+/// markets widgets. The provider updates its rates at most once a day, so a body fetched
+/// by either widget is reused by the other for one markets poll interval instead of
+/// opening a second request. Keyed by base currency: the currency widget reads the EUR
+/// base and markets the USD base, and their rate maps are not interchangeable.
+type OpenErBodySlot = Mutex<std::collections::HashMap<String, (Instant, std::sync::Arc<String>)>>;
+static OPEN_ER_BODY: OnceLock<OpenErBodySlot> = OnceLock::new();
+const OPEN_ER_SHARE_WINDOW: Duration = Duration::from_secs(300);
+
+fn open_er_body_slot() -> &'static OpenErBodySlot {
+    OPEN_ER_BODY.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(super) fn cached_open_er_body(base: &str, now: Instant) -> Option<std::sync::Arc<String>> {
+    let slot = open_er_body_slot().lock().ok()?;
+    let (fetched_at, body) = slot.get(base)?;
+    if now.saturating_duration_since(*fetched_at) >= OPEN_ER_SHARE_WINDOW {
+        return None;
+    }
+    let body = std::sync::Arc::clone(body);
+    drop(slot);
+    Some(body)
+}
+
+pub(super) fn publish_open_er_body(base: &str, now: Instant, body: &str) -> std::sync::Arc<String> {
+    let body = std::sync::Arc::new(body.to_owned());
+    if let Ok(mut slot) = open_er_body_slot().lock() {
+        slot.insert(base.to_owned(), (now, std::sync::Arc::clone(&body)));
+    }
+    body
 }
 
 fn ecb_disk_cache_path() -> std::path::PathBuf {
@@ -799,6 +858,12 @@ struct CurrencyCatalogState {
 
 static CURRENCY_CATALOG: OnceLock<Mutex<CurrencyCatalogState>> = OnceLock::new();
 
+const MAX_CURRENCY_CATALOG_CACHE_BYTES: usize = 64 * 1024;
+
+fn currency_catalog_cache_path() -> std::path::PathBuf {
+    catalog_cache_path("currency-catalog.json")
+}
+
 #[must_use]
 pub fn currency_catalog_snapshot() -> (SymbolCatalogStatus, Vec<String>) {
     let lock = CURRENCY_CATALOG.get_or_init(|| Mutex::new(CurrencyCatalogState::default()));
@@ -822,12 +887,16 @@ fn record_currency_catalog_from_rates(rates: &EcbRates) {
         return;
     }
     codes.insert("EUR".to_owned());
+    let codes: Vec<String> = codes.into_iter().collect();
     let lock = CURRENCY_CATALOG.get_or_init(|| Mutex::new(CurrencyCatalogState::default()));
-    let mut guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.codes = codes.into_iter().collect();
-    guard.status = SymbolCatalogStatus::Ready;
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.codes.clone_from(&codes);
+        guard.status = SymbolCatalogStatus::Ready;
+    }
+    store_catalog(&currency_catalog_cache_path(), &codes);
 }
 
 /// Starts a one-shot background HTTPS fetch of active ECB reference currencies.
@@ -841,6 +910,16 @@ pub fn ensure_currency_catalog_loaded() {
             guard.status,
             SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
         ) {
+            return;
+        }
+        // A catalog persisted by an earlier process is used before touching the network.
+        if let Some(codes) = load_fresh_catalog::<Vec<String>>(
+            &currency_catalog_cache_path(),
+            MAX_CURRENCY_CATALOG_CACHE_BYTES,
+        ) && !codes.is_empty()
+        {
+            guard.codes = codes;
+            guard.status = SymbolCatalogStatus::Ready;
             return;
         }
         guard.status = SymbolCatalogStatus::Loading;
@@ -893,11 +972,14 @@ fn spawn_currency_catalog_worker(lock: &'static Mutex<CurrencyCatalogState>) {
         },
         |lock, fetched| match fetched {
             CurrencyCatalogFetch::OpenErCodes(codes) => {
-                let mut guard = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.codes = codes;
-                guard.status = SymbolCatalogStatus::Ready;
+                {
+                    let mut guard = lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.codes.clone_from(&codes);
+                    guard.status = SymbolCatalogStatus::Ready;
+                }
+                store_catalog(&currency_catalog_cache_path(), &codes);
                 true
             }
             CurrencyCatalogFetch::RecordedFromEcb => true,
@@ -1147,5 +1229,70 @@ mod open_er_tests {
         assert_eq!(snap.history.len(), 3);
         assert!((snap.rate - (51.5 / 83.0)).abs() < 1e-9);
         assert!(snap.change_percent.is_some());
+    }
+
+    #[test]
+    fn fetched_open_er_bodies_are_shared_until_the_window_expires() {
+        use super::{OPEN_ER_SHARE_WINDOW, cached_open_er_body, publish_open_er_body};
+        use std::time::Instant;
+        let now = Instant::now();
+        assert!(cached_open_er_body("EUR", now).is_none());
+        let body = publish_open_er_body("EUR", now, r#"{"result":"success"}"#);
+        assert!(std::sync::Arc::ptr_eq(
+            &cached_open_er_body("EUR", now + OPEN_ER_SHARE_WINDOW / 2).unwrap(),
+            &body
+        ));
+        assert!(cached_open_er_body("EUR", now + OPEN_ER_SHARE_WINDOW).is_none());
+        // A different base currency never reuses another base's rate map.
+        assert!(cached_open_er_body("USD", now).is_none());
+    }
+
+    #[test]
+    fn worker_hydration_fills_empty_caches_only_for_the_claimed_generation() {
+        use super::{
+            CurrencyCache, CurrencyStatus, EcbRates, hydrate_currency_caches,
+            invalidate_currency_cache,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        let mut rates = EcbRates::new();
+        rates.insert(
+            "EUR".to_owned(),
+            BTreeMap::from([("2026-12-12".to_owned(), 1.0)]),
+        );
+        rates.insert(
+            "TRY".to_owned(),
+            BTreeMap::from([("2026-12-12".to_owned(), 40.0)]),
+        );
+
+        let cache = Arc::new(Mutex::new(CurrencyCache::default()));
+        let generation = cache.lock().unwrap().generation;
+        let entries = vec![(
+            "EUR".to_owned(),
+            "TRY".to_owned(),
+            generation,
+            Arc::clone(&cache),
+        )];
+        hydrate_currency_caches(&entries, Some(&rates), None);
+        {
+            let guard = cache.lock().unwrap();
+            let snapshot = guard.snapshot.as_ref().expect("hydrated snapshot");
+            assert_eq!(snapshot.rate, 40.0);
+            assert_eq!(guard.status, CurrencyStatus::Available);
+        }
+
+        // A cache whose generation moved on is left untouched.
+        let stale = Arc::new(Mutex::new(CurrencyCache::default()));
+        let old_generation = stale.lock().unwrap().generation;
+        invalidate_currency_cache(&mut stale.lock().unwrap());
+        let entries = vec![(
+            "EUR".to_owned(),
+            "TRY".to_owned(),
+            old_generation,
+            Arc::clone(&stale),
+        )];
+        hydrate_currency_caches(&entries, Some(&rates), None);
+        assert!(stale.lock().unwrap().snapshot.is_none());
     }
 }

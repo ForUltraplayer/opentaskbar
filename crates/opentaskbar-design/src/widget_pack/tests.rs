@@ -237,3 +237,35 @@ fn all_bundled_themes_meet_wcag_primary_button_contrast_across_modes_and_states(
         }
     }
 }
+
+#[test]
+fn token_keys_are_stored_canonically_and_canonical_wins() {
+    let manifest = WidgetPackManifest::from_str(
+        r##"{"dark": {
+            "accentbrush": "#FF112233",
+            "AccentBrush": "#FF445566",
+            "WidgetAccent": "#FF111111",
+            "widgetaccent": "#FF000000",
+            "TEXTPRIMARY": "#FFFFFFFF"
+        }}"##,
+    )
+    .unwrap();
+    let dark = resolve_widget_tokens(&manifest, AppTheme::Dark, |_| None);
+    assert_eq!(
+        dark.tokens.get("AccentBrush"),
+        Some(&TokenValue::Solid(Rgba::from_rgb(0x44, 0x55, 0x66))),
+        "the canonical spelling must win over a case variant"
+    );
+    assert_eq!(
+        dark.tokens.get("WidgetAccent"),
+        Some(&TokenValue::Solid(Rgba::from_rgb(0x11, 0x11, 0x11))),
+        "a later case variant must not override the canonical spelling"
+    );
+    assert_eq!(
+        dark.tokens.get("TextPrimary"),
+        Some(&TokenValue::Solid(Rgba::from_rgb(0xff, 0xff, 0xff))),
+        "an uppercase variant must be stored under the canonical key"
+    );
+    assert!(!dark.tokens.contains_key("accentbrush"));
+    assert!(!dark.tokens.contains_key("widgetaccent"));
+}

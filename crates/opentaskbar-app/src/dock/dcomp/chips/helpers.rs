@@ -272,31 +272,16 @@ pub unsafe fn draw_chip_icon(
             }
             WidgetIcon::Asset(path) => {
                 if let Some(decoded) = crate::widgets::widget_icons::load_bgra(path) {
-                    let (w, h, pixels) = &*decoded;
-                    let props = windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES {
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                        },
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                    };
-                    let Some(pitch) = bgra_upload_pitch(*w, *h, pixels.len()) else {
+                    // Reuse the uploaded texture for an unchanged asset on the
+                    // same target instead of re-uploading every repaint.
+                    let bitmap = engine.widget_icon_bitmaps.borrow_mut().bitmap(dc, &decoded);
+                    let Some(bitmap) = bitmap else {
                         // Malformed dimensions could overflow the pitch or read
                         // past the buffer; fall back to the glyph instead.
                         return draw_fluent_str_d2d(
                             engine, dc, "\u{E81E}", dest, size_dips, color, 0.96,
                         );
                     };
-                    let bitmap = dc.CreateBitmap(
-                        D2D_SIZE_U {
-                            width: *w,
-                            height: *h,
-                        },
-                        Some(pixels.as_ptr().cast()),
-                        pitch,
-                        &raw const props,
-                    )?;
                     dc.DrawBitmap(
                         &bitmap,
                         Some(&dest),

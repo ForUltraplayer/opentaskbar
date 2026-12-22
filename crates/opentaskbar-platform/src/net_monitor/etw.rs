@@ -2,7 +2,9 @@
 //! payload to the sending or receiving process. Starting it needs an
 //! administrator token; only the elevated helper calls [`Session::start`].
 
+use std::cell::UnsafeCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -16,7 +18,7 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
 };
 use windows_sys::core::GUID;
 
-use super::wide;
+use super::{ProcessTraffic, wide};
 
 /// Stable session name; a session left behind by a crashed helper is stopped
 /// and replaced on the next start.
@@ -34,7 +36,129 @@ const MAX_BUFFERS: u32 = 16;
 const FLUSH_SECONDS: u32 = 1;
 
 /// Bytes received and sent per process id.
-pub(crate) type Counters = Mutex<HashMap<u32, (u64, u64)>>;
+pub(crate) type Totals = HashMap<u32, (u64, u64)>;
+
+/// Events buffered between the trace callback and the publisher: big enough
+/// for a second of busy traffic, so the callback almost never blocks.
+pub(crate) const EVENT_BUFFER: usize = 4096;
+
+/// Single-producer/single-consumer ring of transfers. ETW invokes the callback
+/// on the consumer thread that called `ProcessTrace` (the only producer), and
+/// the helper's publish loop is the only consumer.
+struct EventRing {
+    slots: Vec<UnsafeCell<Transfer>>,
+    /// Next slot the producer writes.
+    head: AtomicUsize,
+    /// Next slot the consumer reads.
+    tail: AtomicUsize,
+}
+
+// SAFETY: the producer writes only the slot at its `head` and publishes it with
+// a release store; the consumer reads only slots below a `head` it loaded with
+// an acquire load and frees them with a release store of `tail`. A slot is
+// therefore never read and written at the same time, and `Transfer` is `Copy`.
+unsafe impl Sync for EventRing {}
+
+impl EventRing {
+    fn new() -> Self {
+        let slot = || {
+            UnsafeCell::new(Transfer {
+                pid: 0,
+                direction: Direction::Sent,
+                bytes: 0,
+            })
+        };
+        Self {
+            slots: (0..EVENT_BUFFER).map(|_| slot()).collect(),
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    /// Queues one transfer; gives it back when the ring is full.
+    fn push(&self, transfer: Transfer) -> Result<(), Transfer> {
+        let head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Acquire);
+        if head.wrapping_sub(tail) >= EVENT_BUFFER {
+            return Err(transfer);
+        }
+        // SAFETY: fewer than EVENT_BUFFER entries are queued, so this slot is
+        // not being read by the consumer; only the producer writes slots.
+        unsafe { *self.slots[head % EVENT_BUFFER].get() = transfer };
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        Ok(())
+    }
+
+    fn pop(&self) -> Option<Transfer> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        let head = self.head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        // SAFETY: the producer published this slot before storing `head`, and
+        // it cannot reuse the slot until `tail` advances past it.
+        let transfer = unsafe { *self.slots[tail % EVENT_BUFFER].get() };
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(transfer)
+    }
+}
+
+/// The shared counters the ETW callback and the helper both use.
+pub(crate) struct Counters {
+    totals: Mutex<Totals>,
+    ring: EventRing,
+}
+
+impl Default for Counters {
+    fn default() -> Self {
+        Self {
+            totals: Mutex::new(Totals::new()),
+            ring: EventRing::new(),
+        }
+    }
+}
+
+impl Counters {
+    /// Counts one transfer without taking the totals lock while the ring has
+    /// room; only a full ring (the publisher fell behind) locks per event.
+    pub(crate) fn record(&self, transfer: Transfer) {
+        if let Err(transfer) = self.ring.push(transfer)
+            && let Ok(mut totals) = self.totals.lock()
+        {
+            add_transfer(&mut totals, transfer);
+        }
+    }
+
+    /// Per-process totals for publishing: buffered events are merged first, so
+    /// no byte is lost or delayed past one publish.
+    pub(crate) fn snapshot(&self) -> Vec<ProcessTraffic> {
+        let mut batch = Totals::new();
+        while let Some(transfer) = self.ring.pop() {
+            add_transfer(&mut batch, transfer);
+        }
+        let Ok(mut totals) = self.totals.lock() else {
+            return Vec::new();
+        };
+        for (pid, (received, sent)) in batch {
+            let entry = totals.entry(pid).or_default();
+            entry.0 = entry.0.saturating_add(received);
+            entry.1 = entry.1.saturating_add(sent);
+        }
+        totals
+            .iter()
+            .map(|(&pid, &(received, sent))| ProcessTraffic {
+                pid,
+                received,
+                sent,
+            })
+            .collect()
+    }
+
+    /// Runs `f` over the totals under their lock.
+    pub(crate) fn with_totals<R>(&self, f: impl FnOnce(&mut Totals) -> R) -> Option<R> {
+        self.totals.lock().ok().map(|mut totals| f(&mut totals))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Direction {
@@ -144,9 +268,7 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
     // SAFETY: UserContext is the `Counters` the owning `Session` keeps alive
     // until its consumer thread has returned.
     let counters = unsafe { &*record.UserContext.cast::<Counters>() };
-    if let Ok(mut counters) = counters.lock() {
-        add_transfer(&mut counters, transfer);
-    }
+    counters.record(transfer);
 }
 
 /// `EVENT_TRACE_PROPERTIES` followed by room for the session name, 8-byte aligned.

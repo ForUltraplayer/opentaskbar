@@ -29,8 +29,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos,
+    EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
 };
 
 /// -1 = follow `DockSettings.extra["native_flyout_reposition"]`, 0/1 = override.
@@ -240,19 +240,32 @@ pub fn clear() {
     let _ = fs::remove_file(journal_path());
 }
 
-fn move_back(position: FlyoutPosition) {
+fn move_back(position: FlyoutPosition) -> bool {
     // SAFETY: restoring position of a window we previously recorded, without
     // resize/Z-order/focus side effects.
     unsafe {
-        SetWindowPos(
+        let mut pid = 0;
+        if GetWindowThreadProcessId(position.hwnd as HWND, &raw mut pid) == 0 || pid != position.pid
+        {
+            return false;
+        }
+        let requested = SetWindowPos(
             position.hwnd as HWND,
             std::ptr::null_mut(),
             position.left,
             position.top,
             0,
             0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        ) != 0;
+        let mut rect = RECT::default();
+        pid = 0;
+        requested
+            && GetWindowThreadProcessId(position.hwnd as HWND, &raw mut pid) != 0
+            && pid == position.pid
+            && GetWindowRect(position.hwnd as HWND, &raw mut rect) != 0
+            && rect.left == position.left
+            && rect.top == position.top
     }
 }
 
@@ -302,8 +315,9 @@ fn restore_positions(positions: Vec<FlyoutPosition>) -> bool {
                 continue;
             }
         }
-        move_back(position);
-        outcomes.push(Some(true));
+        // An asynchronous move may still be pending. Keep the journal until a
+        // subsequent observation confirms the requested position.
+        outcomes.push(move_back(position).then_some(true));
     }
     let disposition = classify_disposition(outcomes);
     if disposition == JournalDisposition::Restored {
@@ -343,19 +357,52 @@ pub fn restore_from_journal() -> bool {
 
 // ---- Window discovery -----------------------------------------------------------
 
-fn process_exe(pid: u32) -> Option<String> {
+/// Compares the UTF-16 executable basename against ASCII lowercase `names`
+/// without allocating temporary `String`s.
+fn utf16_exe_name_matches(exe: &[u16], names: &[&str]) -> bool {
+    let start = exe
+        .iter()
+        .rposition(|&u| u == u16::from(b'\\') || u == u16::from(b'/'))
+        .map_or(0, |idx| idx + 1);
+    let mut base = &exe[start..];
+    while let Some(&first) = base.first() {
+        if first == u16::from(b' ') || first == u16::from(b'\t') {
+            base = &base[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = base.last() {
+        if last == u16::from(b' ') || last == u16::from(b'\t') {
+            base = &base[..base.len() - 1];
+        } else {
+            break;
+        }
+    }
+    names.iter().any(|candidate| {
+        let bytes = candidate.as_bytes();
+        base.len() == bytes.len()
+            && base
+                .iter()
+                .copied()
+                .zip(bytes.iter().copied())
+                .all(|(u, b)| u <= 0x7f && (u as u8).eq_ignore_ascii_case(&b))
+    })
+}
+
+fn process_matches_exe_names(pid: u32, names: &[&str]) -> bool {
     // SAFETY: limited query handle closed before returning.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return None;
+            return false;
         }
         use windows_sys::Win32::Foundation::CloseHandle;
         let mut buffer = [0u16; 1024];
         let mut len = buffer.len() as u32;
         let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len);
         CloseHandle(handle);
-        (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buffer[..len as usize]))
+        ok != 0 && len > 0 && utf16_exe_name_matches(&buffer[..len as usize], names)
     }
 }
 
@@ -379,6 +426,7 @@ pub fn exe_file_name(exe: &str) -> &str {
     exe.rsplit(['\\', '/']).next().unwrap_or(exe)
 }
 
+#[cfg(test)]
 fn exe_name_matches(exe: &str, names: &[&str]) -> bool {
     let name = exe_file_name(exe).trim().to_ascii_lowercase();
     names.iter().any(|candidate| name == *candidate)
@@ -386,35 +434,54 @@ fn exe_name_matches(exe: &str, names: &[&str]) -> bool {
 
 /// Finds visible, uncloaked shell flyout windows belonging to one of `exe_names`.
 pub fn find_flyout_windows(exe_names: &[&str]) -> Vec<(usize, u32)> {
+    struct VisitContext<'a> {
+        names: &'a [&'a str],
+        pid_cache: std::collections::HashMap<u32, bool>,
+        output: Vec<(usize, u32)>,
+    }
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
         // SAFETY: `lparam` carries a borrowed context alive for the enumeration.
         unsafe {
-            let (names, output): &mut (&[&str], Vec<(usize, u32)>) = &mut *(lparam as *mut _);
-            if IsWindowVisible(hwnd) == 0 || is_cloaked(hwnd) {
+            let ctx = &mut *(lparam as *mut VisitContext<'_>);
+            if IsWindowVisible(hwnd) == 0 {
                 return 1;
             }
+            // Check cheap window geometry before cross-process DWM RPC (`is_cloaked`).
             let mut rect: RECT = std::mem::zeroed();
             let got_rect =
                 windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect) != 0;
-            if got_rect && rect_is_journalable(rect.right - rect.left, rect.bottom - rect.top) {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                if let Some(exe) = process_exe(pid)
-                    && exe_name_matches(&exe, names)
-                {
-                    output.push((hwnd as usize, pid));
-                }
+            if !got_rect
+                || !rect_is_journalable(rect.right - rect.left, rect.bottom - rect.top)
+                || is_cloaked(hwnd)
+            {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                return 1;
+            }
+            let matched = *ctx
+                .pid_cache
+                .entry(pid)
+                .or_insert_with(|| process_matches_exe_names(pid, ctx.names));
+            if matched {
+                ctx.output.push((hwnd as usize, pid));
             }
             1
         }
     }
 
-    let mut context: (&[&str], Vec<(usize, u32)>) = (exe_names, Vec::new());
+    let mut context = VisitContext {
+        names: exe_names,
+        pid_cache: std::collections::HashMap::new(),
+        output: Vec::new(),
+    };
     // SAFETY: synchronous enumeration; the context outlives every callback.
     unsafe {
         EnumWindows(Some(visit), std::ptr::from_mut(&mut context) as LPARAM);
     }
-    context.1
+    context.output
 }
 
 /// Records Start's original position (Windows 10/11 `StartMenuExperienceHost`).

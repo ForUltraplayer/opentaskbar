@@ -215,7 +215,7 @@ fn badge_hit_priority_and_target_size() {
 #[test]
 fn badge_press_is_cancelled_by_travel_not_turned_into_a_drag() {
     let press = Press {
-        control: Control::Remove(RemovableItem::Widget("clock")),
+        control: Control::Remove(RemovableItem::Widget("clock".to_owned())),
         x: 50.0,
         y: 20.0,
     };
@@ -286,7 +286,7 @@ fn dragged_widget_lift_is_mode_independent_and_inward() {
 fn removal_closes_the_gap_on_the_same_clock_as_the_fade() {
     let start = Instant::now();
     let mut removal = Removal {
-        item: RemovableItem::Widget("clock"),
+        item: RemovableItem::Widget("clock".to_owned()),
         start,
         progress: 0.0,
     };
@@ -305,7 +305,7 @@ fn removal_closes_the_gap_on_the_same_clock_as_the_fade() {
 #[test]
 fn removal_gap_of_the_last_widget_includes_the_lead() {
     let removal = Removal {
-        item: RemovableItem::Widget("clock"),
+        item: RemovableItem::Widget("clock".to_owned()),
         start: Instant::now(),
         progress: 1.0,
     };
@@ -316,8 +316,12 @@ fn removal_gap_of_the_last_widget_includes_the_lead() {
 #[test]
 fn edit_entry_is_localized_in_the_dock_menu() {
     let source = include_str!("../../../../opentaskbar-ui/src/context_menu.rs");
-    assert!(source.contains(r#"MENU_EDIT_DOCK, MenuIcon::Layers, loc::t("DockEditEnter")"#));
-    assert!(source.contains("MENU_EDIT_DOCK => ContextAction::EditDock"));
+    let compact: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        compact.contains("dock_edit_enter: loc::Key::DockEditEnter")
+            && compact.contains("MENU_EDIT_DOCK, MenuIcon::Layers, s.dock_edit_enter")
+    );
+    assert!(compact.contains("MENU_EDIT_DOCK => ContextAction::EditDock"));
 }
 
 #[test]
@@ -426,6 +430,7 @@ fn sample_slot(pinned: bool, running: bool, group_index: Option<usize>) -> DockS
         group_members: Vec::new(),
         group_id: group_index.map_or_else(String::new, |index| format!("group-{index}")),
         secondary_icon_source: None,
+        icon_key: None,
     }
 }
 
@@ -527,7 +532,7 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
     ));
     assert!(apply_item_removal(
         &mut settings,
-        &RemovableItem::Widget("clock")
+        &RemovableItem::Widget("clock".to_owned())
     ));
 
     let path = std::env::temp_dir().join(format!(
@@ -603,15 +608,27 @@ fn done_button_is_never_removable_and_badge_name_is_localized() {
     );
 
     assert_eq!(
-        loc::t_fmt_culture("tr-TR", "DockEditRemoveItem", &["Başlat"]),
+        loc::t(
+            loc::Key::DockEditRemoveItem
+                .locale("tr-TR")
+                .args(&["Başlat"])
+        ),
         "Kaldır: Başlat"
     );
     assert_eq!(
-        loc::t_fmt_culture("en-US", "DockEditRemoveItem", &["Start"]),
+        loc::t(
+            loc::Key::DockEditRemoveItem
+                .locale("en-US")
+                .args(&["Start"])
+        ),
         "Remove: Start"
     );
     assert_eq!(
-        loc::t_fmt_culture("en-US", "DockEditUngroupItem", &["Tools"]),
+        loc::t(
+            loc::Key::DockEditUngroupItem
+                .locale("en-US")
+                .args(&["Tools"])
+        ),
         "Ungroup: Tools"
     );
     assert_ne!(widget_accessible_name("clock"), "");

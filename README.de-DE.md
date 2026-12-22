@@ -84,7 +84,7 @@ Installieren Sie lieber nichts? Laden Sie stattdessen [`OpenTaskbar-x64.exe`](ht
 
 Sie brauchen Windows 10 (Version 2004 oder neuer) oder Windows 11. Siehe [Installieren](docs/guides/installing.md) für Sprachtransforms, stille Bereitstellung und Paketmanager-Hinweise.
 
-Um Sprache oder Aussehen zu ändern, öffnen Sie **Einstellungen → Erscheinungsbild**. Es gibt 15 Sprachen, darunter Traditionelles Chinesisch (Taiwan); siehe [Sprachen](docs/guides/localization.md).
+Um Sprache oder Aussehen zu ändern, öffnen Sie **Einstellungen → Erscheinungsbild**. Es gibt 25 Sprachen, darunter Traditionelles Chinesisch (Taiwan); siehe [Sprachen](docs/guides/localization.md).
 
 ## Datenschutz und Lizenz
 

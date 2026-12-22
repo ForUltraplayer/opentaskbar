@@ -8,13 +8,13 @@
 //! (`social_youtube_api_key`) and are never logged or persisted to `settings.json`.
 //! Zero network traffic runs until the widget is enabled and configured.
 
-use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::fmt::Write as _;
 
 use serde_json::Value;
 
 use crate::telemetry::{
-    Arc, Duration, Instant, Mutex, has_dpapi_secret, loc, read_dpapi_secret, winhttp_json,
+    Arc, Duration, Instant, Mutex, has_dpapi_secret, loc, read_dpapi_secret, spawn_named,
+    winhttp_json,
 };
 
 pub const SOCIAL_YOUTUBE_ID: &str = "social_youtube";
@@ -703,9 +703,9 @@ pub fn refresh_youtube_with_notify(
     let cache_ref = Arc::clone(cache);
     let mut on_complete = on_complete;
     let notify_cb = on_complete.take();
-    let spawned = std::thread::Builder::new()
-        .name("otb-social-youtube".to_owned())
-        .spawn_inherited(move || {
+    let spawned = spawn_named(
+        "otb-social-youtube".to_owned(),
+        Box::new(move || {
             let result = match read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) {
                 Some(key) => fetch_youtube_stats(&target, &key),
                 None => Err(SocialError::ApiKeyRequired),
@@ -722,8 +722,9 @@ pub fn refresh_youtube_with_notify(
             if let Some(cb) = notify_cb {
                 cb();
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
     if !spawned && let Ok(mut guard) = cache.lock() {
         apply_refresh_result(
             &mut guard.youtube,
@@ -739,10 +740,13 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
     match widget_id {
         SOCIAL_YOUTUBE_ID => {
             if normalize_social_handle(target_id).is_none() {
-                return (false, loc::t("SocialStatusConfigure"));
+                return (false, loc::t(loc::Key::SocialStatusConfigure).to_owned());
             }
             let Some(key) = read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) else {
-                return (false, loc::t("SocialStatusApiKeyRequired"));
+                return (
+                    false,
+                    loc::t(loc::Key::SocialStatusApiKeyRequired).to_owned(),
+                );
             };
             match fetch_youtube_stats(target_id, &key) {
                 Ok(stats) => {
@@ -753,15 +757,18 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
                     };
                     (true, format!("{} · {count}", stats.title))
                 }
-                Err(err) => (false, loc::t(err.status_key())),
+                Err(err) => (false, loc::t(err.status_key()).to_owned()),
             }
         }
         SOCIAL_X_ID => {
             if normalize_social_handle(target_id).is_none() {
-                return (false, loc::t("SocialStatusConfigure"));
+                return (false, loc::t(loc::Key::SocialStatusConfigure).to_owned());
             }
             let Some(token) = read_dpapi_secret(SOCIAL_X_SECRET_KEY) else {
-                return (false, loc::t("SocialStatusApiKeyRequired"));
+                return (
+                    false,
+                    loc::t(loc::Key::SocialStatusApiKeyRequired).to_owned(),
+                );
             };
             match fetch_social_x_followers(target_id, &token) {
                 Ok(stats) => {
@@ -769,15 +776,18 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
                         format_social_compact_count_for_locale(stats.followers, loc::language());
                     (true, format!("{} · {count}", stats.handle))
                 }
-                Err(err) => (false, loc::t(err.status_key())),
+                Err(err) => (false, loc::t(err.status_key()).to_owned()),
             }
         }
         SOCIAL_INSTAGRAM_ID => {
             if normalize_social_handle(target_id).is_none() {
-                return (false, loc::t("SocialStatusConfigure"));
+                return (false, loc::t(loc::Key::SocialStatusConfigure).to_owned());
             }
             let Some(token) = read_dpapi_secret(SOCIAL_INSTAGRAM_SECRET_KEY) else {
-                return (false, loc::t("SocialStatusApiKeyRequired"));
+                return (
+                    false,
+                    loc::t(loc::Key::SocialStatusApiKeyRequired).to_owned(),
+                );
             };
             match fetch_social_instagram_followers(target_id, &token) {
                 Ok(stats) => {
@@ -785,10 +795,10 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
                         format_social_compact_count_for_locale(stats.followers, loc::language());
                     (true, format!("{} · {count}", stats.handle))
                 }
-                Err(err) => (false, loc::t(err.status_key())),
+                Err(err) => (false, loc::t(err.status_key()).to_owned()),
             }
         }
-        _ => (false, loc::t("SocialStatusUnavailable")),
+        _ => (false, loc::t(loc::Key::SocialStatusUnavailable).to_owned()),
     }
 }
 
@@ -876,6 +886,18 @@ pub fn parse_instagram_metrics_response(
 fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, SocialError> {
     let login = crate::telemetry::twitch::normalize_twitch_channel(handle)
         .ok_or(SocialError::NotConfigured)?;
+    // The Twitch widget polls the same login; reuse its last follower count when fresh.
+    if let Some((followers, display_name)) =
+        crate::telemetry::twitch::cached_twitch_followers(&login, Instant::now())
+    {
+        return Ok(SocialFollowerStats {
+            handle: format_social_handle(&login),
+            display_name,
+            followers,
+            following: None,
+            delta_24h: None,
+        });
+    }
     let body_req = crate::telemetry::twitch::build_twitch_gql_body(std::slice::from_ref(&login));
     let (status, body, retry_after) = winhttp_json(
         "POST",
@@ -896,6 +918,7 @@ fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, So
             return Err(SocialError::NotFound);
         };
         let followers = ch.followers.ok_or(SocialError::InvalidResponse)?;
+        crate::telemetry::twitch::publish_twitch_followers(std::slice::from_ref(&ch));
         Ok(SocialFollowerStats {
             handle: format_social_handle(&ch.login),
             display_name: ch.display_name,
@@ -909,6 +932,21 @@ fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, So
 fn fetch_social_kick_followers(handle: &str) -> Result<SocialFollowerStats, SocialError> {
     let slug =
         crate::telemetry::kick::normalize_kick_channel(handle).ok_or(SocialError::NotConfigured)?;
+    // The Kick widget polls the same slug; reuse its last channel state when fresh.
+    if let Some(channel) = crate::telemetry::kick::cached_kick_channel(
+        &slug,
+        Instant::now(),
+        Duration::from_secs(crate::telemetry::kick::KICK_POLL_SECS),
+    ) && let Some(followers) = channel.followers
+    {
+        return Ok(SocialFollowerStats {
+            handle: format_social_handle(&channel.slug),
+            display_name: channel.display_name,
+            followers,
+            following: None,
+            delta_24h: None,
+        });
+    }
     let path = format!("/api/v2/channels/{}", percent_encode_query(&slug));
     let (status, body, retry_after) = winhttp_json(
         "GET",
@@ -923,6 +961,7 @@ fn fetch_social_kick_followers(handle: &str) -> Result<SocialFollowerStats, Soci
             return Err(SocialError::NotFound);
         };
         let followers = ch.followers.ok_or(SocialError::InvalidResponse)?;
+        crate::telemetry::kick::publish_kick_channels(std::slice::from_ref(&ch));
         Ok(SocialFollowerStats {
             handle: format_social_handle(&ch.slug),
             display_name: ch.display_name,
@@ -1042,9 +1081,9 @@ pub fn refresh_social_follower(
     let target = handle.trim().to_owned();
     let cache_ref = Arc::clone(cache);
     let thread_name = format!("otb-{}", platform.widget_id());
-    let spawned = std::thread::Builder::new()
-        .name(thread_name)
-        .spawn_inherited(move || {
+    let spawned = spawn_named(
+        thread_name,
+        Box::new(move || {
             let result = match platform {
                 SocialFollowerPlatform::Twitch => fetch_social_twitch_followers(&target),
                 SocialFollowerPlatform::Kick => fetch_social_kick_followers(&target),
@@ -1070,8 +1109,9 @@ pub fn refresh_social_follower(
                 };
                 apply_follower_result(slot, generation, result, Instant::now());
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
     if !spawned && let Ok(mut guard) = cache.lock() {
         let slot = match platform {
             SocialFollowerPlatform::Twitch => &mut guard.twitch,

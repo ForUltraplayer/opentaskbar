@@ -104,7 +104,6 @@ mod detail_model;
 mod geometry;
 mod input;
 mod model;
-pub(crate) mod motion;
 mod render;
 mod strip;
 mod suspension;

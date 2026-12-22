@@ -64,9 +64,18 @@ pub fn winhttp_request(cfg: &HttpCfg<'_>) -> Option<HttpReply> {
     )?;
     Some(HttpReply {
         status,
-        body: String::from_utf8_lossy(&raw).into_owned(),
+        body: body_to_string(raw),
         retry_after,
     })
+}
+
+/// Converts a fully buffered response body into a `String`, reusing the buffer when it is
+/// valid UTF-8 and keeping the historical lossy replacement otherwise.
+fn body_to_string(raw: Vec<u8>) -> String {
+    match String::from_utf8(raw) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    }
 }
 
 /// Bounded response size for live symbol catalog feeds (4 MiB).
@@ -251,4 +260,20 @@ pub fn parse_iso8601_unix_secs(raw: &str) -> Option<i64> {
         return None;
     };
     Some(days * 86_400 + hour * 3_600 + minute * 60 + second.min(59) - tz_offset_secs)
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::body_to_string;
+
+    #[test]
+    fn valid_utf8_bodies_are_converted_without_replacement() {
+        let text = "{\"city\":\"Kadıköy\"}";
+        assert_eq!(body_to_string(text.as_bytes().to_vec()), text);
+    }
+
+    #[test]
+    fn invalid_utf8_stays_lossy_like_before() {
+        assert_eq!(body_to_string(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+    }
 }

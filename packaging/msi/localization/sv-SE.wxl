@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="sv-SE">
+  <String Id="ProductLanguage" Value="1053" />
+  <String Id="DowngradeError" Value="En nyare version av OpenTaskbar är redan installerad." />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar installeras endast för den aktuella användaren. Ta bort alternativet ALLUSERS och kör installationsprogrammet igen." />
+  <String Id="LaunchAfterInstall" Value="Starta OpenTaskbar" />
+  <String Id="ShortcutDescription" Value="En anpassningsbar docka och aktivitetsfält för Windows." />
+</WixLocalization>

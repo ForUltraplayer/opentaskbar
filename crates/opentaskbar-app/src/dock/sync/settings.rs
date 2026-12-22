@@ -8,6 +8,15 @@ use crate::dock::*;
 /// Explorer's native taskbar is still enabled.
 pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 
+/// Identity of the settings file as last written by this dock: length plus
+/// modification time. A reload compares it before reusing the saved snapshot;
+/// any other writer changes at least one of the two.
+fn settings_file_stamp(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| (metadata.len(), metadata.modified().ok()))
+}
+
 /// Find a visible maximized application on this monitor, even when another
 /// monitor owns the foreground. Used only for explicit geometry diagnostics.
 fn maximized_monitor_frame(monitor: usize) -> Option<(usize, RECT)> {
@@ -86,8 +95,8 @@ impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         if self.settings != next {
             self.cancel_genie(true);
+            self.invalidate_layout();
         }
-        self.bump_layout_revision();
         let had_widgets = !self.renders_no_widgets();
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
@@ -120,15 +129,14 @@ impl DockState {
     }
 
     /// Writes this dock's settings change after merging it onto the current file,
-    /// so a concurrent Settings edit is kept instead of overwritten. Returns the
-    /// merged snapshot that was persisted.
+    /// so a concurrent Settings edit is kept instead of overwritten.
     ///
     /// When the file changed since this dock last loaded or wrote it (typically a
     /// Settings edit), the local snapshot is first rebased onto the newer file so
     /// the follow-up reload keeps every field instead of reverting the other edit.
     /// A file that is absent is a clean first run and is written normally; a file
     /// that exists but cannot be read is protected from being overwritten.
-    pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<DockSettings> {
+    pub(crate) fn save_settings_change(&mut self, path: &Path) -> std::io::Result<()> {
         // Local edits (including widget removal and reorder) precede the save.
         self.effective.refresh_widget_list(&self.settings);
         // A file that is still unreadable must not be replaced by the defaults
@@ -285,8 +293,8 @@ impl DockState {
                     settings::merge_edited_settings(&self.settings_baseline, &edited, latest)
                         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?
                 }
-                Ok(_) => edited.clone(),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => edited.clone(),
+                Ok(_) => edited,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => edited,
                 // The file became unreadable between load and save. Writing the in-memory
                 // snapshot would replace a recoverable file (and its `extra` keys) with
                 // defaults, so refuse until the user chooses to overwrite it.
@@ -306,14 +314,33 @@ impl DockState {
         self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.
-        self.settings_baseline = merged.clone();
-        Ok(merged)
+        self.settings_baseline = merged;
+        // The reload that follows a save can apply this snapshot instead of
+        // reading the same bytes back, as long as no other writer touched the file.
+        self.saved_settings_stamp = settings_file_stamp(path);
+        Ok(())
     }
 
     pub(crate) fn reload_settings_live(&mut self) {
         // Display/DPI changes rebuild the docks with a fresh monitor snapshot.
         // Ordinary live edits can arrive every 33 ms; reuse that snapshot here.
         let path = settings::settings_path();
+        // A save by this dock already put the merged snapshot into the baseline.
+        // Applying it directly avoids a second read and two JSON parses; the
+        // stamp check keeps a concurrent writer's newer file authoritative.
+        if let Some(stamp) = self.saved_settings_stamp.take()
+            && settings_file_stamp(&path) == Some(stamp)
+            && !crate::dock::monitors::migrate_reloaded_monitor_bindings(
+                &path,
+                &mut self.settings_baseline,
+                &self.all_monitors,
+            )
+        {
+            self.settings_unreadable = None;
+            let saved = self.settings_baseline.clone();
+            self.apply_settings_snapshot(saved);
+            return;
+        }
         let mut loaded = settings::load_with_recovery(&path);
         if self.settings_unreadable.is_none()
             && loaded.unreadable.is_none()
@@ -334,7 +361,14 @@ impl DockState {
         // defaults it is running on.
         self.settings_unreadable = loaded.unreadable;
         self.settings_baseline = loaded.settings.clone();
-        let next = scoped_dock_settings(loaded.settings, &self.monitor, self.is_secondary);
+        self.apply_settings_snapshot(loaded.settings);
+    }
+
+    /// Applies one settings snapshot to the dock: rebuilds every surface that
+    /// depends on it and refreshes the derived state. The caller owns
+    /// [`Self::settings_baseline`].
+    fn apply_settings_snapshot(&mut self, settings: DockSettings) {
+        let next = scoped_dock_settings(settings, &self.monitor, self.is_secondary);
         crate::widgets::developer::poll(&next, true);
         if self.settings != next {
             let _ = self.cancel_widget_or_stack_drag();
@@ -467,6 +501,7 @@ impl DockState {
             self.scroll_target = clamped_scroll;
         }
         // Settings reload is a deliberate full rebuild, not a hot-path wake-up.
+        self.widget_runtime.poll_now();
         let _ = self.refresh_widgets();
         self.evaluate_auto_hide();
         self.update_visuals();
@@ -539,11 +574,11 @@ impl DockState {
             self.rebuild_theme_surfaces();
         }
         let mut awake_animating = false;
-        for (index, (id, width_dips)) in self.measured_widget_widths().into_iter().enumerate() {
-            if !chip_geometry_changed
-                && widgets::registry::canonical_widget_id(id) == "awake"
-                && self.awake_motion_enabled()
-            {
+        for (index, width_dips) in self.measured_widget_widths().into_iter().enumerate() {
+            let is_awake =
+                widgets::registry::canonical_widget_id(self.widget_visuals[index].id.as_str())
+                    == "awake";
+            if !chip_geometry_changed && is_awake && self.awake_motion_enabled() {
                 let (animating, _) = self.sync_awake_transition(index, width_dips);
                 awake_animating |= animating;
                 if animating {
@@ -555,7 +590,8 @@ impl DockState {
                 || self.widget_visuals[index].awake_anim.is_some();
             self.widget_visuals[index].width_dips = width_dips;
             self.widget_visuals[index].awake_anim = None;
-            if widgets::registry::canonical_widget_id(id) == "awake" {
+            if is_awake {
+                let id = self.widget_visuals[index].id.as_str();
                 let spec = self
                     .widget_runtime
                     .chip_spec(id, &self.settings, self.is_dark);
@@ -673,6 +709,11 @@ impl DockState {
     /// Matches the show-desktop corner and reserved work area to the dock.
     fn sync_shell_reservation(&mut self) {
         let corner_visible = self.desired_show_desktop_visible();
+        if self.show_desktop_corner.is_none() {
+            // No corner yet (deferred, disabled or failed): let the next
+            // visibility sync try again with the current settings.
+            self.startup_corner_attempted = false;
+        }
         if let Some(ref corner) = self.show_desktop_corner {
             let corner_h = self.effective.corner_height_dips(&self.settings);
             if corner.update_for_edge(
@@ -761,7 +802,7 @@ impl DockState {
     /// Capture physical geometry only when verbose logging is explicitly enabled.
     /// Called on shell transitions, never from the render or polling path.
     pub(crate) fn log_monitor_geometry(&self, phase: &str) {
-        if std::env::var_os("OT_VERBOSE_LOG").is_none_or(|value| value != "1") {
+        if !opentaskbar_core::log::debug_enabled() {
             return;
         }
         use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -936,5 +977,30 @@ mod monitor_appbar_tests {
             layout::appbar_position_flags(DockEdge::Left),
             rc
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_file_stamp;
+
+    #[test]
+    fn settings_file_stamp_tracks_file_changes() {
+        let dir = std::env::temp_dir().join(format!(
+            "otb-settings-stamp-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let first = settings_file_stamp(&path).expect("stamp after write");
+        assert_eq!(first.0, 2);
+        // A different length is always detected.
+        std::fs::write(&path, b"{\"a\":1}").unwrap();
+        let changed = settings_file_stamp(&path).expect("stamp after change");
+        assert_ne!(first.0, changed.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(settings_file_stamp(&path).is_none());
     }
 }

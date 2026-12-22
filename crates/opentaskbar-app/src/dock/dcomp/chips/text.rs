@@ -521,17 +521,19 @@ pub unsafe fn draw_chip_overlay(
     let fill_c = match interaction {
         WidgetInteraction::Idle => return Ok(()),
         WidgetInteraction::Hovered(_) => {
+            let alpha = design::tokens::InteractionTokens::hover_overlay_alpha(is_dark);
             if is_dark {
-                color_rgba(0xff, 0xff, 0xff, 0x22 as f32 / 255.0)
+                color_rgba(0xff, 0xff, 0xff, f32::from(alpha) / 255.0)
             } else {
-                color_rgba(0x00, 0x00, 0x00, 0x18 as f32 / 255.0)
+                color_rgba(0x00, 0x00, 0x00, f32::from(alpha) / 255.0)
             }
         }
         WidgetInteraction::Pressed(_) => {
+            let alpha = design::tokens::InteractionTokens::pressed_overlay_alpha(is_dark);
             if is_dark {
-                color_rgba(0xff, 0xff, 0xff, 0x38 as f32 / 255.0)
+                color_rgba(0xff, 0xff, 0xff, f32::from(alpha) / 255.0)
             } else {
-                color_rgba(0x00, 0x00, 0x00, 0x2a as f32 / 255.0)
+                color_rgba(0x00, 0x00, 0x00, f32::from(alpha) / 255.0)
             }
         }
     };

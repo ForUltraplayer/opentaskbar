@@ -143,6 +143,7 @@ fn drain_worker_pending_is_non_blocking_and_respects_filters() {
     let shared = Arc::new(MsixWorkerShared {
         in_flight: AtomicBool::new(false),
         fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(false),
         pending: Mutex::new(VecDeque::from([
             IslandNotification {
                 prayer_reminder: false,
@@ -165,7 +166,11 @@ fn drain_worker_pending_is_non_blocking_and_respects_filters() {
         ])),
     });
     let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
-    mirror.worker = Some(MsixWorker { tx, shared });
+    mirror.worker = Some(MsixWorker {
+        tx: Some(Arc::new(tx)),
+        shared,
+        join: None,
+    });
 
     let drained = mirror
         .drain_worker_pending(&settings, Instant::now())
@@ -226,12 +231,21 @@ fn duplicate_alerts_respect_cooldown() {
 #[test]
 fn poll_interval_backs_off_when_idle() {
     assert_eq!(
-        NotificationMirror::msix_poll_interval(true),
+        NotificationMirror::msix_poll_interval(true, false),
         MSIX_POLL_INTERVAL
     );
     assert_eq!(
-        NotificationMirror::msix_poll_interval(false),
+        NotificationMirror::msix_poll_interval(false, false),
         MSIX_POLL_IDLE_INTERVAL
+    );
+    // Event-driven detection only needs the slower safety net while idle.
+    assert_eq!(
+        NotificationMirror::msix_poll_interval(false, true),
+        MSIX_POLL_EVENT_FALLBACK
+    );
+    assert_eq!(
+        NotificationMirror::msix_poll_interval(true, true),
+        MSIX_POLL_INTERVAL
     );
     // While a toast is inside the island's display window the fast cadence holds.
     let settings = enabled_settings();
@@ -285,12 +299,14 @@ fn suspend_keeps_the_worker_and_its_baseline() {
     let shared = Arc::new(MsixWorkerShared {
         in_flight: AtomicBool::new(false),
         fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(false),
         pending: Mutex::new(VecDeque::new()),
     });
     let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
     mirror.worker = Some(MsixWorker {
-        tx,
+        tx: Some(Arc::new(tx)),
         shared: Arc::clone(&shared),
+        join: None,
     });
     mirror.last_msix_poll = Some(Instant::now());
     mirror.recent.push_back(IslandNotification {
@@ -320,12 +336,14 @@ fn after_resume_only_recent_toasts_get_a_pill() {
     let shared = Arc::new(MsixWorkerShared {
         in_flight: AtomicBool::new(false),
         fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(false),
         pending: Mutex::new(VecDeque::new()),
     });
     let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
     mirror.worker = Some(MsixWorker {
-        tx,
+        tx: Some(Arc::new(tx)),
         shared: Arc::clone(&shared),
+        join: None,
     });
     let queue = |title: &str, timestamp_unix: u64| {
         shared

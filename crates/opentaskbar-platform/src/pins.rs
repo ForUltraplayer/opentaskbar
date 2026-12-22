@@ -1007,7 +1007,7 @@ pub(super) fn package_install_roots(family: &str) -> impl Iterator<Item = PathBu
 fn fallback_packaged_name(family: &str, app: &str) -> String {
     let package = family.rsplit_once('_').map_or(family, |(name, _)| name);
     if package.eq_ignore_ascii_case("windows.immersivecontrolpanel") {
-        return loc::t("Settings");
+        return loc::t(loc::Key::Settings).to_owned();
     }
     if !app.is_empty() && !app.eq_ignore_ascii_case("app") && !app.contains('.') {
         return app.to_owned();
@@ -1032,7 +1032,7 @@ fn resolve_packaged_app_uncached(aumid: &str) -> Option<PinnedApp> {
     let launch_path = format!("{APPS_FOLDER_PREFIX}{aumid}");
     if aumid.eq_ignore_ascii_case(EXPLORER_AUMID) {
         return Some(PinnedApp {
-            name: loc::t("OpenFileExplorer"),
+            name: loc::t(loc::Key::OpenFileExplorer).to_owned(),
             launch_path: launch_path.clone(),
             target_exe: std::env::var_os("SystemRoot").map(|root| {
                 PathBuf::from(root)
@@ -1108,11 +1108,13 @@ pub fn import_packaged_pins() -> Vec<PinnedApp> {
 /// that no longer exists on disk. Windows 11 still leaves the legacy
 /// `.lnk` in `User Pinned\TaskBar` after a Store app is unpinned or updated,
 /// but the live pin lives only in the Taskband Favorites blob (imported via
-/// [`import_packaged_pins`] with the *current* install roots). A stale
-/// `.lnk` therefore surfaces as a ghost pin that cannot launch and whose
-/// icon cannot resolve, so it is dropped here.
+/// [`import_packaged_pins`] with the *current* install roots). Whether a
+/// `WindowsApps` path exists cannot be decided by a stat from a non-elevated
+/// process (its ACLs hide the files), so this uses the same "cannot tell means
+/// keep" policy as the cache: a pin is only dropped when its target is outside
+/// `WindowsApps` and missing.
 fn is_stale_packaged_pin(pin: &PinnedApp) -> bool {
-    is_stale_packaged_pin_with(pin, |path| Path::new(path).exists())
+    is_stale_packaged_pin_with(pin, target_still_valid)
 }
 
 fn is_stale_packaged_pin_with(pin: &PinnedApp, exists: impl Fn(&str) -> bool) -> bool {
@@ -1126,6 +1128,274 @@ fn is_stale_packaged_pin_with(pin: &PinnedApp, exists: impl Fn(&str) -> bool) ->
     normalized.contains(r"\windowsapps\") && !normalized.ends_with(r"\windowsapps")
 }
 
+// --- persistent shortcut enrichment cache -----------------------------------
+//
+// Resolving a `.lnk` through the shell (IShellLinkW, property store, display
+// name) costs ~20 ms per pin. That enrichment is a pure function of the
+// shortcut file, the UI language and the installed apps, so it is cached on
+// disk and validated per entry. The cache is derived-only: the pin list always
+// comes from the pinned directory, and any cache failure is a miss - never a
+// removed pin. It stores the same user-profile paths the icon cache already
+// stores, under the same rust-cache directory.
+
+const PIN_CACHE_SCHEMA: u32 = 1;
+const PIN_CACHE_MAX_ENTRIES: usize = 512;
+/// Upper bound on the cache file read; a larger file is treated as corrupt.
+const PIN_CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Bounds staleness when neither the shortcut nor the language changes but the
+/// app behind it does (for example a packaged app update keeps the `.lnk`).
+const PIN_CACHE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
+/// A pin whose enrichment fell back (no executable, no AUMID) may be a
+/// transient COM failure or an app that was just reinstalled, so it is retried
+/// far sooner than a complete entry while still being reused within a session.
+const PIN_CACHE_FALLBACK_MAX_AGE_SECS: u64 = 60 * 60;
+
+fn pin_cache_path() -> PathBuf {
+    opentaskbar_core::paths::rust_cache_dir().join("pin-cache.json")
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|age| age.as_secs())
+        .unwrap_or(0)
+}
+
+fn file_mtime_ns(meta: &fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| age.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Whether a cached target executable still exists. Packaged apps live under
+/// `WindowsApps`, whose ACLs hide the files from non-elevated processes, so a
+/// failed stat there means "cannot tell" and must not invalidate the entry.
+fn target_still_valid(exe: &str) -> bool {
+    if exe.to_ascii_lowercase().contains(r"\windowsapps\") {
+        return true;
+    }
+    Path::new(exe).exists()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct PinCacheEntry {
+    schema: u32,
+    launch_path: String,
+    lnk_len: u64,
+    lnk_mtime_ns: u128,
+    language: String,
+    resolved_at: u64,
+    name: String,
+    target_exe: Option<String>,
+    aumid: Option<String>,
+    icon_source: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PinCacheFile {
+    schema: u32,
+    entries: Vec<PinCacheEntry>,
+}
+
+#[derive(Default)]
+struct PinCache {
+    entries: HashMap<String, PinCacheEntry>,
+    dirty: bool,
+}
+
+/// Whether an entry may still be reused at `now`. A timestamp in the future
+/// (the system clock moved back) counts as expired instead of as age zero, so
+/// a clock change can never extend an entry's lifetime; the next resolution
+/// rewrites it with the current time. Fallback entries (no target and no
+/// AUMID) expire much sooner because they may only reflect a transient
+/// failure or an app that has since been installed.
+fn entry_fresh(entry: &PinCacheEntry, now: u64) -> bool {
+    let max_age = if entry.target_exe.is_none() && entry.aumid.is_none() {
+        PIN_CACHE_FALLBACK_MAX_AGE_SECS
+    } else {
+        PIN_CACHE_MAX_AGE_SECS
+    };
+    entry.resolved_at <= now && now - entry.resolved_at < max_age
+}
+
+impl PinCache {
+    fn load(path: &Path) -> Self {
+        let mut cache = Self::default();
+        let Ok(meta) = fs::metadata(path) else {
+            return cache;
+        };
+        if meta.len() > PIN_CACHE_MAX_BYTES {
+            // Oversized: treat it as corrupt, resolve live and rewrite on save.
+            cache.dirty = true;
+            return cache;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            return cache;
+        };
+        let Ok(file) = serde_json::from_slice::<PinCacheFile>(&bytes) else {
+            // Corrupt cache: resolve live and rewrite it on save.
+            cache.dirty = true;
+            return cache;
+        };
+        if file.schema != PIN_CACHE_SCHEMA {
+            cache.dirty = true;
+            return cache;
+        }
+        for entry in file.entries {
+            if entry.schema != PIN_CACHE_SCHEMA
+                || entry.launch_path.is_empty()
+                || cache.entries.len() >= PIN_CACHE_MAX_ENTRIES
+            {
+                // Dropped entries are rewritten on save so they do not linger.
+                cache.dirty = true;
+                continue;
+            }
+            cache
+                .entries
+                .insert(entry.launch_path.to_lowercase(), entry);
+        }
+        cache
+    }
+
+    /// Returns the cached enrichment only when every input it depends on still
+    /// matches: schema, full launch path, shortcut length and mtime, UI
+    /// language, and a stored target executable that still exists.
+    fn cached(
+        &self,
+        launch_path: &str,
+        meta: &fs::Metadata,
+        language: &str,
+    ) -> Option<&PinCacheEntry> {
+        let entry = self.entries.get(&launch_path.to_lowercase())?;
+        (entry.schema == PIN_CACHE_SCHEMA
+            && entry.language == language
+            && entry.lnk_len == meta.len()
+            && entry.lnk_mtime_ns == file_mtime_ns(meta)
+            && entry.launch_path.eq_ignore_ascii_case(launch_path)
+            && entry_fresh(entry, now_unix())
+            && entry.target_exe.as_deref().is_none_or(target_still_valid))
+        .then_some(entry)
+    }
+
+    fn resolve(&mut self, name: String, launch_path: &str) -> PinnedApp {
+        let language = loc::language();
+        let meta = fs::metadata(launch_path).ok();
+        if let Some(meta) = meta.as_ref()
+            && let Some(entry) = self.cached(launch_path, meta, language)
+        {
+            return PinnedApp {
+                name: entry.name.clone(),
+                launch_path: launch_path.to_owned(),
+                target_exe: entry.target_exe.clone(),
+                aumid: entry.aumid.clone(),
+                icon_source: entry.icon_source.clone(),
+            };
+        }
+        let pin = pin_from_shortcut(name, launch_path);
+        if let Some(meta) = meta.as_ref() {
+            let entry = PinCacheEntry {
+                schema: PIN_CACHE_SCHEMA,
+                launch_path: launch_path.to_owned(),
+                lnk_len: meta.len(),
+                lnk_mtime_ns: file_mtime_ns(meta),
+                language: language.to_owned(),
+                resolved_at: now_unix(),
+                name: pin.name.clone(),
+                target_exe: pin.target_exe.clone(),
+                aumid: pin.aumid.clone(),
+                icon_source: pin.icon_source.clone(),
+            };
+            let key = launch_path.to_lowercase();
+            if self.entries.get(&key) != Some(&entry) {
+                self.dirty = true;
+            }
+            self.evict_for_insert(&key);
+            self.entries.insert(key, entry);
+        }
+        pin
+    }
+
+    /// Makes room for one more entry without discarding the whole cache: the
+    /// oldest resolved entry goes first, so entries for shortcuts that no
+    /// longer exist age out naturally.
+    fn evict_for_insert(&mut self, incoming: &str) {
+        if self.entries.len() < PIN_CACHE_MAX_ENTRIES || self.entries.contains_key(incoming) {
+            return;
+        }
+        if let Some(oldest) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.resolved_at)
+            .map(|(key, _)| key.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn save(&mut self, path: &Path) {
+        if !self.dirty {
+            return;
+        }
+        let mut entries: Vec<PinCacheEntry> = self.entries.values().cloned().collect();
+        // Stable order keeps rewrites byte-identical when nothing changed.
+        entries.sort_by(|a, b| a.launch_path.cmp(&b.launch_path));
+        let Ok(json) = serde_json::to_vec(&PinCacheFile {
+            schema: PIN_CACHE_SCHEMA,
+            entries,
+        }) else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let temporary = parent.join(format!(
+            "pin-cache.{}.{}.tmp",
+            std::process::id(),
+            PIN_CACHE_TMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        if fs::write(&temporary, &json).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        if atomic_replace_file(&temporary, path).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        self.dirty = false;
+    }
+}
+
+static PIN_CACHE_TMP_SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Publishes a complete file over `target` in one step so concurrent readers
+/// (dock, settings) never observe a torn cache.
+fn atomic_replace_file(temporary: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both paths are NUL-terminated and stay live for the call.
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn load_pins() -> Vec<PinnedApp> {
     let dir = pins_dir();
     let entries = fs::read_dir(&dir).ok();
@@ -1133,6 +1403,7 @@ pub fn load_pins() -> Vec<PinnedApp> {
     // the initialization (or tolerates a thread already in an apartment).
     let _com = super::com::ComApartment::sta();
 
+    let mut cache = PinCache::load(&pin_cache_path());
     let items: Vec<PinnedApp> = entries
         .into_iter()
         .flatten()
@@ -1148,9 +1419,10 @@ pub fn load_pins() -> Vec<PinnedApp> {
             }
             let name = path.file_stem()?.to_string_lossy().into_owned();
             let launch_path = path.to_string_lossy().into_owned();
-            Some(pin_from_shortcut(name, &launch_path))
+            Some(cache.resolve(name, &launch_path))
         })
         .collect();
+    cache.save(&pin_cache_path());
 
     // Windows 11 stores packaged pins only in the Taskband blob; merge them
     // with `.lnk` pins and keep one row per launch target or normalized AUMID.

@@ -302,9 +302,9 @@ fn display_status_key(status: CryptoStatus, primary: Option<&CryptoAssetSnapshot
 
 fn period_label(period_hours: u32) -> String {
     match period_hours {
-        1 => loc::t("CryptoPeriodHour"),
-        168 => loc::t("CryptoPeriodWeek"),
-        _ => loc::t("CryptoPeriodDay"),
+        1 => loc::t(loc::Key::CryptoPeriodHour).to_owned(),
+        168 => loc::t(loc::Key::CryptoPeriodWeek).to_owned(),
+        _ => loc::t(loc::Key::CryptoPeriodDay).to_owned(),
     }
 }
 
@@ -342,7 +342,7 @@ fn format_percent(value: f64) -> String {
         return "—".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
-    let percent = loc::t_fmt("Percent", &[&format_decimal(value.abs(), 2)]);
+    let percent = loc::t(loc::Key::Percent.arg(&format_decimal(value.abs(), 2)));
     format!("{sign}{percent}")
 }
 

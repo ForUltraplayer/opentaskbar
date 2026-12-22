@@ -170,7 +170,7 @@ pub fn decode_clipboard_thumbnail_bounded(b64: &str) -> Option<ClipboardThumbnai
         icon: std::sync::Arc::new(FlyoutIcon {
             width: scaled.width(),
             height: scaled.height(),
-            bgra,
+            bgra: bgra.into(),
         }),
         orig_w,
         orig_h,

@@ -35,7 +35,7 @@ impl Case {
             ..DockSettings::default()
         };
         for wd in widgets::catalog_widgets().take(count) {
-            settings.set_widget_enabled(wd.id, true);
+            settings.set_widget_enabled(wd.id.as_ref(), true);
         }
         let tokens: Vec<_> = (0..ICONS + count).map(|i| format!("item-{i}")).collect();
         settings.dock_item_order = tokens.iter().rev().cloned().collect();
@@ -370,10 +370,12 @@ fn window_cache_tracks_settings_widgets_and_live_content() {
     case.mon_w = 650.0;
     case.dpi = 1.5;
     check(&case, APPS + 2);
-    let first = case.metrics.active_widgets.as_ref().unwrap()[0].id;
+    let first = case.metrics.active_widgets.as_ref().unwrap()[0]
+        .id
+        .to_string();
     for enabled in [false, true] {
-        case.settings.set_widget_enabled(first, enabled);
-        case.settings.widget_order = vec![first.to_string()];
+        case.settings.set_widget_enabled(&first, enabled);
+        case.settings.widget_order = vec![first.clone()];
         case.metrics.refresh_widget_list(&case.settings);
         assert!(case.metrics.window.get().is_none());
         assert_eq!(
@@ -382,7 +384,7 @@ fn window_cache_tracks_settings_widgets_and_live_content() {
                 .as_ref()
                 .unwrap()
                 .iter()
-                .any(|w| w.id == first),
+                .any(|w| w.id.as_ref() == first),
             enabled
         );
         check(&case, APPS + 2);

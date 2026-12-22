@@ -107,11 +107,11 @@ fn prompt() -> ConsentAnswer {
         MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
     };
 
-    let title: Vec<u16> = loc::t("TaskbarReplacementConsentTitle")
+    let title: Vec<u16> = loc::t(loc::Key::TaskbarReplacementConsentTitle)
         .encode_utf16()
         .chain(Some(0))
         .collect();
-    let message: Vec<u16> = loc::t("TaskbarReplacementConsentMessage")
+    let message: Vec<u16> = loc::t(loc::Key::TaskbarReplacementConsentMessage)
         .encode_utf16()
         .chain(Some(0))
         .collect();

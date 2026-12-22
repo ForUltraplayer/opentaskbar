@@ -31,15 +31,15 @@ fn full_catalog() -> Vec<SettingsSearchEntry> {
 fn fake_widgets() -> Vec<SearchWidgetRef> {
     vec![
         SearchWidgetRef {
-            id: "brightness",
+            id: "brightness".to_owned(),
             name: "Brightness".to_owned(),
-            category: "System",
+            category: "System".to_owned(),
             category_label: "System".to_owned(),
         },
         SearchWidgetRef {
-            id: "clock",
+            id: "clock".to_owned(),
             name: "Clock".to_owned(),
-            category: "Time",
+            category: "Time".to_owned(),
             category_label: "Time".to_owned(),
         },
     ]
@@ -72,7 +72,7 @@ fn all_terms_must_match() {
     let entries = fixture();
     let hits = search(&entries, "dock bottom");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].title, loc::t("DockAlignment"));
+    assert_eq!(hits[0].title, loc::t(loc::Key::DockAlignment));
     assert_eq!(search(&entries, "bottom effects").len(), 0);
 }
 
@@ -244,9 +244,9 @@ fn new_runtime_rows_are_searchable() {
         .iter()
         .find(|entry| entry.row_id == "WheelVolume")
         .expect("WheelVolume entry");
-    assert_eq!(wheel.title, loc::t("WheelVolume"));
+    assert_eq!(wheel.title, loc::t(loc::Key::WheelVolume));
     assert!(matches!(wheel.page, SettingsPage::Widgets));
-    assert_eq!(wheel.expand_widget, Some("audio"));
+    assert_eq!(wheel.expand_widget.as_deref(), Some("audio"));
     let hits = search(&catalog, "ara");
     assert!(
         hits.iter().any(|entry| entry.row_id == "ShowSearchButton"),

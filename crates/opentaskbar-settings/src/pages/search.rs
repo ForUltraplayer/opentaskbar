@@ -46,7 +46,7 @@ impl SettingsView {
                 let id = entry.row_id.strip_prefix("widget-")?;
                 widgets::catalog_widgets()
                     .find(|w| w.id == id)
-                    .map(|w| w.id)
+                    .map(|w| w.id.to_string())
             });
             self.open_widget_editor(
                 widget.map_or(WidgetEditor::General, WidgetEditor::Widget),
@@ -137,7 +137,7 @@ impl SettingsView {
         if matches.is_empty() {
             return vec![
                 EmptyState::new()
-                    .description(loc::t("SettingsSearchEmpty"))
+                    .description(loc::t(loc::Key::SettingsSearchEmpty))
                     .style(
                         Style::new()
                             .w_percent(1.0)
@@ -162,7 +162,7 @@ impl SettingsView {
                 .items_center()
                 .gap(px(8.0))
                 .child(
-                    Typography::new(loc::t("SettingsSearchResults"))
+                    Typography::new(loc::t(loc::Key::SettingsSearchResults))
                         .size(TextSize::Base)
                         .weight(Weight::SemiBold)
                         .color(SemanticColor::Foreground),
@@ -193,9 +193,8 @@ impl SettingsView {
             let target = entry.clone();
             let key_target = entry.clone();
             let title = entry.title.clone();
-            let location = loc::t_fmt(
-                "SettingsSearchResultLocation",
-                &[&entry.page.title(), &entry.section],
+            let location = loc::t(
+                loc::Key::SettingsSearchResultLocation.args(&[&entry.page.title(), &entry.section]),
             );
             // The tab stop is the catalog entry, not its rank in this result list.
             // An index id would keep focus on the same slot after the query changes

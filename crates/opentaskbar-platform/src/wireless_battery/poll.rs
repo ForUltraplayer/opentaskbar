@@ -4,7 +4,8 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::wireless_battery::*;
-use std::sync::atomic::AtomicUsize;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU8, AtomicUsize};
 
 pub struct Budget {
     pub(crate) deadline: Instant,
@@ -302,25 +303,29 @@ fn enumerate_collections(metadata_only: bool) -> Vec<HidDevice> {
 // Güvenli HID oturumu (sınırlı overlapped I/O + feature/output report)
 // ---------------------------------------------------------------------------
 
-pub struct OwnedHandle(pub Handle);
+struct OwnedHandleInner(Handle);
+
+impl Drop for OwnedHandleInner {
+    fn drop(&mut self) {
+        // SAFETY: the inner handle is closed exactly once when the last owner drops.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[derive(Clone)]
+pub struct OwnedHandle(Arc<OwnedHandleInner>);
 
 impl OwnedHandle {
     pub(crate) fn new(handle: Handle) -> Option<Self> {
         if invalid(handle) {
             None
         } else {
-            Some(Self(handle))
+            Some(Self(Arc::new(OwnedHandleInner(handle))))
         }
     }
 
     pub(crate) fn raw(&self) -> Handle {
-        self.0
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
+        self.0.0
     }
 }
 
@@ -401,6 +406,12 @@ impl HidSession {
     }
 
     pub(crate) fn set_output_report(&self, buffer: &[u8]) -> bool {
+        // Do not turn process-wide pending-I/O saturation into an unbounded
+        // synchronous fallback. The source worker will back off after the
+        // current probe and retry on a later poll.
+        if PendingIoPermit::admission_is_full() {
+            return false;
+        }
         (unsafe { HidD_SetOutputReport(self.handle.raw(), buffer.as_ptr(), buffer.len() as u32) })
             != 0
     }
@@ -438,14 +449,14 @@ impl HidSession {
         if report.is_empty() {
             return false;
         }
-        overlapped_io(self.handle.raw(), true, timeout_ms, report, None).is_some_and(|n| n > 0)
+        overlapped_io(&self.handle, true, timeout_ms, report, None).is_some_and(|n| n > 0)
     }
 
     pub(crate) fn read_report(&self, destination: &mut [u8], timeout_ms: u32) -> Option<usize> {
         if destination.is_empty() {
             return None;
         }
-        overlapped_io(self.handle.raw(), false, timeout_ms, &[], Some(destination))
+        overlapped_io(&self.handle, false, timeout_ms, &[], Some(destination))
     }
 
     /// Vendor write -> read exchange, skipping up to `4` unrelated packets within `timeout_ms`.
@@ -543,32 +554,412 @@ pub fn is_system_mouse_or_keyboard(handle: Handle) -> bool {
         && matches!(caps.usage, 0x0002 | 0x0006)
 }
 
-/// Heap-owned state of one overlapped transfer. A pending IRP may write to
-/// `overlapped` and `buffer` and signal `event` until the transfer completes, so
-/// all three live together behind one `Box`: freeing any of them separately (or
-/// letting the stack frame die) while the IRP is still pending is a
-/// use-after-free. The event handle is closed when the operation is dropped;
-/// the leaked path in [`overlapped_io`] forgets the whole box instead.
-struct OverlappedOperation {
-    overlapped: Overlapped,
-    buffer: Box<[u8]>,
-    event: Handle,
+const MAX_PENDING_IO: usize = 8;
+const SOURCE_BACKOFF_MS: u64 = 5_000;
+
+static PENDING_IO_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static PENDING_IO_ADMISSION_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-impl Drop for OverlappedOperation {
+struct PendingIoPermit;
+
+fn try_acquire_pending_slot(counter: &AtomicUsize) -> bool {
+    loop {
+        let current = counter.load(Ordering::Acquire);
+        if current >= MAX_PENDING_IO {
+            return false;
+        }
+        if counter
+            .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return true;
+        }
+    }
+}
+
+impl PendingIoPermit {
+    fn try_acquire() -> Option<Self> {
+        if try_acquire_pending_slot(&PENDING_IO_COUNT) {
+            Some(Self)
+        } else {
+            PENDING_IO_ADMISSION_FULL.with(|full| full.set(true));
+            None
+        }
+    }
+
+    fn admission_was_full() -> bool {
+        PENDING_IO_ADMISSION_FULL.with(|full| full.replace(false))
+    }
+
+    fn admission_is_full() -> bool {
+        if PENDING_IO_COUNT.load(Ordering::Acquire) >= MAX_PENDING_IO {
+            PENDING_IO_ADMISSION_FULL.with(|full| full.set(true));
+            true
+        } else {
+            PENDING_IO_ADMISSION_FULL.with(|full| full.get())
+        }
+    }
+}
+
+impl Drop for PendingIoPermit {
     fn drop(&mut self) {
-        // SAFETY: `event` is a live handle owned solely by this operation (created
-        // in `overlapped_io`); it is closed exactly once, here. When the operation
-        // is intentionally leaked instead, this drop never runs.
+        PENDING_IO_COUNT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Heap-owned state of one overlapped transfer. The operation owns the original
+/// device handle until completion, so the reaper never calls `GetOverlappedResult`
+/// with a handle that the session has already closed.
+pub(crate) struct PendingIoOperation {
+    pub(crate) handle: OwnedHandle,
+    pub(crate) overlapped: Overlapped,
+    pub(crate) buffer: Box<[u8]>,
+    pub(crate) event: Handle,
+    _permit: PendingIoPermit,
+}
+
+impl Drop for PendingIoOperation {
+    fn drop(&mut self) {
+        // SAFETY: `event` is owned solely by this operation and is closed only
+        // after the kernel has reported completion or cancellation.
         unsafe { CloseHandle(self.event) };
     }
 }
 
-/// Overlapped ReadFile/WriteFile. Zaman aşımında bekleyen IRP buffer'ı hâlâ kullanıyor
-/// olabilir; bu nadir durumda overlapped + buffer + event'i birlikte bilerek
-/// sızdırıyoruz (use-after-free yok).
+pub(crate) struct PendingIoReaper {
+    queue: Mutex<VecDeque<Box<PendingIoOperation>>>,
+    wake_event: Option<OwnedReaperEvent>,
+    worker_state: AtomicU8,
+}
+
+const REAPER_NOT_STARTED: u8 = 0;
+const REAPER_STARTING: u8 = 1;
+const REAPER_READY: u8 = 2;
+const REAPER_START_FAILED: u8 = 3;
+
+struct OwnedReaperEvent(Handle);
+
+impl OwnedReaperEvent {
+    fn new(handle: Handle) -> Option<Self> {
+        (!invalid(handle)).then_some(Self(handle))
+    }
+
+    fn raw(&self) -> Handle {
+        self.0
+    }
+}
+
+impl Drop for OwnedReaperEvent {
+    fn drop(&mut self) {
+        // SAFETY: the reaper owns this wake event for its process lifetime.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+static PENDING_IO_REAPER: OnceLock<Arc<PendingIoReaper>> = OnceLock::new();
+static PENDING_REAPER_START_FAILURES: AtomicU64 = AtomicU64::new(0);
+static PENDING_REAPER_WAIT_FAILURES: AtomicU64 = AtomicU64::new(0);
+static PENDING_REAPER_CONTROL_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+fn note_reaper_start_failure(error: &std::io::Error) {
+    let total = PENDING_REAPER_START_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    if total <= 4 || total.is_power_of_two() {
+        opentaskbar_core::log::event(
+            "WirelessHidReaperStartFailed",
+            &[("total", total.to_string()), ("error", error.to_string())],
+        );
+    }
+}
+
+fn note_reaper_wait_failure(error: &std::io::Error) {
+    let total = PENDING_REAPER_WAIT_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    if total <= 4 || total.is_power_of_two() {
+        opentaskbar_core::log::event(
+            "WirelessHidReaperWaitFailed",
+            &[("total", total.to_string()), ("error", error.to_string())],
+        );
+    }
+}
+
+fn note_reaper_control_failure(operation: &str, error: &std::io::Error) {
+    let total = PENDING_REAPER_CONTROL_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    if total <= 4 || total.is_power_of_two() {
+        opentaskbar_core::log::event(
+            "WirelessHidReaperEventControlFailed",
+            &[
+                ("operation", operation.to_owned()),
+                ("total", total.to_string()),
+                ("error", error.to_string()),
+            ],
+        );
+    }
+}
+
+impl PendingIoReaper {
+    fn get() -> &'static Arc<Self> {
+        PENDING_IO_REAPER.get_or_init(|| {
+            let wake_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            let wake_event = OwnedReaperEvent::new(wake_event).or_else(|| {
+                let error = std::io::Error::last_os_error();
+                opentaskbar_core::log::event(
+                    "WirelessHidReaperEventCreateFailed",
+                    &[("error", error.to_string())],
+                );
+                None
+            });
+            let reaper = Arc::new(Self {
+                queue: Mutex::new(VecDeque::with_capacity(MAX_PENDING_IO)),
+                wake_event,
+                worker_state: AtomicU8::new(REAPER_NOT_STARTED),
+            });
+            reaper.start_worker();
+            reaper
+        })
+    }
+
+    fn start_worker(self: &Arc<Self>) {
+        if self.wake_event.is_none() {
+            return;
+        }
+        let state = self.worker_state.load(Ordering::Acquire);
+        if state == REAPER_READY || state == REAPER_STARTING {
+            return;
+        }
+        if self
+            .worker_state
+            .compare_exchange(state, REAPER_STARTING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let worker = Arc::clone(self);
+        if let Err(error) = std::thread::Builder::new()
+            .name("hid-overlapped-reaper".to_owned())
+            .spawn(move || worker.run())
+        {
+            self.worker_state
+                .store(REAPER_START_FAILED, Ordering::Release);
+            note_reaper_start_failure(&error);
+        } else {
+            self.worker_state.store(REAPER_READY, Ordering::Release);
+        }
+    }
+
+    fn ensure_ready() -> bool {
+        let reaper = Arc::clone(Self::get());
+        reaper.start_worker();
+        reaper.worker_state.load(Ordering::Acquire) == REAPER_READY && reaper.wake_event.is_some()
+    }
+
+    pub(crate) fn enqueue(operation: Box<PendingIoOperation>) {
+        // A reaper transfer is also an unavailable-path signal for the source
+        // worker: do not fall back to synchronous report I/O in this probe.
+        PENDING_IO_ADMISSION_FULL.with(|full| full.set(true));
+        let reaper = Arc::clone(Self::get());
+        reaper.start_worker();
+        let mut queue = reaper
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Every queued operation already holds one of the `MAX_PENDING_IO`
+        // permits, so this queue cannot exceed the same bound. Never drop an
+        // operation defensively here: its IRP may still own the buffer.
+        debug_assert!(queue.len() < MAX_PENDING_IO);
+        queue.push_back(operation);
+        drop(queue);
+        if let Some(wake_event) = &reaper.wake_event {
+            // SAFETY: the event is valid and owned by `reaper`; it is signalled
+            // only to wake the reaper, never used as an I/O completion event.
+            if unsafe { SetEvent(wake_event.raw()) } == 0 {
+                note_reaper_control_failure("SetEvent", &std::io::Error::last_os_error());
+            }
+        }
+    }
+
+    fn run(self: Arc<Self>) {
+        loop {
+            let (wake_event, operation_events) = {
+                let queue = self
+                    .queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(wake_event) = self.wake_event.as_ref().map(OwnedReaperEvent::raw) else {
+                    return;
+                };
+                let operation_events: Vec<Handle> =
+                    queue.iter().map(|operation| operation.event).collect();
+                drop(queue);
+                (wake_event, operation_events)
+            };
+            let mut events = Vec::with_capacity(operation_events.len() + 1);
+            events.push(wake_event);
+            events.extend(operation_events);
+            let wait = unsafe {
+                WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, u32::MAX)
+            };
+            if wait == WAIT_FAILED {
+                note_reaper_wait_failure(&std::io::Error::last_os_error());
+                // Keep the operation owners intact while avoiding a hot loop
+                // if the OS rejects the wait set (for example during teardown).
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            if wait == WAIT_OBJECT_0 {
+                // The wake event is manual-reset so multiple enqueues coalesce.
+                // Reset after observing it; the next queue snapshot contains
+                // every operation enqueued before the reset.
+                if unsafe { ResetEvent(wake_event) } == 0 {
+                    note_reaper_control_failure("ResetEvent", &std::io::Error::last_os_error());
+                }
+                continue;
+            }
+            if wait < WAIT_OBJECT_0 + 1 || wait >= WAIT_OBJECT_0 + events.len() as u32 {
+                continue;
+            }
+            let index = (wait - WAIT_OBJECT_0 - 1) as usize;
+            let mut queue = self
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut transferred = 0u32;
+            let completed = {
+                let Some(operation) = queue.get(index) else {
+                    continue;
+                };
+                let result = unsafe {
+                    GetOverlappedResult(
+                        operation.handle.raw(),
+                        &raw const operation.overlapped,
+                        &raw mut transferred,
+                        0,
+                    )
+                };
+                result != 0
+            };
+            let incomplete = !completed && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE;
+            if incomplete {
+                // A manual-reset event can remain signalled while a driver
+                // transiently reports `ERROR_IO_INCOMPLETE`. Do not reset it,
+                // because that could lose the eventual completion signal; use
+                // a bounded exceptional-path backoff instead of a hot loop.
+                drop(queue);
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                queue.remove(index);
+            }
+        }
+    }
+}
+
+/// Allocates every kernel-visible owner of a pending overlapped transfer before
+/// the IRP is started. Callers must keep the returned box until completion or
+/// hand it to [`PendingIoReaper`].
+pub(crate) fn new_pending_io_operation(
+    handle: &OwnedHandle,
+    length: usize,
+) -> Option<Box<PendingIoOperation>> {
+    if length > u32::MAX as usize {
+        return None;
+    }
+    // Do not start a kernel IRP until a wake event and reaper worker are ready
+    // to own an undrained cancellation path.
+    if !PendingIoReaper::ensure_ready() {
+        PENDING_IO_ADMISSION_FULL.with(|full| full.set(true));
+        return None;
+    }
+    let permit = PendingIoPermit::try_acquire()?;
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if invalid(event) {
+        drop(permit);
+        return None;
+    }
+    // SAFETY: an all-zero `OVERLAPPED` is valid before the operation is
+    // submitted; the event is a live, operation-owned completion event.
+    let mut overlapped: Overlapped = unsafe { std::mem::zeroed() };
+    overlapped.h_event = event;
+    Some(Box::new(PendingIoOperation {
+        handle: handle.clone(),
+        overlapped,
+        buffer: vec![0u8; length].into_boxed_slice(),
+        event,
+        _permit: permit,
+    }))
+}
+
+/// Runs an overlapped operation with no output payload, such as a zero-buffer
+/// `DeviceIoControl`. The caller supplies only the start call; this helper owns
+/// bounded waiting, cancellation, and delayed completion transfer so an
+/// incomplete IRP never loses its kernel-visible owners.
+pub(crate) fn run_pending_io_without_output(
+    handle: &OwnedHandle,
+    mut operation: Box<PendingIoOperation>,
+    timeout_ms: u32,
+    start: impl FnOnce(&mut PendingIoOperation) -> i32,
+) -> bool {
+    let clamped = timeout_ms.clamp(50, 300);
+    let started = start(&mut operation) != 0;
+    let mut transferred = 0u32;
+    let mut completed = false;
+    if started {
+        completed = unsafe {
+            GetOverlappedResult(
+                handle.raw(),
+                &raw const operation.overlapped,
+                &raw mut transferred,
+                0,
+            )
+        } != 0;
+        if !completed && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+            PendingIoReaper::enqueue(operation);
+            return false;
+        }
+    } else if unsafe { GetLastError() } == ERROR_IO_PENDING {
+        if unsafe { WaitForSingleObject(operation.event, clamped) } == WAIT_OBJECT_0 {
+            completed = unsafe {
+                GetOverlappedResult(
+                    handle.raw(),
+                    &raw const operation.overlapped,
+                    &raw mut transferred,
+                    0,
+                )
+            } != 0;
+            if !completed && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+                PendingIoReaper::enqueue(operation);
+                return false;
+            }
+        } else {
+            let _ = unsafe { CancelIoEx(handle.raw(), &raw const operation.overlapped) };
+            let drained = unsafe { WaitForSingleObject(operation.event, 250) } == WAIT_OBJECT_0;
+            if !drained {
+                PendingIoReaper::enqueue(operation);
+                return false;
+            }
+            completed = unsafe {
+                GetOverlappedResult(
+                    handle.raw(),
+                    &raw const operation.overlapped,
+                    &raw mut transferred,
+                    0,
+                )
+            } != 0;
+            if !completed && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+                PendingIoReaper::enqueue(operation);
+                return false;
+            }
+        }
+    }
+    completed
+}
+
+/// Overlapped ReadFile/WriteFile. A timed-out IRP is cancelled and drained when
+/// possible. If cancellation does not provide a completion guarantee, the
+/// complete operation is retained by the bounded reaper until the kernel reaches
+/// a terminal state.
 pub fn overlapped_io(
-    handle: Handle,
+    handle: &OwnedHandle,
     write: bool,
     timeout_ms: u32,
     request: &[u8],
@@ -583,19 +974,7 @@ pub fn overlapped_io(
         return None;
     }
     let clamped = timeout_ms.clamp(50, 300);
-    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-    if invalid(event) {
-        return None;
-    }
-    // SAFETY: an all-zero Overlapped is valid (zero offsets/internal fields);
-    // `h_event` is set to the live event handle right below.
-    let mut overlapped: Overlapped = unsafe { std::mem::zeroed() };
-    overlapped.h_event = event;
-    let mut operation = Box::new(OverlappedOperation {
-        overlapped,
-        buffer: vec![0u8; length].into_boxed_slice(),
-        event,
-    });
+    let mut operation = new_pending_io_operation(handle, length)?;
     if write {
         operation.buffer.copy_from_slice(request);
     }
@@ -603,7 +982,7 @@ pub fn overlapped_io(
     let ok = unsafe {
         if write {
             WriteFile(
-                handle,
+                handle.raw(),
                 ptr,
                 length as u32,
                 std::ptr::null_mut(),
@@ -611,7 +990,7 @@ pub fn overlapped_io(
             )
         } else {
             ReadFile(
-                handle,
+                handle.raw(),
                 ptr,
                 length as u32,
                 std::ptr::null_mut(),
@@ -622,27 +1001,41 @@ pub fn overlapped_io(
     let mut transferred = 0u32;
     let mut success = false;
     if ok {
-        success =
-            unsafe { GetOverlappedResult(handle, &operation.overlapped, &mut transferred, 0) } != 0;
+        success = unsafe {
+            GetOverlappedResult(handle.raw(), &operation.overlapped, &mut transferred, 0)
+        } != 0;
+        if !success && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+            // Preserve the operation even though ReadFile/WriteFile reported
+            // synchronous success: an incomplete result is not a free-to-drop
+            // state for the kernel-visible owners.
+            PendingIoReaper::enqueue(operation);
+            return None;
+        }
     } else if unsafe { GetLastError() } == ERROR_IO_PENDING {
         if unsafe { WaitForSingleObject(operation.event, clamped) } == WAIT_OBJECT_0 {
-            success =
-                unsafe { GetOverlappedResult(handle, &operation.overlapped, &mut transferred, 0) }
-                    != 0;
-        } else {
-            let _ = unsafe { CancelIoEx(handle, &operation.overlapped) };
-            let drained = unsafe { WaitForSingleObject(operation.event, 250) } == WAIT_OBJECT_0;
-            if !drained {
-                // No completion guarantee: the event never signalled, so the IRP
-                // may still write to `overlapped`/`buffer` and signal `event`.
-                // Leak the whole operation (one small HID buffer + one event
-                // handle per undrained timeout; the device is wedged anyway)
-                // rather than freeing memory the kernel can still touch.
-                let _ = Box::leak(operation);
+            success = unsafe {
+                GetOverlappedResult(handle.raw(), &operation.overlapped, &mut transferred, 0)
+            } != 0;
+            if !success && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+                PendingIoReaper::enqueue(operation);
                 return None;
             }
-            let _ =
-                unsafe { GetOverlappedResult(handle, &operation.overlapped, &mut transferred, 0) };
+        } else {
+            let _ = unsafe { CancelIoEx(handle.raw(), &operation.overlapped) };
+            let drained = unsafe { WaitForSingleObject(operation.event, 250) } == WAIT_OBJECT_0;
+            if !drained {
+                // No completion guarantee: keep every kernel-visible owner in a
+                // bounded process-wide reaper until the IRP reaches a terminal state.
+                PendingIoReaper::enqueue(operation);
+                return None;
+            }
+            let completed = unsafe {
+                GetOverlappedResult(handle.raw(), &operation.overlapped, &mut transferred, 0)
+            } != 0;
+            if !completed && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+                PendingIoReaper::enqueue(operation);
+                return None;
+            }
         }
     }
     if !success {
@@ -692,16 +1085,39 @@ pub fn lock_tombstones() -> MutexGuard<'static, HashSet<String>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Applies tombstone changes under one lock. `CACHE` and `STALE_TOMBSTONES` are
+/// never held together: callers collect the keys while holding the cache and
+/// pass them here after releasing it.
+fn update_tombstones(expired: Vec<String>, cleared: Vec<String>) {
+    if expired.is_empty() && cleared.is_empty() {
+        return;
+    }
+    let mut tombstones = lock_tombstones();
+    for key in expired {
+        if tombstones.len() >= 256 {
+            break;
+        }
+        tombstones.insert(key);
+    }
+    for key in cleared {
+        tombstones.remove(&key);
+    }
+}
+
+/// Drops entries older than [`STALE_WINDOW`], appends retained stale readings to
+/// `out`, and returns the evicted keys in `expired` so the caller can tombstone
+/// them after releasing the cache lock.
 pub(crate) fn evict_and_collect_stale(
     guard: &mut HashMap<String, CachedReading>,
     now: Instant,
     active: Option<&HashSet<String>>,
     out: &mut Vec<WirelessReading>,
+    expired: &mut Vec<String>,
 ) {
-    let mut expired = Vec::new();
+    let mut evicted = Vec::new();
     for (key, cached) in guard.iter() {
         if now.saturating_duration_since(cached.sampled_at) > STALE_WINDOW {
-            expired.push(key.clone());
+            evicted.push(key.clone());
             continue;
         }
         if active.is_some_and(|set| set.contains(key)) {
@@ -715,23 +1131,20 @@ pub(crate) fn evict_and_collect_stale(
         item.is_charging = false;
         out.push(item);
     }
-    if !expired.is_empty() {
-        let mut tombstones = lock_tombstones();
-        for key in expired {
-            guard.remove(&key);
-            if tombstones.len() < 256 {
-                tombstones.insert(key);
-            }
-        }
+    for key in &evicted {
+        guard.remove(key);
     }
+    expired.append(&mut evicted);
 }
 
 pub fn cached_snapshot() -> Vec<WirelessReading> {
     let mut entries = Vec::new();
+    let mut expired = Vec::new();
     {
         let mut guard = lock_cache();
-        evict_and_collect_stale(&mut guard, Instant::now(), None, &mut entries);
+        evict_and_collect_stale(&mut guard, Instant::now(), None, &mut entries, &mut expired);
     }
+    update_tombstones(expired, Vec::new());
     sort_readings(&mut entries);
     entries
 }
@@ -794,6 +1207,15 @@ pub fn finalize(fresh: Vec<WirelessReading>) -> Vec<WirelessReading> {
     }
     let mut active: HashSet<String> = HashSet::new();
     let mut output = Vec::new();
+    // One snapshot of the tombstones: the cache pass decides from it and the
+    // changes are applied in one batch afterwards, so the two locks are never
+    // held together. The set is bounded (256), so the copy is small.
+    let mut tombstones = {
+        let guard = lock_tombstones();
+        guard.clone()
+    };
+    let mut cleared = Vec::new();
+    let mut expired = Vec::new();
     {
         let mut guard = lock_cache();
         for (key, item) in deduplicated {
@@ -805,11 +1227,13 @@ pub fn finalize(fresh: Vec<WirelessReading>) -> Vec<WirelessReading> {
             if !live && !live_spare {
                 // Last-known provenance: never overwrite (and renew) a retained entry, and
                 // never resurrect one that already expired.
-                if guard.contains_key(&key) || lock_tombstones().contains(&key) {
+                if guard.contains_key(&key) || tombstones.contains(&key) {
                     continue;
                 }
             } else {
-                lock_tombstones().remove(&key);
+                if tombstones.remove(&key) {
+                    cleared.push(key.clone());
+                }
                 active.insert(key.clone());
             }
             guard.insert(
@@ -828,9 +1252,10 @@ pub fn finalize(fresh: Vec<WirelessReading>) -> Vec<WirelessReading> {
         guard.retain(|key, cached| {
             cached.reading.source != BatterySource::XInput || active.contains(key)
         });
-        evict_and_collect_stale(&mut guard, now, Some(&active), &mut output);
+        evict_and_collect_stale(&mut guard, now, Some(&active), &mut output, &mut expired);
         drop(guard);
     }
+    update_tombstones(expired, cleared);
     sort_readings(&mut output);
     output
 }
@@ -893,6 +1318,10 @@ pub fn run_probe(
 /// non-cancellable OS call; it is reclaimed so that one stuck device cannot block its
 /// source forever (the wedged thread can no longer release the newer claim).
 pub static SOURCE_IN_FLIGHT: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+/// A source that observed pending-I/O admission saturation is held out of the
+/// next few polls. This prevents a wedged HID provider from repeatedly
+/// consuming the same global pending-I/O budget while other sources recover.
+static SOURCE_BACKOFF_UNTIL: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 pub const STUCK_CLAIM_MS: u64 = 60_000;
 
 pub fn claim_epoch() -> u64 {
@@ -902,11 +1331,18 @@ pub fn claim_epoch() -> u64 {
     start.elapsed().as_millis().min(u128::from(u64::MAX - 1)) as u64 + 1
 }
 
+/// Probe threads per poll. Every worker drains sources from one shared queue,
+/// so a poll runs at most this many probe threads instead of one per source.
+/// Four keeps several slow providers (BLE GATT, vendor HID) in flight while
+/// the poll deadline still bounds the whole fan-out.
+const PROBE_WORKERS: usize = 4;
+
 /// Hard cap on probe threads alive at once, independent of per-source claims.
 /// A wedged provider's claim is reclaimed after [`STUCK_CLAIM_MS`] while its
 /// thread may still be inside a non-cancellable OS call, so claims alone do not
 /// bound threads; every live thread holds HID/WinRT objects and a COM apartment.
-/// One full poll of every source fits, plus headroom for a few abandoned threads.
+/// Kept at the historical value so a wedged driver cannot lose the whole poll
+/// budget sooner than before; a normal poll now uses only [`PROBE_WORKERS`].
 const MAX_ABANDONED_PROBE_THREADS: usize = 4;
 const MAX_LIVE_PROBE_THREADS: usize = ALL_SOURCES.len() + MAX_ABANDONED_PROBE_THREADS;
 
@@ -954,20 +1390,20 @@ pub fn probe_thread_diagnostics() -> (usize, u64, u64) {
 
 /// Logs the first few lifecycle anomalies and then powers of two so a wedged
 /// device cannot flood the log while still leaving a trail of how many occurred.
-fn note_probe_thread_event(counter: &AtomicU64, event: &str, source: BatterySource) {
+fn note_probe_thread_event(counter: &AtomicU64, event: &str, source: Option<BatterySource>) {
     let total = counter.fetch_add(1, Ordering::Relaxed) + 1;
     if total <= 4 || total.is_power_of_two() {
-        opentaskbar_core::log::event(
-            event,
-            &[
-                ("source", format!("{source:?}")),
-                ("total", total.to_string()),
-                (
-                    "live",
-                    LIVE_PROBE_THREADS.load(Ordering::Relaxed).to_string(),
-                ),
-            ],
-        );
+        let mut fields = vec![
+            ("total", total.to_string()),
+            (
+                "live",
+                LIVE_PROBE_THREADS.load(Ordering::Relaxed).to_string(),
+            ),
+        ];
+        if let Some(source) = source {
+            fields.insert(0, ("source", format!("{source:?}")));
+        }
+        opentaskbar_core::log::event(event, &fields);
     }
 }
 
@@ -1039,6 +1475,51 @@ pub fn source_slot(source: BatterySource) -> usize {
     slot
 }
 
+fn note_source_backoff(source: BatterySource) {
+    let slot = source_slot(source);
+    SOURCE_BACKOFF_UNTIL[slot].store(
+        claim_epoch().saturating_add(SOURCE_BACKOFF_MS),
+        Ordering::Release,
+    );
+}
+
+fn source_backed_off(slot: usize, now: u64) -> bool {
+    source_backoff_is_active(SOURCE_BACKOFF_UNTIL[slot].load(Ordering::Acquire), now)
+}
+
+fn source_backoff_is_active(until: u64, now: u64) -> bool {
+    until > now
+}
+
+#[cfg(test)]
+mod pending_io_tests {
+    use super::*;
+
+    #[test]
+    fn pending_admission_has_a_hard_bound_and_releases_capacity() {
+        let counter = AtomicUsize::new(0);
+        for _ in 0..MAX_PENDING_IO {
+            assert!(try_acquire_pending_slot(&counter));
+        }
+        assert!(!try_acquire_pending_slot(&counter));
+        assert_eq!(counter.load(Ordering::Acquire), MAX_PENDING_IO);
+
+        counter.store(0, Ordering::Release);
+        assert!(try_acquire_pending_slot(&counter));
+    }
+
+    #[test]
+    fn source_backoff_deadline_is_exclusive() {
+        assert!(source_backoff_is_active(5_000, 4_999));
+        assert!(!source_backoff_is_active(5_000, 5_000));
+        assert!(!source_backoff_is_active(0, 1));
+    }
+}
+
+#[cfg(test)]
+#[path = "pending_io_windows_tests.rs"]
+mod pending_io_windows_tests;
+
 pub struct SourceInFlightGuard {
     pub(crate) slot: usize,
     pub(crate) claim: u64,
@@ -1059,6 +1540,9 @@ impl Drop for SourceInFlightGuard {
 pub fn try_claim_source(source: BatterySource) -> Option<SourceInFlightGuard> {
     let slot = source_slot(source);
     let now = claim_epoch();
+    if source_backed_off(slot, now) {
+        return None;
+    }
     let current = SOURCE_IN_FLIGHT[slot].load(Ordering::Acquire);
     if current != 0 && now.saturating_sub(current) < STUCK_CLAIM_MS {
         return None;
@@ -1069,10 +1553,51 @@ pub fn try_claim_source(source: BatterySource) -> Option<SourceInFlightGuard> {
         .map(|_| SourceInFlightGuard { slot, claim: now })
 }
 
+/// Shared cursor over the policy-allowed sources of one poll.
+///
+/// Every probe worker pops from the same queue, so a poll starts at most
+/// [`PROBE_WORKERS`] threads however many sources are enabled. A source is
+/// claimed only when a worker picks it up, and [`Self::cancel`] stops the
+/// queue: a source no worker reached before the deadline keeps no claim.
+pub(crate) struct ProbeQueue {
+    sources: Vec<BatterySource>,
+    next: AtomicUsize,
+    cancel: AtomicBool,
+}
+
+impl ProbeQueue {
+    pub(crate) fn new(sources: Vec<BatterySource>) -> Self {
+        Self {
+            sources,
+            next: AtomicUsize::new(0),
+            cancel: AtomicBool::new(false),
+        }
+    }
+
+    /// Next source to probe; `None` once every source was handed out or the
+    /// poll was cancelled.
+    pub(crate) fn pop(&self) -> Option<BatterySource> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.sources
+            .get(self.next.fetch_add(1, Ordering::Relaxed))
+            .copied()
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runs only the policy-permitted providers inside the bounded `ALL_SOURCES` slots
 /// and returns raw fresh readings before aggregation. Providers that read several devices
 /// over slow transports (BLE GATT) publish each completed device immediately, so a provider
 /// still stuck on one peripheral at the deadline never discards the others.
+///
+/// The sources are drained by at most [`PROBE_WORKERS`] worker threads, not one
+/// thread per source; each worker runs a source's probe to completion so per-device
+/// results and the per-poll timeout are unchanged.
 pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     let gate = POLL_GATE.get_or_init(|| Mutex::new(()));
     let Ok(_guard) = gate.try_lock() else {
@@ -1080,52 +1605,62 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     };
     let devices = Arc::new(enumerate_hid_devices());
     let policy = Arc::new(policy.clone());
+    let queue = Arc::new(ProbeQueue::new(
+        ALL_SOURCES
+            .into_iter()
+            .filter(|source| policy.allows_source(*source))
+            .collect(),
+    ));
     let (sender, receiver) = mpsc::channel::<Vec<WirelessReading>>();
     let completion = Arc::new(ProbeCompletion::default());
-    let mut cancellations = Vec::with_capacity(ALL_SOURCES.len());
-    let mut threads = Vec::with_capacity(ALL_SOURCES.len());
-    for source in ALL_SOURCES {
-        if !policy.allows_source(source) {
-            continue;
-        }
-        let Some(in_flight_guard) = try_claim_source(source) else {
-            continue;
-        };
+    let worker_count = PROBE_WORKERS.min(queue.sources.len());
+    let mut threads = Vec::with_capacity(worker_count);
+    for index in 0..worker_count {
         let Some(live) = LiveProbeGuard::try_acquire() else {
             // The hard thread bound is reached (wedged probes whose claim was
-            // reclaimed are still alive): skip this source instead of stacking
-            // another thread on top. `in_flight_guard` releases the claim.
-            note_probe_thread_event(&PROBE_LIMIT_HITS, "WirelessProbeLimit", source);
-            continue;
+            // reclaimed are still alive): run with fewer workers instead of
+            // stacking another thread on top.
+            note_probe_thread_event(&PROBE_LIMIT_HITS, "WirelessProbeLimit", None);
+            break;
         };
         let sender = sender.clone();
         let devices = Arc::clone(&devices);
         let policy = Arc::clone(&policy);
-        let cancel = Arc::new(AtomicBool::new(false));
-        cancellations.push(Arc::clone(&cancel));
+        let queue = Arc::clone(&queue);
         completion.register();
         let done = ProbeDone(Arc::clone(&completion));
         if let Ok(handle) = std::thread::Builder::new()
-            .name(format!("ot-wb-{source:?}"))
+            .name(format!("ot-wb-worker-{index}"))
             .spawn(move || {
-                // Drop order (reverse declaration): source claim, then the coordinator
-                // notification, then the live-thread slot, so a claim outlives its probe.
+                // Drop order (reverse declaration): each source claim is released
+                // before the coordinator notification, which precedes the live slot.
                 let _live = live;
                 let _done = done;
-                let _in_flight_guard = in_flight_guard;
-                let emit = |item: WirelessReading| {
-                    let _ = sender.send(vec![item]);
-                };
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    run_probe(source, &devices, &cancel, &policy, &emit)
-                }))
-                .unwrap_or_default();
-                if !result.is_empty() {
-                    let _ = sender.send(result);
+                while let Some(source) = queue.pop() {
+                    let Some(in_flight_guard) = try_claim_source(source) else {
+                        continue;
+                    };
+                    // Clear a previous failed admission observed by this
+                    // worker before starting the next source.
+                    let _ = PendingIoPermit::admission_was_full();
+                    let emit = |item: WirelessReading| {
+                        let _ = sender.send(vec![item]);
+                    };
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        run_probe(source, &devices, &queue.cancel, &policy, &emit)
+                    }))
+                    .unwrap_or_default();
+                    if PendingIoPermit::admission_was_full() {
+                        note_source_backoff(source);
+                    }
+                    drop(in_flight_guard);
+                    if !result.is_empty() {
+                        let _ = sender.send(result);
+                    }
                 }
             })
         {
-            threads.push((source, handle));
+            threads.push(handle);
         }
     }
     drop(sender);
@@ -1139,9 +1674,7 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
             Err(mpsc::RecvTimeoutError::Timeout) => break,
         }
     }
-    for cancel in &cancellations {
-        cancel.store(true, Ordering::Relaxed);
-    }
+    queue.cancel();
     // give cancelled probes a bounded grace period (woken by each probe's exit, no
     // polling), then join every finished thread.
     let all_exited = completion.wait_all(Instant::now() + Duration::from_millis(150));
@@ -1149,12 +1682,12 @@ pub fn read_all_raw(policy: &ProbePolicy) -> Option<Vec<WirelessReading>> {
     while let Ok(items) = receiver.try_recv() {
         fresh.extend(items);
     }
-    for (source, handle) in threads {
+    for handle in threads {
         // Once every probe signalled exit the remaining thread teardown is instantaneous.
         if all_exited || handle.is_finished() {
             let _ = handle.join();
         } else {
-            note_probe_thread_event(&PROBES_ABANDONED, "WirelessProbeAbandoned", source);
+            note_probe_thread_event(&PROBES_ABANDONED, "WirelessProbeAbandoned", None);
         }
     }
 

@@ -122,7 +122,7 @@ pub(crate) fn accessible_name(spec: &FlyoutSpec, id: u32) -> Option<&str> {
         FlyoutBlock::ButtonBar(buttons) => buttons
             .iter()
             .find(|button| button.id == id)
-            .map(|button| button.label.as_str()),
+            .map(|button| button.label.as_ref()),
         FlyoutBlock::ActionRow { id: row, title, .. } if *row == id => Some(title),
         FlyoutBlock::AppTileGrid(tiles) => tiles
             .iter()
@@ -150,7 +150,7 @@ fn element_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> {
     }
     spec.blocks.iter().find_map(|block| match block {
         FlyoutBlock::EditableTitle { edit_id, .. } if *edit_id == id => {
-            Some(Cow::Owned(loc::t("Edit")))
+            Some(Cow::Borrowed(loc::t(loc::Key::Edit)))
         }
         _ => None,
     })
@@ -190,7 +190,7 @@ fn tray_row_accessible_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> 
             None
         };
         if let Some(key) = key {
-            return Some(Cow::Owned(loc::t(key)));
+            return Some(Cow::Borrowed(loc::t(key)));
         }
     }
     None

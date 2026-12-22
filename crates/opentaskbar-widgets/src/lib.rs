@@ -49,6 +49,60 @@ pub fn prettify_app_stem(stem: &str) -> String {
     }
 }
 
+/// Horizontal geometry of the media chip's album-art target and transport
+/// buttons, shared by the chip painter and the pointer hit-test so a painted
+/// control and its clickable area cannot drift apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaChipControls {
+    /// Album-art x span.
+    pub art: (f32, f32),
+    /// Previous, Play/Pause and Next x spans.
+    pub buttons: [(f32, f32); 3],
+}
+
+/// Computes [`MediaChipControls`] for a chip of `width_dips` with
+/// `band_h` usable height (the top band, excluding a timeline row).
+/// `bare` selects the compact chip style the Dynamic Island uses.
+pub fn media_chip_controls(width_dips: f32, band_h: f32, bare: bool) -> MediaChipControls {
+    let band_h = band_h.max(16.0);
+    let art = media_chip_art_span(band_h, bare);
+    let info_l = art.1 + 8.0;
+    let buttons = if bare {
+        const GAP: f32 = 5.0;
+        let side = 26.0_f32.min(band_h - 2.0).max(18.0);
+        let play = 28.0_f32.min(band_h - 1.0).max(20.0);
+        let total = side + GAP + play + GAP + side;
+        let prev = (width_dips - total - 4.0).max(info_l + 24.0);
+        let play_l = prev + side + GAP;
+        let next = play_l + play + GAP;
+        [
+            (prev, prev + side),
+            (play_l, play_l + play),
+            (next, next + side),
+        ]
+    } else {
+        let controls_l = (width_dips - 88.0).max(info_l + 24.0);
+        [
+            (controls_l, controls_l + 25.0),
+            (controls_l + 27.0, controls_l + 54.0),
+            (controls_l + 56.0, controls_l + 81.0),
+        ]
+    };
+    MediaChipControls { art, buttons }
+}
+
+/// Album-art x span inside the media chip. `band_h` is the usable chip
+/// height; `bare` selects the compact chip style.
+pub fn media_chip_art_span(band_h: f32, bare: bool) -> (f32, f32) {
+    let band_h = band_h.max(16.0);
+    let art_sz = if bare {
+        26.0_f32.min(band_h - 4.0).max(18.0)
+    } else {
+        28.0_f32.min(band_h - 6.0).max(14.0)
+    };
+    (7.0, 7.0 + art_sz)
+}
+
 /// Shared, DPI-independent geometry for the media chip's bottom timeline row
 /// (`elapsed | bar | duration`).
 #[derive(Clone, Copy, Debug, PartialEq)]

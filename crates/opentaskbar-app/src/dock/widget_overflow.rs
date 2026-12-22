@@ -7,7 +7,7 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct Route {
     target: String,
-    widgets: Vec<&'static widgets::WidgetDescriptor>,
+    widgets: Vec<widgets::WidgetDescriptorHandle>,
 }
 
 thread_local! {
@@ -48,9 +48,18 @@ fn fitting_prefix(widths: &[f32], available: f32, gap: f32) -> usize {
 
 pub(super) fn route_widgets(
     dock: &DockState,
-    mut configured: Vec<&'static widgets::WidgetDescriptor>,
-) -> Vec<&'static widgets::WidgetDescriptor> {
-    ROUTE.with_borrow(|route| {
+    mut configured: Vec<widgets::WidgetDescriptorHandle>,
+) -> Vec<widgets::WidgetDescriptorHandle> {
+    ROUTE.with_borrow_mut(|route| {
+        // The main dock is the owner of the route snapshot. Drop descriptors
+        // that are no longer active there before another dock can reuse the
+        // route, so a removed instance cannot be retained by this cross-dock
+        // handoff after its per-dock cache has pruned it.
+        if !dock.is_secondary {
+            route
+                .widgets
+                .retain(|routed| configured.iter().any(|current| current.id == routed.id));
+        }
         if route.widgets.is_empty() {
             return configured;
         }
@@ -64,7 +73,7 @@ pub(super) fn route_widgets(
         {
             for widget in &route.widgets {
                 if !configured.iter().any(|existing| existing.id == widget.id) {
-                    configured.push(widget);
+                    configured.push(widget.clone());
                 }
             }
         }
@@ -82,7 +91,11 @@ impl DockState {
                     .as_deref()
                     .is_some_and(|id| id.eq_ignore_ascii_case(&route.target))
                 {
-                    route.widgets.iter().map(|w| w.id).collect::<Vec<_>>()
+                    route
+                        .widgets
+                        .iter()
+                        .map(|w| w.id.to_string())
+                        .collect::<Vec<String>>()
                 } else {
                     Vec::new()
                 }
@@ -99,7 +112,10 @@ impl DockState {
             } else {
                 let mut settings = self.settings.clone();
                 for id in &ids {
-                    settings.set_widget_enabled(widgets::registry::canonical_widget_id(id), true);
+                    settings.set_widget_enabled(
+                        widgets::registry::canonical_widget_id(id.as_str()),
+                        true,
+                    );
                 }
                 Some((ids, settings))
             };
@@ -169,7 +185,7 @@ impl DockState {
                     if vertical {
                         60.0
                     } else {
-                        self.widget_full_width_for(widget.id)
+                        self.widget_full_width_for(widget.id.as_ref())
                     }
                 })
                 .collect();
@@ -184,8 +200,8 @@ impl DockState {
                 && route
                     .widgets
                     .iter()
-                    .map(|w| w.id)
-                    .eq(next.widgets.iter().map(|w| w.id));
+                    .map(|w| w.id.as_ref())
+                    .eq(next.widgets.iter().map(|w| w.id.as_ref()));
             if !same {
                 *route = next;
             }

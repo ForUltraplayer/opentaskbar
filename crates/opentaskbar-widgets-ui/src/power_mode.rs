@@ -309,27 +309,27 @@ impl PowerModeController {
         {
             plan.name.chars().take(24).collect()
         } else if snap.available {
-            loc::t(short_mode_key(active_mode))
+            loc::t(short_mode_key(active_mode)).to_owned()
         } else {
             "—".to_owned()
         };
         let active_mode_full = if snap.available {
-            loc::t(full_mode_key(active_mode))
+            loc::t(full_mode_key(active_mode)).to_owned()
         } else {
-            loc::t("PowerModeUnavailable")
+            loc::t("PowerModeUnavailable").to_owned()
         };
-        let source_label = loc::t(source_label_key(snap.source));
+        let source_label = loc::t(source_label_key(snap.source)).to_owned();
         let tooltip = if !snap.available {
-            loc::t("PowerModeUnavailable")
+            loc::t("PowerModeUnavailable").to_owned()
         } else if let Some(active_plan) = snap.plans.iter().find(|p| p.is_active) {
-            loc::t_fmt(
-                "PowerModeTooltipFormat",
-                &[&active_mode_full, &active_plan.name],
+            loc::t(
+                loc::Key::PowerModeTooltipFormat
+                    .args(&[active_mode_full.as_str(), active_plan.name.as_str()]),
             )
         } else {
-            loc::t_fmt(
-                "PowerModeTooltipFormat",
-                &[&active_mode_full, &source_label],
+            loc::t(
+                loc::Key::PowerModeTooltipFormat
+                    .args(&[active_mode_full.as_str(), source_label.as_str()]),
             )
         };
 
@@ -420,16 +420,16 @@ pub fn build_power_mode_flyout(
 ) -> FlyoutSpec {
     let viewed = session.effective_source(snap);
     let active_mode = snap.mode_for_source(viewed);
-    let in_use = loc::t("PowerModeInUse");
+    let in_use = loc::t("PowerModeInUse").to_owned();
 
     let modes: Vec<PowerModeRow> = PowerMode::ALL
         .iter()
         .enumerate()
         .map(|(i, &mode)| {
-            let label = loc::t(full_mode_key(mode));
+            let label = loc::t(full_mode_key(mode)).to_owned();
             let active = snap.available && active_mode == mode;
             let a11y_name = if active {
-                loc::t_fmt("PowerModeA11yActive", &[&label])
+                loc::t(loc::Key::PowerModeA11yActive.arg(&label))
             } else {
                 label.clone()
             };
@@ -451,7 +451,7 @@ pub fn build_power_mode_flyout(
         .enumerate()
         .map(|(i, plan)| {
             let a11y_name = if plan.is_active {
-                loc::t_fmt("PowerModeA11yActive", &[&plan.name])
+                loc::t(loc::Key::PowerModeA11yActive.arg(&plan.name))
             } else {
                 plan.name.clone()
             };
@@ -490,8 +490,8 @@ pub fn build_power_mode_flyout(
         )
     });
     let limit = session.settings.pins.len().max(4);
-    let action = |id, key| {
-        let label = loc::t(key);
+    let action = |id: u32, key: &str| {
+        let label = loc::t(key).to_owned();
         PowerModeRow {
             id,
             pin: None,
@@ -519,43 +519,43 @@ pub fn build_power_mode_flyout(
         plans.push(action(ACTION_SWITCH, "PowerModeSwitch"));
     }
     let status_note = match session.status_error {
-        Some(PowerModeError::AccessDenied) => Some(loc::t("PowerModeAccessDenied")),
+        Some(PowerModeError::AccessDenied) => Some(loc::t("PowerModeAccessDenied").to_owned()),
         Some(PowerModeError::Unavailable | PowerModeError::Failed(_)) => {
-            Some(loc::t("PowerModeOverlayUnsupported"))
+            Some(loc::t("PowerModeOverlayUnsupported").to_owned())
         }
-        None if !snap.overlay_supported => Some(loc::t("PowerModeOverlayUnsupported")),
+        None if !snap.overlay_supported => Some(loc::t("PowerModeOverlayUnsupported").to_owned()),
         None => None,
     };
 
     let panel = PowerModePanelSpec {
-        title: loc::t("WidgetPowerMode"),
+        title: loc::t("WidgetPowerMode").to_owned(),
         has_battery: snap.has_battery,
         viewing_battery: snap.has_battery && viewed == PowerSource::OnBattery,
         live_on_battery: snap.has_battery && snap.source == PowerSource::OnBattery,
         battery_tab_id: ACTION_TAB_BATTERY,
         plugged_tab_id: ACTION_TAB_PLUGGED,
-        battery_tab_label: loc::t("PowerModeOnBattery"),
-        plugged_tab_label: loc::t("PowerModePluggedIn"),
-        mode_section_label: loc::t(source_label_key(viewed)),
+        battery_tab_label: loc::t("PowerModeOnBattery").to_owned(),
+        plugged_tab_label: loc::t("PowerModePluggedIn").to_owned(),
+        mode_section_label: loc::t(source_label_key(viewed)).to_owned(),
         header_gauge_ratio: active_mode.gauge_ratio(),
         modes,
         status_note,
-        pin_label: loc::t("PowerModePin"),
-        unpin_label: loc::t("PowerModeUnpin"),
-        plan_section_label: loc::t("PowerModePlanSection"),
+        pin_label: loc::t("PowerModePin").to_owned(),
+        unpin_label: loc::t("PowerModeUnpin").to_owned(),
+        plan_section_label: loc::t("PowerModePlanSection").to_owned(),
         plans,
-        empty_plans_label: loc::t("PowerModeNoPlans"),
+        empty_plans_label: loc::t("PowerModeNoPlans").to_owned(),
         more_settings_id: ACTION_MORE_SETTINGS,
-        more_settings_label: loc::t("PowerModeMoreSettings"),
+        more_settings_label: loc::t("PowerModeMoreSettings").to_owned(),
         in_use_label: in_use,
     };
 
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: POWER_MODE_PANEL_WIDTH_DIPS,
-        blocks: vec![FlyoutBlock::PowerModePanel(panel)],
+        blocks: vec![FlyoutBlock::PowerModePanel(Box::new(panel))],
     }
 }
 

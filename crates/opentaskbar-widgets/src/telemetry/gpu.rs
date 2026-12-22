@@ -56,10 +56,13 @@ unsafe extern "system" {
     pub fn PdhCloseQuery(query: isize) -> u32;
 }
 
-/// Copies a PDH-owned NUL-terminated wide string (`szName`) into a Rust `String`.
-pub(crate) unsafe fn pdh_wide_string(text: *const u16) -> String {
+/// Copies a PDH-owned NUL-terminated wide string (`szName`) into `out`,
+/// reusing its capacity: instance names are stable across samples, so after
+/// the first pass this performs no allocation.
+pub(crate) unsafe fn pdh_wide_into(text: *const u16, out: &mut String) {
+    out.clear();
     if text.is_null() {
-        return String::new();
+        return;
     }
     // SAFETY: PDH supplies a valid NUL-terminated wide string for each formatted item.
     unsafe {
@@ -67,15 +70,15 @@ pub(crate) unsafe fn pdh_wide_string(text: *const u16) -> String {
         while len < 1024 && *text.add(len) != 0 {
             len += 1;
         }
-        String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+        out.extend(
+            char::decode_utf16(std::slice::from_raw_parts(text, len).iter().copied())
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)),
+        );
     }
 }
 
-/// Group key for one GPU engine node, e.g. `0x00000000_0x0000F3A1_phys_0|3D`.
-///
-/// PDH instance names look like
-/// `pid_1234_luid_0x00000000_0x0000F3A1_phys_0_eng_0_engtype_3D`.
-pub fn gpu_engine_key(instance: &str) -> Option<String> {
+/// The `(luid, engine)` parts of a PDH GPU instance name, without allocating.
+fn gpu_engine_parts(instance: &str) -> Option<(&str, &str)> {
     const LUID: &str = "_luid_";
     const ENGINE: &str = "_engtype_";
     let luid_at = instance.find(LUID)? + LUID.len();
@@ -88,7 +91,15 @@ pub fn gpu_engine_key(instance: &str) -> Option<String> {
     if luid.is_empty() || luid.len() > 96 || engine.is_empty() || engine.len() > 64 {
         return None;
     }
-    Some(format!("{luid}|{engine}"))
+    Some((luid, engine))
+}
+
+/// Group key for one GPU engine node, e.g. `0x00000000_0x0000F3A1_phys_0|3D`.
+///
+/// PDH instance names look like
+/// `pid_1234_luid_0x00000000_0x0000F3A1_phys_0_eng_0_engtype_3D`.
+pub fn gpu_engine_key(instance: &str) -> Option<String> {
+    gpu_engine_parts(instance).map(|(luid, engine)| format!("{luid}|{engine}"))
 }
 
 /// Engine kind (e.g. `"3D"`, `"Video Decode"`) from a PDH instance name such as
@@ -101,6 +112,38 @@ pub fn gpu_engine_name(instance: &str) -> Option<&str> {
     (!engine.is_empty() && engine.len() <= 64).then_some(engine)
 }
 
+/// Process ID from a PDH GPU Engine instance name such as
+/// `pid_1234_luid_0x00000000_0x0000F3A1_phys_0_eng_0_engtype_3D`.
+pub fn gpu_instance_pid(instance: &str) -> Option<u32> {
+    instance
+        .strip_prefix("pid_")?
+        .split('_')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Per-process GPU utilization (percent, `0..=100`) from raw GPU Engine
+/// counter items `(instance name, value)`.
+///
+/// A process usually owns one instance per engine (3D, Copy, Video Decode...)
+/// and engine work runs concurrently, so the instances are summed and capped
+/// at 100 like Task Manager's single per-process figure.
+pub fn gpu_per_process(items: &[(String, f64)]) -> HashMap<u32, f32> {
+    let mut per_pid: HashMap<u32, f32> = HashMap::new();
+    for (instance, value) in items {
+        if !value.is_finite() {
+            continue;
+        }
+        let Some(pid) = gpu_instance_pid(instance) else {
+            continue;
+        };
+        let load = per_pid.entry(pid).or_insert(0.0);
+        *load = (*load + *value as f32).min(100.0);
+    }
+    per_pid
+}
+
 /// One long-lived PDH query. Rate counters need a time delta, so the query is never recreated.
 pub struct PdhGpu {
     pub(crate) query: isize,
@@ -109,6 +152,9 @@ pub struct PdhGpu {
     pub(crate) buffer: Vec<u64>,
     /// Whether the rate counter already holds a baseline collection.
     pub(crate) primed: bool,
+    /// Reused `(instance name, value)` buffer: PDH instance names are stable
+    /// across samples, so keeping the strings removes the per-sample churn.
+    pub(crate) items: Vec<(String, f64)>,
 }
 
 /// Wait between a new query's baseline collection and its first rated sample.
@@ -136,13 +182,14 @@ impl PdhGpu {
                 counter,
                 buffer: vec![0u64; 512],
                 primed: false,
+                items: Vec::new(),
             })
         }
     }
 
-    /// Collects one sample and returns the busiest engine load in percent (`0..=100`) together
-    /// with the engine kind that produced it (e.g. `"3D"`; the localized `GpuEngine` label when unknown).
-    pub(crate) fn read_max(&mut self) -> Option<(f64, String)> {
+    /// Collects the wildcard counter array into the reused `(instance name, value)`
+    /// pairs, skipping instances PDH reports as "no data" / "not validated".
+    fn collect_items(&mut self) -> Option<&[(String, f64)]> {
         unsafe {
             if PdhCollectQueryData(self.query) != 0 {
                 return None;
@@ -169,71 +216,117 @@ impl PdhGpu {
                     self.buffer.as_mut_ptr().cast(),
                 );
             }
-
-            let mut found = false;
-            let mut best = 0.0f64;
-            let mut best_engine = String::new();
-            if status == 0 && count > 0 {
-                let capacity = (self.buffer.len() * size_of::<u64>()) / size_of::<PdhFmtItemW>();
-                let items = std::slice::from_raw_parts(
-                    self.buffer.as_ptr().cast::<PdhFmtItemW>(),
-                    (count as usize).min(capacity),
-                );
-                // Keyed by luid+engine (one GPU engine node) with its engine label alongside.
-                let mut by_engine: HashMap<String, (f64, String)> = HashMap::new();
-                for item in items {
-                    // Status > 1 means "no data" / "not validated": skip that instance.
-                    if item.value.status > 1 || !item.value.value.is_finite() {
-                        continue;
-                    }
-                    let value = item.value.value.max(0.0);
-                    found = true;
-                    let name = pdh_wide_string(item.name);
-                    let engine = gpu_engine_name(&name);
-                    // `>=` keeps an engine label even for an idle (0%) GPU, as the old flyout did.
-                    if value >= best {
-                        best = value;
-                        best_engine = engine.map_or_else(|| loc::t("GpuEngine"), str::to_owned);
-                    }
-                    if let (Some(key), Some(engine)) = (gpu_engine_key(&name), engine) {
-                        let entry = by_engine.entry(key).or_insert((0.0, engine.to_owned()));
-                        entry.0 += value;
-                    }
+            if status != 0 || count == 0 {
+                return None;
+            }
+            let capacity = (self.buffer.len() * size_of::<u64>()) / size_of::<PdhFmtItemW>();
+            let items = std::slice::from_raw_parts(
+                self.buffer.as_ptr().cast::<PdhFmtItemW>(),
+                (count as usize).min(capacity),
+            );
+            let mut kept = 0;
+            for item in items
+                .iter()
+                .filter(|item| item.value.status <= 1 && item.value.value.is_finite())
+            {
+                if kept == self.items.len() {
+                    self.items.push((String::new(), 0.0));
                 }
-                // reference reports the busiest engine of the busiest GPU: sum per engine node, then max.
-                if let Some((_, (value, engine))) = by_engine
-                    .into_iter()
-                    .max_by(|a, b| (a.1).0.total_cmp(&(b.1).0))
-                    && value > best
-                {
-                    best = value;
-                    best_engine = engine;
+                let (name, value) = &mut self.items[kept];
+                pdh_wide_into(item.name, name);
+                *value = item.value.value.max(0.0);
+                kept += 1;
+            }
+            self.items.truncate(kept);
+            Some(&self.items)
+        }
+    }
+
+    /// Collects one sample and returns the busiest engine load in percent (`0..=100`) together
+    /// with the engine kind that produced it (e.g. `"3D"`; the localized `GpuEngine` label when unknown).
+    pub(crate) fn read_max(&mut self) -> Option<(f64, String)> {
+        let mut best = 0.0f64;
+        let mut best_engine = String::new();
+        let mut has_items = false;
+        if let Some(items) = self.collect_items() {
+            has_items = !items.is_empty();
+            let mut best_label = None;
+            for (name, value) in items {
+                let engine = gpu_engine_name(name);
+                // `>=` keeps an engine label even for an idle (0%) GPU, as the old flyout did.
+                if *value >= best {
+                    best = *value;
+                    best_label = engine;
                 }
             }
+            best_engine =
+                best_label.map_or_else(|| loc::t(loc::Key::GpuEngine).to_owned(), str::to_owned);
+            // reference reports the busiest engine of the busiest GPU: sum per engine node, then max.
+            if let Some((value, engine)) = busiest_engine_node(items)
+                && value > best
+            {
+                best = value;
+                engine.clone_into(&mut best_engine);
+            }
+        }
 
-            // A few systems expose only a single (non-wildcard) counter instance.
-            if !found {
-                let mut formatted = PdhFmtValue {
-                    status: 0,
-                    value: 0.0,
-                };
-                if PdhGetFormattedCounterValue(
+        // A few systems expose only a single (non-wildcard) counter instance.
+        if !has_items {
+            let mut formatted = PdhFmtValue {
+                status: 0,
+                value: 0.0,
+            };
+            // SAFETY: `formatted` is a live out parameter and the query is open.
+            let ok = unsafe {
+                PdhGetFormattedCounterValue(
                     self.counter,
                     PDH_FMT_DOUBLE,
                     std::ptr::null_mut(),
                     &mut formatted,
-                ) == 0
-                    && formatted.status <= 1
-                    && formatted.value.is_finite()
-                {
-                    found = true;
-                    best = formatted.value.max(0.0);
-                    best_engine = loc::t("GpuEngine");
-                }
+                )
+            } == 0;
+            if !ok || formatted.status > 1 || !formatted.value.is_finite() {
+                return None;
             }
-            found.then_some((best, best_engine))
+            best = formatted.value.max(0.0);
+            loc::t(loc::Key::GpuEngine).clone_into(&mut best_engine);
+        }
+        Some((best, best_engine))
+    }
+
+    /// One per-process sample: GPU utilization percent by process ID.
+    pub(crate) fn read_per_process(&mut self) -> Option<HashMap<u32, f32>> {
+        self.collect_items().map(gpu_per_process)
+    }
+}
+
+/// Sums GPU load per engine node (`luid` + engine) and returns the busiest
+/// node's total with its engine label. Allocation-free: nodes are few, so
+/// pairwise sums over the instance list are cheaper than a per-sample map.
+fn busiest_engine_node(items: &[(String, f64)]) -> Option<(f64, &str)> {
+    let mut best_sum = 0.0f64;
+    let mut best_engine = None;
+    for (index, (name, _)) in items.iter().enumerate() {
+        let Some((luid, engine)) = gpu_engine_parts(name) else {
+            continue;
+        };
+        if items[..index]
+            .iter()
+            .any(|(earlier, _)| gpu_engine_parts(earlier) == Some((luid, engine)))
+        {
+            continue;
+        }
+        let sum: f64 = items
+            .iter()
+            .filter(|(other, _)| gpu_engine_parts(other) == Some((luid, engine)))
+            .map(|(_, value)| value)
+            .sum();
+        if sum > best_sum {
+            best_sum = sum;
+            best_engine = Some(engine);
         }
     }
+    best_engine.map(|engine| (best_sum, engine))
 }
 
 impl Drop for PdhGpu {
@@ -271,6 +364,27 @@ pub fn sample_gpu_pdh() -> Option<(f32, String)> {
     drop(guard);
     let ratio = (best.0 / 100.0) as f32;
     ratio.is_finite().then(|| (ratio.clamp(0.0, 1.0), best.1))
+}
+
+pub static GPU_PROCESS_QUERY: OnceLock<Mutex<Option<PdhGpu>>> = OnceLock::new();
+
+/// Per-process GPU utilization (percent by process ID) from the GPU Engine counter.
+///
+/// Uses its own long-lived PDH query so the 1 Hz GPU meter keeps its rate
+/// baseline. Call it from background sweep threads only: a brand-new query is
+/// primed with one short wait, exactly like [`sample_gpu_pdh`].
+pub fn sample_gpu_per_process() -> Option<HashMap<u32, f32>> {
+    let slot = GPU_PROCESS_QUERY.get_or_init(|| Mutex::new(PdhGpu::new()));
+    let mut guard = slot.try_lock().ok()?;
+    let query = guard.as_mut()?;
+    if !query.primed {
+        let _ = query.read_per_process();
+        query.primed = true;
+        std::thread::sleep(GPU_PRIME_INTERVAL);
+    }
+    let sample = query.read_per_process();
+    drop(guard);
+    sample
 }
 
 /// Engine kind of the busiest GPU engine from the latest background PDH sample
@@ -795,45 +909,208 @@ pub static GPU_SAMPLE: std::sync::Mutex<GpuSample> = std::sync::Mutex::new((None
 pub static GPU_SAMPLE_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Samples older than this are refreshed in the background.
+const GPU_SAMPLE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wake channel of the persistent GPU sampling worker.
+static GPU_WORKER: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
+
+/// Whether a sample taken at `at` is due for a background refresh. A missing
+/// timestamp is stale; the boundary matches the previous whole-second check.
+fn gpu_sample_expired(at: Option<Instant>, now: Instant) -> bool {
+    at.is_none_or(|at| now.saturating_duration_since(at) >= GPU_SAMPLE_TTL)
+}
+
 /// Non-blocking sample of GPU utilisation (%) and temperature (°C) using native PDH + WDDM/NVML/ADL.
 ///
 /// Returns the most recent cached sample immediately so dock startup and UI ticks never stall on
 /// performance-counter or driver queries; refreshes happen on a background thread at most every 2 s.
 pub fn sample_gpu_temp() -> Option<(u32, Option<u32>)> {
+    sample_gpu_temp_inner(None)
+}
+
+/// Same non-blocking sample as [`sample_gpu_temp`], while also syncing the
+/// cached busiest GPU engine name into `engine_out` under the same lock and
+/// without allocating when the string is unchanged.
+pub fn sample_gpu_temp_and_engine(engine_out: &mut String) -> Option<(u32, Option<u32>)> {
+    sample_gpu_temp_inner(Some(engine_out))
+}
+
+fn sample_gpu_temp_inner(engine_out: Option<&mut String>) -> Option<(u32, Option<u32>)> {
     let (cached, is_stale) = match GPU_SAMPLE.lock() {
-        Ok(g) => (g.0, g.1.is_none_or(|at| at.elapsed().as_secs() >= 2)),
+        Ok(g) => {
+            if let Some(out) = engine_out {
+                let next = g.2.as_deref().unwrap_or("");
+                if out.as_str() != next {
+                    out.clear();
+                    out.push_str(next);
+                }
+            }
+            (g.0, gpu_sample_expired(g.1, Instant::now()))
+        }
         Err(_) => (None, false),
     };
-    if is_stale && !GPU_SAMPLE_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        let spawned = std::thread::Builder::new()
-            .name("opentaskbar-gpu".to_owned())
-            .spawn(|| {
-                let pdh = sample_gpu_pdh();
-                let usage = pdh
-                    .as_ref()
-                    .map(|(r, _)| (r * 100.0).round().clamp(0.0, 100.0) as u32);
-                let engine = pdh.map(|(_, name)| name).filter(|name| !name.is_empty());
-                let temp = sample_gpu_temperature()
-                    .filter(|c| c.is_finite() && *c > 0.0 && *c < 150.0)
-                    .map(|c| c.round() as u32);
-                let result = if usage.is_some() || temp.is_some() {
-                    Some((usage.unwrap_or(0), temp))
-                } else {
-                    None
-                };
-                if let Ok(mut g) = GPU_SAMPLE.lock() {
-                    *g = (result, Some(Instant::now()), engine.or_else(|| g.2.clone()));
-                }
-                GPU_SAMPLE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
-            })
-            .is_ok();
-        if !spawned {
-            GPU_SAMPLE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
-        }
+    if is_stale {
+        request_gpu_sample();
     }
     cached
+}
+
+/// Claims the single sample slot and wakes the worker. A request already
+/// queued or running satisfies this one, so nothing is lost when the claim
+/// fails; the worker re-clears the slot after every wake-up.
+fn request_gpu_sample() {
+    if !GPU_SAMPLE_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        match gpu_worker_sender() {
+            Some(worker) => {
+                if matches!(
+                    worker.try_send(()),
+                    Err(std::sync::mpsc::TrySendError::Disconnected(()))
+                ) {
+                    // The worker is gone: let a later request try to wake it.
+                    GPU_SAMPLE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            None => GPU_SAMPLE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release),
+        }
+    }
+}
+
+/// The parked GPU worker, spawned on first use and kept for the process
+/// lifetime so sampling costs no thread create/teardown per refresh.
+fn gpu_worker_sender() -> Option<&'static std::sync::mpsc::SyncSender<()>> {
+    if let Some(sender) = GPU_WORKER.get() {
+        return Some(sender);
+    }
+    let (sender, requests) = std::sync::mpsc::sync_channel(1);
+    match std::thread::Builder::new()
+        .name("opentaskbar-gpu".to_owned())
+        .spawn(move || gpu_worker_loop(&requests))
+    {
+        Ok(_) => Some(GPU_WORKER.get_or_init(|| sender)),
+        Err(_) => None,
+    }
+}
+
+/// Clears the in-flight slot when the worker iteration ends, including on a
+/// panic, so sampling is never permanently wedged.
+struct SampleInFlightGuard;
+
+impl Drop for SampleInFlightGuard {
+    fn drop(&mut self) {
+        GPU_SAMPLE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Takes every wake-up queued behind the current one: the sample that was just
+/// taken already satisfies them.
+fn drain_gpu_requests(requests: &std::sync::mpsc::Receiver<()>) {
+    while requests.try_recv().is_ok() {}
+}
+
+fn gpu_worker_loop(requests: &std::sync::mpsc::Receiver<()>) {
+    while requests.recv().is_ok() {
+        drain_gpu_requests(requests);
+        let _in_flight = SampleInFlightGuard;
+        // A wake-up can race the publish of a sample that is still fresh.
+        if !gpu_sample_is_stale() {
+            continue;
+        }
+        let (result, engine) = sample_gpu_once();
+        if let Ok(mut g) = GPU_SAMPLE.lock() {
+            let engine = engine.or_else(|| g.2.clone());
+            *g = (result, Some(Instant::now()), engine);
+        }
+    }
+}
+
+fn gpu_sample_is_stale() -> bool {
+    GPU_SAMPLE
+        .lock()
+        .is_ok_and(|g| gpu_sample_expired(g.1, Instant::now()))
+}
+
+fn sample_gpu_once() -> (Option<(u32, Option<u32>)>, Option<String>) {
+    let pdh = sample_gpu_pdh();
+    let usage = pdh
+        .as_ref()
+        .map(|(r, _)| (r * 100.0).round().clamp(0.0, 100.0) as u32);
+    let engine = pdh.map(|(_, name)| name).filter(|name| !name.is_empty());
+    let temp = sample_gpu_temperature()
+        .filter(|c| c.is_finite() && *c > 0.0 && *c < 150.0)
+        .map(|c| c.round() as u32);
+    let result = if usage.is_some() || temp.is_some() {
+        Some((usage.unwrap_or(0), temp))
+    } else {
+        None
+    };
+    (result, engine)
 }
 
 // ============================================================================================
 // Weather forecast & media seek (`weather_forecast` / `media_seek(secs)`).
 // ============================================================================================
+
+#[cfg(test)]
+mod engine_node_tests {
+    use super::*;
+
+    fn item(name: &str, value: f64) -> (String, f64) {
+        (name.to_owned(), value)
+    }
+
+    #[test]
+    fn busiest_engine_node_sums_instances_per_node() {
+        let items = vec![
+            item("pid_1_luid_0xA_phys_0_eng_0_engtype_3D", 10.0),
+            item("pid_2_luid_0xA_phys_0_eng_0_engtype_3D", 15.0),
+            item("pid_1_luid_0xA_phys_0_eng_1_engtype_Copy", 20.0),
+        ];
+        assert_eq!(busiest_engine_node(&items), Some((25.0, "3D")));
+    }
+
+    #[test]
+    fn busiest_engine_node_ignores_non_gpu_instances() {
+        let items = vec![
+            item("_Total", 99.0),
+            item("pid_1_luid_0xB_phys_0_eng_0_engtype_VideoDecode", 5.0),
+        ];
+        assert_eq!(busiest_engine_node(&items), Some((5.0, "VideoDecode")));
+        assert_eq!(busiest_engine_node(&[]), None);
+    }
+
+    #[test]
+    fn pdh_wide_into_reuses_the_existing_capacity() {
+        let wide: Vec<u16> = "pid_1_luid_0xA_engtype_3D"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut out = String::new();
+        // SAFETY: `wide` is NUL-terminated and outlives the call.
+        unsafe { pdh_wide_into(wide.as_ptr(), &mut out) };
+        let ptr = out.as_ptr();
+        let capacity = out.capacity();
+        assert_eq!(out, "pid_1_luid_0xA_engtype_3D");
+        // SAFETY: same buffer, second pass must write in place.
+        unsafe { pdh_wide_into(wide.as_ptr(), &mut out) };
+        assert_eq!(out.as_ptr(), ptr);
+        assert_eq!(out.capacity(), capacity);
+        assert_eq!(out, "pid_1_luid_0xA_engtype_3D");
+    }
+
+    #[test]
+    fn pdh_wide_into_handles_null_and_invalid_utf16() {
+        let mut out = String::from("stale");
+        // SAFETY: a null pointer is explicitly allowed.
+        unsafe { pdh_wide_into(std::ptr::null(), &mut out) };
+        assert_eq!(out, "");
+        let wide = [0x0041u16, 0xD800, 0x0042, 0];
+        // SAFETY: NUL-terminated buffer with one lone surrogate.
+        unsafe { pdh_wide_into(wide.as_ptr(), &mut out) };
+        assert_eq!(out, "A\u{FFFD}B");
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/gpu_tests.rs"]
+mod tests;

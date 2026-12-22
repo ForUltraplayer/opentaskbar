@@ -353,6 +353,8 @@ impl DockState {
         let axis = layout::axis_for_edge(edge);
         let vertical = axis == DockAxis::Vertical;
         let (start, end) = axis.main_span(pill);
+        let pill_span = (start, end);
+        let rtl_horiz = layout::rtl_horizontal(axis);
         let (t, b) = axis.cross_span(pill);
         if self.edit.visuals.is_none() {
             self.create_edit_visuals(axis, b - t)?;
@@ -420,7 +422,7 @@ impl DockState {
                     extra_base + ShellButton::ALL.len(),
                     RemovableItem::RecycleBin,
                     rect,
-                    loc::t("RecycleBin"),
+                    loc::t(loc::Key::RecycleBin).to_owned(),
                 ));
             }
             extra
@@ -433,7 +435,7 @@ impl DockState {
         let px = |value: f32| (value * dpi).round();
 
         // Well over the viewport; its size does not change while Done grows.
-        let well = axis.rect(start, t, viewport_end, b);
+        let well = axis.phys_rect(pill_span, axis.rect(start, t, viewport_end, b));
         let size = (
             px(well.2 - well.0).max(1.0) as u32,
             px(well.3 - well.1).max(1.0) as u32,
@@ -456,11 +458,14 @@ impl DockState {
         let (done_main, done_cross) = (DONE_CIRCLE, DONE_CIRCLE);
         let mid = (t + b) * 0.5;
         let slide = 10.0 * (1.0 - reserve);
-        let sep = axis.rect(
-            viewport_end + 8.0 + slide,
-            mid - (b - t) * 0.3,
-            viewport_end + 9.0 + slide,
-            mid + (b - t) * 0.3,
+        let sep = axis.phys_rect(
+            pill_span,
+            axis.rect(
+                viewport_end + 8.0 + slide,
+                mid - (b - t) * 0.3,
+                viewport_end + 9.0 + slide,
+                mid + (b - t) * 0.3,
+            ),
         );
         v.done_sep.set_rect_and_opacity(
             px(sep.2 - sep.0).max(1.0),
@@ -470,11 +475,14 @@ impl DockState {
             reserve,
         );
         let lead = 12.0;
-        let done = axis.rect(
-            viewport_end + lead + slide,
-            mid - done_cross * 0.5,
-            viewport_end + lead + slide + done_main,
-            mid + done_cross * 0.5,
+        let done = axis.phys_rect(
+            pill_span,
+            axis.rect(
+                viewport_end + lead + slide,
+                mid - done_cross * 0.5,
+                viewport_end + lead + slide + done_main,
+                mid + done_cross * 0.5,
+            ),
         );
         v.done_rect = done;
         let done_opacity = match self.edit.pressed.as_ref().map(|press| &press.control) {
@@ -506,7 +514,8 @@ impl DockState {
         } else {
             (t, b + overhang)
         };
-        let clip = axis.rect(v.viewport.1, cross_lo, v.viewport.2, cross_hi);
+        let clip_span = axis.phys_main_span(pill_span, v.viewport.1, v.viewport.2);
+        let clip = axis.rect(clip_span.0, cross_lo, clip_span.1, cross_hi);
         DcompEngine::update_clip_rect(
             &v.badge_clip,
             px(clip.0),
@@ -549,20 +558,26 @@ impl DockState {
                     let w = &self.widget_visuals[i];
                     (
                         self.slots.len() + self.stack_visuals.len() + i,
-                        Some((RemovableItem::Widget(w.id), widget_accessible_name(w.id))),
+                        Some((
+                            RemovableItem::Widget(w.id.clone()),
+                            widget_accessible_name(w.id.as_str()),
+                        )),
                         w.slide_x,
                     )
                 }
                 ContentItem::Tray => (
                     self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len(),
-                    Some((RemovableItem::Tray, loc::t("TrayApps"))),
+                    Some((RemovableItem::Tray, loc::t(loc::Key::TrayApps).to_owned())),
                     self.edit.tray_slide,
                 ),
                 _ => continue,
             };
             let (l, r) = axis.main_span(cell.rect);
             let (top, bottom) = axis.cross_span(cell.rect);
-            let rect = axis.rect(l + slide, top.max(t + 2.0), r + slide, bottom.min(b - 2.0));
+            let rect = axis.phys_rect(
+                pill_span,
+                axis.rect(l + slide, top.max(t + 2.0), r + slide, bottom.min(b - 2.0)),
+            );
             if source == Some(cell.item) {
                 placeholder_rect = Some(rect);
             }
@@ -615,7 +630,7 @@ impl DockState {
                 continue;
             };
             item.removable_rect = Some((target.clone(), rect));
-            let badge = Badge::new(rect, edge, overhang, badge_scale, dpi);
+            let badge = Badge::new_for_dir(rect, edge, overhang, badge_scale, dpi, rtl_horiz);
             if badge.hover_only && hovered_removable.as_ref() != Some(&target) {
                 continue;
             }
@@ -639,6 +654,7 @@ impl DockState {
             if r < sm.vp_left || l > sm.vp_right || r - l < 12.0 {
                 continue;
             }
+            let rect = axis.phys_rect(pill_span, rect);
             while slot >= v.items.len() {
                 let badge = self.dcomp.create_node()?;
                 badge.try_set_content(Some(&v.badge))?;
@@ -657,7 +673,7 @@ impl DockState {
             let item = &mut v.items[slot];
             item.grip.hide();
             item.removable_rect = Some((target.clone(), rect));
-            let badge = Badge::new(rect, edge, overhang, badge_scale, dpi);
+            let badge = Badge::new_for_dir(rect, edge, overhang, badge_scale, dpi, rtl_horiz);
             if badge.hover_only && hovered_removable.as_ref() != Some(&target) {
                 continue;
             }

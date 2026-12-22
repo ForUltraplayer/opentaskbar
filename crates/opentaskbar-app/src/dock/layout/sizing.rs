@@ -408,12 +408,6 @@ pub fn capture_expansion_budget(
     }
 }
 
-/// `ApplicationIconProvider.UseHoverIcon`: only swap to the hover variant when
-/// one exists and the icon is actually magnified.
-pub fn use_hover_icon(hovered: bool, magnified: bool, has_hover_variant: bool) -> bool {
-    hovered && magnified && has_hover_variant
-}
-
 pub use opentaskbar_ui::layout::{CONTENT_EDGE_PAD_MAX_DIPS, CONTENT_EDGE_PAD_SETTING};
 
 /// Configured end padding, clamped to `0..=CONTENT_EDGE_PAD_MAX_DIPS`;

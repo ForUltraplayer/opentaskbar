@@ -114,6 +114,24 @@ pub fn parse_weather_hourly(root: &serde_json::Value) -> Vec<WeatherHourlyPoint>
     points
 }
 
+/// Coordinates resolved from a city name, kept across refreshes of the same request so a
+/// repeated poll does not geocode the same city again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeocodedPlace {
+    request_key: String,
+    language: String,
+    place_name: String,
+    latitude: f64,
+    longitude: f64,
+}
+
+impl GeocodedPlace {
+    /// Whether this entry still answers the given request key in the given language.
+    fn matches(&self, request_key: &str, language: &str) -> bool {
+        self.request_key.eq_ignore_ascii_case(request_key) && self.language == language
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct WeatherCache {
     /// Display name resolved by the API; kept separate from the user's requested city so a
@@ -147,6 +165,9 @@ pub struct WeatherCache {
     pub wmo_code: Option<i64>,
     pub last_fetch: Option<Instant>,
     pub loading: bool,
+    /// Coordinates resolved for `requested_city` in the current language, reused by later
+    /// refreshes instead of geocoding the same name again.
+    pub geocoded_place: Option<GeocodedPlace>,
 }
 
 pub fn format_temperature(
@@ -224,7 +245,7 @@ pub fn describe_wmo(code: i64) -> (String, bool) {
         _ => "WeatherCloudy",
     };
     let rain = matches!(code, 51..=99);
-    (loc::t(key), rain)
+    (loc::t(key).to_owned(), rain)
 }
 
 pub fn urlencode_query(s: &str) -> String {
@@ -478,7 +499,21 @@ pub(super) fn set_requested_city(cache: &mut WeatherCache, city: &str) -> bool {
     cache.kind = WeatherKind::default();
     cache.is_rain = false;
     cache.last_fetch = None;
+    cache.geocoded_place = None;
     true
+}
+
+/// Coordinates cached for this exact request key and language, if any.
+fn reusable_geocode(
+    cache: &WeatherCache,
+    request_key: &str,
+    language: &str,
+) -> Option<(String, f64, f64)> {
+    cache
+        .geocoded_place
+        .as_ref()
+        .filter(|geo| geo.matches(request_key, language))
+        .map(|geo| (geo.place_name.clone(), geo.latitude, geo.longitude))
 }
 
 /// Whether a finished request still answers the current location. A newer
@@ -1003,19 +1038,28 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     // The worker checks its answer against this same key, so a reply for the
     // city centre never lands on a district request (or the other way round).
     let request_key = weather_request_key(city, place);
-    let should = if let Ok(mut g) = cache.lock() {
+    let lang_prefix = loc::language()
+        .split(['-', '_'])
+        .next()
+        .filter(|s| s.len() == 2)
+        .unwrap_or("en")
+        .to_ascii_lowercase();
+    let (should, cached_geo) = if let Ok(mut g) = cache.lock() {
         let changed = set_requested_city(&mut g, &request_key);
         let stale = cache_refresh_due(g.last_fetch, Instant::now(), WEATHER_REFRESH_INTERVAL);
+        // Coordinates resolved for this exact city and language are reused instead of
+        // geocoding the same name on every refresh.
+        let cached_geo = reusable_geocode(&g, &request_key, &lang_prefix);
         // A new location always fetches, even while an older request is in
         // flight: that reply no longer matches the key and is dropped.
         if changed || (!g.loading && (force || stale)) {
             g.loading = true;
-            true
+            (true, cached_geo)
         } else {
-            false
+            (false, cached_geo)
         }
     } else {
-        false
+        return;
     };
     if !should {
         return;
@@ -1030,6 +1074,289 @@ pub(crate) fn refresh_weather_with_spawner<S>(
             place.longitude,
         )
     });
+    let spawned = spawn(
+        "opentaskbar-weather".into(),
+        Box::new(move || {
+            let _loading_guard =
+                WeatherLoadingGuard::new(Arc::clone(&worker_cache), request_key.clone());
+            let geo = place.or(cached_geo).or_else(|| {
+                let (geo_path, country_hint) =
+                    build_weather_geocode_path(&city_owned, &lang_prefix);
+                winhttp_get("geocoding-api.open-meteo.com", &geo_path, &[])
+                    .filter(|(st, _)| *st == 200)
+                    .and_then(|(_, body)| {
+                        select_geocode_result(&body, &city_owned, country_hint.as_deref())
+                    })
+            });
+            // Remember resolved coordinates so the next refresh of this city skips geocoding.
+            if let Some((place_name, lat, lon)) = geo.as_ref()
+                && let Ok(mut g) = worker_cache.lock()
+                && is_current_weather_request(&mut g, &request_key)
+            {
+                g.geocoded_place = Some(GeocodedPlace {
+                    request_key: request_key.clone(),
+                    language: lang_prefix.clone(),
+                    place_name: place_name.clone(),
+                    latitude: *lat,
+                    longitude: *lon,
+                });
+            }
+
+            let parsed = geo.and_then(|(place_name, lat, lon)| {
+                let (st, body) = winhttp_get(
+                    "api.open-meteo.com",
+                    &weather_forecast_path(&[(lat, lon)]),
+                    &[],
+                )?;
+                if st != 200 {
+                    return None;
+                }
+                let root: serde_json::Value = serde_json::from_str(&body).ok()?;
+                parse_weather_reading(&root, place_name)
+            });
+
+            finish_weather_fetch(&worker_cache, &request_key, parsed);
+        }),
+    )
+    .is_ok();
+    if !spawned && let Ok(mut g) = cache.lock() {
+        g.loading = false;
+    }
+}
+
+/// One parsed Open-Meteo forecast payload, ready to be written into a cache.
+struct WeatherReading {
+    place: String,
+    temp: String,
+    temp_val: f64,
+    condition: String,
+    is_rain: bool,
+    kind: WeatherKind,
+    feels: String,
+    feels_val: f64,
+    humidity: String,
+    wind: String,
+    wind_val: f64,
+    today_range: String,
+    today_hi_c: Option<f64>,
+    today_lo_c: Option<f64>,
+    forecast: Vec<(String, String, String)>,
+    forecast_hi_lo: Vec<(Option<f64>, Option<f64>)>,
+    forecast_kinds: Vec<WeatherKind>,
+    hourly: Vec<WeatherHourlyPoint>,
+    wmo_code: i64,
+}
+
+impl WeatherReading {
+    /// Writes the reading into `cache`. Only a successful payload updates
+    /// `last_fetch`; a failed one keeps the previous reading for a stale banner.
+    fn apply(self, cache: &mut WeatherCache) {
+        cache.last_fetch = Some(Instant::now());
+        cache.city = self.place;
+        cache.temp_c = self.temp;
+        cache.temp_c_val = Some(self.temp_val);
+        cache.condition = self.condition;
+        cache.is_rain = self.is_rain;
+        cache.kind = self.kind;
+        cache.feels_like = self.feels;
+        cache.feels_like_c_val = Some(self.feels_val);
+        cache.humidity = self.humidity;
+        cache.wind = self.wind;
+        cache.wind_kmh_val = Some(self.wind_val);
+        cache.today_range = self.today_range;
+        cache.today_hi_c = self.today_hi_c;
+        cache.today_lo_c = self.today_lo_c;
+        cache.forecast_days = self.forecast;
+        cache.forecast_hi_lo_c = self.forecast_hi_lo;
+        cache.forecast_kinds = self.forecast_kinds;
+        cache.hourly = self.hourly;
+        cache.wmo_code = Some(self.wmo_code);
+        cache.fetch_failed = false;
+    }
+}
+
+/// Parses one forecast payload. `place_name` is the display name resolved by
+/// geocoding (or the configured place name).
+fn parse_weather_reading(root: &serde_json::Value, place_name: String) -> Option<WeatherReading> {
+    let cur = root.get("current")?;
+    let temp = cur.get("temperature_2m")?.as_f64()?;
+    let feels = cur
+        .get("apparent_temperature")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(temp);
+    let hum = cur
+        .get("relative_humidity_2m")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let wind = cur
+        .get("wind_speed_10m")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let code = cur
+        .get("weather_code")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let (cond, is_rain) = describe_wmo(code);
+    let kind = weather_kind_from_wmo(code);
+
+    let daily = root.get("daily");
+    let times = daily.and_then(|d| d.get("time")).and_then(|v| v.as_array());
+    let maxs = daily
+        .and_then(|d| d.get("temperature_2m_max"))
+        .and_then(|v| v.as_array());
+    let mins = daily
+        .and_then(|d| d.get("temperature_2m_min"))
+        .and_then(|v| v.as_array());
+    let codes = daily
+        .and_then(|d| d.get("weather_code"))
+        .and_then(|v| v.as_array());
+
+    let today_hi_c = maxs.and_then(|a| a.first()).and_then(|v| v.as_f64());
+    let today_lo_c = mins.and_then(|a| a.first()).and_then(|v| v.as_f64());
+    let today_range = match (today_hi_c, today_lo_c) {
+        (Some(hi), Some(lo)) => format!("{}° / {}°", hi.round() as i32, lo.round() as i32),
+        _ => String::new(),
+    };
+
+    let mut forecast = Vec::new();
+    let mut forecast_hi_lo = Vec::new();
+    let mut forecast_kinds = Vec::new();
+    if let (Some(ts), Some(mxs), Some(mns), Some(cds)) = (times, maxs, mins, codes) {
+        let n = ts.len().min(mxs.len()).min(mns.len()).min(cds.len());
+        for i in 1..n.min(6) {
+            let date_str = ts[i].as_str().unwrap_or("");
+            let day_lbl = if i == 1 {
+                loc::t("WeatherTomorrow").to_owned()
+            } else if let Some((y, rest)) = date_str.split_once('-')
+                && let Some((m, d)) = rest.split_once('-')
+                && let (Ok(yi), Ok(mi), Ok(di)) =
+                    (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>())
+            {
+                let wd = weekday_of(yi, mi, di);
+                weekday_short_name(wd)
+            } else {
+                date_str.to_owned()
+            };
+            let code = cds[i].as_i64().unwrap_or(-1);
+            let (dc, _) = describe_wmo(code);
+            forecast_kinds.push(weather_kind_from_wmo(code));
+            let hi = mxs[i].as_f64().unwrap_or(0.0).round() as i32;
+            let lo = mns[i].as_f64().unwrap_or(0.0).round() as i32;
+            forecast.push((day_lbl, dc, format!("{hi}° / {lo}°")));
+            forecast_hi_lo.push((mxs[i].as_f64(), mns[i].as_f64()));
+        }
+    }
+
+    let hourly = parse_weather_hourly(root);
+
+    Some(WeatherReading {
+        place: place_name,
+        temp: format!("{}°", temp.round() as i32),
+        temp_val: temp,
+        condition: cond,
+        is_rain,
+        kind,
+        feels: format!("{}°", feels.round() as i32),
+        feels_val: feels,
+        humidity: format!("{}%", hum.round() as i32),
+        wind: format_wind_kmh(wind),
+        wind_val: wind,
+        today_range,
+        today_hi_c,
+        today_lo_c,
+        forecast,
+        forecast_hi_lo,
+        forecast_kinds,
+        hourly,
+        wmo_code: code,
+    })
+}
+
+/// Open-Meteo forecast path for one or more coordinates. A comma-separated
+/// list is answered by one request whose JSON is an array of per-coordinate
+/// objects in request order, which lets every extra city share a call.
+fn weather_forecast_path(coords: &[(f64, f64)]) -> String {
+    let latitude = coords
+        .iter()
+        .map(|(lat, _)| format!("{lat:.3}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let longitude = coords
+        .iter()
+        .map(|(_, lon)| format!("{lon:.3}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "/v1/forecast?latitude={latitude}&longitude={longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=6&forecast_hours=12&timezone=auto"
+    )
+}
+
+/// Finishes one weather request: clears `loading`, applies a parsed reading, or
+/// flags the failure while keeping the previous reading. A reply for a city
+/// that is no longer requested is dropped without touching the cache.
+fn finish_weather_fetch(
+    cache: &Arc<Mutex<WeatherCache>>,
+    request_key: &str,
+    reading: Option<WeatherReading>,
+) {
+    let Ok(mut g) = cache.lock() else {
+        return;
+    };
+    if !is_current_weather_request(&mut g, request_key) {
+        return;
+    }
+    g.loading = false;
+    match reading {
+        Some(reading) => reading.apply(&mut g),
+        // Keep any previously cached reading so the flyout can show it next to
+        // a stale/delayed banner; a failed fetch must stay retryable.
+        None => g.fetch_failed = true,
+    }
+}
+
+/// Refreshes several extra-city caches with one forecast request. Geocoding
+/// stays per city (the search API resolves one name per call), but every
+/// resolved coordinate shares the forecast call. Each cache keeps its own
+/// request key, loading flag and failure state, so one city's failure never
+/// overwrites another city's data.
+pub fn refresh_weather_extra_batch(entries: &[(String, Arc<Mutex<WeatherCache>>)]) {
+    refresh_weather_extra_batch_with_spawner(entries, spawn_named);
+}
+
+fn refresh_weather_extra_batch_with_spawner<S>(
+    entries: &[(String, Arc<Mutex<WeatherCache>>)],
+    spawn: S,
+) where
+    S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
+{
+    let mut due: Vec<(String, Arc<Mutex<WeatherCache>>, String)> = Vec::new();
+    for (city, cache) in entries {
+        let city = city.trim();
+        if city.is_empty() {
+            continue;
+        }
+        let request_key = weather_request_key(city, None);
+        let should = if let Ok(mut g) = cache.lock() {
+            let changed = set_requested_city(&mut g, &request_key);
+            let stale = cache_refresh_due(g.last_fetch, Instant::now(), WEATHER_REFRESH_INTERVAL);
+            if changed || (!g.loading && stale) {
+                g.loading = true;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if should {
+            due.push((city.to_owned(), Arc::clone(cache), request_key));
+        }
+    }
+    if due.is_empty() {
+        return;
+    }
+    let fallback: Vec<Arc<Mutex<WeatherCache>>> =
+        due.iter().map(|(_, cache, _)| Arc::clone(cache)).collect();
     let lang_prefix = loc::language()
         .split(['-', '_'])
         .next()
@@ -1039,185 +1366,52 @@ pub(crate) fn refresh_weather_with_spawner<S>(
     let spawned = spawn(
         "opentaskbar-weather".into(),
         Box::new(move || {
-            let _loading_guard =
-                WeatherLoadingGuard::new(Arc::clone(&worker_cache), request_key.clone());
-            let geo = place.or_else(|| {
-                let (geo_path, country_hint) =
-                    build_weather_geocode_path(&city_owned, &lang_prefix);
-                winhttp_get("geocoding-api.open-meteo.com", &geo_path, &[])
+            let mut resolved = Vec::new();
+            for (city, cache, request_key) in due {
+                let (geo_path, country_hint) = build_weather_geocode_path(&city, &lang_prefix);
+                let geo = winhttp_get("geocoding-api.open-meteo.com", &geo_path, &[])
                     .filter(|(st, _)| *st == 200)
                     .and_then(|(_, body)| {
-                        select_geocode_result(&body, &city_owned, country_hint.as_deref())
-                    })
-            });
-
-            let parsed = geo.and_then(|(place_name, lat, lon)| {
-                let fc_path = format!(
-                    "/v1/forecast?latitude={lat:.3}&longitude={lon:.3}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=6&forecast_hours=12&timezone=auto"
-                );
-                let (st, body) = winhttp_get("api.open-meteo.com", &fc_path, &[])?;
-                if st != 200 {
-                    return None;
-                }
-                let root: serde_json::Value = serde_json::from_str(&body).ok()?;
-                let cur = root.get("current")?;
-                let temp = cur.get("temperature_2m")?.as_f64()?;
-                let feels = cur
-                    .get("apparent_temperature")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(temp);
-                let hum = cur
-                    .get("relative_humidity_2m")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                let wind = cur
-                    .get("wind_speed_10m")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                let code = cur
-                    .get("weather_code")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
-                let (cond, is_rain) = describe_wmo(code);
-                let kind = weather_kind_from_wmo(code);
-
-                let daily = root.get("daily");
-                let times = daily
-                    .and_then(|d| d.get("time"))
-                    .and_then(|v| v.as_array());
-                let maxs = daily
-                    .and_then(|d| d.get("temperature_2m_max"))
-                    .and_then(|v| v.as_array());
-                let mins = daily
-                    .and_then(|d| d.get("temperature_2m_min"))
-                    .and_then(|v| v.as_array());
-                let codes = daily
-                    .and_then(|d| d.get("weather_code"))
-                    .and_then(|v| v.as_array());
-
-                let today_hi_c = maxs.and_then(|a| a.first()).and_then(|v| v.as_f64());
-                let today_lo_c = mins.and_then(|a| a.first()).and_then(|v| v.as_f64());
-                let today_range = match (today_hi_c, today_lo_c) {
-                    (Some(hi), Some(lo)) => format!("{}° / {}°", hi.round() as i32, lo.round() as i32),
-                    _ => String::new(),
-                };
-
-                let mut forecast = Vec::new();
-                let mut forecast_hi_lo = Vec::new();
-                let mut forecast_kinds = Vec::new();
-                if let (Some(ts), Some(mxs), Some(mns), Some(cds)) = (times, maxs, mins, codes) {
-                    let n = ts.len().min(mxs.len()).min(mns.len()).min(cds.len());
-                    for i in 1..n.min(6) {
-                        let date_str = ts[i].as_str().unwrap_or("");
-                        let day_lbl = if i == 1 {
-                            loc::t("WeatherTomorrow")
-                        } else if let Some((y, rest)) = date_str.split_once('-')
-                            && let Some((m, d)) = rest.split_once('-')
-                            && let (Ok(yi), Ok(mi), Ok(di)) =
-                                (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>())
-                        {
-                            let wd = weekday_of(yi, mi, di);
-                            weekday_short_name(wd)
-                        } else {
-                            date_str.to_owned()
-                        };
-                        let code = cds[i].as_i64().unwrap_or(-1);
-                        let (dc, _) = describe_wmo(code);
-                        forecast_kinds.push(weather_kind_from_wmo(code));
-                        let hi = mxs[i].as_f64().unwrap_or(0.0).round() as i32;
-                        let lo = mns[i].as_f64().unwrap_or(0.0).round() as i32;
-                        forecast.push((day_lbl, dc, format!("{hi}° / {lo}°")));
-                        forecast_hi_lo.push((mxs[i].as_f64(), mns[i].as_f64()));
+                        select_geocode_result(&body, &city, country_hint.as_deref())
+                    });
+                match geo {
+                    Some((place_name, lat, lon)) => {
+                        resolved.push((cache, request_key, place_name, lat, lon));
                     }
+                    None => finish_weather_fetch(&cache, &request_key, None),
                 }
-
-                let hourly = parse_weather_hourly(&root);
-
-                Some((
-                    place_name,
-                    format!("{}°", temp.round() as i32),
-                    temp,
-                    cond,
-                    is_rain,
-                    kind,
-                    format!("{}°", feels.round() as i32),
-                    feels,
-                    format!("{}%", hum.round() as i32),
-                    format_wind_kmh(wind),
-                    wind,
-                    today_range,
-                    today_hi_c,
-                    today_lo_c,
-                    forecast,
-                    forecast_hi_lo,
-                    forecast_kinds,
-                    hourly,
-                    code,
-                ))
-            });
-
-            if let Ok(mut g) = worker_cache.lock() {
-                // A cleared location or released widget must not receive an old response.
-                if !is_current_weather_request(&mut g, &request_key) {
-                    return;
-                }
-                g.loading = false;
-                if parsed.is_none() {
-                    // Keep any previously cached reading so the flyout can
-                    // show it next to a stale/delayed banner.
-                    g.fetch_failed = true;
-                }
-                // A failed fetch must stay retryable and must not relabel stale data with a new city.
-                if let Some((
-                    place,
-                    temp,
-                    temp_val,
-                    cond,
-                    is_rain,
-                    kind,
-                    feels,
-                    feels_val,
-                    hum,
-                    wind,
-                    wind_val,
-                    range,
-                    hi_c,
-                    lo_c,
-                    fc,
-                    fc_hi_lo,
-                    fc_kinds,
-                    hourly,
-                    wmo_code,
-                )) = parsed
-                {
-                    g.last_fetch = Some(Instant::now());
-                    g.city = place;
-                    g.temp_c = temp;
-                    g.temp_c_val = Some(temp_val);
-                    g.condition = cond;
-                    g.is_rain = is_rain;
-                    g.kind = kind;
-                    g.feels_like = feels;
-                    g.feels_like_c_val = Some(feels_val);
-                    g.humidity = hum;
-                    g.wind = wind;
-                    g.wind_kmh_val = Some(wind_val);
-                    g.today_range = range;
-                    g.today_hi_c = hi_c;
-                    g.today_lo_c = lo_c;
-                    g.forecast_days = fc;
-                    g.forecast_hi_lo_c = fc_hi_lo;
-                    g.forecast_kinds = fc_kinds;
-                    g.hourly = hourly;
-                    g.wmo_code = Some(wmo_code);
-                    g.fetch_failed = false;
-                }
+            }
+            if resolved.is_empty() {
+                return;
+            }
+            let coords: Vec<(f64, f64)> = resolved
+                .iter()
+                .map(|(_, _, _, lat, lon)| (*lat, *lon))
+                .collect();
+            let payload = winhttp_get("api.open-meteo.com", &weather_forecast_path(&coords), &[])
+                .filter(|(st, _)| *st == 200)
+                .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(&body).ok());
+            let mut items = match payload {
+                Some(serde_json::Value::Array(items)) => items,
+                Some(item) if resolved.len() == 1 => vec![item],
+                _ => Vec::new(),
+            };
+            for (index, (cache, request_key, place_name, _, _)) in resolved.into_iter().enumerate()
+            {
+                let reading = items
+                    .get_mut(index)
+                    .and_then(|root| parse_weather_reading(root, place_name));
+                finish_weather_fetch(&cache, &request_key, reading);
             }
         }),
     )
     .is_ok();
-    if !spawned && let Ok(mut g) = cache.lock() {
-        g.loading = false;
+    if !spawned {
+        for cache in fallback {
+            if let Ok(mut g) = cache.lock() {
+                g.loading = false;
+            }
+        }
     }
 }
 
@@ -1241,7 +1435,7 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
         for i in 1..n.min(4) {
             let date_str = ts[i].as_str().unwrap_or("");
             let label = if i == 1 {
-                loc::t("WeatherTomorrow")
+                loc::t(loc::Key::WeatherTomorrow).to_owned()
             } else if let Some((y, rest)) = date_str.split_once('-')
                 && let Some((m, d)) = rest.split_once('-')
                 && let (Ok(yi), Ok(mi), Ok(di)) =
@@ -1259,7 +1453,7 @@ pub fn parse_weather_forecast(root: &serde_json::Value) -> Vec<WeatherDay> {
                 let wd = weekday_of(yi, mi, di) as usize;
                 SHORT_DAY_KEYS
                     .get(wd)
-                    .map_or_else(|| date_str.to_owned(), |key| loc::t(key))
+                    .map_or_else(|| date_str.to_owned(), |key| loc::t(*key).to_owned())
             } else {
                 date_str.to_owned()
             };
@@ -1332,6 +1526,144 @@ mod shared_cache_tests {
         }
         tick();
         assert_eq!(fetches.get(), 1);
+    }
+
+    #[test]
+    fn resolved_geocode_is_reused_only_for_the_same_city_and_language() {
+        let mut cache = WeatherCache {
+            geocoded_place: Some(GeocodedPlace {
+                request_key: "Ankara".to_owned(),
+                language: "tr".to_owned(),
+                place_name: "Ankara".to_owned(),
+                latitude: 39.93,
+                longitude: 32.86,
+            }),
+            ..WeatherCache::default()
+        };
+        assert_eq!(
+            reusable_geocode(&cache, "ankara", "tr"),
+            Some(("Ankara".to_owned(), 39.93, 32.86))
+        );
+        // Another language or city never reuses the coordinates.
+        assert_eq!(reusable_geocode(&cache, "Ankara", "en"), None);
+        assert_eq!(reusable_geocode(&cache, "Izmir", "tr"), None);
+        // Changing the requested city drops the cached coordinates.
+        assert!(set_requested_city(&mut cache, "Izmir"));
+        assert_eq!(reusable_geocode(&cache, "Ankara", "tr"), None);
+    }
+}
+
+#[cfg(test)]
+mod extra_batch_tests {
+    use super::*;
+
+    #[test]
+    fn one_worker_serves_every_due_extra_city() {
+        let a = Arc::new(Mutex::new(WeatherCache::default()));
+        let b = Arc::new(Mutex::new(WeatherCache::default()));
+        let entries = [
+            ("Ankara".to_owned(), Arc::clone(&a)),
+            ("Izmir".to_owned(), Arc::clone(&b)),
+        ];
+        let mut spawned = 0;
+        refresh_weather_extra_batch_with_spawner(&entries, |name, _work| {
+            assert_eq!(name, "opentaskbar-weather");
+            spawned += 1;
+            Ok(())
+        });
+        assert_eq!(spawned, 1, "one request worker for both cities");
+        assert!(a.lock().unwrap().loading);
+        assert!(b.lock().unwrap().loading);
+        assert_eq!(a.lock().unwrap().requested_city, "Ankara");
+        assert_eq!(b.lock().unwrap().requested_city, "Izmir");
+
+        // While the batch is in flight, the next tick is coalesced.
+        refresh_weather_extra_batch_with_spawner(&entries, |_, _| {
+            spawned += 1;
+            Ok(())
+        });
+        assert_eq!(spawned, 1);
+    }
+
+    #[test]
+    fn spawn_failure_clears_loading_for_every_batched_city() {
+        let a = Arc::new(Mutex::new(WeatherCache::default()));
+        let b = Arc::new(Mutex::new(WeatherCache::default()));
+        let entries = [
+            ("Ankara".to_owned(), Arc::clone(&a)),
+            ("Izmir".to_owned(), Arc::clone(&b)),
+        ];
+        refresh_weather_extra_batch_with_spawner(&entries, |_, _| {
+            Err(std::io::Error::other("simulated thread spawn failure"))
+        });
+        assert!(!a.lock().unwrap().loading);
+        assert!(!b.lock().unwrap().loading);
+    }
+
+    #[test]
+    fn forecast_path_carries_every_coordinate_in_one_request() {
+        let path = weather_forecast_path(&[(52.52, 13.41), (48.8566, 2.3522)]);
+        assert!(path.contains("latitude=52.520,48.857"));
+        assert!(path.contains("longitude=13.410,2.352"));
+        assert_eq!(path.matches("/v1/forecast?").count(), 1);
+    }
+
+    #[test]
+    fn a_forecast_payload_maps_into_the_cache_reading() {
+        let root = serde_json::json!({
+            "current": {
+                "temperature_2m": 7.4,
+                "apparent_temperature": 5.0,
+                "relative_humidity_2m": 80,
+                "weather_code": 3,
+                "wind_speed_10m": 12.0
+            },
+            "daily": {
+                "time": ["2026-12-20", "2026-12-21"],
+                "temperature_2m_max": [9.0, 10.0],
+                "temperature_2m_min": [1.0, 2.0],
+                "weather_code": [3, 2]
+            }
+        });
+        let reading = parse_weather_reading(&root, "Ankara".to_owned()).expect("payload parses");
+        let mut cache = WeatherCache::default();
+        reading.apply(&mut cache);
+        assert_eq!(cache.city, "Ankara");
+        assert_eq!(cache.temp_c, "7°");
+        assert_eq!(cache.temp_c_val, Some(7.4));
+        assert_eq!(cache.humidity, "80%");
+        assert_eq!(cache.forecast_days.len(), 1);
+        assert!(cache.last_fetch.is_some());
+        assert!(!cache.fetch_failed);
+
+        // A payload without current conditions is rejected, so its cache keeps
+        // the previous reading and only flags the failure.
+        assert!(parse_weather_reading(&serde_json::json!({}), "Ankara".to_owned()).is_none());
+    }
+
+    #[test]
+    fn a_finished_batch_reply_leaves_another_city_request_alone() {
+        let a = Arc::new(Mutex::new(WeatherCache {
+            requested_city: "Ankara".to_owned(),
+            loading: true,
+            ..Default::default()
+        }));
+        let b = Arc::new(Mutex::new(WeatherCache {
+            requested_city: "Izmir".to_owned(),
+            loading: true,
+            ..Default::default()
+        }));
+        finish_weather_fetch(&a, "Ankara", None);
+        let g = a.lock().unwrap();
+        assert!(!g.loading);
+        assert!(g.fetch_failed);
+        drop(g);
+        // Ankara's failed reply must not end (or fail) Izmir's request.
+        finish_weather_fetch(&b, "Ankara", None);
+        let g = b.lock().unwrap();
+        assert!(g.loading);
+        assert!(!g.fetch_failed);
+        drop(g);
     }
 }
 

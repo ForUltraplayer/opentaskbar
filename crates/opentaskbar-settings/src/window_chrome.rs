@@ -9,7 +9,9 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
@@ -53,6 +55,18 @@ pub(crate) fn is_remote_session() -> bool {
 pub const SETTINGS_WINDOW_PROP: &str = "OpenTaskbarSettingsWindow";
 /// Per-session named mutex owned by the running `--settings` process.
 pub const SETTINGS_MUTEX_NAME: &str = r"Local\OpenTaskbar.SettingsWindow";
+/// Serializes fallback openers when the primary mutex owner has no window: at
+/// most one extra Settings process is created, and concurrent launches wait for
+/// its window instead of opening more.
+pub const SETTINGS_FALLBACK_MUTEX_NAME: &str = r"Local\OpenTaskbar.SettingsWindow.Fallback";
+/// Final cross-process gate around the decision to create the Settings window.
+/// It covers the race between the normal owner and a fallback opener: only the
+/// process holding this slot may call `open_window`.
+pub const SETTINGS_WINDOW_SLOT_MUTEX_NAME: &str = r"Local\OpenTaskbar.SettingsWindow.Slot";
+/// How long an opener waits for the slot holder to publish its window before
+/// giving up rather than risking a duplicate.
+const SETTINGS_WINDOW_SLOT_WAIT_MS: u64 = 3000;
+const SETTINGS_WINDOW_SLOT_POLL_MS: u64 = 50;
 /// `SetWindowSubclass` id for the non-client subclass.
 pub const NC_SUBCLASS_ID: usize = 0x4F54_4E43; // "OTNC"
 /// Private message (WM_APP range; GPUI only uses WM_USER-based ids) that re-runs
@@ -88,16 +102,16 @@ unsafe extern "system" {
 
 /// Validated navigation target forwarded to the running Settings window via `WM_COPYDATA`
 /// or parsed from process startup CLI arguments.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeepLink {
-    pub widget: Option<&'static str>,
+    pub widget: Option<String>,
     pub section: Option<SettingsSection>,
 }
 
 impl DeepLink {
     /// Returns `true` when neither a widget nor a section target is present.
     #[must_use]
-    pub const fn is_empty(self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.widget.is_none() && self.section.is_none()
     }
 
@@ -146,7 +160,7 @@ pub fn encode_deep_link_payload(link: &DeepLink) -> Vec<u16> {
         return Vec::new();
     }
     let mut text = String::from("v1");
-    if let Some(widget) = link.widget {
+    if let Some(widget) = link.widget.as_deref() {
         text.push_str("\nwidget=");
         text.push_str(widget);
     }
@@ -215,7 +229,7 @@ pub fn parse_deep_link_bytes(bytes: &[u8]) -> Option<DeepLink> {
     parse_deep_link_payload(&units)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WindowChanges {
     pub display: bool,
     pub theme: bool,
@@ -709,6 +723,10 @@ pub fn find_settings_window() -> Option<HWND> {
 }
 
 /// Restores (if minimized or hidden) and brings a live Settings HWND to the foreground.
+///
+/// Windows' foreground lock can still refuse this when another application owns
+/// the foreground; there is no safe local override, so the caller keeps the
+/// existing best-effort behavior.
 pub fn focus_settings_hwnd(hwnd: HWND) {
     if hwnd.is_null() {
         return;
@@ -782,6 +800,9 @@ fn focus_existing_settings_window_with_deep_link(forward: Option<&DeepLink>) -> 
 /// Per-session ownership of the Settings window, held for the `--settings` process lifetime.
 pub struct SettingsInstanceLock {
     _handle: isize,
+    /// Held only by the process that opened a window while the primary owner
+    /// had none; released with the process.
+    _fallback: isize,
 }
 
 /// Acquires the Settings single-instance lock. `None` means another `--settings` process
@@ -800,21 +821,131 @@ pub fn acquire_settings_instance(forward: Option<&DeepLink>) -> Option<SettingsI
         return if focus_existing_settings_window_with_deep_link(forward) {
             None
         } else {
-            Some(SettingsInstanceLock { _handle: 0 })
+            Some(SettingsInstanceLock {
+                _handle: 0,
+                _fallback: 0,
+            })
         };
     }
     if !already_exists {
-        return Some(SettingsInstanceLock { _handle: handle });
+        return Some(SettingsInstanceLock {
+            _handle: handle,
+            _fallback: 0,
+        });
     }
     for _ in 0..30 {
         if focus_existing_settings_window_with_deep_link(forward) {
-            break;
+            return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    // Keep the handle open: closing it would let a racing third launch believe it owns
-    // Settings. It is released when this (exiting) process ends.
-    None
+    // The mutex owner never produced a Settings window (stuck startup or an
+    // unrelated GPUI process that acquired the mutex). Swallowing the launch
+    // would make Settings unreachable, so one fallback instance is opened. The
+    // stale owner is not killed.
+    let fallback_name = wide(SETTINGS_FALLBACK_MUTEX_NAME);
+    // SAFETY: named mutex with a NUL-terminated name; kept for this process lifetime.
+    let (fallback, fallback_exists) = unsafe {
+        let handle = create_mutex_w(std::ptr::null(), 0, fallback_name.as_ptr());
+        (handle, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if fallback != 0 && fallback_exists {
+        // Another launch is already opening the fallback window: wait for it
+        // and forward instead of creating a second Settings process.
+        for _ in 0..50 {
+            if focus_existing_settings_window_with_deep_link(forward) {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        opentaskbar_core::log::warn(
+            "Settings: a fallback opener exists but no window appeared; giving up",
+        );
+        return None;
+    }
+    opentaskbar_core::log::warn(
+        "Settings: the single-instance owner has no Settings window after 3 s; opening a fallback",
+    );
+    Some(SettingsInstanceLock {
+        _handle: handle,
+        _fallback: fallback,
+    })
+}
+
+/// Final gate that serializes actual window creation between the normal owner
+/// and a fallback opener.
+///
+/// The fallback mutex alone cannot close the race where both processes decide
+/// to create a window: the original mutex owner may reach `open_window` just
+/// after a fallback was authorized. Holding this slot from the pre-create
+/// recheck until the window exists means only one of them can ever create one;
+/// the loser re-runs the normal window lookup and forwards instead.
+pub struct SettingsWindowSlot {
+    handle: isize,
+}
+
+impl Drop for SettingsWindowSlot {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            // SAFETY: owned handle returned by CreateMutexW, closed once.
+            unsafe { CloseHandle(self.handle as HANDLE) };
+        }
+    }
+}
+
+/// Acquires exclusive rights to create the Settings window.
+///
+/// Returns `None` when a live Settings window was found (and focused or given
+/// the deep link) or when another opener holds the slot for longer than
+/// [`SETTINGS_WINDOW_SLOT_WAIT_MS`]; in both cases the caller must exit without
+/// opening a window. A zero handle means the OS could not create the named
+/// object, in which case the legacy lookup-only fallback is preserved.
+pub fn acquire_settings_window_slot(forward: Option<&DeepLink>) -> Option<SettingsWindowSlot> {
+    let name = wide(SETTINGS_WINDOW_SLOT_MUTEX_NAME);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(SETTINGS_WINDOW_SLOT_WAIT_MS);
+    loop {
+        // SAFETY: named mutex with a NUL-terminated name; handles are closed
+        // below unless this process keeps the slot.
+        let (handle, already_exists) = unsafe {
+            let handle = create_mutex_w(std::ptr::null(), 0, name.as_ptr());
+            (handle, GetLastError() == ERROR_ALREADY_EXISTS)
+        };
+        if handle == 0 {
+            if focus_existing_settings_window_with_deep_link(forward) {
+                return None;
+            }
+            opentaskbar_core::log::warn(
+                "Settings: window slot unavailable; opening without cross-process coordination",
+            );
+            return Some(SettingsWindowSlot { handle: 0 });
+        }
+        if !already_exists {
+            // An older or uncoordinated process may already own a window even
+            // though it never created this slot: never open a second one.
+            if focus_existing_settings_window_with_deep_link(forward) {
+                // SAFETY: our handle is not kept for this process lifetime.
+                unsafe { CloseHandle(handle as HANDLE) };
+                return None;
+            }
+            return Some(SettingsWindowSlot { handle });
+        }
+        // SAFETY: this handle is only used to observe the existing object.
+        unsafe { CloseHandle(handle as HANDLE) };
+        if focus_existing_settings_window_with_deep_link(forward) {
+            return None;
+        }
+        if std::time::Instant::now() >= deadline {
+            opentaskbar_core::log::warn(
+                "Settings: another opener holds the window slot without publishing a window; \
+                 not opening a duplicate",
+            );
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(
+            SETTINGS_WINDOW_SLOT_POLL_MS,
+        ));
+    }
 }
 
 fn work_area_from_monitor_info(

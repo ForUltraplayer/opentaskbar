@@ -243,19 +243,19 @@ impl SettingsView {
             .collect();
 
         let auto_label = if self.settings.prayer_country.trim().is_empty() {
-            loc::t("PrayerMethodAuto")
+            loc::t(loc::Key::PrayerMethodAuto).to_owned()
         } else if let Some(key) =
             prayer_method_key(auto_prayer_method(&self.settings.prayer_country))
         {
-            format!("{} · {}", loc::t("PrayerMethodAuto"), loc::t(key))
+            format!("{} · {}", loc::t(loc::Key::PrayerMethodAuto), loc::t(key))
         } else {
-            loc::t("PrayerMethodAuto")
+            loc::t(loc::Key::PrayerMethodAuto).to_owned()
         };
         let mut methods = vec![(auto_label, None)];
         methods.extend(
             PRAYER_METHODS
                 .iter()
-                .map(|(id, key)| (loc::t(key), Some(*id))),
+                .map(|(id, key)| (loc::t(key).to_owned(), Some(*id))),
         );
         let method = self.enum_dropdown(
             "prayer-method",
@@ -290,12 +290,12 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E81D}"),
-                    loc::t("PrayerChooseCity"),
+                    loc::t(loc::Key::PrayerChooseCity),
                     Some(suggestion_text.into()),
                     button(
                         "btn-prayer-apply-suggestion",
                         t,
-                        loc::t("Apply"),
+                        loc::t(loc::Key::Apply),
                         ButtonVariant::Primary,
                         cx.listener(move |this, _, _, cx| {
                             this.settings.prayer_country.clone_from(&code_for_apply);
@@ -319,7 +319,7 @@ impl SettingsView {
             Some("PrayerCountryLabel"),
             t,
             Some("\u{E774}"),
-            loc::t("PrayerCountryLabel"),
+            loc::t(loc::Key::PrayerCountryLabel),
             None,
             self.make_searchable_dropdown(
                 "prayer-country",
@@ -334,7 +334,7 @@ impl SettingsView {
             Some("PrayerCityLabel"),
             t,
             Some("\u{E707}"),
-            loc::t("PrayerCityLabel"),
+            loc::t(loc::Key::PrayerCityLabel),
             None,
             self.make_searchable_dropdown(
                 "prayer-city",
@@ -349,7 +349,7 @@ impl SettingsView {
             Some("PrayerMethodLabel"),
             t,
             Some("\u{E823}"),
-            loc::t("PrayerMethodLabel"),
+            loc::t(loc::Key::PrayerMethodLabel),
             None,
             method,
             SettingRowLayout::Inline,
@@ -359,7 +359,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E916}"),
-                loc::t("PrayerCountdownHours"),
+                loc::t(loc::Key::PrayerCountdownHours),
                 None,
                 self.bool_switch(
                     "prayer-countdown-hours",
@@ -387,7 +387,7 @@ impl SettingsView {
             Some("PrayerReminders"),
             t,
             Some("\u{EA8F}"),
-            loc::t("PrayerReminders"),
+            loc::t(loc::Key::PrayerReminders),
             None,
             reminder,
             SettingRowLayout::Inline,
@@ -417,7 +417,7 @@ impl SettingsView {
                 Some("PrayerReminderAtTime"),
                 t,
                 Some("\u{E916}"),
-                loc::t("PrayerReminderAtTime"),
+                loc::t(loc::Key::PrayerReminderAtTime),
                 None,
                 lead,
                 SettingRowLayout::Inline,
@@ -437,7 +437,7 @@ impl SettingsView {
                 .gap(px(6.0))
                 .child(self.render_widget_text_field(
                     COUNTRY_KEY,
-                    loc::t("PrayerCountryLabel"),
+                    loc::t(loc::Key::PrayerCountryLabel).to_owned(),
                     false,
                     t,
                     window,
@@ -445,7 +445,7 @@ impl SettingsView {
                 ))
                 .child(self.render_widget_text_field(
                     CITY_KEY,
-                    loc::t("PrayerCityLabel"),
+                    loc::t(loc::Key::PrayerCityLabel).to_owned(),
                     false,
                     t,
                     window,
@@ -454,7 +454,7 @@ impl SettingsView {
                 .child(button_with_state(
                     "btn-prayer-add-location",
                     t,
-                    loc::t("Apply"),
+                    loc::t(loc::Key::Apply),
                     ButtonVariant::Secondary,
                     can_add,
                     cx.listener(move |this, _, _, cx| {
@@ -492,7 +492,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E710}"),
-                loc::t("PrayerExtraLocations"),
+                loc::t(loc::Key::PrayerExtraLocations),
                 None,
                 controls,
                 SettingRowLayout::Inline,
@@ -508,7 +508,7 @@ impl SettingsView {
                     button(
                         SharedString::from(format!("btn-prayer-remove-location-{idx}")),
                         t,
-                        loc::t("WidgetRemove"),
+                        loc::t(loc::Key::WidgetRemove),
                         ButtonVariant::Secondary,
                         cx.listener(move |this, _, _, cx| {
                             let mut locations = this.settings.prayer_extra_locations();

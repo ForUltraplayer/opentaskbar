@@ -174,7 +174,7 @@ pub fn split_worldclock_pages(pages: &mut Vec<String>, settings: &DockSettings) 
 pub fn relative_offset_label(city_offset_minutes: i32, local_offset_minutes: i32) -> String {
     let diff = city_offset_minutes - local_offset_minutes;
     if diff == 0 {
-        return loc::t("TimeZoneLocal");
+        return loc::t(loc::Key::TimeZoneLocal).to_owned();
     }
     let sign = if diff > 0 { '+' } else { '\u{2212}' };
     let (hours, minutes) = (diff.abs() / 60, diff.abs() % 60);
@@ -183,7 +183,7 @@ pub fn relative_offset_label(city_offset_minutes: i32, local_offset_minutes: i32
     } else {
         format!("{sign}{hours}:{minutes:02}")
     };
-    loc::t_fmt("WorldClockRelativeHours", &[&amount])
+    loc::t(loc::Key::WorldClockRelativeHours.arg(&amount))
 }
 
 /// Two-digit hour and minute tiles; 12-hour clocks drop the meridiem the tiles cannot show.
@@ -336,9 +336,9 @@ impl WidgetRuntime {
                     .map_or_else(
                         || {
                             if settings.clipboard_history_enabled() {
-                                loc::t("DetailClipboardNoHistory")
+                                loc::t(loc::Key::DetailClipboardNoHistory).to_owned()
                             } else {
-                                loc::t("DetailClipboardPaused")
+                                loc::t(loc::Key::DetailClipboardPaused).to_owned()
                             }
                         },
                         |clip| one_line(&clip.text, COMPACT_TEXT_CHARS),
@@ -428,9 +428,9 @@ impl WidgetRuntime {
                     .unwrap_or_default();
                 ProductivityDetail::Notes {
                     notes,
-                    empty: loc::t("StickyNotesNone"),
-                    placeholder: loc::t("StickyNoteNew"),
-                    submit: loc::t("IslandSubmitEnter"),
+                    empty: loc::t(loc::Key::StickyNotesNone).to_owned(),
+                    placeholder: loc::t(loc::Key::StickyNoteNew).to_owned(),
+                    submit: loc::t(loc::Key::IslandSubmitEnter).to_owned(),
                 }
             }
             "clipboardhistory" => ProductivityDetail::Clipboard {
@@ -439,8 +439,9 @@ impl WidgetRuntime {
                     "DetailClipboardNoHistory"
                 } else {
                     "DetailClipboardPaused"
-                }),
-                copied_label: loc::t("ClipboardCopied"),
+                })
+                .to_owned(),
+                copied_label: loc::t(loc::Key::ClipboardCopied).to_owned(),
             },
             "awake" => {
                 let snap = self.awake.snapshot(settings, Instant::now());
@@ -450,9 +451,9 @@ impl WidgetRuntime {
                         let info = telemetry::local_clock_info();
                         let now = info.hour * 60 + info.minute;
                         let end = now + u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX / 2);
-                        loc::t_fmt(
-                            "AwakeEndsAt",
-                            &[&format::time_of_day_text(end, settings.clock_24_hour)],
+                        loc::t(
+                            loc::Key::AwakeEndsAt
+                                .arg(&format::time_of_day_text(end, settings.clock_24_hour)),
                         )
                     }
                     _ => String::new(),
@@ -466,14 +467,14 @@ impl WidgetRuntime {
                         .map(|&minutes| AwakePreset {
                             minutes,
                             label: if minutes == 0 {
-                                loc::t("AwakeIndefiniteShort")
+                                loc::t(loc::Key::AwakeIndefiniteShort).to_owned()
                             } else {
                                 awake::duration_label(u64::from(minutes))
                             },
                             selected: minutes == selected,
                         })
                         .collect(),
-                    keep_display_label: loc::t("AwakeKeepDisplayToo"),
+                    keep_display_label: loc::t(loc::Key::AwakeKeepDisplayToo).to_owned(),
                     keep_display: snap.keep_display,
                 }
             }
@@ -572,7 +573,10 @@ mod tests {
 
     #[test]
     fn relative_offset_is_local_or_signed_hours() {
-        assert_eq!(relative_offset_label(180, 180), loc::t("TimeZoneLocal"));
+        assert_eq!(
+            relative_offset_label(180, 180),
+            loc::t(loc::Key::TimeZoneLocal)
+        );
         let ahead = relative_offset_label(540, 180);
         assert!(ahead.contains("+6"), "{ahead}");
         let behind = relative_offset_label(-300, 30);

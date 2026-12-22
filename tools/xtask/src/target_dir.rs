@@ -322,6 +322,7 @@ fn scan_target(root: &Path) -> Result<Status, String> {
     }
     let mut warnings = Vec::new();
     let mut entries = Vec::new();
+    let mut directories = Vec::new();
     let mut total = 0_u64;
     for (name, path) in read_children(root)? {
         let meta = match fs::symlink_metadata(&path) {
@@ -340,11 +341,10 @@ fn scan_target(root: &Path) -> Result<Status, String> {
             continue;
         }
         if meta.is_dir() {
-            let bytes = tree_size(&path, &mut warnings);
-            total += bytes;
+            directories.push((entries.len(), path));
             entries.push(Entry {
                 name,
-                bytes,
+                bytes: 0,
                 kind: Kind::Directory,
             });
         } else {
@@ -356,6 +356,12 @@ fn scan_target(root: &Path) -> Result<Status, String> {
                 kind: Kind::File,
             });
         }
+    }
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    for (index, bytes, mut directory_warnings) in directory_sizes(&directories, workers)? {
+        entries[index].bytes = bytes;
+        total += bytes;
+        warnings.append(&mut directory_warnings);
     }
     entries.sort_by(|left, right| {
         kind_order(left.kind)
@@ -369,6 +375,55 @@ fn scan_target(root: &Path) -> Result<Status, String> {
         entries,
         total,
         warnings,
+    })
+}
+
+fn directory_sizes(
+    directories: &[(usize, PathBuf)],
+    workers: usize,
+) -> Result<Vec<(usize, u64, Vec<String>)>, String> {
+    let size = |(index, path): &(usize, PathBuf)| {
+        let mut warnings = Vec::new();
+        let bytes = tree_size(path, &mut warnings);
+        (*index, bytes, warnings)
+    };
+    let workers = workers.clamp(1, 4).min(directories.len());
+    if workers <= 1 {
+        return Ok(directories.iter().map(size).collect());
+    }
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let mut failure = None;
+        for worker in 0..workers {
+            match std::thread::Builder::new().spawn_scoped(scope, move || {
+                directories
+                    .iter()
+                    .skip(worker)
+                    .step_by(workers)
+                    .map(size)
+                    .collect::<Vec<_>>()
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    failure = Some(format!("cannot start target scan worker: {error}"));
+                    break;
+                }
+            }
+        }
+        let mut sizes = Vec::with_capacity(directories.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(results) => sizes.extend(results),
+                Err(_) => {
+                    failure.get_or_insert_with(|| "target scan worker failed".to_owned());
+                }
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        sizes.sort_unstable_by_key(|(index, _, _)| *index);
+        Ok(sizes)
     })
 }
 
@@ -1179,6 +1234,25 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, vec![1_u8; bytes]).expect("write");
+    }
+
+    #[test]
+    fn directory_sizes_preserve_results_and_warnings_across_workers() {
+        let root = scratch("parallel-sizes");
+        write_file(&root.join("first/nested/file"), 11);
+        write_file(&root.join("second/file"), 7);
+        let directories = vec![
+            (0, root.join("first")),
+            (1, root.join("missing")),
+            (2, root.join("second")),
+        ];
+        let serial = directory_sizes(&directories, 1).expect("serial scan");
+        let parallel = directory_sizes(&directories, 4).expect("parallel scan");
+        assert_eq!(serial, parallel);
+        assert_eq!(parallel[0].1, 11);
+        assert_eq!(parallel[2].1, 7);
+        assert_eq!(parallel[1].2.len(), 1);
+        fs::remove_dir_all(root).expect("remove scratch");
     }
 
     #[test]

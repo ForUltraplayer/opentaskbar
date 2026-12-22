@@ -44,10 +44,13 @@ the dock.
 
 ## Installer language
 
-The MSI carries all supported installer languages (including `de-DE`, `es-ES`,
-`fr-FR`, `it-IT`, `ja-JP`, `ko-KR`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `tr-TR`,
-`uk-UA`, `zh-CN` and `zh-TW`) as transforms embedded in the package itself.
-Windows Installer selects the language matching the system automatically — no
+The MSI carries all supported installer languages as transforms embedded in
+the package itself (English plus Arabic, Bulgarian, German, Spanish, French,
+Hindi, Indonesian, Italian, Japanese, Korean, Dutch, Polish, Portuguese,
+Russian, Sinhala, Serbian Cyrillic, Serbian Latin, Swedish, Tamil, Turkish,
+Ukrainian, Cantonese/Traditional Chinese (Hong Kong), Simplified Chinese and
+Traditional Chinese (Taiwan) at the time of writing). Windows Installer selects
+the language matching the system automatically - no
 separate `.mst` file is downloaded or applied. (Releases before the embedded
 transforms shipped separate `.mst` assets next to the MSI; those historical
 files are unchanged.)

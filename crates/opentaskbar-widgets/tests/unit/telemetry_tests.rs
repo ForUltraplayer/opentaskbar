@@ -45,14 +45,15 @@ fn uptime_string_is_cached_per_minute() {
         assert_eq!(
             format_system_uptime(minutes),
             if d > 0 {
-                loc::t_fmt(
-                    "StatsUptimeDaysFormat",
-                    &[&d.to_string(), &h.to_string(), &m.to_string()],
-                )
+                loc::t(loc::Key::StatsUptimeDaysFormat.args(&[
+                    &d.to_string(),
+                    &h.to_string(),
+                    &m.to_string(),
+                ]))
             } else if h > 0 {
-                loc::t_fmt("StatsUptimeHoursFormat", &[&h.to_string(), &m.to_string()])
+                loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&h.to_string(), &m.to_string()]))
             } else {
-                loc::t_fmt("StatsUptimeMinutesFormat", &[&m.to_string()])
+                loc::t(loc::Key::StatsUptimeMinutesFormat.args(&[&m.to_string()]))
             }
         );
     }
@@ -143,6 +144,80 @@ fn network_sampler_distinguishes_unavailable_zero_recovery_and_reset() {
         Some((10, 10))
     );
     assert_eq!(sampler.session_rx, None);
+}
+
+#[test]
+fn network_sampler_rates_consecutive_worker_samples_by_read_time() {
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+
+    // The first published read only seeds the rate baseline.
+    assert_eq!(
+        sampler.apply_worker_sample(reading(1_000, 500), start, start),
+        None
+    );
+    // The rate comes from the worker read timestamps, not from when the UI applies them.
+    assert_eq!(
+        sampler.apply_worker_sample(
+            reading(3_000, 1_500),
+            start + Duration::from_secs(2),
+            start + Duration::from_secs(2)
+        ),
+        Some((1_000, 500))
+    );
+    assert_eq!(sampler.session_rx, Some(2_000));
+    assert_eq!(sampler.session_tx, Some(1_000));
+}
+
+#[test]
+fn network_sampler_attempt_is_claimed_once_per_interval() {
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let interval = Duration::from_secs(1);
+
+    assert!(sampler.claim_attempt(start, interval));
+    assert!(!sampler.claim_attempt(start + Duration::from_millis(999), interval));
+    assert!(sampler.claim_attempt(start + interval, interval));
+    assert!(!sampler.claim_attempt(start + Duration::from_millis(1_500), interval));
+    assert!(sampler.claim_attempt(start + Duration::from_secs(3), interval));
+}
+
+#[test]
+fn network_sampler_resets_rate_across_a_stale_worker_sample() {
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+
+    assert_eq!(
+        sampler.apply_worker_sample(reading(1_000, 500), start, start),
+        None
+    );
+
+    // A read from before sleep/resume is too old to rate across: it is dropped and
+    // the displayed speed cleared instead of producing a bogus average.
+    let read_before_sleep = start + Duration::from_secs(2);
+    let after_resume = read_before_sleep + Duration::from_secs(60);
+    assert_eq!(
+        sampler.apply_worker_sample(reading(5_000, 2_500), read_before_sleep, after_resume),
+        None
+    );
+    assert_eq!(sampler.rx_bps, None);
+    assert_eq!(sampler.tx_bps, None);
+
+    // The first post-resume read seeds a new baseline, the next one rates normally.
+    assert_eq!(
+        sampler.apply_worker_sample(reading(5_100, 2_600), after_resume, after_resume),
+        None
+    );
+    assert_eq!(
+        sampler.apply_worker_sample(
+            reading(6_100, 3_600),
+            after_resume + Duration::from_secs(1),
+            after_resume + Duration::from_secs(1)
+        ),
+        Some((1_000, 1_000))
+    );
 }
 
 fn bt_row(id: &str, percent: u32) -> BluetoothBatteryDevice {
@@ -241,6 +316,46 @@ fn gpu_engine_name_is_extracted_from_pdh_instance() {
     assert_eq!(gpu_engine_name(instance), Some("3D"));
     assert_eq!(gpu_engine_name("NVIDIA GeForce RTX 4070"), None);
     assert_eq!(gpu_engine_name("pid_1_luid_0x0_0x1_eng_0_engtype_"), None);
+}
+
+#[test]
+fn gpu_pid_is_extracted_from_pdh_instance() {
+    assert_eq!(
+        gpu_instance_pid("pid_1234_luid_0x00000000_0x0000F3A1_phys_0_eng_0_engtype_3D"),
+        Some(1234)
+    );
+    assert_eq!(gpu_instance_pid("pid__luid_0x0_eng_0_engtype_3D"), None);
+    assert_eq!(gpu_instance_pid("luid_0x0_0x1_eng_0_engtype_3D"), None);
+    assert_eq!(gpu_instance_pid("pid_x_luid_0x0_eng_0_engtype_3D"), None);
+}
+
+#[test]
+fn gpu_per_process_sums_engines_and_caps_at_one_hundred() {
+    let items = vec![
+        (
+            "pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D".to_owned(),
+            12.5,
+        ),
+        (
+            "pid_10_luid_0x0_0x1_phys_0_eng_1_engtype_Copy".to_owned(),
+            3.5,
+        ),
+        (
+            "pid_11_luid_0x0_0x1_phys_0_eng_0_engtype_3D".to_owned(),
+            70.0,
+        ),
+        (
+            "pid_11_luid_0x0_0x1_phys_0_eng_1_engtype_Copy".to_owned(),
+            70.0,
+        ),
+        // Malformed or non-finite instances never contribute.
+        ("pid_12_idle".to_owned(), f64::NAN),
+        ("not-a-process".to_owned(), 9.0),
+    ];
+    let per_process = gpu_per_process(&items);
+    assert_eq!(per_process.get(&10), Some(&16.0));
+    assert_eq!(per_process.get(&11), Some(&100.0));
+    assert!(!per_process.contains_key(&12));
 }
 
 #[test]
@@ -966,4 +1081,46 @@ fn ai_refresh_records_roundtrip_filters_invalid_entries() {
     assert_eq!(load_ai_refresh_records_from(&path).len(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metric_history_clones_share_one_bounded_recording() {
+    let mut sampler = MetricHistory::default();
+    let mut reader = sampler.clone();
+    for value in 0..(SPARKLINE_CAPACITY + 5) {
+        sampler.push(value as f32 / 100.0);
+    }
+    let seen = reader.with_samples(<[f32]>::to_vec);
+    // Oldest samples are dropped at capacity, and every clone sees the same ring.
+    assert_eq!(seen.len(), SPARKLINE_CAPACITY);
+    assert_eq!(seen.first(), Some(&0.05));
+    assert_eq!(
+        seen.last().copied(),
+        Some((SPARKLINE_CAPACITY + 4) as f32 / 100.0)
+    );
+    assert_eq!(reader.as_vec(), seen);
+    reader.clear();
+    assert_eq!(sampler.as_vec(), [] as [f32; 0]);
+}
+
+#[test]
+fn a_second_stats_sample_within_a_second_reuses_the_reading() {
+    let mut sampler = SystemStatsSampler::default();
+    let first = sampler.sample();
+    let second = sampler.sample();
+    assert_eq!(first, second);
+    // Only the first call recorded a history point.
+    assert_eq!(sampler.cpu_history.with_samples(<[f32]>::len), 1);
+    assert_eq!(sampler.ram_history.with_samples(<[f32]>::len), 1);
+}
+
+#[test]
+fn a_duplicate_gpu_reading_within_a_second_is_recorded_once() {
+    let mut sampler = SystemStatsSampler::default();
+    sampler.push_gpu_history(0.5);
+    sampler.push_gpu_history(0.5);
+    assert_eq!(sampler.gpu_history.with_samples(<[f32]>::len), 1);
+    // A changed reading is recorded even within the second.
+    sampler.push_gpu_history(0.75);
+    assert_eq!(sampler.gpu_history.as_vec(), [0.5, 0.75]);
 }

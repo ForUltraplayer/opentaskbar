@@ -9,8 +9,8 @@ impl DcompEngine {
         dpi: f32,
     ) -> Result<IDCompositionSurface> {
         let (width_dips, height_dips, label) = group_overflow_badge_layout(extra_count);
-        let width_px = (width_dips * dpi).ceil().max(1.0) as u32;
-        let height_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let width_px = surface_px(width_dips, dpi);
+        let height_px = surface_px(height_dips, dpi);
         let pal = design::active_palette(is_dark);
         let (red, green, blue) = pal.accent;
         let background = color_rgba(red, green, blue, 1.0);
@@ -52,8 +52,8 @@ impl DcompEngine {
         dpi: f32,
         is_dark: bool,
     ) -> Result<IDCompositionSurface> {
-        let w_px = (width_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (height_dips * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(width_dips, dpi);
+        let h_px = surface_px(height_dips, dpi);
         let primary_w: Vec<u16> = primary.encode_utf16().collect();
         let secondary_w: Option<Vec<u16>> = secondary.map(|s| s.encode_utf16().collect());
         let pal = design::active_palette(is_dark);
@@ -71,34 +71,12 @@ impl DcompEngine {
                 0.90,
             ),
         );
-        let sec_fmt = unsafe {
-            let fmt = self.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(design::fonts::dwrite_ui_family_for_weight(500).as_str()),
-                None,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                design::fonts::scaled_size(10.5),
-                &HSTRING::from(design::fonts::ui_locale().as_str()),
-            )?;
-            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt
-        };
+        let sec_fmt = self.cached_text_format(design::fonts::scaled_size(10.5), false, 0)?;
 
         self.draw_surface(w_px, h_px, |dc, _w, _h| unsafe {
             let p_brush = dc.CreateSolidColorBrush(&fg_primary, None)?;
             let s_brush = dc.CreateSolidColorBrush(&fg_secondary, None)?;
-            let mut prev = Matrix3x2::identity();
-            dc.GetTransform(&mut prev);
-            dc.SetTransform(&Matrix3x2 {
-                M11: dpi,
-                M12: 0.0,
-                M21: 0.0,
-                M22: dpi,
-                M31: prev.M31,
-                M32: prev.M32,
-            });
+            let _prev = set_dpi_transform(dc, dpi);
             if let Some(ref sw) = secondary_w {
                 let mid = height_dips * 0.52;
                 dc.DrawText(
@@ -155,8 +133,8 @@ impl DcompEngine {
         dpi: f32,
     ) -> Result<IDCompositionSurface> {
         let (w_dips, h_dips, label) = notification_badge_layout(count);
-        let w_px = (w_dips * dpi).ceil().max(1.0) as u32;
-        let h_px = (h_dips * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(w_dips, dpi);
+        let h_px = surface_px(h_dips, dpi);
         let pal = design::active_palette(is_dark);
         let rim_color = color_rgba(pal.canvas.0, pal.canvas.1, pal.canvas.2, 0.88);
         let bg_rgb = pal.danger;
@@ -251,7 +229,7 @@ pub(crate) fn fluent_glyph_format(
     // SAFETY: the engine owns the live DirectWrite factory and text formats.
     unsafe {
         let key = font_size.to_bits();
-        let cached = engine.glyph_formats.borrow_mut().get_mut(&key).cloned();
+        let cached = with_glyph_formats(|formats| formats.get_mut(&key).cloned());
         let fmt = if let Some(cached) = cached {
             cached
         } else {
@@ -266,7 +244,7 @@ pub(crate) fn fluent_glyph_format(
             )?;
             fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            engine.glyph_formats.borrow_mut().insert(key, fmt.clone());
+            with_glyph_formats(|formats| formats.insert(key, fmt.clone()));
             fmt
         };
         Ok(fmt)

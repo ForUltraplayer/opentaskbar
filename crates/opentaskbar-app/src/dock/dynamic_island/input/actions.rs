@@ -7,41 +7,13 @@ use crate::dock::dynamic_island::*;
 /// Builds a smooth Volume HUD event immediately for wheel and hardware-key adjustments
 /// without waiting for the 250-400 ms background service poll tick.
 pub(crate) fn make_volume_hud_event(pct: u8, muted: bool, settings: &DockSettings) -> HudEvent {
-    let pct = pct.min(100);
-    let (icon, title, progress) = if muted || pct == 0 {
-        ("\u{E74F}", loc::t("AudioMuted"), Some(0.0))
-    } else {
-        let icon = match pct {
-            0..=33 => "\u{E993}",
-            34..=66 => "\u{E994}",
-            _ => "\u{E995}",
-        };
-        (icon, loc::t("Volume"), Some(f32::from(pct) / 100.0))
-    };
-    HudEvent {
-        kind: crate::platform::hud_monitor::HudKind::Volume,
-        icon,
-        title,
-        subtitle: loc::t_fmt("Percent", &[&pct.to_string()]),
-        progress,
-        accent_rgb: None,
-        duration_ms: settings.hud_duration_ms(),
-    }
+    crate::platform::hud_monitor::volume_event(pct.min(100), muted, settings.hud_duration_ms())
 }
 
 /// Builds a smooth Brightness HUD event immediately for wheel adjustments without waiting
 /// for the background HUD poll tick.
 pub(crate) fn make_brightness_hud_event(pct: u8, settings: &DockSettings) -> HudEvent {
-    let pct = pct.min(100);
-    HudEvent {
-        kind: crate::platform::hud_monitor::HudKind::Brightness,
-        icon: "\u{E706}",
-        title: loc::t("QuickBrightness"),
-        subtitle: loc::t_fmt("Percent", &[&pct.to_string()]),
-        progress: Some(f32::from(pct) / 100.0),
-        accent_rgb: None,
-        duration_ms: settings.hud_duration_ms(),
-    }
+    crate::platform::hud_monitor::brightness_event(pct.min(100), settings.hud_duration_ms())
 }
 
 fn morph_pose(morph: &mut Option<(Instant, bool)>, now: Instant) -> (f32, f32, f32) {
@@ -91,9 +63,15 @@ impl DynamicIslandWindow {
             }
             self.details_node.set_content(None);
             self.details_node.set_opacity(0.0);
-            for (node, key) in self.page_nodes.iter().zip(&mut self.page_keys) {
+            for ((node, key), surface) in self
+                .page_nodes
+                .iter()
+                .zip(&mut self.page_keys)
+                .zip(&mut self.page_surfaces)
+            {
                 node.set_content(None);
                 key.clear();
+                *surface = None;
             }
             self.details_node.hide();
             self.details_visible = false;
@@ -790,6 +768,7 @@ impl DynamicIslandWindow {
         self.chrome_key.clear();
         self.render_all();
         self.update_waveform_timer();
+        self.retune_visibility_timer();
     }
 
     pub(crate) fn on_hover_expand_timer(&mut self) {
@@ -976,7 +955,15 @@ impl DynamicIslandWindow {
         let t = (now.saturating_duration_since(start).as_secs_f32() / SLIDE_DURATION_SECS)
             .clamp(0.0, 1.0);
         let ease = cubic_ease_out(t);
-        ((1.0 - ease) * direction as f32 * 28.0 * self.dpi(), ease)
+        let dir_sign = if opentaskbar_ui::direction::direction().is_rtl() {
+            -1.0
+        } else {
+            1.0
+        };
+        (
+            (1.0 - ease) * direction as f32 * dir_sign * 28.0 * self.dpi(),
+            ease,
+        )
     }
 
     /// Arms a slide-in/fade transition for the expanded detail card after a
@@ -1006,8 +993,30 @@ impl DynamicIslandWindow {
             let (sx, sy, alpha) = morph_pose(&mut self.morph_anim, now);
             self.apply_capsule_transform(sx, sy, alpha, now);
         }
+        if self.maximize_motion.active {
+            let dt = self
+                .maximize_last_tick
+                .replace(now)
+                .map_or(1.0 / 60.0, |prev| {
+                    now.saturating_duration_since(prev)
+                        .as_secs_f32()
+                        .clamp(0.001, 0.05)
+                });
+            let _ = self.maximize_motion.step(dt);
+            if !self.maximize_motion.active {
+                self.maximize_last_tick = None;
+            }
+            self.detail_key.clear();
+            self.chrome_key.clear();
+            self.relayout();
+            self.position_window();
+            self.render_all();
+        }
         self.step_entrance(now);
-        if self.morph_anim.is_none() && self.entrance.is_none() && self.detail_transition.is_none()
+        if self.morph_anim.is_none()
+            && self.entrance.is_none()
+            && self.detail_transition.is_none()
+            && !self.maximize_motion.active
         {
             unsafe {
                 KillTimer(self.hwnd as HWND, TIMER_TRANSITION);

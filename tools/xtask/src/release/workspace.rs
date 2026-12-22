@@ -91,7 +91,7 @@ impl Drop for Stage {
 
 /// Removes generated release bundles under `artifacts/`.
 ///
-/// The three directories are `release`, `msi-rust` and `msix-rust`. This
+/// The directories are `release`, `msi-rust`, `msix-rust` and `zip-cache`. This
 /// command does not remove the Cargo target directory. `--dry-run` only prints
 /// the paths; `--yes` deletes them.
 pub(super) fn clean(args: &[String]) -> Result<(), String> {
@@ -106,7 +106,7 @@ pub(super) fn clean(args: &[String]) -> Result<(), String> {
         return Err("clean requires --dry-run or --yes".to_owned());
     }
     let artifacts = crate::repo_root().join("artifacts");
-    for name in ["release", "msi-rust", "msix-rust"] {
+    for name in ["release", "msi-rust", "msix-rust", "zip-cache"] {
         let path = artifacts.join(name);
         println!("Remove {}", path.display());
         if mode == "--yes" && path.exists() {

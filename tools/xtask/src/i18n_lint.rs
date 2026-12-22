@@ -2,13 +2,16 @@
 //!
 //! `loc::t()` falls back to the key itself when a key is missing, so a typo in a
 //! literal key silently renders English "KeyName" in every locale. This gate checks
-//! every literal key used in Rust source against all 15 catalogs, and forbids bare
+//! every literal key used in Rust source against all 25 catalogs, and forbids bare
 //! string literals in the text positions of UI helper calls (symbols/glyphs aside).
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::repo_root;
+use crate::sources::{POLICY_CRATES, rust_files};
 
 /// Marker words are learned from each catalog itself: the most frequent tokens that
 /// occur in that locale but NOT in en-US. Adding a new language needs no lint change.
@@ -98,26 +101,6 @@ fn shell_title_dependencies(source: &str, detector: bool) -> impl Iterator<Item 
     })
 }
 
-fn is_unit_test_file(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"))
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") && !is_unit_test_file(&path) {
-            out.push(path);
-        }
-    }
-}
-
 fn line_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())]
         .bytes()
@@ -142,43 +125,102 @@ fn find_calls(text: &str, name: &str) -> Vec<(usize, Vec<String>)> {
             search = start + name.len();
             continue;
         }
-        let mut depth = 0usize;
-        let mut in_string = false;
-        let mut escaped = false;
-        let mut arg_start = start + name.len() + 1;
-        let mut args = Vec::new();
-        let mut pos = arg_start;
-        while pos < text.len() {
-            let byte = text.as_bytes()[pos];
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    in_string = false;
-                }
-            } else {
-                match byte {
-                    b'"' => in_string = true,
-                    b'(' | b'[' | b'{' => depth += 1,
-                    b')' if depth == 0 => {
-                        args.push(text[arg_start..pos].trim().to_owned());
-                        break;
-                    }
-                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-                    b',' if depth == 0 => {
-                        args.push(text[arg_start..pos].trim().to_owned());
-                        arg_start = pos + 1;
-                    }
-                    _ => {}
-                }
-            }
-            pos += 1;
-        }
+        let (args, end) = call_arguments(text, start + name.len() + 1);
         calls.push((start, args));
-        search = pos.max(start + name.len());
+        search = end.max(start + name.len());
     }
+    calls
+}
+
+fn call_arguments(text: &str, start: usize) -> (Vec<String>, usize) {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut arg_start = start;
+    let mut args = Vec::new();
+    let mut pos = arg_start;
+    while pos < text.len() {
+        let byte = text.as_bytes()[pos];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+        } else {
+            match byte {
+                b'"' => in_string = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' if depth == 0 => {
+                    args.push(text[arg_start..pos].trim().to_owned());
+                    break;
+                }
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    args.push(text[arg_start..pos].trim().to_owned());
+                    arg_start = pos + 1;
+                }
+                _ => {}
+            }
+        }
+        pos += 1;
+    }
+    (args, pos)
+}
+
+fn index_text_calls() -> HashMap<&'static str, Vec<usize>> {
+    let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (position, (name, _)) in TEXT_ARGS.iter().enumerate() {
+        let identifier = name.rsplit("::").next().unwrap_or(name);
+        index.entry(identifier).or_default().push(position);
+    }
+    index
+}
+
+fn find_text_calls(
+    text: &str,
+    index: &HashMap<&str, Vec<usize>>,
+) -> Vec<(usize, usize, Vec<String>)> {
+    let mut calls = Vec::new();
+    let mut search_after = [0; TEXT_ARGS.len()];
+    for (open, _) in text.match_indices('(') {
+        let bytes = text.as_bytes();
+        let mut identifier_start = open;
+        while identifier_start > 0
+            && (bytes[identifier_start - 1].is_ascii_alphanumeric()
+                || bytes[identifier_start - 1] == b'_')
+        {
+            identifier_start -= 1;
+        }
+        if identifier_start == open {
+            continue;
+        }
+        let Some(names) = index.get(&text[identifier_start..open]) else {
+            continue;
+        };
+        for &position in names {
+            let name = TEXT_ARGS[position].0;
+            let Some(start) = open.checked_sub(name.len()) else {
+                continue;
+            };
+            if start < search_after[position]
+                || !text[..open].ends_with(name)
+                || text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                continue;
+            }
+            let (args, end) = call_arguments(text, open + 1);
+            search_after[position] = end.max(start + name.len());
+            calls.push((position, start, args));
+        }
+    }
+    // Keep diagnostics in the same name order as the individual searches.
+    calls.sort_unstable_by_key(|(position, start, _)| (*position, *start));
     calls
 }
 
@@ -260,25 +302,104 @@ fn stat_row_bare_labels(text: &str) -> Vec<usize> {
 fn literal_keys(text: &str) -> Vec<String> {
     let mut keys = Vec::new();
     for prefix in [
-        "loc::t(\"",
-        "loc::t_fmt(\"",
-        "t_or(\"",
-        "localized_or(\"",
-        "localized(\"",
+        "loc::t(",
+        "i18n::t(",
+        "opentaskbar_core::i18n::t(",
+        "t_or(",
+        "localized_or(",
+        "localized(",
     ] {
         let mut search = 0;
         while let Some(index) = text[search..].find(prefix) {
-            let start = search + index + prefix.len();
-            if let Some(end) = text[start..].find('"') {
-                let candidate = &text[start..start + end];
-                // Skip unit-test placeholder keys that intentionally verify missing-key fallbacks.
-                if candidate != "MissingSettingsLabelForTest" {
-                    keys.push(candidate.to_owned());
+            let mut pos = search + index + prefix.len();
+            // Tolerate whitespace/newlines between `(` and opening quote.
+            while let Some(ch) = text[pos..].chars().next() {
+                if ch.is_whitespace() {
+                    pos += ch.len_utf8();
+                } else {
+                    break;
                 }
-                search = start + end + 1;
-            } else {
+            }
+            if text[pos..].starts_with('"') {
+                let start = pos + 1;
+                if let Some(end) = text[start..].find('"') {
+                    let candidate = &text[start..start + end];
+                    let after_quote = text[start + end + 1..].trim_start();
+                    // Skip unit-test placeholder keys that intentionally verify missing-key fallbacks.
+                    if candidate != "MissingSettingsLabelForTest" {
+                        // Plural base keys (`"Base".count(n)`) expand to `<Base><Category>`.
+                        if after_quote.starts_with(".count(")
+                            || (after_quote.starts_with(".locale(")
+                                && after_quote
+                                    .split(')')
+                                    .nth(1)
+                                    .is_some_and(|rest| rest.trim_start().starts_with(".count(")))
+                        {
+                            keys.push(format!("{candidate}One"));
+                        } else {
+                            keys.push(candidate.to_owned());
+                        }
+                    }
+                    search = start + end + 1;
+                    continue;
+                }
                 break;
             }
+            search = pos;
+        }
+    }
+    // Validate string-key builder calls: `"KeyName".locale(`, `.arg(`, `.args(`, `.arg_named(`, `.count(`, `.cow(`.
+    for method in [
+        ".locale(",
+        ".arg(",
+        ".args(",
+        ".arg_named(",
+        ".count(",
+        ".cow(",
+    ] {
+        let mut search = 0;
+        while let Some(index) = text[search..].find(method) {
+            let before = &text[..search + index];
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            if before[line_start..].trim_start().starts_with("//") {
+                search += index + method.len();
+                continue;
+            }
+            if let Some(trimmed) = before.strip_suffix('"')
+                && let Some(open) = trimmed.rfind('"')
+            {
+                let candidate = &trimmed[open + 1..];
+                if !candidate.is_empty()
+                    && candidate
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                    && candidate.as_bytes()[0].is_ascii_alphabetic()
+                    && candidate != "MissingSettingsLabelForTest"
+                    && method != ".locale("
+                {
+                    if method == ".count(" {
+                        keys.push(format!("{candidate}One"));
+                    } else {
+                        keys.push(candidate.to_owned());
+                    }
+                }
+            }
+            search += index + method.len();
+        }
+    }
+    // Also validate typed `Key::Variant` usages (unified V3 API, including batches and bundles).
+    for prefix in ["loc::Key::", "i18n::Key::", "opentaskbar_core::i18n::Key::"] {
+        let mut search = 0;
+        while let Some(index) = text[search..].find(prefix) {
+            let start = search + index + prefix.len();
+            let rest = &text[start..];
+            let end = rest
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            if end > 0 {
+                keys.push(rest[..end].to_owned());
+            }
+            search = start + end;
         }
     }
     keys
@@ -291,7 +412,9 @@ fn foreign_script(locale: &str, value: &str) -> Option<&'static str> {
         if matches!(ch, 'ı' | 'İ' | 'ş' | 'Ş' | 'ğ' | 'Ğ') && locale != "tr-TR" {
             return Some("Turkish-specific letter");
         }
-        if (0x0400..=0x04FF).contains(&code) && !matches!(locale, "ru-RU" | "uk-UA") {
+        if (0x0400..=0x04FF).contains(&code)
+            && !matches!(locale, "ru-RU" | "uk-UA" | "bg-BG" | "sr-Cyrl-RS")
+        {
             return Some("Cyrillic");
         }
         if (0x3040..=0x30FF).contains(&code) && locale != "ja-JP" {
@@ -301,12 +424,33 @@ fn foreign_script(locale: &str, value: &str) -> Option<&'static str> {
             return Some("Hangul");
         }
         if (0x4E00..=0x9FFF).contains(&code)
-            && !matches!(locale, "ja-JP" | "ko-KR" | "zh-CN" | "zh-TW")
+            && !matches!(
+                locale,
+                "ja-JP" | "ko-KR" | "zh-CN" | "zh-TW" | "yue-Hant-HK"
+            )
         {
             return Some("CJK ideograph");
         }
-        if (0x0370..=0x03FF).contains(&code) || (0x0600..=0x06FF).contains(&code) {
-            return Some("Greek/Arabic script");
+        if (0x0370..=0x03FF).contains(&code) {
+            return Some("Greek script");
+        }
+        if (0x0600..=0x06FF).contains(&code) && locale != "ar" {
+            return Some("Arabic script");
+        }
+        if (0x0590..=0x05FF).contains(&code) {
+            return Some("Hebrew script");
+        }
+        if (0x0900..=0x097F).contains(&code) && locale != "hi-IN" {
+            return Some("Devanagari script");
+        }
+        if (0x0B80..=0x0BFF).contains(&code) && locale != "ta-LK" {
+            return Some("Tamil script");
+        }
+        if (0x0D80..=0x0DFF).contains(&code) && locale != "si-LK" {
+            return Some("Sinhala script");
+        }
+        if (0x0E00..=0x0E7F).contains(&code) {
+            return Some("Thai script");
         }
     }
     None
@@ -334,10 +478,15 @@ fn locales_from_source(root: &Path, errors: &mut Vec<String>) -> Vec<String> {
     let Some(block) = list.split("\n}").next().or_else(|| list.split("];").next()) else {
         return Vec::new();
     };
+    // One entry per line: `("tag", "Native name"),`. Taking the text between the
+    // first two quotes avoids being confused by parentheses inside native names
+    // such as `Português (Brasil)` or `粵語 (香港)`.
     block
-        .split('(')
-        .filter_map(|piece| piece.split('"').nth(1).map(str::to_owned))
-        .filter(|tag| tag.contains('-'))
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("(\"")?;
+            rest.split('"').next().map(str::to_owned)
+        })
         .collect()
 }
 
@@ -357,8 +506,8 @@ fn learn_markers(
     english: &[(String, String)],
 ) -> Vec<(String, Vec<String>)> {
     // Cyrillic locales share most vocabulary; marker-based cross-language detection
-    // would produce false positives between Russian and Ukrainian.
-    let cyrillic = |locale: &str| matches!(locale, "ru-RU" | "uk-UA");
+    // would produce false positives between Russian, Ukrainian, Bulgarian and Serbian.
+    let cyrillic = |locale: &str| matches!(locale, "ru-RU" | "uk-UA" | "bg-BG" | "sr-Cyrl-RS");
     let english_words: std::collections::HashSet<String> = english
         .iter()
         .flat_map(|(_, value)| tokens(value))
@@ -398,17 +547,36 @@ fn learn_markers(
         .collect()
 }
 
-fn marker_counts<'a>(value: &str, markers: &'a [(String, Vec<String>)]) -> Vec<(&'a str, usize)> {
+fn index_markers(markers: &[(String, Vec<String>)]) -> HashMap<&str, Vec<usize>> {
+    let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (locale, (_, words)) in markers.iter().enumerate() {
+        for word in words {
+            index.entry(word).or_default().push(locale);
+        }
+    }
+    index
+}
+
+fn marker_counts<'a>(
+    value: &str,
+    markers: &'a [(String, Vec<String>)],
+    index: &HashMap<&str, Vec<usize>>,
+) -> Vec<(&'a str, usize)> {
     let value_tokens = tokens(value);
+    let mut counts = vec![0; markers.len()];
+    for (position, token) in value_tokens.iter().enumerate() {
+        if let Some(locales) = index.get(token.as_str())
+            && !value_tokens[..position].contains(token)
+        {
+            for &locale in locales {
+                counts[locale] += 1;
+            }
+        }
+    }
     markers
         .iter()
-        .filter_map(|(locale, words)| {
-            let count = words
-                .iter()
-                .filter(|word| value_tokens.iter().any(|token| token == *word))
-                .count();
-            (count > 0).then_some((locale.as_str(), count))
-        })
+        .zip(counts)
+        .filter_map(|((locale, _), count)| (count > 0).then_some((locale.as_str(), count)))
         .collect()
 }
 
@@ -429,6 +597,8 @@ const SHARED_VALUE_KEYS: &[&str] = &[
     "Dock",
     "SurfaceDock",
     "DynamicIslandTitle",
+    "DynamicIslandDock",
+    "DynamicIslandEmpty",
     "OpenTaskbar",
     "Ok",
     "Cancel",
@@ -495,10 +665,38 @@ fn is_format_or_term(key: &str, value: &str) -> bool {
         || stripped.chars().all(|ch| !ch.is_alphabetic())
 }
 
-/// Flags values that still look like another language (typically untranslated English).
-/// Existing catalogs still contain a large legacy debt of values identical to en-US.
-/// New ones must not be added, but the debt is reported as a warning with a baseline count.
-const UNTRANSLATED_BASELINE: usize = 346;
+/// Set-based allowlist of reviewed en-US-identical `(locale, key)` entries,
+/// each pinned to its reviewed value by an FNV-1a fingerprint.
+/// Replaces the old global count baseline (`642`) so a new untranslated string
+/// can never hide behind fixing an older one (VAL-008).
+#[path = "i18n_debt_allowlist.rs"]
+mod debt_allowlist;
+
+/// Checks an allowlisted catalog value against the reviewed fingerprint.
+/// A changed translation, or a changed en-US source, fails instead of silently
+/// staying covered by an old approval.
+fn check_allowlisted_value(
+    allowlist: &HashMap<(&str, &str), u64>,
+    english: Option<&str>,
+    locale: &str,
+    key: &str,
+    value: &str,
+    errors: &mut Vec<String>,
+) {
+    let Some(&fingerprint) = allowlist.get(&(locale, key)) else {
+        return;
+    };
+    let identical = english.is_some_and(|english| english == value);
+    if !identical {
+        errors.push(format!(
+            "{locale}/{key}: stale allowlist entry; the value is no longer en-US-identical: {value}"
+        ));
+    } else if debt_allowlist::fnv1a(value) != fingerprint {
+        errors.push(format!(
+            "{locale}/{key}: allowlist entry was reviewed for a different value; re-review it: {value}"
+        ));
+    }
+}
 
 fn check_language_mix(
     catalogs: &[(String, Vec<(String, String)>)],
@@ -506,39 +704,58 @@ fn check_language_mix(
     markers: &[(String, Vec<String>)],
     errors: &mut Vec<String>,
 ) -> usize {
-    let mut unchanged = 0usize;
+    let marker_index = index_markers(markers);
+    let allowlist: HashMap<(&str, &str), u64> = debt_allowlist::ALLOWED_IDENTICAL
+        .iter()
+        .map(|&(locale, key, fingerprint)| ((locale, key), fingerprint))
+        .collect();
+    let english: HashMap<&str, &str> = english
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    let mut allowed_hits = 0usize;
     for (locale, entries) in catalogs {
         if locale == "en-US" {
             continue;
         }
         for (key, value) in entries {
+            check_allowlisted_value(
+                &allowlist,
+                english.get(key.as_str()).copied(),
+                locale,
+                key,
+                value,
+                errors,
+            );
+            // Deterministic script check: independent of the statistical length
+            // gates below, so even a short foreign-script value is reported.
+            if let Some(script) = foreign_script(locale, value) {
+                errors.push(format!(
+                    "{locale}/{key}: value contains {script} outside its locale: {value}"
+                ));
+            }
             if value.chars().count() < 4 {
                 continue;
             }
             // Untranslated values are byte-identical to en-US and contain none of this
             // locale's distinctive markers. Format strings and product names are allowed.
-            if let Some((_, en_value)) = english.iter().find(|(name, _)| name == key)
-                && value == en_value
+            if english.get(key.as_str()).is_some_and(|en| value == en)
                 && !is_format_or_term(key, value)
-                && !marker_counts(value, markers)
+                && !marker_counts(value, markers, &marker_index)
                     .iter()
                     .any(|(name, count)| name == locale && *count > 0)
             {
-                unchanged += 1;
-                if unchanged > UNTRANSLATED_BASELINE {
+                if allowlist.contains_key(&(locale.as_str(), key.as_str())) {
+                    allowed_hits += 1;
+                } else {
                     errors.push(format!(
-                        "{locale}/{key}: NEW untranslated value (baseline {UNTRANSLATED_BASELINE} exceeded): {value}"
+                        "{locale}/{key}: NEW en-US-identical value (not in set-based allowlist): {value}"
                     ));
                 }
                 continue;
             }
             if value.chars().count() < 8 {
                 continue;
-            }
-            if let Some(script) = foreign_script(locale, value) {
-                errors.push(format!(
-                    "{locale}/{key}: value contains {script} outside its locale: {value}"
-                ));
             }
             // These reviewed translations contain shared Romance-language vocabulary.
             // Keep the exception tied to the exact text so edits are checked again.
@@ -614,7 +831,7 @@ fn check_language_mix(
             ) {
                 continue;
             }
-            let counts = marker_counts(value, markers);
+            let counts = marker_counts(value, markers, &marker_index);
             let own = counts
                 .iter()
                 .find(|(name, _)| name == locale)
@@ -632,51 +849,55 @@ fn check_language_mix(
             }
         }
     }
-    unchanged
+    allowed_hits
 }
 
 pub fn run() -> Result<String, Vec<String>> {
+    run_with_policy_sources(None)
+}
+
+/// The batch gate supplies the complete policy source snapshot and reports its read errors.
+pub(crate) fn run_with_policy_sources(
+    policy_sources: Option<&[(PathBuf, String)]>,
+) -> Result<String, Vec<String>> {
     let root = repo_root();
     let mut errors = Vec::new();
 
     let mut catalogs: Vec<(String, Vec<(String, String)>)> = Vec::new();
     let locales = locales_from_source(&root, &mut errors);
+    if locales.is_empty() {
+        errors.push("No locales parsed from opentaskbar-core/src/i18n.rs (VAL-015)".to_owned());
+        return Err(errors);
+    }
     for locale in &locales {
         let path = root
             .join("crates/opentaskbar-core/locales")
             .join(format!("{locale}.json"));
-        let Ok(raw) = fs::read_to_string(&path) else {
-            errors.push(format!("Missing locale catalog: {}", path.display()));
-            continue;
-        };
-        match serde_json::from_str::<serde_json::Value>(&raw) {
-            Ok(value) => {
-                let entries: Vec<(String, String)> = value
-                    .as_object()
-                    .map(|object| {
-                        object
-                            .iter()
-                            .flat_map(|(category, group)| {
-                                let mut out = Vec::new();
-                                if let Some(group) = group.as_object() {
-                                    for (key, entry) in group {
-                                        out.push((
-                                            format!("{category}.{key}"),
-                                            entry.as_str().unwrap_or_default().to_owned(),
-                                        ));
-                                    }
-                                }
-                                out
-                            })
-                            .collect()
+        // Reuse the strict catalog reader from `locale.rs`: duplicate categories or
+        // keys and non-string values are rejected here too instead of last-wins.
+        match crate::locale::read_catalog(&path) {
+            Ok(catalog) => {
+                let entries: Vec<(String, String)> = catalog
+                    .into_iter()
+                    .flat_map(|(category, group)| {
+                        group
+                            .into_iter()
+                            .map(move |(key, value)| (format!("{category}.{key}"), value))
                     })
-                    .unwrap_or_default();
+                    .collect();
                 catalogs.push((locale.clone(), entries));
             }
             Err(error) => errors.push(format!("Invalid locale catalog {locale}: {error}")),
         }
     }
 
+    let catalog_keys: Vec<_> = catalogs
+        .iter()
+        .map(|(locale, entries)| {
+            let keys: HashSet<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+            (locale, keys)
+        })
+        .collect();
     let mut files = Vec::new();
     for crate_name in [
         "opentaskbar-core",
@@ -687,20 +908,56 @@ pub fn run() -> Result<String, Vec<String>> {
         "opentaskbar-widgets",
         "opentaskbar-widgets-ui",
         "opentaskbar-app",
+        "opentaskbar-shell",
     ] {
-        rust_files(
-            &root.join("crates").join(crate_name).join("src"),
-            &mut files,
-        );
+        let directory = root.join("crates").join(crate_name).join("src");
+        if let Some(sources) = policy_sources.filter(|_| POLICY_CRATES.contains(&crate_name)) {
+            files.extend(
+                sources
+                    .iter()
+                    .filter(|(path, _)| path.starts_with(&directory))
+                    .map(|(path, text)| (path.clone(), Some(text.as_str()))),
+            );
+            continue;
+        }
+        let mut paths = Vec::new();
+        rust_files(&directory, &mut paths, &mut errors);
+        files.extend(paths.into_iter().map(|path| (path, None)));
     }
+
+    let core_sources = root.join("crates/opentaskbar-core/src");
+    let shell_sources = root.join("crates/opentaskbar-shell/src");
 
     let mut checked_keys = 0usize;
     let mut checked_calls = 0usize;
-    for file in files {
-        let Ok(text) = fs::read_to_string(&file) else {
-            continue;
+    let text_call_index = index_text_calls();
+    for (file, shared_text) in files {
+        let text = match shared_text {
+            Some(text) => Cow::Borrowed(text),
+            None => match fs::read_to_string(&file) {
+                Ok(text) => Cow::Owned(text),
+                Err(error) => {
+                    errors.push(format!("cannot read {}: {error}", file.display()));
+                    continue;
+                }
+            },
         };
         let display = file.display();
+
+        // Shell sources participate in title checks, while core sources do not.
+        // Read each source once even when both checks apply.
+        if !file.starts_with(&core_sources) {
+            let detector = file.ends_with("flyout_reposition/discovery.rs")
+                || file.ends_with("opentaskbar-platform/src/start_menu_state.rs");
+            for line in shell_title_dependencies(&text, detector) {
+                errors.push(format!(
+                    "{display}:{line}: localized shell title dependency; use process identity"
+                ));
+            }
+        }
+        if file.starts_with(&shell_sources) {
+            continue;
+        }
 
         for offset in manual_language_branches(&text) {
             errors.push(format!(
@@ -712,27 +969,26 @@ pub fn run() -> Result<String, Vec<String>> {
         for key in literal_keys(&text) {
             checked_keys += 1;
             let path = crate::locale_groups::path_for(&key);
-            for (locale, entries) in &catalogs {
-                if !entries.iter().any(|(name, _)| name == &path) {
+            for (locale, keys) in &catalog_keys {
+                if !keys.contains(path.as_str()) {
                     errors.push(format!("{display}: missing i18n key `{key}` in {locale}"));
                 }
             }
         }
 
-        for (name, indices) in TEXT_ARGS {
-            for (offset, args) in find_calls(&text, name) {
-                for index in indices.iter().copied() {
-                    if let Some(arg) = args.get(index)
-                        && is_bare_literal(arg)
-                        && !is_symbol(arg)
-                    {
-                        errors.push(format!(
-                            "{display}:{}: hardcoded text passed to `{name}` argument #{index}: {arg}",
-                            line_of(&text, offset)
-                        ));
-                    }
-                    checked_calls += 1;
+        for (position, offset, args) in find_text_calls(&text, &text_call_index) {
+            let (name, indices) = TEXT_ARGS[position];
+            for index in indices.iter().copied() {
+                if let Some(arg) = args.get(index)
+                    && is_bare_literal(arg)
+                    && !is_symbol(arg)
+                {
+                    errors.push(format!(
+                        "{display}:{}: hardcoded text passed to `{name}` argument #{index}: {arg}",
+                        line_of(&text, offset)
+                    ));
                 }
+                checked_calls += 1;
             }
         }
 
@@ -744,47 +1000,18 @@ pub fn run() -> Result<String, Vec<String>> {
             checked_calls += 1;
         }
     }
-
-    let mut shell_sources = Vec::new();
-    for crate_name in [
-        "opentaskbar-app",
-        "opentaskbar-design",
-        "opentaskbar-platform",
-        "opentaskbar-settings",
-        "opentaskbar-shell",
-        "opentaskbar-ui",
-        "opentaskbar-widgets",
-        "opentaskbar-widgets-ui",
-    ] {
-        rust_files(
-            &root.join("crates").join(crate_name).join("src"),
-            &mut shell_sources,
-        );
-    }
-    for path in shell_sources {
-        let detector = path.ends_with("flyout_reposition/discovery.rs")
-            || path.ends_with("opentaskbar-platform/src/start_menu_state.rs");
-        if let Ok(source) = fs::read_to_string(&path) {
-            for line in shell_title_dependencies(&source, detector) {
-                errors.push(format!(
-                    "{}:{line}: localized shell title dependency; use process identity",
-                    path.display()
-                ));
-            }
-        }
-    }
-
     let english = catalogs
         .iter()
         .find(|(locale, _)| locale == "en-US")
-        .map(|(_, entries)| entries.clone())
-        .unwrap_or_default();
-    let markers = learn_markers(&catalogs, &english);
-    let unchanged = check_language_mix(&catalogs, &english, &markers, &mut errors);
+        .map_or(&[][..], |(_, entries)| entries.as_slice());
+    let markers = learn_markers(&catalogs, english);
+    let allowed_hits = check_language_mix(&catalogs, english, &markers, &mut errors);
 
     if errors.is_empty() {
         Ok(format!(
-            "i18n gate OK: {checked_keys} literal keys, {checked_calls} UI text arguments, 15 locale catalogs; untranslated legacy debt: {unchanged}/{UNTRANSLATED_BASELINE}"
+            "i18n gate OK: {checked_keys} literal keys, {checked_calls} UI text arguments, {} locale catalogs; set-based identical allowlist hits: {allowed_hits}/{}",
+            catalogs.len(),
+            debt_allowlist::ALLOWED_IDENTICAL.len()
         ))
     } else {
         Err(errors)
@@ -807,6 +1034,12 @@ mod tests {
         assert_eq!(foreign_script("en-US", "設定"), Some("CJK ideograph"));
         assert_eq!(foreign_script("zh-CN", "設定"), None);
         assert_eq!(foreign_script("zh-TW", "设置"), None);
+        // Every supported script is native somewhere.
+        assert_eq!(foreign_script("ar", "الإعدادات"), None);
+        assert_eq!(foreign_script("sr-Cyrl-RS", "Подешавања"), None);
+        assert_eq!(foreign_script("bg-BG", "Настройки"), None);
+        assert_eq!(foreign_script("yue-Hant-HK", "設定"), None);
+        assert_eq!(foreign_script("de-DE", "الإعدادات"), Some("Arabic script"));
     }
 
     #[test]
@@ -823,10 +1056,171 @@ mod tests {
         let markers = learn_markers(&[("tr-TR".to_owned(), turkish)], &english);
         assert!(markers[0].1.contains(&"ayarlar".to_owned()));
         assert!(
-            marker_counts("Ayarlar ve hava durumu", &markers)
+            marker_counts("Ayarlar ve hava durumu", &markers, &index_markers(&markers))
                 .iter()
                 .any(|(locale, _)| *locale == "tr-TR")
         );
+    }
+
+    #[test]
+    fn marker_counts_preserve_locale_order_and_ignore_repeated_tokens() {
+        let markers = vec![
+            (
+                "tr-TR".to_owned(),
+                vec![
+                    "ayarlar".to_owned(),
+                    "ayarlar".to_owned(),
+                    "hava".to_owned(),
+                ],
+            ),
+            ("other".to_owned(), vec!["hava".to_owned()]),
+        ];
+        let index = index_markers(&markers);
+        assert_eq!(
+            marker_counts("Ayarlar ayarlar hava", &markers, &index),
+            [("tr-TR", 3), ("other", 1)]
+        );
+        assert_eq!(marker_counts("unmatched", &markers, &index), []);
+    }
+
+    #[test]
+    fn combined_text_call_search_matches_individual_searches() {
+        let index = index_text_calls();
+        for text in [
+            r#"button(a, b, "text"); badge(a, "label"); button(a, b, nested("x, y"))"#,
+            r#"Button::with_id(id, "label"); MenuEntry::item(id, "name"); other::button(a, b, "x")"#,
+            r#"button(button(a, b, "inner"), b, "outer"); my_button(a); button_with_state(a)"#,
+            r#"ébutton(a, b, "unicode"); xButton::with_id(a); button (a); button("unterminated"#,
+            r#"button(a, b, "escaped \" quote"); button(a, b, "next")"#,
+        ] {
+            let expected: Vec<_> = TEXT_ARGS
+                .iter()
+                .enumerate()
+                .flat_map(|(position, (name, _))| {
+                    find_calls(text, name)
+                        .into_iter()
+                        .map(move |(offset, args)| (position, offset, args))
+                })
+                .collect();
+            assert_eq!(find_text_calls(text, &index), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn counts_only_matching_english_values_for_the_same_key() {
+        let english = vec![
+            ("settings.OpenPanel".to_owned(), "Open settings".to_owned()),
+            (
+                "settings.ClosePanel".to_owned(),
+                "Close settings".to_owned(),
+            ),
+        ];
+        let catalogs = vec![(
+            "de-DE".to_owned(),
+            vec![
+                ("settings.OpenPanel".to_owned(), "Open settings".to_owned()),
+                (
+                    "settings.ClosePanel".to_owned(),
+                    "Einstellungen schließen".to_owned(),
+                ),
+                ("settings.OtherPanel".to_owned(), "Open settings".to_owned()),
+            ],
+        )];
+        let mut errors = Vec::new();
+        // Set-based allowlist rejects any un-allowlisted en-US-identical value
+        // matching the same key (`settings.OpenPanel`), without flagging
+        // unrelated keys (`settings.OtherPanel`).
+        assert_eq!(check_language_mix(&catalogs, &english, &[], &mut errors), 0);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("de-DE/settings.OpenPanel"), "{errors:?}");
+    }
+
+    #[test]
+    fn allowlist_only_accepts_the_reviewed_value() {
+        let allowlist =
+            HashMap::from([(("xx-XX", "common.Title"), debt_allowlist::fnv1a("Start"))]);
+        let mut errors = Vec::new();
+        check_allowlisted_value(
+            &allowlist,
+            Some("Start"),
+            "xx-XX",
+            "common.Title",
+            "Start",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        // The en-US source changed: the approval no longer covers the value.
+        check_allowlisted_value(
+            &allowlist,
+            Some("Launch"),
+            "xx-XX",
+            "common.Title",
+            "Launch",
+            &mut errors,
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("reviewed for a different value"),
+            "{errors:?}"
+        );
+        // The translation changed: the entry is stale.
+        errors.clear();
+        check_allowlisted_value(
+            &allowlist,
+            Some("Start"),
+            "xx-XX",
+            "common.Title",
+            "Starte",
+            &mut errors,
+        );
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].contains("no longer en-US-identical"),
+            "{errors:?}"
+        );
+        // Keys outside the allowlist are not judged here.
+        errors.clear();
+        check_allowlisted_value(
+            &allowlist,
+            Some("Start"),
+            "yy-YY",
+            "common.Title",
+            "Start",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn allowlist_entries_are_unique() {
+        let mut seen = HashSet::new();
+        for &(locale, key, _) in debt_allowlist::ALLOWED_IDENTICAL {
+            assert!(
+                seen.insert((locale, key)),
+                "duplicate allowlist entry {locale}/{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_foreign_script_values_are_reported() {
+        let english = vec![("common.Title".to_owned(), "Settings".to_owned())];
+        let catalogs = vec![(
+            "de-DE".to_owned(),
+            vec![("common.Title".to_owned(), "設定".to_owned())],
+        )];
+        let mut errors = Vec::new();
+        check_language_mix(&catalogs, &english, &[], &mut errors);
+        assert!(
+            errors.iter().any(|error| error.contains("CJK ideograph")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn fnv1a_matches_known_answers() {
+        assert_eq!(debt_allowlist::fnv1a(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(debt_allowlist::fnv1a("a"), 0xaf63_dc4c_8601_ec8c);
     }
 
     #[test]
@@ -863,7 +1257,9 @@ mod tests {
         assert_eq!(errors, [] as [std::string::String; 0]);
         assert!(locales.contains(&"tr-TR".to_owned()));
         assert!(locales.contains(&"zh-TW".to_owned()));
-        assert_eq!(locales.len(), 15);
+        assert!(locales.contains(&"ar".to_owned()));
+        assert!(locales.contains(&"yue-Hant-HK".to_owned()));
+        assert_eq!(locales.len(), 25);
     }
 
     #[test]

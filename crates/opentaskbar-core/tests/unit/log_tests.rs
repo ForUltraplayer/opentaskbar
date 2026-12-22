@@ -127,3 +127,35 @@ fn resolve_message_is_single_pass_like_i18n_t_fmt() {
     assert_eq!(resolve_message("{10} / {1}", &refs), "a10 / a1");
     assert_eq!(resolve_message("{0} {1}", &["{2}", "{3}"]), "{2} {3}");
 }
+
+#[test]
+fn append_handle_follows_the_path_across_rotation_and_replacement() {
+    let dir = std::env::temp_dir().join(format!(
+        "ot-log-append-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("log.txt");
+    let backup = dir.join("log.old.txt");
+    let mut handle = AppendHandle::default();
+    handle.append(&path, b"one\n").unwrap();
+    handle.append(&path, b"two\n").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+
+    // Another process rotates: the kept handle must reopen the new file
+    // instead of appending to the renamed one.
+    fs::rename(&path, &backup).unwrap();
+    handle.append(&path, b"three\n").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "three\n");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "one\ntwo\n");
+
+    // Deletion is also followed (the file is recreated).
+    fs::remove_file(&path).unwrap();
+    handle.append(&path, b"four\n").unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "four\n");
+    let _ = fs::remove_dir_all(&dir);
+}

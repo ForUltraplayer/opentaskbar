@@ -6,9 +6,9 @@ impl SettingsView {
             None,
             t,
             Some("\u{E774}"),
-            loc::t("StockMarketPublicModeBadge"),
-            Some(loc::t("StockMarketPublicModeDescription").into()),
-            crate::components::badge_primary(t, loc::t("StockMarketPublicModeBadge")),
+            loc::t(loc::Key::StockMarketPublicModeBadge),
+            Some(loc::t(loc::Key::StockMarketPublicModeDescription).into()),
+            crate::components::badge_primary(t, loc::t(loc::Key::StockMarketPublicModeBadge)),
             SettingRowLayout::Inline,
         )
         .into_any_element()
@@ -27,12 +27,12 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E774}"),
-                loc::t("StockMarketConnectMarketData"),
-                Some(loc::t("StockMarketAccountDescription").into()),
+                loc::t(loc::Key::StockMarketConnectMarketData),
+                Some(loc::t(loc::Key::StockMarketAccountDescription).into()),
                 button(
                     "stockmarket-provider-account",
                     t,
-                    loc::t("StockMarketOpenProvider"),
+                    loc::t(loc::Key::StockMarketOpenProvider),
                     ButtonVariant::Secondary,
                     cx.listener(|_, _, _, _| {
                         pins::launch("https://www.marketdata.app".to_owned());
@@ -60,9 +60,9 @@ impl SettingsView {
         let settings_writable = self.settings_unreadable.is_none();
         let focus_handle = self.stock_market_secret_focus.clone();
         let placeholder = if is_saved {
-            loc::t("AiUsageApiKeySaved")
+            loc::t(loc::Key::AiUsageApiKeySaved)
         } else {
-            loc::t("StockMarketApiKeyPlaceholder")
+            loc::t(loc::Key::StockMarketApiKeyPlaceholder)
         };
         let secret_input = self.render_secret_input(
             SharedString::from("stockmarket-api-key-input"),
@@ -72,7 +72,7 @@ impl SettingsView {
             focus_handle,
             ActiveTextField::StockMarketSecret,
             raw_buf,
-            placeholder,
+            placeholder.to_owned(),
             None,
             t,
             window,
@@ -88,7 +88,7 @@ impl SettingsView {
             .child(button_with_state(
                 "stockmarket-api-key-save",
                 t,
-                loc::t("StockMarketConnectButton"),
+                loc::t(loc::Key::StockMarketConnectButton),
                 ButtonVariant::Primary,
                 has_input && settings_writable,
                 cx.listener(move |this, _, _, cx| {
@@ -100,7 +100,8 @@ impl SettingsView {
                         return;
                     }
                     if secret.len() > 4096 {
-                        this.stock_market_key_status = Some(loc::t("StockMarketApiKeyTooLong"));
+                        this.stock_market_key_status =
+                            Some(loc::t(loc::Key::StockMarketApiKeyTooLong).to_owned());
                         cx.notify();
                         return;
                     }
@@ -108,7 +109,8 @@ impl SettingsView {
                     if widgets::telemetry::has_dpapi_secret(secret_key)
                         && widgets::telemetry::read_dpapi_secret(secret_key).is_none()
                     {
-                        this.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                        this.stock_market_key_status =
+                            Some(loc::t(loc::Key::ErrorAiUsageApiKey).to_owned());
                         cx.notify();
                         return;
                     }
@@ -116,14 +118,15 @@ impl SettingsView {
                     this.settings.mark_stock_market_credentials_changed();
                     let len = this.stock_market_secret_buffer.encode_utf16().count();
                     this.stock_market_secret_selection = len..len;
-                    this.stock_market_key_status = Some(loc::t("SettingsUnsavedChanges"));
+                    this.stock_market_key_status =
+                        Some(loc::t(loc::Key::SettingsUnsavedChanges).to_owned());
                     this.auto_save(cx);
                 }),
             ))
             .child(button_with_state(
                 "stockmarket-api-key-clear",
                 t,
-                loc::t("AiUsageApiKeyClear"),
+                loc::t(loc::Key::AiUsageApiKeyClear),
                 ButtonVariant::Secondary,
                 (is_saved && settings_writable) || has_input,
                 cx.listener(move |this, _, _, cx| {
@@ -136,19 +139,20 @@ impl SettingsView {
                     this.stock_market_secret_buffer.clear();
                     this.stock_market_secret_selection = 0..0;
                     this.settings.mark_stock_market_credentials_changed();
-                    this.stock_market_key_status = Some(loc::t("SettingsUnsavedChanges"));
+                    this.stock_market_key_status =
+                        Some(loc::t(loc::Key::SettingsUnsavedChanges).to_owned());
                     this.auto_save(cx);
                 }),
             ));
         let description = self
             .stock_market_key_status
             .clone()
-            .unwrap_or_else(|| loc::t("StockMarketOptionalKeyDescription"));
+            .unwrap_or_else(|| loc::t(loc::Key::StockMarketOptionalKeyDescription).to_owned());
         self.setting_row(
             None,
             t,
             Some("\u{E8D7}"),
-            loc::t("StockMarketOptionalKeyTitle"),
+            loc::t(loc::Key::StockMarketOptionalKeyTitle),
             Some(description.into()),
             key_controls,
             SettingRowLayout::Inline,
@@ -204,10 +208,10 @@ impl SettingsView {
                 .clone()
                 .or_else(|| match catalog_status {
                     widgets::telemetry::SymbolCatalogStatus::Loading => {
-                        Some(loc::t("CryptoLoading"))
+                        Some(loc::t(loc::Key::CryptoLoading).to_owned())
                     }
                     widgets::telemetry::SymbolCatalogStatus::Failed => {
-                        Some(loc::t("StockMarketFailed"))
+                        Some(loc::t(loc::Key::StockMarketFailed).to_owned())
                     }
                     _ => None,
                 });
@@ -240,7 +244,7 @@ impl SettingsView {
             ticker_controls = ticker_controls.child(button(
                 "btn-stockmarket-catalog-retry",
                 t,
-                loc::t("AiUsageRefresh"),
+                loc::t(loc::Key::AiUsageRefresh),
                 ButtonVariant::Secondary,
                 cx.listener(|_, _, _, cx| {
                     widgets::telemetry::reload_stock_symbol_catalog();
@@ -256,7 +260,7 @@ impl SettingsView {
         let add_stock_btn = button_with_state(
             "btn-stockmarket-add-symbol",
             t,
-            loc::t("CurrencyAddPair"),
+            loc::t(loc::Key::CurrencyAddPair),
             ButtonVariant::Secondary,
             can_add_stock,
             cx.listener(move |this, _, _, cx| {
@@ -290,7 +294,12 @@ impl SettingsView {
 
         let refresh_options = [15_u32, 30, 60]
             .into_iter()
-            .map(|minutes| (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes))
+            .map(|minutes| {
+                (
+                    loc::t(loc::Key::MinutesShort.arg(&minutes.to_string())),
+                    minutes,
+                )
+            })
             .collect();
 
         let mut rows = vec![
@@ -299,7 +308,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E8C7}"),
-                loc::t("StockMarketExchange"),
+                loc::t(loc::Key::StockMarketExchange),
                 None,
                 self.enum_dropdown(
                     "stockmarket-exchange",
@@ -341,7 +350,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E8D7}"),
-                loc::t("StockMarketTicker"),
+                loc::t(loc::Key::StockMarketTicker),
                 symbol_description.map(SharedString::from),
                 ticker_controls,
                 SettingRowLayout::Inline,
@@ -351,7 +360,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E710}"),
-                loc::t("CryptoWatchlist"),
+                loc::t(loc::Key::CryptoWatchlist),
                 None,
                 add_stock_btn,
                 SettingRowLayout::Inline,
@@ -385,7 +394,7 @@ impl SettingsView {
                 .child(button(
                     SharedString::from(format!("btn-stockmarket-remove-{row}")),
                     t,
-                    loc::t("WidgetRemove"),
+                    loc::t(loc::Key::WidgetRemove),
                     ButtonVariant::Secondary,
                     cx.listener(move |this, _, _, cx| {
                         let mut extra = this.settings.stock_market_extra_symbols();
@@ -401,7 +410,7 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E8D7}"),
-                    format!("{} #{}", loc::t("StockMarketTicker"), row + 2),
+                    format!("{} #{}", loc::t(loc::Key::StockMarketTicker), row + 2),
                     None,
                     row_controls,
                     SettingRowLayout::Inline,
@@ -414,7 +423,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E895}"),
-                loc::t("CurrencyRefresh"),
+                loc::t(loc::Key::CurrencyRefresh),
                 None,
                 self.enum_dropdown(
                     "stockmarket-refresh",
@@ -442,13 +451,13 @@ impl SettingsView {
 
     fn edit_stock_market_symbol(&mut self, window: &Window, cx: &mut Context<Self>) {
         let current = self.settings.stock_market_symbol();
-        let title = loc::t("StockMarketTicker");
-        let hint = loc::t("StockMarketTickerDescription");
+        let title = loc::t(loc::Key::StockMarketTicker);
+        let hint = loc::t(loc::Key::StockMarketTickerDescription);
         let is_dark = self.is_dark();
         let owner = Self::window_hwnd(window);
         run_modal_then(
             cx,
-            move || prompt::ask_name(owner, is_dark, &title, &hint, &current),
+            move || prompt::ask_name(owner, is_dark, title, hint, &current),
             |this, entered, cx| {
                 let Some(symbol) = entered else {
                     return;
@@ -457,7 +466,8 @@ impl SettingsView {
                 let Some(symbol) =
                     widgets::telemetry::normalize_stock_symbol_for_exchange(&symbol, &exchange)
                 else {
-                    this.stock_market_symbol_status = Some(loc::t("StockMarketInvalidSymbol"));
+                    this.stock_market_symbol_status =
+                        Some(loc::t(loc::Key::StockMarketInvalidSymbol).to_owned());
                     cx.notify();
                     return;
                 };

@@ -700,6 +700,7 @@ impl DynamicIslandWindow {
         if self.settings.dynamic_island_auto_hide {
             self.refresh_visibility();
         }
+        self.retune_visibility_timer();
     }
 
     pub(crate) fn handle_lbutton_down(&mut self, mx_px: f32, my_px: f32) {
@@ -1094,9 +1095,13 @@ impl DynamicIslandWindow {
         let mx = ((point.x - window_x) as f32 / dpi) - origin_x;
         let header = self.header_layout();
         let rects = self.group_chip_rects(self.current_page, &header);
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
         rects
             .iter()
-            .find(|(_, rect)| mx < (rect.0 + rect.2) * 0.5)
+            .find(|(_, rect)| {
+                let mid = (rect.0 + rect.2) * 0.5;
+                if rtl { mx > mid } else { mx < mid }
+            })
             .map(|(index, _)| *index)
             .or_else(|| rects.last().map(|(index, _)| index + 1))
             .unwrap_or(self.page_ids.len())
@@ -1271,7 +1276,7 @@ impl DynamicIslandWindow {
                         self.hwnd,
                         self.is_dark,
                         title,
-                        &loc::t("StickyNoteNew"),
+                        loc::t(loc::Key::StickyNoteNew),
                         "",
                     )
                 };
@@ -1336,15 +1341,18 @@ impl DynamicIslandWindow {
             settings_ui::spawn_settings_window();
             return;
         };
-        let reset_label = loc::t("Reset");
-        let sound_label = loc::t_fmt("RadioSettings", &[&loc::t("LauncherSound")]);
-        let display_label = loc::t("DisplayOpenSettings");
-        let focus_label = loc::t("FocusMode");
+        let [reset_label, launcher_sound, display_label, focus_label] = loc::t([
+            loc::Key::Reset,
+            loc::Key::LauncherSound,
+            loc::Key::DisplayOpenSettings,
+            loc::Key::FocusMode,
+        ]);
+        let sound_label = loc::t(loc::Key::RadioSettings.arg(launcher_sound));
         let secondary_label = match registry::canonical_widget_id(&wid) {
-            "stopwatch" | "countdown" | "focus" => Some(reset_label.as_str()),
+            "stopwatch" | "countdown" | "focus" => Some(reset_label),
             "audio" => Some(sound_label.as_str()),
-            "brightness" => Some(display_label.as_str()),
-            "quicksettings" => Some(focus_label.as_str()),
+            "brightness" => Some(display_label),
+            "quicksettings" => Some(focus_label),
             _ => None,
         };
         let position = self

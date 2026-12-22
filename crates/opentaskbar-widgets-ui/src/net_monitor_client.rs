@@ -12,7 +12,7 @@ use opentaskbar_platform::net_monitor::setup::{self, SetupAction};
 use opentaskbar_platform::net_monitor::{SnapshotReader, build_id};
 
 use opentaskbar_widgets::telemetry::{
-    AppTrafficRow, AppTrafficTracker, TrafficWindow, identify_traffic_process,
+    AppIdentity, AppTrafficRow, AppTrafficTracker, TrafficWindow, identify_traffic_process,
 };
 
 /// Widget setting that turns the per-application list on.
@@ -115,11 +115,70 @@ fn after_job(result: JobResult, install_if_missing: bool) -> Step {
     }
 }
 
+/// One completed background read of the helper's section.
+struct ReadDone {
+    /// False when the helper's instance mutex or its section is gone.
+    running: bool,
+    /// Build of the decoded snapshot; `None` when no consistent snapshot was read.
+    build: Option<u64>,
+    samples: Vec<(u32, u64, u64)>,
+    /// `identities[i]` belongs to `samples[i]`.
+    identities: Vec<AppIdentity>,
+}
+
+impl ReadDone {
+    fn not_running() -> Self {
+        Self {
+            running: false,
+            build: None,
+            samples: Vec::new(),
+            identities: Vec::new(),
+        }
+    }
+}
+
+/// Reads the helper's snapshot and resolves every process identity; runs on a
+/// short-lived worker so the UI thread never does the per-process
+/// `OpenProcess`/`QueryFullProcessImageNameW` lookups. The section is opened
+/// per read, so a restarted helper is picked up without a stale mapping.
+fn read_helper() -> ReadDone {
+    if !setup::is_running() {
+        return ReadDone::not_running();
+    }
+    let Some(mut reader) = SnapshotReader::open() else {
+        return ReadDone::not_running();
+    };
+    let Some(snapshot) = reader.read() else {
+        return ReadDone {
+            running: true,
+            build: None,
+            samples: Vec::new(),
+            identities: Vec::new(),
+        };
+    };
+    let samples: Vec<(u32, u64, u64)> = snapshot
+        .processes
+        .iter()
+        .map(|process| (process.pid, process.received, process.sent))
+        .collect();
+    let identities = samples
+        .iter()
+        .map(|&(pid, _, _)| identify_traffic_process(pid))
+        .collect();
+    ReadDone {
+        running: true,
+        build: Some(snapshot.build),
+        samples,
+        identities,
+    }
+}
+
 /// Per-application traffic for the NetSpeed flyout.
 pub struct NetMonitorClient {
     status: NetMonitorStatus,
     job: Option<Receiver<JobResult>>,
-    reader: Option<SnapshotReader>,
+    /// In-flight background read; the tracker is updated when it lands.
+    read_job: Option<Receiver<ReadDone>>,
     tracker: AppTrafficTracker,
     start_deadline: Option<Instant>,
     last_read: Option<Instant>,
@@ -138,7 +197,7 @@ impl Default for NetMonitorClient {
         Self {
             status: NetMonitorStatus::Idle,
             job: None,
-            reader: None,
+            read_job: None,
             tracker: AppTrafficTracker::default(),
             start_deadline: None,
             last_read: None,
@@ -189,6 +248,7 @@ impl NetMonitorClient {
             self.run(Job::Check, now);
         }
         self.finish_job(now);
+        self.finish_read(now);
         if matches!(
             self.status,
             NetMonitorStatus::Starting | NetMonitorStatus::Running
@@ -231,7 +291,9 @@ impl NetMonitorClient {
     }
 
     fn forget_helper(&mut self) {
-        self.reader = None;
+        // A read still in flight is abandoned: its worker drops the snapshot
+        // when the receiver is gone.
+        self.read_job = None;
         self.tracker = AppTrafficTracker::default();
         self.start_deadline = None;
         self.last_read = None;
@@ -287,23 +349,58 @@ impl NetMonitorClient {
         }
     }
 
+    /// Starts one background read unless one is already in flight.
     fn read(&mut self, now: Instant) {
-        if self.reader.is_none() {
-            self.reader = SnapshotReader::open();
+        if self.read_job.is_some() {
+            return;
         }
-        // The section outlives the helper while the dock maps it, so a vanished
-        // instance mutex is what tells that the helper exited.
-        let snapshot = match self.reader.as_mut() {
-            Some(reader) if setup::is_running() => reader.read(),
-            _ => {
-                self.helper_missing(now);
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("opentaskbar-net-read".to_owned())
+            .spawn(move || {
+                // A dropped receiver means the helper was forgotten meanwhile.
+                let _: Result<(), _> = sender.send(read_helper());
+            });
+        match spawned {
+            Ok(_) => self.read_job = Some(receiver),
+            Err(error) => {
+                log::warn(format!(
+                    "Network monitor read worker did not start: {error}"
+                ));
+                // Keep the widget updating: read on this thread as before.
+                let done = read_helper();
+                self.apply_read(now, done);
+            }
+        }
+    }
+
+    /// Applies a background read that has landed, if any.
+    fn finish_read(&mut self, now: Instant) {
+        let Some(job) = &self.read_job else {
+            return;
+        };
+        let done = match job.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.read_job = None;
+                log::warn("Network monitor read worker exited without a result.");
                 return;
             }
         };
+        self.read_job = None;
+        self.apply_read(now, done);
+    }
+
+    fn apply_read(&mut self, now: Instant, done: ReadDone) {
+        if !done.running {
+            self.helper_missing(now);
+            return;
+        }
         // A section that never decodes was written by a helper speaking another
         // protocol; one that decodes may still come from another version.
-        let foreign = match &snapshot {
-            Some(snapshot) => snapshot.build != build_id(),
+        let foreign = match done.build {
+            Some(build) => build != build_id(),
             None => self.start_deadline.is_some_and(|at| now >= at),
         };
         if foreign {
@@ -313,22 +410,17 @@ impl NetMonitorClient {
             self.status = NetMonitorStatus::NeedsUpdate;
             return;
         }
-        let Some(snapshot) = snapshot else {
+        if done.build.is_none() {
             return;
-        };
+        }
         self.status = NetMonitorStatus::Running;
         self.start_deadline = None;
         self.last_read = Some(now);
-        let samples: Vec<(u32, u64, u64)> = snapshot
-            .processes
-            .iter()
-            .map(|process| (process.pid, process.received, process.sent))
-            .collect();
-        self.tracker.update(now, &samples, identify_traffic_process);
+        self.tracker
+            .update_with_identities(now, &done.samples, &done.identities);
     }
 
     fn helper_missing(&mut self, now: Instant) {
-        self.reader = None;
         match self.status {
             NetMonitorStatus::Starting
                 if self.job.is_none() && self.start_deadline.is_some_and(|at| now >= at) =>

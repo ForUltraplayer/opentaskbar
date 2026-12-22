@@ -7,7 +7,8 @@
 //! - Friendly names & internal-panel detection: CCD `QueryDisplayConfig` /
 //!   `DisplayConfigGetDeviceInfo`.
 //! - Internal laptop / integrated panels: official COM WMI (`ROOT\WMI`
-//!   `WmiMonitorBrightness` and `WmiMonitorBrightnessMethods`) on `ComApartment::mta()`.
+//!   `WmiMonitorBrightness` and `WmiMonitorBrightnessMethods`) over one cached
+//!   per-thread `ComApartment::mta()` connection.
 //! - Zero kernel drivers, zero `powershell.exe` / `wmic.exe` child processes, and
 //!   zero `Win32_System_Ole` dependency bloat.
 //!
@@ -15,6 +16,7 @@
 //! background worker thread (`"otb-brightness"`) with per-monitor write coalescing,
 //! echo suppression, and display-change debouncing so UI/render threads stay lock-free.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::fmt;
@@ -76,6 +78,11 @@ const REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 
 /// Pause before retrying a transient DDC/CI `SetMonitorBrightness` I2C NACK.
 const DDC_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+/// Upper bound for confirming the brightness worker exited during teardown.
+/// The generation bump makes it leave at its next checkpoint; the deadline
+/// only covers an in-flight DDC/CI call, after which it is detached.
+const BRIGHTNESS_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Upper bound on physical monitors per `HMONITOR` (matches `hud_monitor.rs`).
 const MAX_PHYSICAL_MONITORS: usize = 8;
@@ -479,7 +486,6 @@ pub struct Win32BrightnessBackend {
 
 impl BrightnessBackend for Win32BrightnessBackend {
     fn enumerate_monitors(&self) -> Vec<MonitorBrightness> {
-        let _com = ComApartment::mta();
         let wmi_entries = query_wmi_brightness().unwrap_or_default();
         let mut wmi_used = vec![false; wmi_entries.len()];
         let ccd_map = query_ccd_displays();
@@ -669,7 +675,6 @@ impl BrightnessBackend for Win32BrightnessBackend {
             guard.get(&id_key).cloned()
         };
         if let Some(instance_name) = wmi_instance {
-            let _com = ComApartment::mta();
             return set_wmi_brightness(&instance_name, clamped_level);
         }
         if id_key.starts_with("wmi:") {
@@ -1289,113 +1294,187 @@ fn connect_wmi_root_wmi() -> Result<IWbemServices, BrightnessError> {
     Ok(services)
 }
 
+/// One `ROOT\WMI` connection kept for the lifetime of the calling thread.
+///
+/// WMI proxies are apartment-bound, so the connection owns the COM
+/// initialization that created it. Field order matters: the proxy must be
+/// released before the apartment uninitializes.
+struct WmiConnection {
+    services: IWbemServices,
+    _apartment: ComApartment,
+}
+
+impl WmiConnection {
+    fn connect() -> Result<Self, BrightnessError> {
+        let apartment = ComApartment::mta().ok_or(BrightnessError::WmiUnavailable)?;
+        let services = connect_wmi_root_wmi()?;
+        Ok(Self {
+            services,
+            _apartment: apartment,
+        })
+    }
+}
+
+thread_local! {
+    /// The brightness worker reuses one connection instead of reconnecting for
+    /// every query and every debounced write. It lives and dies with the thread
+    /// (see [`release_wmi_connection`]) and is discarded after a failed
+    /// operation so the next one reconnects.
+    static WMI_CONNECTION: RefCell<Option<WmiConnection>> = const { RefCell::new(None) };
+}
+
+/// Runs `op` against a cached value, connecting on first use and discarding the
+/// cached value when `op` fails so the next call reconnects.
+fn with_cached<T, U, E>(
+    slot: &mut Option<T>,
+    connect: impl FnOnce() -> Result<T, E>,
+    op: impl FnOnce(&T) -> Result<U, E>,
+) -> Result<U, E> {
+    let result = if let Some(value) = slot {
+        op(value)
+    } else {
+        let value = connect()?;
+        let result = op(&value);
+        *slot = Some(value);
+        result
+    };
+    if result.is_err() {
+        *slot = None;
+    }
+    result
+}
+
+fn with_wmi_services<U>(
+    op: impl FnOnce(&IWbemServices) -> Result<U, BrightnessError>,
+) -> Result<U, BrightnessError> {
+    WMI_CONNECTION.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        with_cached(&mut slot, WmiConnection::connect, |connection| {
+            op(&connection.services)
+        })
+    })
+}
+
+/// Drops this thread's cached WMI connection (and its COM apartment) before the
+/// thread exits or tears its apartment down.
+fn release_wmi_connection() {
+    WMI_CONNECTION.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            *guard = None;
+        }
+    });
+}
+
 fn query_wmi_brightness() -> Result<Vec<WmiMonitorEntry>, BrightnessError> {
-    let services = connect_wmi_root_wmi()?;
-    let flags = WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
+    with_wmi_services(|services| {
+        let flags =
+            WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
 
-    // SAFETY: `services` is connected with proxy blanket configured; query strings are valid BSTRs.
-    let enumerator: IEnumWbemClassObject = unsafe {
-        services.ExecQuery(
-            &BSTR::from("WQL"),
-            &BSTR::from("SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness"),
-            flags,
-            None,
-        )
-    }
-    .map_err(|_| BrightnessError::WmiUnavailable)?;
-
-    let mut entries = Vec::new();
-    loop {
-        let mut objects: [Option<IWbemClassObject>; 1] = [None];
-        let mut returned = 0u32;
-        // Bounded 3 s timeout so a stalled WMI provider cannot hang the brightness worker indefinitely.
-        // SAFETY: `objects` has length 1 and `returned` is a valid out-pointer.
-        let hr = unsafe { enumerator.Next(3_000, &mut objects, &raw mut returned) };
-        if hr.is_err() || returned == 0 {
-            break;
+        // SAFETY: `services` is connected with proxy blanket configured; query strings are valid BSTRs.
+        let enumerator: IEnumWbemClassObject = unsafe {
+            services.ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from("SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness"),
+                flags,
+                None,
+            )
         }
-        let Some(obj) = objects[0].take() else {
-            break;
-        };
-        let instance = wbem_get(&obj, w!("InstanceName"))
-            .ok()
-            .and_then(|v| v.as_string());
-        let brightness = wbem_get(&obj, w!("CurrentBrightness"))
-            .ok()
-            .and_then(|v| v.as_u8());
-        if let (Some(instance_name), Some(brightness)) = (instance, brightness)
-            && !instance_name.trim().is_empty()
-        {
-            entries.push(WmiMonitorEntry {
-                instance_name,
-                brightness: brightness.min(100),
-            });
-        }
-    }
+        .map_err(|_| BrightnessError::WmiUnavailable)?;
 
-    Ok(entries)
+        let mut entries = Vec::new();
+        loop {
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let mut returned = 0u32;
+            // Bounded 3 s timeout so a stalled WMI provider cannot hang the brightness worker indefinitely.
+            // SAFETY: `objects` has length 1 and `returned` is a valid out-pointer.
+            let hr = unsafe { enumerator.Next(3_000, &mut objects, &raw mut returned) };
+            if hr.is_err() || returned == 0 {
+                break;
+            }
+            let Some(obj) = objects[0].take() else {
+                break;
+            };
+            let instance = wbem_get(&obj, w!("InstanceName"))
+                .ok()
+                .and_then(|v| v.as_string());
+            let brightness = wbem_get(&obj, w!("CurrentBrightness"))
+                .ok()
+                .and_then(|v| v.as_u8());
+            if let (Some(instance_name), Some(brightness)) = (instance, brightness)
+                && !instance_name.trim().is_empty()
+            {
+                entries.push(WmiMonitorEntry {
+                    instance_name,
+                    brightness: brightness.min(100),
+                });
+            }
+        }
+
+        Ok(entries)
+    })
 }
 
 fn set_wmi_brightness(instance_name: &str, level: u8) -> Result<(), BrightnessError> {
-    let services = connect_wmi_root_wmi()?;
-    let mut class_obj: Option<IWbemClassObject> = None;
+    with_wmi_services(|services| {
+        let mut class_obj: Option<IWbemClassObject> = None;
 
-    // SAFETY: `services` is a live WMI connection; `class_obj` is a valid out-pointer.
-    unsafe {
-        services.GetObject(
-            &BSTR::from("WmiMonitorBrightnessMethods"),
-            WBEM_GENERIC_FLAG_TYPE(0),
-            None,
-            Some(&raw mut class_obj),
-            None,
-        )
-    }
-    .map_err(|_| BrightnessError::WmiUnavailable)?;
-    let class_obj = class_obj.ok_or(BrightnessError::WmiUnavailable)?;
+        // SAFETY: `services` is a live WMI connection; `class_obj` is a valid out-pointer.
+        unsafe {
+            services.GetObject(
+                &BSTR::from("WmiMonitorBrightnessMethods"),
+                WBEM_GENERIC_FLAG_TYPE(0),
+                None,
+                Some(&raw mut class_obj),
+                None,
+            )
+        }
+        .map_err(|_| BrightnessError::WmiUnavailable)?;
+        let class_obj = class_obj.ok_or(BrightnessError::WmiUnavailable)?;
 
-    let mut in_sig: Option<IWbemClassObject> = None;
-    // SAFETY: `class_obj` is a live WMI class definition; `in_sig` is a valid out-pointer.
-    unsafe {
-        class_obj.GetMethod(
-            w!("WmiSetBrightness"),
-            0,
-            &raw mut in_sig,
-            std::ptr::null_mut(),
-        )
-    }
-    .map_err(|_| BrightnessError::WmiUnavailable)?;
-    let in_sig = in_sig.ok_or(BrightnessError::WmiUnavailable)?;
+        let mut in_sig: Option<IWbemClassObject> = None;
+        // SAFETY: `class_obj` is a live WMI class definition; `in_sig` is a valid out-pointer.
+        unsafe {
+            class_obj.GetMethod(
+                w!("WmiSetBrightness"),
+                0,
+                &raw mut in_sig,
+                std::ptr::null_mut(),
+            )
+        }
+        .map_err(|_| BrightnessError::WmiUnavailable)?;
+        let in_sig = in_sig.ok_or(BrightnessError::WmiUnavailable)?;
 
-    // SAFETY: `in_sig` is a live method input parameter class.
-    let in_params = unsafe { in_sig.SpawnInstance(0) }
-        .map_err(|e| BrightnessError::IoFailed(format!("WMI SpawnInstance failed: {e}")))?;
+        // SAFETY: `in_sig` is a live method input parameter class.
+        let in_params = unsafe { in_sig.SpawnInstance(0) }
+            .map_err(|e| BrightnessError::IoFailed(format!("WMI SpawnInstance failed: {e}")))?;
 
-    wbem_put(&in_params, w!("Timeout"), &RawVariant::from_i32(0))
-        .map_err(|hr| BrightnessError::IoFailed(format!("WMI Put(Timeout) failed: {hr:?}")))?;
-    wbem_put(
-        &in_params,
-        w!("Brightness"),
-        &RawVariant::from_u8(level.min(100)),
-    )
-    .map_err(|hr| BrightnessError::IoFailed(format!("WMI Put(Brightness) failed: {hr:?}")))?;
-
-    let object_path = BSTR::from(format!(
-        "WmiMonitorBrightnessMethods.InstanceName='{}'",
-        escape_wql_string(instance_name)
-    ));
-    // SAFETY: `object_path`, method name, and `in_params` are valid for the synchronous `ExecMethod` call.
-    unsafe {
-        services.ExecMethod(
-            &object_path,
-            &BSTR::from("WmiSetBrightness"),
-            WBEM_GENERIC_FLAG_TYPE(0),
-            None,
+        wbem_put(&in_params, w!("Timeout"), &RawVariant::from_i32(0))
+            .map_err(|hr| BrightnessError::IoFailed(format!("WMI Put(Timeout) failed: {hr:?}")))?;
+        wbem_put(
             &in_params,
-            None,
-            None,
+            w!("Brightness"),
+            &RawVariant::from_u8(level.min(100)),
         )
-    }
-    .map_err(|e| BrightnessError::IoFailed(format!("WMI WmiSetBrightness failed: {e}")))
+        .map_err(|hr| BrightnessError::IoFailed(format!("WMI Put(Brightness) failed: {hr:?}")))?;
+
+        let object_path = BSTR::from(format!(
+            "WmiMonitorBrightnessMethods.InstanceName='{}'",
+            escape_wql_string(instance_name)
+        ));
+        // SAFETY: `object_path`, method name, and `in_params` are valid for the synchronous `ExecMethod` call.
+        unsafe {
+            services.ExecMethod(
+                &object_path,
+                &BSTR::from("WmiSetBrightness"),
+                WBEM_GENERIC_FLAG_TYPE(0),
+                None,
+                &in_params,
+                None,
+                None,
+            )
+        }
+        .map_err(|e| BrightnessError::IoFailed(format!("WMI WmiSetBrightness failed: {e}")))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1864,9 +1943,21 @@ impl Drop for BrightnessController {
             state.on_complete.clear();
         }
         self.inner.wake.notify_all();
-        // Detach the join handle on Drop so UI teardown is never blocked by an in-flight I2C call.
-        let mut worker_guard = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = worker_guard.take();
+        // The generation bump makes the worker leave at its next checkpoint, but
+        // an in-flight DDC/CI call can take seconds: confirm the exit within a
+        // short deadline, then detach so UI teardown is never blocked by I2C.
+        let handle = self
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle
+            && !opentaskbar_core::threads::join_with_deadline(handle, BRIGHTNESS_JOIN_TIMEOUT)
+        {
+            log::warn(
+                "otb-brightness worker did not stop within the teardown deadline; detaching.",
+            );
+        }
     }
 }
 
@@ -1909,6 +2000,12 @@ enum WorkerAction {
 }
 
 fn worker_loop(shared: &ControllerShared, my_gen: u64) {
+    worker_loop_inner(shared, my_gen);
+    // The cached ROOT\WMI connection is bound to this worker's apartment.
+    release_wmi_connection();
+}
+
+fn worker_loop_inner(shared: &ControllerShared, my_gen: u64) {
     loop {
         let action = next_worker_action(shared, my_gen);
         match action {

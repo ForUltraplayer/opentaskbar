@@ -867,18 +867,22 @@ unsafe extern "system" fn menu_wnd_proc(
                     }
                     invalidate_active = true;
                 }
-                MenuKeyAction::Left => unsafe {
-                    let session = &mut *session_ptr;
-                    if let Some(last_level) = session.submenus.len().checked_sub(1) {
-                        let parent_idx = session.submenus[last_level].parent_idx;
-                        session.close_submenus_from(last_level);
-                        if let Some(parent) = session.pane_ptr_at_depth(last_level).as_ref() {
-                            parent.announce_row_focus(parent_idx);
+                MenuKeyAction::Left | MenuKeyAction::Right => {
+                    let rtl = crate::direction::direction().is_rtl();
+                    let close_submenu = (action == MenuKeyAction::Left) != rtl;
+                    if close_submenu {
+                        unsafe {
+                            let session = &mut *session_ptr;
+                            if let Some(last_level) = session.submenus.len().checked_sub(1) {
+                                let parent_idx = session.submenus[last_level].parent_idx;
+                                session.close_submenus_from(last_level);
+                                if let Some(parent) = session.pane_ptr_at_depth(last_level).as_ref()
+                                {
+                                    parent.announce_row_focus(parent_idx);
+                                }
+                            }
                         }
-                    }
-                },
-                MenuKeyAction::Right => {
-                    if let Some(idx) = cursor
+                    } else if let Some(idx) = cursor
                         && let Some(MenuEntry::Submenu { items, .. }) = entries.get(idx)
                     {
                         let items = items.clone();

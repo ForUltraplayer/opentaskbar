@@ -66,6 +66,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::paths;
 use opentaskbar_core::settings::{DockSettings, save_to, settings_path, try_load_from};
+use opentaskbar_core::threads::WorkerSlot;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -75,9 +76,12 @@ use opentaskbar_design::widget_pack::parse_json_lenient;
 use opentaskbar_platform::{pins, toast};
 use opentaskbar_ui::chip_spec::WidgetIcon;
 use opentaskbar_ui::flyout::{BarTone, FlyoutBlock, FlyoutSpec};
+use std::borrow::Cow;
 
 use super::catalog_ops::setting_value;
-use super::registry::{HardwareNeed, ShrinkPriority, WIDGET_CATEGORIES, WidgetDescriptor};
+use super::registry::{
+    HardwareNeed, ShrinkPriority, WIDGET_CATEGORIES, WidgetDescriptor, WidgetDescriptorHandle,
+};
 use super::widget_icons::{resolve_widget_icon, safe_id};
 
 pub const ID_PREFIX: &str = "custom:";
@@ -232,7 +236,6 @@ struct SidecarState {
 struct Sidecar {
     state: Mutex<SidecarState>,
     snapshot: RwLock<CustomSnapshot>,
-    in_flight: AtomicBool,
     seq: AtomicU64,
     /// Incremented whenever a request is invalidated (timeout, manifest change, removal).
     /// Replies from an older generation are discarded instead of overwriting a newer snapshot.
@@ -243,8 +246,11 @@ struct Sidecar {
     active_token: AtomicU64,
     /// Unix millis of the last completed attempt (for backoff).
     attempt_ms: AtomicU64,
-    /// Poll/click requests waiting for the shared single worker slot.
+    /// Poll/click requests waiting for the sidecar's single request worker.
     pending: Mutex<VecDeque<(String, CustomWidgetSpec, RequestKind)>>,
+    /// Whether the sidecar's request worker is running. One long-lived worker drains
+    /// `pending`, so a 5 s poll no longer spawns a fresh OS thread every time.
+    worker_running: AtomicBool,
 }
 
 impl Sidecar {
@@ -256,18 +262,17 @@ impl Sidecar {
                 pipes: None,
             }),
             snapshot: RwLock::new(CustomSnapshot::default()),
-            in_flight: AtomicBool::new(false),
             seq: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             failures: AtomicU32::new(0),
             active_token: AtomicU64::new(0),
             attempt_ms: AtomicU64::new(0),
             pending: Mutex::new(VecDeque::new()),
+            worker_running: AtomicBool::new(false),
         }
     }
 
-    /// Kills the current child and discards every reply that belongs to it. `in_flight` is
-    /// deliberately left alone: only the request's RAII guard may clear it.
+    /// Kills the current child and discards every reply that belongs to it.
     fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.active_token.store(0, Ordering::Release);
@@ -282,25 +287,6 @@ impl Sidecar {
         }
         self.failures.store(0, Ordering::Relaxed);
         self.attempt_ms.store(0, Ordering::Relaxed);
-    }
-}
-
-/// Clears `in_flight` when a request worker exits — the only writer of that flag.
-struct InFlightGuard(Arc<Sidecar>);
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        self.0.in_flight.store(false, Ordering::Release);
-        // Hand the worker slot to the next queued request (if any) without blocking.
-        let next = self
-            .0
-            .pending
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.pop_front());
-        if let Some((id, spec, kind)) = next {
-            dispatch(&self.0, id, spec, kind);
-        }
     }
 }
 
@@ -322,7 +308,7 @@ impl Drop for Sidecar {
 
 #[derive(Default)]
 struct CustomRegistry {
-    descriptors: Arc<Vec<&'static WidgetDescriptor>>,
+    descriptors: Arc<Vec<WidgetDescriptorHandle>>,
     specs: HashMap<String, CustomWidgetSpec>,
     /// True once the widget folder has been scanned; an empty folder is not scanned again
     /// until an explicit `reload()` (the 1 Hz runtime tick used to re-scan forever).
@@ -349,10 +335,6 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn write_recover<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn leak(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
 }
 
 fn now_ms() -> u64 {
@@ -683,10 +665,10 @@ fn parse_manifest(
 
 fn descriptor_for(spec: &CustomWidgetSpec) -> WidgetDescriptor {
     WidgetDescriptor {
-        id: leak(spec.id.clone()),
-        name: leak(spec.name.clone()),
-        name_key: leak(spec.name.clone()),
-        category: spec.category,
+        id: Cow::Owned(spec.id.clone()),
+        name: Cow::Owned(spec.name.clone()),
+        name_key: Cow::Owned(spec.name.clone()),
+        category: Cow::Borrowed(spec.category),
         width_dips: spec.width,
         catalog: true,
         dock_descriptor: true,
@@ -715,9 +697,14 @@ pub fn approved_hash(settings: &DockSettings, id: &str) -> Option<String> {
 
 /// Whether the currently loaded manifest is still the one the user approved.
 pub fn is_approved(id: &str, settings: &DockSettings) -> bool {
-    spec(id).is_some_and(|s| {
-        approved_hash(settings, id).is_some_and(|approved| approved == s.manifest_hash)
-    })
+    registry_read()
+        .and_then(|registry| {
+            registry
+                .specs
+                .get(id)
+                .map(|spec| spec.manifest_hash.clone())
+        })
+        .is_some_and(|hash| approved_hash(settings, id).is_some_and(|approved| approved == hash))
 }
 
 /// Records approval for the widget's current manifest hash.
@@ -737,8 +724,8 @@ pub fn approve(settings: &mut DockSettings, id: &str) -> bool {
 }
 
 /// Scans the widget folder and replaces the in-memory registry. Unchanged
-/// manifests reuse their existing leaked descriptors, so repeated Reloads do
-/// not leak.
+/// manifests reuse their existing owned descriptors, so repeated reloads keep
+/// stable handles without leaking old generations.
 /// Descriptor fields that affect rendering; the manifest hash is deliberately not among them.
 fn descriptor_matches(spec: &CustomWidgetSpec, descriptor: &WidgetDescriptor) -> bool {
     descriptor.id == spec.id
@@ -812,21 +799,21 @@ pub fn reload() -> usize {
                 continue;
             };
             let id = parsed.id.clone();
-            // Reuse the leaked descriptor for unchanged metadata; keep the *newly resolved*
+            // Reuse the owned descriptor for unchanged metadata; keep the *newly resolved*
             // root so a moved widget folder no longer points at the old directory.
             descriptors.push(
                 old_descriptors
                     .iter()
                     .find(|d| descriptor_matches(&parsed, d))
-                    .copied()
-                    .unwrap_or_else(|| Box::leak(Box::new(descriptor_for(&parsed)))),
+                    .cloned()
+                    .unwrap_or_else(|| WidgetDescriptorHandle::owned(descriptor_for(&parsed))),
             );
             specs.insert(id, parsed);
         }
     }
     let count = specs.len();
     // A changed hash means the user must approve new code. Kill the old child now so approval
-    // cannot silently keep running the previous exec (and clear its snapshot/backoff/in_flight).
+    // cannot silently keep running the previous exec (and clear its snapshot/backoff state).
     let restarted: Vec<String> = specs
         .iter()
         .filter(|(_, spec)| hash_changed(&old, spec))
@@ -905,23 +892,63 @@ fn ensure_loaded() {
     }
 }
 
-/// Arc snapshot of descriptors, for callers that keep the list alive.
-pub fn descriptors_arc() -> Arc<Vec<&'static WidgetDescriptor>> {
+/// One read snapshot of the registry, scanning the widget folder first when it
+/// has never been loaded.
+///
+/// Callers derive every field they need from this single guard instead of
+/// taking the `RwLock` again per accessor; nothing is cached across calls, so a
+/// reload is observed by the next snapshot.
+fn registry_read() -> Option<std::sync::RwLockReadGuard<'static, CustomRegistry>> {
+    let guard = REGISTRY.read().ok()?;
+    if guard.loaded {
+        return Some(guard);
+    }
+    drop(guard);
     ensure_loaded();
-    REGISTRY
-        .read()
-        .map(|r| Arc::clone(&r.descriptors))
+    REGISTRY.read().ok()
+}
+
+/// Arc snapshot of descriptors, for callers that keep the list alive.
+pub fn descriptors_arc() -> Arc<Vec<WidgetDescriptorHandle>> {
+    registry_read()
+        .map(|registry| Arc::clone(&registry.descriptors))
         .unwrap_or_default()
 }
 
-/// Descriptor list for the catalog and dock layout (cheap pointer-vector clone).
-pub fn descriptors() -> Vec<&'static WidgetDescriptor> {
-    descriptors_arc().as_ref().clone()
+/// Iterator over one owner-carrying descriptor generation.
+///
+/// The `Arc<Vec<…>>` keeps the generation alive for the iterator lifetime. Each
+/// yielded dynamic descriptor clones only its matched `Arc`; the vector itself
+/// is never copied just to scan or build a catalog snapshot.
+pub(crate) fn descriptor_iter() -> impl Iterator<Item = WidgetDescriptorHandle> {
+    struct SnapshotIter {
+        snapshot: Arc<Vec<WidgetDescriptorHandle>>,
+        index: usize,
+    }
+
+    impl Iterator for SnapshotIter {
+        type Item = WidgetDescriptorHandle;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            let descriptor = self.snapshot.get(self.index).cloned();
+            self.index = self.index.saturating_add(1);
+            descriptor
+        }
+    }
+
+    SnapshotIter {
+        snapshot: descriptors_arc(),
+        index: 0,
+    }
+}
+
+/// Descriptor list for callers that explicitly need an owned `Vec`.
+pub fn descriptors() -> Vec<WidgetDescriptorHandle> {
+    descriptor_iter().collect()
 }
 
 pub fn spec(id: &str) -> Option<CustomWidgetSpec> {
-    ensure_loaded();
-    REGISTRY.read().ok().and_then(|r| r.specs.get(id).cloned())
+    registry_read().and_then(|registry| registry.specs.get(id).cloned())
 }
 
 pub fn is_custom(id: &str) -> bool {
@@ -953,7 +980,7 @@ pub fn display_name(id: &str) -> String {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')
                     {
-                        loc::t(&s.name)
+                        loc::t(&s.name).to_owned()
                     } else {
                         s.name.clone()
                     }
@@ -1054,7 +1081,7 @@ fn ensure_child_with_stderr_spawner(
     spawn_stderr: impl FnOnce(&str, std::process::ChildStderr) -> std::io::Result<()>,
 ) -> Result<(), String> {
     if user_widgets_untrusted() {
-        return Err(loc::t("SystemDataUnavailable"));
+        return Err(loc::t(loc::Key::SystemDataUnavailable).to_owned());
     }
     if let Some(child) = state.child.as_mut()
         && child.try_wait().ok().flatten().is_none()
@@ -1104,7 +1131,7 @@ fn ensure_child_with_stderr_spawner(
         .and_then(|child| child.stdin.take())
         .ok_or_else(|| {
             terminate(state);
-            loc::t("CustomWidgetStdinUnavailable")
+            loc::t(loc::Key::CustomWidgetStdinUnavailable)
         })?;
     let stdout = state
         .child
@@ -1112,7 +1139,7 @@ fn ensure_child_with_stderr_spawner(
         .and_then(|child| child.stdout.take())
         .ok_or_else(|| {
             terminate(state);
-            loc::t("CustomWidgetStdoutUnavailable")
+            loc::t(loc::Key::CustomWidgetStdoutUnavailable)
         })?;
     if let Some(stderr) = state.child.as_mut().and_then(|child| child.stderr.take())
         && let Err(error) = spawn_stderr(id, stderr)
@@ -1301,10 +1328,10 @@ fn read_reply_line(stdout: &mut BufReader<ChildStdout>) -> Result<String, String
         .read_until(b'\n', &mut bytes)
         .map_err(|e| e.to_string())?;
     if read == 0 {
-        return Err(loc::t("CustomWidgetStdoutClosed"));
+        return Err(loc::t(loc::Key::CustomWidgetStdoutClosed).to_owned());
     }
     if !bytes.ends_with(b"\n") {
-        return Err(loc::t("CustomWidgetReplyTooLong"));
+        return Err(loc::t(loc::Key::CustomWidgetReplyTooLong).to_owned());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1326,7 +1353,7 @@ fn request(
     let mut line = command.clone();
     let object = line
         .as_object_mut()
-        .ok_or_else(|| loc::t("CustomWidgetCommandNotObject"))?;
+        .ok_or_else(|| loc::t(loc::Key::CustomWidgetCommandNotObject))?;
     object.insert("protocol".to_owned(), Value::from(PROTOCOL_VERSION));
     object.insert("seq".to_owned(), Value::from(seq));
 
@@ -1335,12 +1362,12 @@ fn request(
         let mut state = sidecar
             .state
             .lock()
-            .map_err(|_| loc::t("CustomWidgetLockPoisoned"))?;
+            .map_err(|_| loc::t(loc::Key::CustomWidgetLockPoisoned))?;
         ensure_child(id, spec, &mut state)?;
         state
             .pipes
             .take()
-            .ok_or_else(|| loc::t("CustomWidgetBusy"))?
+            .ok_or_else(|| loc::t(loc::Key::CustomWidgetBusy))?
     };
 
     let result = (|| -> Result<Value, String> {
@@ -1392,7 +1419,7 @@ fn request(
                 break;
             }
         }
-        Err(loc::t("CustomWidgetNoReply"))
+        Err(loc::t(loc::Key::CustomWidgetNoReply).to_owned())
     })();
 
     if result.is_err()
@@ -1435,7 +1462,7 @@ fn expire_request(sidecar: &Sidecar, token: u64, generation: u64, kind: RequestK
         && let Ok(mut snapshot) = sidecar.snapshot.write()
         && sidecar.generation.load(Ordering::Acquire) == next_generation
     {
-        snapshot.error = Some(loc::t("CustomWidgetPollTimeout"));
+        snapshot.error = Some(loc::t(loc::Key::CustomWidgetPollTimeout).to_owned());
     }
 }
 
@@ -1467,15 +1494,21 @@ impl PartialOrd for WatchdogEntry {
     }
 }
 
+/// Commands accepted by the shared watchdog worker.
+enum WatchdogCommand {
+    Entry(WatchdogEntry),
+    Shutdown,
+}
+
 /// Sender into the shared watchdog worker; `None` only when its thread failed to spawn.
-static WATCHDOG_TX: OnceLock<Option<mpsc::SyncSender<WatchdogEntry>>> = OnceLock::new();
+static WATCHDOG_TX: OnceLock<Option<WorkerSlot<WatchdogCommand>>> = OnceLock::new();
 
 /// The single persistent deadline worker. Every dispatched request used to spawn its own
 /// 10 s sleeping OS thread; with three custom widgets polling every 5 s that churned two
 /// fresh threads per widget continuously. This worker owns a deadline heap instead and
 /// fires [`expire_request`] exactly when entries come due, reusing one thread for all
 /// widgets for the whole session.
-fn watchdog_worker(rx: mpsc::Receiver<WatchdogEntry>) {
+fn watchdog_worker(rx: mpsc::Receiver<WatchdogCommand>) {
     let mut due: BinaryHeap<Reverse<WatchdogEntry>> = BinaryHeap::new();
     loop {
         let now = Instant::now();
@@ -1487,14 +1520,15 @@ fn watchdog_worker(rx: mpsc::Receiver<WatchdogEntry>) {
             expire_request(&entry.sidecar, entry.token, entry.generation, entry.kind);
         }
         // Sleep until the next deadline (or forever when nothing is armed), waking early
-        // whenever a new request is enqueued.
+        // whenever a new request is enqueued or teardown asks the worker to stop.
         match due.peek().map(|Reverse(entry)| entry.deadline) {
             None => match rx.recv() {
-                Ok(entry) => due.push(Reverse(entry)),
-                Err(_) => break,
+                Ok(WatchdogCommand::Entry(entry)) => due.push(Reverse(entry)),
+                Ok(WatchdogCommand::Shutdown) | Err(_) => break,
             },
             Some(deadline) => match rx.recv_timeout(deadline.saturating_duration_since(now)) {
-                Ok(entry) => due.push(Reverse(entry)),
+                Ok(WatchdogCommand::Entry(entry)) => due.push(Reverse(entry)),
+                Ok(WatchdogCommand::Shutdown) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
@@ -1502,27 +1536,38 @@ fn watchdog_worker(rx: mpsc::Receiver<WatchdogEntry>) {
     }
 }
 
+/// Stops and joins the shared watchdog worker within `timeout`. Idempotent
+/// and a no-op when it never started; a worker that does not exit in time is
+/// detached instead of delaying shutdown.
+pub fn shutdown_watchdog(timeout: Duration) -> bool {
+    WATCHDOG_TX
+        .get()
+        .and_then(Option::as_ref)
+        .is_none_or(|worker| worker.shutdown(WatchdogCommand::Shutdown, timeout))
+}
+
 /// Kills a request that is still active after `IO_TIMEOUT`, without relying on another poll.
-/// `in_flight` stays set: the worker's RAII guard clears it when the killed child unblocks it.
+/// The request worker unblocks when the killed child's pipes close and reports the failure.
 fn spawn_watchdog(sidecar: &Arc<Sidecar>, token: u64, generation: u64, kind: RequestKind) {
-    let tx = WATCHDOG_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel::<WatchdogEntry>(MAX_PENDING_REQUESTS);
+    let worker = WATCHDOG_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<WatchdogCommand>(MAX_PENDING_REQUESTS);
         std::thread::Builder::new()
             .name("otb-widget-watchdog".to_owned())
             .stack_size(WATCHDOG_STACK_BYTES)
             .spawn(move || watchdog_worker(rx))
-            .is_ok()
-            .then_some(tx)
+            .ok()
+            .map(|join| WorkerSlot::new(tx, join))
     });
-    if let Some(tx) = tx
-        && tx
-            .try_send(WatchdogEntry {
+    if let Some(worker) = worker
+        && worker
+            .sender()
+            .try_send(WatchdogCommand::Entry(WatchdogEntry {
                 deadline: Instant::now() + IO_TIMEOUT,
                 sidecar: Arc::clone(sidecar),
                 token,
                 generation,
                 kind,
-            })
+            }))
             .is_ok()
     {
         return;
@@ -1540,25 +1585,93 @@ fn spawn_watchdog(sidecar: &Arc<Sidecar>, token: u64, generation: u64, kind: Req
         });
 }
 
-/// Shared dispatcher for poll and click requests. Both kinds pass through the single
-/// `in_flight` gate, so a click can never steal the poll's pipes or write a "sidecar busy"
-/// error into the poll snapshot. Click replies never touch snapshot/backoff state.
+/// Shared dispatcher for poll and click requests. Both kinds go through the sidecar's
+/// single request queue, so a click can never steal the poll's pipes or write a "sidecar
+/// busy" error into the poll snapshot. Click replies never touch snapshot/backoff state.
 fn dispatch(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: RequestKind) {
-    if sidecar.in_flight.swap(true, Ordering::AcqRel) {
-        // Busy: queue the request instead of racing for the pipes or logging a bogus
-        // "sidecar busy" error into the poll snapshot.
-        if let Ok(mut pending) = sidecar.pending.lock() {
-            if pending.len() < MAX_PENDING_REQUESTS {
-                pending.push_back((id, spec, kind));
-            } else {
-                opentaskbar_core::log::warn(format!(
-                    "Custom widget '{id}' request queue full ({MAX_PENDING_REQUESTS}); rejecting request"
-                ));
-            }
-        }
+    let Ok(mut pending) = sidecar.pending.lock() else {
+        return;
+    };
+    if pending.len() >= MAX_PENDING_REQUESTS {
+        opentaskbar_core::log::warn(format!(
+            "Custom widget '{id}' request queue full ({MAX_PENDING_REQUESTS}); rejecting request"
+        ));
         return;
     }
-    let guard = InFlightGuard(Arc::clone(sidecar));
+    pending.push_back((id, spec, kind));
+    drop(pending);
+    ensure_request_worker(sidecar);
+}
+
+/// Starts the sidecar's request worker when it is not running. One worker drains the queue
+/// for the whole session instead of a fresh OS thread per poll/click.
+fn ensure_request_worker(sidecar: &Arc<Sidecar>) {
+    if sidecar.worker_running.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let worker = Arc::clone(sidecar);
+    let spawned = std::thread::Builder::new()
+        .name("otb-widget-worker".to_owned())
+        .spawn(move || {
+            // Clears the flag if the loop unwinds (a panic in run_request), so the
+            // next request re-arms the worker instead of queuing behind a dead one.
+            let mut running = WorkerRunningGuard::new(&worker.worker_running);
+            loop {
+                // Stop under the queue lock: a dispatcher either sees the running
+                // worker or enqueues after this store and starts a new one.
+                let next = {
+                    let mut pending = worker
+                        .pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(next) = pending.pop_front() {
+                        Some(next)
+                    } else {
+                        running.disarm();
+                        worker.worker_running.store(false, Ordering::Release);
+                        None
+                    }
+                };
+                let Some((id, spec, kind)) = next else {
+                    return;
+                };
+                run_request(&worker, id, spec, kind);
+            }
+        })
+        .is_ok();
+    if !spawned {
+        sidecar.worker_running.store(false, Ordering::Release);
+    }
+}
+
+/// Releases `worker_running` when the request worker ends by unwinding. A normal
+/// exit disarms it first, so it can never clear the flag of a successor worker.
+struct WorkerRunningGuard<'a> {
+    flag: &'a AtomicBool,
+    armed: bool,
+}
+
+impl<'a> WorkerRunningGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        Self { flag, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WorkerRunningGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Executes one queued request: arms its watchdog, talks to the sidecar and applies the
+/// reply. Runs only on the sidecar's request worker, so requests never overlap.
+fn run_request(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: RequestKind) {
     let generation = sidecar.generation.load(Ordering::Acquire);
     let seq = sidecar.seq.fetch_add(1, Ordering::Relaxed) + 1;
     sidecar.active_token.store(seq, Ordering::Release);
@@ -1567,33 +1680,23 @@ fn dispatch(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind: Re
         RequestKind::Poll => serde_json::json!({"cmd": "poll"}),
         RequestKind::Click(action_id) => serde_json::json!({"cmd": "click", "id": action_id}),
     };
-    let worker_sidecar = Arc::clone(sidecar);
-    let spawned = std::thread::Builder::new()
-        .name(format!("otb-widget-{id}-{seq}"))
-        .spawn(move || {
-            let _guard = guard;
-            let reply = request(&id, &spec, &worker_sidecar, &command, seq);
-            worker_sidecar.active_token.store(0, Ordering::Release);
-            match kind {
-                RequestKind::Poll => {
-                    apply_reply(&id, reply, &worker_sidecar, generation);
-                }
-                RequestKind::Click(_) => {
-                    // A late reply from a killed worker must not trigger an action either.
-                    if worker_sidecar.generation.load(Ordering::Acquire) == generation {
-                        match reply {
-                            Ok(value) => apply_action(&id, &value),
-                            Err(err) => opentaskbar_core::log::warn(format!(
-                                "Custom widget '{id}' click action failed: {err}"
-                            )),
-                        }
-                    }
+    let reply = request(&id, &spec, sidecar, &command, seq);
+    sidecar.active_token.store(0, Ordering::Release);
+    match kind {
+        RequestKind::Poll => {
+            apply_reply(&id, reply, sidecar, generation);
+        }
+        RequestKind::Click(_) => {
+            // A late reply from a killed worker must not trigger an action either.
+            if sidecar.generation.load(Ordering::Acquire) == generation {
+                match reply {
+                    Ok(value) => apply_action(&id, &value),
+                    Err(err) => opentaskbar_core::log::warn(format!(
+                        "Custom widget '{id}' click action failed: {err}"
+                    )),
                 }
             }
-        })
-        .is_ok();
-    if !spawned {
-        sidecar.active_token.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -1659,10 +1762,10 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
     let text = |key: &str| str_field(value, key);
     match kind {
         "stat" => Some(FlyoutBlock::StatRow {
-            label: text("label"),
+            label: Cow::Owned(text("label")),
             value: text("value"),
         }),
-        "note" => Some(FlyoutBlock::Note(text("text"))),
+        "note" => Some(FlyoutBlock::Note(Cow::Owned(text("text")))),
         "hero" => Some(FlyoutBlock::Hero {
             value: text("value"),
             caption: opt_str_field(value, "caption"),
@@ -1769,7 +1872,7 @@ fn block_from_value(value: &Value) -> Option<FlyoutBlock> {
             };
             Some(FlyoutBlock::TextInput {
                 id: u32_field(value, "id"),
-                label: text("label"),
+                label: Cow::Owned(text("label")),
                 value: text("value"),
                 numeric: bool_field(value, "numeric"),
                 password: false,
@@ -1792,7 +1895,7 @@ fn flyout_from_value(value: &Value) -> Option<FlyoutSpec> {
         .collect();
     Some(FlyoutSpec {
         atmosphere: None,
-        title: str_field(flyout, "title"),
+        title: Cow::Owned(str_field(flyout, "title")),
         subtitle: opt_str_field(flyout, "subtitle"),
         width_dips: num_field(flyout, "width", 280.0).clamp(180.0, 640.0) as f32,
         blocks,
@@ -1880,7 +1983,7 @@ pub fn poll_widget(id: &str, settings: &DockSettings) {
     {
         return;
     }
-    // Timeouts are handled by the request watchdog; the worker alone clears `in_flight`.
+    // Timeouts are handled by the request watchdog; the request worker reports the reply.
     dispatch(&sidecar, id.to_owned(), spec, RequestKind::Poll);
 }
 
@@ -1980,10 +2083,12 @@ pub fn flyout(id: &str) -> Option<FlyoutSpec> {
     if unavailable {
         Some(FlyoutSpec {
             atmosphere: None,
-            title: super::widget_name(id),
+            title: Cow::Owned(super::widget_name(id)),
             subtitle: None,
             width_dips: 280.0,
-            blocks: vec![FlyoutBlock::Note(loc::t("SystemDataUnavailable"))],
+            blocks: vec![FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::SystemDataUnavailable,
+            )))],
         })
     } else {
         current
@@ -1999,8 +2104,8 @@ pub fn details(id: &str) -> Vec<(String, String)> {
         |s| {
             if s.error.is_some() {
                 vec![(
-                    loc::t("WidgetDetailStatus"),
-                    loc::t("SystemDataUnavailable"),
+                    loc::t(loc::Key::WidgetDetailStatus).to_owned(),
+                    loc::t(loc::Key::SystemDataUnavailable).to_owned(),
                 )]
             } else if !s.details.is_empty() {
                 s.details.clone()
@@ -2018,7 +2123,7 @@ pub fn error(id: &str) -> Option<String> {
         .ok()?
         .error
         .as_ref()
-        .map(|_| loc::t("SystemDataUnavailable"))
+        .map(|_| loc::t(loc::Key::SystemDataUnavailable).to_owned())
 }
 
 pub fn icon_for(chip: &CustomChip, id: &str, settings: &DockSettings) -> WidgetIcon {

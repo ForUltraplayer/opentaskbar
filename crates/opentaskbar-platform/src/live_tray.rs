@@ -12,6 +12,7 @@
 #![cfg(windows)]
 
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, POINT};
 use windows_sys::Win32::System::Threading::{
@@ -122,6 +123,50 @@ const NID_OFFSET_STATE_MASK: usize = 292;
 const NID_OFFSET_VERSION: usize = 808;
 const NID_OFFSET_GUID: usize = 944;
 
+#[derive(Clone, Copy)]
+struct TrayPacketLayout {
+    hwnd: usize,
+    uid: usize,
+    flags: usize,
+    callback: usize,
+    icon: usize,
+    tip: usize,
+    state: usize,
+    state_mask: usize,
+    version: usize,
+    guid: usize,
+    wide_handles: bool,
+}
+
+const TRAY_PACKET_32: TrayPacketLayout = TrayPacketLayout {
+    hwnd: NID_OFFSET_HWND,
+    uid: NID_OFFSET_UID,
+    flags: NID_OFFSET_FLAGS,
+    callback: NID_OFFSET_CALLBACK,
+    icon: NID_OFFSET_ICON,
+    tip: NID_OFFSET_TIP,
+    state: NID_OFFSET_STATE,
+    state_mask: NID_OFFSET_STATE_MASK,
+    version: NID_OFFSET_VERSION,
+    guid: NID_OFFSET_GUID,
+    wide_handles: false,
+};
+
+// The native 64-bit structure aligns HWND and HICON to eight bytes.
+const TRAY_PACKET_64: TrayPacketLayout = TrayPacketLayout {
+    hwnd: 16,
+    uid: 24,
+    flags: 28,
+    callback: 32,
+    icon: 40,
+    tip: 48,
+    state: 304,
+    state_mask: 308,
+    version: 824,
+    guid: 960,
+    wide_handles: true,
+};
+
 /// Canonical key for a live system tray icon.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LiveTrayKey {
@@ -194,6 +239,13 @@ pub struct ParsedTrayEvent {
     pub guid: Option<String>,
 }
 
+/// Whether a tray notification can carry new artwork. A `NIM_MODIFY` that
+/// repeats the `HICON` decoded last time cannot: the application's icon handle
+/// is unchanged, so the pixels behind it are the same ones already retained.
+fn tray_icon_may_have_changed(message: u32, handle: usize, last_decoded: Option<usize>) -> bool {
+    message != NIM_MODIFY || last_decoded != Some(handle)
+}
+
 /// Outcome of sending a native tray context menu trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayContextMenuResult {
@@ -210,6 +262,34 @@ pub enum TrayContextMenuResult {
 fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
     let slice = bytes.get(offset..offset + 4)?;
     Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn packet_layout(bytes: &[u8], size: usize) -> Option<TrayPacketLayout> {
+    match size {
+        168 | 968 | 976 => Some(TRAY_PACKET_64),
+        152 | 936 | 956 => Some(TRAY_PACKET_32),
+        // The 64-bit V2 and 32-bit V3 sizes overlap. The 64-bit layout
+        // inserts padding before HWND, whose high word is zero or sign-extended.
+        952 if read_u32_le(bytes, 12) == Some(0)
+            && read_u32_le(bytes, 16).is_some_and(|low| low != 0)
+            && read_u32_le(bytes, 20).is_some_and(|high| high == 0 || high == u32::MAX) =>
+        {
+            Some(TRAY_PACKET_64)
+        }
+        952 => Some(TRAY_PACKET_32),
+        _ => None,
+    }
+}
+
+fn read_packet_handle(bytes: &[u8], offset: usize, wide_handles: bool) -> Option<usize> {
+    if wide_handles {
+        let slice = bytes.get(offset..offset + 8)?;
+        let raw = u64::from_le_bytes(slice.try_into().ok()?);
+        usize::try_from(raw).ok()
+    } else {
+        // Win32 handles are sign-extended across the WOW64 boundary.
+        Some(read_u32_le(bytes, offset)? as i32 as isize as usize)
+    }
 }
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -250,9 +330,8 @@ fn format_guid_bytes(bytes: &[u8]) -> Option<String> {
     ))
 }
 
-/// Pure parser for the 32-bit-handle wire format of `SHELLTRAYDATA` sent by
-/// `shell32!Shell_NotifyIconW`. Bounds-checks every field against both the
-/// incoming `cbData` slice and `nid.cbSize`.
+/// Parses the 32-bit and 64-bit layouts of the `SHELLTRAYDATA` notification
+/// packet. The declared structure must fit in the received buffer.
 #[must_use]
 pub fn parse_shell_tray_data(bytes: &[u8]) -> Option<ParsedTrayEvent> {
     if bytes.len() < SHELL_TRAY_MIN_BYTES {
@@ -264,51 +343,51 @@ pub fn parse_shell_tray_data(bytes: &[u8]) -> Option<ParsedTrayEvent> {
     }
     let message = read_u32_le(bytes, 4)?;
     let nid_cb_size = read_u32_le(bytes, NID_OFFSET_CBSIZE)? as usize;
-    let payload_end = bytes.len().min(8usize.saturating_add(nid_cb_size));
-    if payload_end < SHELL_TRAY_MIN_BYTES {
+    let payload_end = 8usize.checked_add(nid_cb_size)?;
+    if payload_end > bytes.len() || payload_end < SHELL_TRAY_MIN_BYTES {
         return None;
     }
     let bounded = &bytes[..payload_end];
+    let layout = packet_layout(bounded, nid_cb_size)?;
 
-    // Win32 handles are sign-extended 32-bit values in WOW64/wire structures.
-    let hwnd_raw = read_u32_le(bounded, NID_OFFSET_HWND)? as i32 as isize as usize;
-    let uid = read_u32_le(bounded, NID_OFFSET_UID)?;
-    let flags = read_u32_le(bounded, NID_OFFSET_FLAGS)?;
+    let hwnd_raw = read_packet_handle(bounded, layout.hwnd, layout.wide_handles)?;
+    let uid = read_u32_le(bounded, layout.uid)?;
+    let flags = read_u32_le(bounded, layout.flags)?;
 
     let callback_message = if flags & NIF_MESSAGE != 0 {
-        read_u32_le(bounded, NID_OFFSET_CALLBACK).filter(|&m| m != 0)
+        read_u32_le(bounded, layout.callback).filter(|&m| m != 0)
     } else {
         None
     };
 
-    let tooltip = if flags & NIF_TIP != 0 && bounded.len() > NID_OFFSET_TIP {
-        read_utf16_z(bounded, NID_OFFSET_TIP, NID_TIP_CHARS).map(|t| t.trim().to_owned())
+    let tooltip = if flags & NIF_TIP != 0 && bounded.len() > layout.tip {
+        read_utf16_z(bounded, layout.tip, NID_TIP_CHARS).map(|t| t.trim().to_owned())
     } else {
         None
     };
 
-    let hidden = if flags & NIF_STATE != 0 && bounded.len() >= NID_OFFSET_STATE_MASK + 4 {
-        let state = read_u32_le(bounded, NID_OFFSET_STATE)?;
-        let mask = read_u32_le(bounded, NID_OFFSET_STATE_MASK)?;
+    let hidden = if flags & NIF_STATE != 0 && bounded.len() >= layout.state_mask + 4 {
+        let state = read_u32_le(bounded, layout.state)?;
+        let mask = read_u32_le(bounded, layout.state_mask)?;
         (mask & NIS_HIDDEN != 0).then_some(state & NIS_HIDDEN != 0)
     } else {
         None
     };
 
-    let version = if message == NIM_SETVERSION && bounded.len() >= NID_OFFSET_VERSION + 4 {
-        read_u32_le(bounded, NID_OFFSET_VERSION)
+    let version = if message == NIM_SETVERSION && bounded.len() >= layout.version + 4 {
+        read_u32_le(bounded, layout.version)
     } else {
         None
     };
 
-    let guid = if flags & NIF_GUID != 0 && bounded.len() >= NID_OFFSET_GUID + 16 {
-        format_guid_bytes(&bounded[NID_OFFSET_GUID..NID_OFFSET_GUID + 16])
+    let guid = if flags & NIF_GUID != 0 && bounded.len() >= layout.guid + 16 {
+        format_guid_bytes(&bounded[layout.guid..layout.guid + 16])
     } else {
         None
     };
 
     let icon_handle = if flags & NIF_ICON != 0 && matches!(message, NIM_ADD | NIM_MODIFY) {
-        read_u32_le(bounded, NID_OFFSET_ICON).map(|handle| handle as i32 as isize as usize)
+        read_packet_handle(bounded, layout.icon, layout.wide_handles)
     } else {
         None
     };
@@ -485,9 +564,33 @@ impl LiveTrayStore {
         }
     }
 
-    /// Removes entries that fail liveness/ownership validation.
-    pub fn prune_invalid(&mut self, mut is_valid: impl FnMut(&LiveTrayIcon) -> bool) {
-        self.icons.retain(|_, icon| is_valid(icon));
+    /// Copies the identity of every tracked icon so liveness validation can
+    /// run without holding the store lock.
+    pub(crate) fn validation_candidates(&self) -> Vec<TrayValidationCandidate> {
+        self.icons
+            .iter()
+            .map(|(key, icon)| TrayValidationCandidate {
+                key: key.clone(),
+                hwnd: icon.hwnd,
+                pid: icon.pid,
+                exe_path: icon.exe_path.clone(),
+            })
+            .collect()
+    }
+
+    /// Drops entries that failed an out-of-lock validation. An entry whose
+    /// identity changed since the check (a recycled handle re-registered with
+    /// a new owner) is kept and validated again on the next round.
+    pub(crate) fn prune_failed(&mut self, failed: &[TrayValidationCandidate]) {
+        for candidate in failed {
+            if self
+                .icons
+                .get(&candidate.key)
+                .is_some_and(|icon| candidate.matches(icon))
+            {
+                self.icons.remove(&candidate.key);
+            }
+        }
     }
 
     /// Clears all entries (used when Explorer restarts and re-emits `TaskbarCreated`).
@@ -613,10 +716,14 @@ pub(crate) fn process_image_path(pid: u32) -> String {
 }
 
 fn is_live_icon_valid(icon: &LiveTrayIcon) -> bool {
-    if icon.hwnd == 0 {
+    is_live_window_valid(icon.hwnd, icon.pid, &icon.exe_path)
+}
+
+fn is_live_window_valid(hwnd_raw: usize, pid: u32, exe_path: &str) -> bool {
+    if hwnd_raw == 0 {
         return false;
     }
-    let hwnd = icon.hwnd as HWND;
+    let hwnd = hwnd_raw as HWND;
     // SAFETY: `IsWindow` and `GetWindowThreadProcessId` validate the handle safely.
     let alive = unsafe { IsWindow(hwnd) != 0 };
     if !alive {
@@ -628,16 +735,61 @@ fn is_live_icon_valid(icon: &LiveTrayIcon) -> bool {
     if current_pid == 0 || current_pid == std::process::id() {
         return false;
     }
-    if icon.pid != 0 && current_pid != icon.pid {
+    if pid != 0 && current_pid != pid {
         return false;
     }
-    if !icon.exe_path.is_empty() {
+    if !exe_path.is_empty() {
         let current_path = process_image_path(current_pid);
-        if !current_path.is_empty() && !current_path.eq_ignore_ascii_case(&icon.exe_path) {
+        if !current_path.is_empty() && !current_path.eq_ignore_ascii_case(exe_path) {
             return false;
         }
     }
     true
+}
+
+/// Identity of one stored live tray icon, copied out so the Win32 liveness
+/// probes can run without the store lock. Liveness is a function of exactly
+/// these fields, so a concurrent tooltip/state update must not keep a dead
+/// registration alive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrayValidationCandidate {
+    key: LiveTrayKey,
+    hwnd: usize,
+    pid: u32,
+    exe_path: String,
+}
+
+impl TrayValidationCandidate {
+    /// Runs the Win32 liveness checks; never call it with the store locked.
+    pub(crate) fn is_valid(&self) -> bool {
+        is_live_window_valid(self.hwnd, self.pid, &self.exe_path)
+    }
+
+    /// Whether the stored icon still has the identity this candidate checked.
+    fn matches(&self, icon: &LiveTrayIcon) -> bool {
+        self.hwnd == icon.hwnd && self.pid == icon.pid && self.exe_path == icon.exe_path
+    }
+}
+
+/// Validates the stored icons outside the store lock, prunes the failed ones
+/// and returns the visible icons. The lock is only held to copy the
+/// validation identities and to drop entries that are still unchanged and
+/// failed, so the Win32 probes never block registrations or other readers.
+pub(crate) fn validated_visible_icons(
+    store: &Mutex<LiveTrayStore>,
+    is_valid: impl Fn(&TrayValidationCandidate) -> bool,
+) -> Vec<LiveTrayIcon> {
+    let candidates = store
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .validation_candidates();
+    let failed: Vec<TrayValidationCandidate> = candidates
+        .into_iter()
+        .filter(|candidate| !is_valid(candidate))
+        .collect();
+    let mut guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.prune_failed(&failed);
+    guard.visible_icons()
 }
 
 /// Delivers a native Windows notification-icon right-click to `icon`'s owner

@@ -11,11 +11,15 @@ const AI_STATE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_se
 
 fn ai_account_robot_tooltip(state: widgets::telemetry::AiAccountRobotState) -> String {
     match state {
-        widgets::telemetry::AiAccountRobotState::Awake => loc::t("AiUsageAccountStateFresh"),
-        widgets::telemetry::AiAccountRobotState::Sleeping => {
-            loc::t("AiUsageAccountStateDisconnected")
+        widgets::telemetry::AiAccountRobotState::Awake => {
+            loc::t(loc::Key::AiUsageAccountStateFresh).to_owned()
         }
-        widgets::telemetry::AiAccountRobotState::Thinking => loc::t("AiUsageAccountStateStale"),
+        widgets::telemetry::AiAccountRobotState::Sleeping => {
+            loc::t(loc::Key::AiUsageAccountStateDisconnected).to_owned()
+        }
+        widgets::telemetry::AiAccountRobotState::Thinking => {
+            loc::t(loc::Key::AiUsageAccountStateStale).to_owned()
+        }
     }
 }
 
@@ -252,11 +256,11 @@ impl SettingsView {
     fn ai_provider_status_label(probe: &widgets::telemetry::AiAuthProbe) -> String {
         if probe.env_override {
             if probe.env_var_hint.is_empty() {
-                loc::t("AiUsageEnvActive")
+                loc::t(loc::Key::AiUsageEnvActive).to_owned()
             } else {
-                loc::t_fmt(
-                    "AiUsageEnvActiveWithVariable",
-                    &[&loc::t("AiUsageEnvActive"), probe.env_var_hint],
+                loc::t(
+                    loc::Key::AiUsageEnvActiveWithVariable
+                        .args(&[loc::t(loc::Key::AiUsageEnvActive), probe.env_var_hint]),
                 )
             }
         } else if probe.has_token {
@@ -269,15 +273,15 @@ impl SettingsView {
                 AiAuthSource::None => "",
             };
             if source_tag.is_empty() {
-                loc::t("AiUsageAccountConnected")
+                loc::t(loc::Key::AiUsageAccountConnected).to_owned()
             } else {
-                loc::t_fmt(
-                    "AiUsageStatusWithSource",
-                    &[&loc::t("AiUsageAccountConnected"), source_tag],
+                loc::t(
+                    loc::Key::AiUsageStatusWithSource
+                        .args(&[loc::t(loc::Key::AiUsageAccountConnected), source_tag]),
                 )
             }
         } else {
-            loc::t("AiUsageAccountSignInRequired")
+            loc::t(loc::Key::AiUsageAccountSignInRequired).to_owned()
         }
     }
 
@@ -285,15 +289,15 @@ impl SettingsView {
     /// authenticate anything; the connection test is the real provider check.
     fn ai_key_format_warning(check: &widgets::telemetry::AiApiKeyCheck) -> Option<String> {
         match check.shape {
-            widgets::telemetry::AiApiKeyShape::UnexpectedPrefix => Some(loc::t_fmt(
-                "AiUsageKeyFormatUnexpectedPrefix",
-                &[check.expected_prefix.unwrap_or("—")],
+            widgets::telemetry::AiApiKeyShape::UnexpectedPrefix => Some(loc::t(
+                loc::Key::AiUsageKeyFormatUnexpectedPrefix
+                    .arg(check.expected_prefix.unwrap_or("—")),
             )),
             widgets::telemetry::AiApiKeyShape::UnexpectedFormat => {
-                Some(loc::t("AiUsageKeyFormatUnexpectedFormat"))
+                Some(loc::t(loc::Key::AiUsageKeyFormatUnexpectedFormat).to_owned())
             }
             widgets::telemetry::AiApiKeyShape::InvalidCharacters => {
-                Some(loc::t("AiUsageKeyFormatInvalidCharacters"))
+                Some(loc::t(loc::Key::AiUsageKeyFormatInvalidCharacters).to_owned())
             }
             widgets::telemetry::AiApiKeyShape::Empty
             | widgets::telemetry::AiApiKeyShape::Recognized
@@ -350,10 +354,11 @@ impl SettingsView {
 
     /// Invalidates one built-in provider. Unknown ids are ignored so the cache stays
     /// bounded to the provider catalog and can never hold another provider's identity.
-    pub(crate) fn invalidate_ai_identity(&mut self, provider: &'static str) {
-        if widgets::telemetry::ai_provider_meta(provider).is_none() {
+    pub(crate) fn invalidate_ai_identity(&mut self, provider: &str) {
+        let Some(meta) = widgets::telemetry::ai_provider_meta(provider) else {
             return;
-        }
+        };
+        let provider = meta.id;
         self.ai_identity_cache.remove(provider);
         self.ai_auth_probe_cache.remove(provider);
         self.refresh_ai_refresh_records();
@@ -549,7 +554,7 @@ impl SettingsView {
         status_controls = status_controls.child(button_with_state(
             SharedString::from(format!("ai-test-{wid}")),
             t,
-            loc::t("AiUsageTestConnection"),
+            loc::t(loc::Key::AiUsageTestConnection),
             ButtonVariant::Secondary,
             !is_testing,
             cx.listener(move |this, _, _, cx| {
@@ -580,7 +585,7 @@ impl SettingsView {
             status_controls = status_controls.child(button(
                 SharedString::from(format!("ai-dash-{wid}")),
                 t,
-                loc::t("AiUsageOpenDashboard"),
+                loc::t(loc::Key::AiUsageOpenDashboard),
                 ButtonVariant::Secondary,
                 move |_, _, _| {
                     pins::launch(dashboard_url.clone());
@@ -603,7 +608,7 @@ impl SettingsView {
                 t,
                 robot_icon,
                 robot_tooltip,
-                loc::t("AiUsageAccountLabel"),
+                loc::t(loc::Key::AiUsageAccountLabel),
                 None,
                 status_controls,
                 SettingRowLayout::Inline,
@@ -614,7 +619,7 @@ impl SettingsView {
                 t,
                 robot_icon,
                 robot_tooltip,
-                loc::t("AiUsageAccountLabel"),
+                loc::t(loc::Key::AiUsageAccountLabel),
                 Some(identity_text.into()),
                 status_controls,
                 SettingRowLayout::Inline,
@@ -653,9 +658,9 @@ impl SettingsView {
                 "btn-drawer-cursor-auth",
                 t,
                 if signed_in {
-                    loc::t("AiUsageCursorSignOut")
+                    loc::t(loc::Key::AiUsageCursorSignOut)
                 } else {
-                    loc::t("AiUsageCursorSignIn")
+                    loc::t(loc::Key::AiUsageCursorSignIn)
                 },
                 if signed_in {
                     ButtonVariant::DangerSubtle
@@ -666,7 +671,7 @@ impl SettingsView {
                     if cursor_auth::has_session() {
                         let _ = cursor_auth::sign_out();
                         widgets::telemetry::clear_ai_provider_refresh(wid);
-                        this.ai_status = loc::t("AiCursorNotSignedIn");
+                        loc::t(loc::Key::AiCursorNotSignedIn).clone_into(&mut this.ai_status);
                         this.ai_test_status.remove(wid);
                         this.ai_revealed_emails.remove(wid);
                         this.invalidate_ai_identity(wid);
@@ -675,7 +680,7 @@ impl SettingsView {
                     }
                     let start = cursor_auth::sign_in_start();
                     pins::launch(start.login_url);
-                    this.ai_status = loc::t("AiUsageCursorWaiting");
+                    loc::t(loc::Key::AiUsageCursorWaiting).clone_into(&mut this.ai_status);
                     cx.notify();
                     cx.spawn(async move |this, cx| {
                         let ok = cx
@@ -685,13 +690,14 @@ impl SettingsView {
                         let _ = this.update(cx, |view, cx| {
                             if ok && cursor_auth::has_session() {
                                 widgets::telemetry::clear_ai_provider_refresh(wid);
-                                view.ai_status = loc::t("AiCursorSignedIn");
+                                loc::t(loc::Key::AiCursorSignedIn).clone_into(&mut view.ai_status);
                                 view.ai_test_status.remove(wid);
                                 view.ai_revealed_emails.remove(wid);
                                 view.invalidate_ai_identity(wid);
                                 view.auto_save(cx);
                             } else {
-                                view.ai_status = loc::t("AiUsageCursorSignInTimedOut");
+                                loc::t(loc::Key::AiUsageCursorSignInTimedOut)
+                                    .clone_into(&mut view.ai_status);
                                 cx.notify();
                             }
                         });
@@ -699,14 +705,14 @@ impl SettingsView {
                     .detach();
                 }),
             );
-            let show_transient_status = self.ai_status == loc::t("AiUsageCursorWaiting")
-                || self.ai_status == loc::t("AiUsageCursorSignInTimedOut");
+            let show_transient_status = self.ai_status == loc::t(loc::Key::AiUsageCursorWaiting)
+                || self.ai_status == loc::t(loc::Key::AiUsageCursorSignInTimedOut);
             let cursor_row = if show_transient_status {
                 self.setting_row(
                     Some("SettingDescAiUsageCursorAccount"),
                     t,
                     Some("\u{E77B}"),
-                    loc::t("AiUsageCursorAccountLabel"),
+                    loc::t(loc::Key::AiUsageCursorAccountLabel),
                     Some(self.ai_status.clone().into()),
                     cursor_button,
                     SettingRowLayout::Inline,
@@ -716,7 +722,7 @@ impl SettingsView {
                     Some("SettingDescAiUsageCursorAccount"),
                     t,
                     Some("\u{E77B}"),
-                    loc::t("AiUsageCursorAccountLabel"),
+                    loc::t(loc::Key::AiUsageCursorAccountLabel),
                     None,
                     cursor_button,
                     SettingRowLayout::Inline,
@@ -731,7 +737,7 @@ impl SettingsView {
                 button(
                     SharedString::from(format!("ai-cli-signin-{wid}")),
                     t,
-                    loc::t("AiUsageCliSignInLabel"),
+                    loc::t(loc::Key::AiUsageCliSignInLabel),
                     ButtonVariant::Secondary,
                     cx.listener(move |this, _, _, cx| {
                         let launched = launch_ai_cli_sign_in(wid);
@@ -740,9 +746,9 @@ impl SettingsView {
                             (
                                 launched,
                                 if launched {
-                                    loc::t("AiCliSignInLaunched")
+                                    loc::t(loc::Key::AiCliSignInLaunched).to_owned()
                                 } else {
-                                    loc::t("AiUsageCliMissing")
+                                    loc::t(loc::Key::AiUsageCliMissing).to_owned()
                                 },
                             ),
                         );
@@ -760,7 +766,7 @@ impl SettingsView {
                     .items_center()
                     .justify_end()
                     .gap(px(6.0))
-                    .child(badge(t, loc::t("AiUsageCliMissing"), false))
+                    .child(badge(t, loc::t(loc::Key::AiUsageCliMissing), false))
                     .when_some(meta, |row, m| {
                         row.child(
                             div()
@@ -780,7 +786,7 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E756}"),
-                    loc::t("AiUsageCliSignInLabel"),
+                    loc::t(loc::Key::AiUsageCliSignInLabel),
                     None,
                     cli_control,
                     SettingRowLayout::Inline,
@@ -804,11 +810,11 @@ impl SettingsView {
             };
 
             let placeholder = if has_dpapi {
-                loc::t("AiUsageApiKeySaved")
+                loc::t(loc::Key::AiUsageApiKeySaved).to_owned()
             } else if !probe.env_var_hint.is_empty() {
                 probe.env_var_hint.to_owned()
             } else {
-                loc::t("AiUsageApiKeyLabel")
+                loc::t(loc::Key::AiUsageApiKeyLabel).to_owned()
             };
             let secret_input = self.render_widget_text_field(wid, placeholder, true, t, window, cx);
             let key_controls = div()
@@ -821,7 +827,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("ai-key-save-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeySave"),
+                    loc::t(loc::Key::AiUsageApiKeySave),
                     ButtonVariant::Primary,
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
@@ -859,8 +865,10 @@ impl SettingsView {
                             })
                             .detach();
                         } else {
-                            this.ai_test_status
-                                .insert(wid, (false, loc::t("ErrorAiUsageApiKey")));
+                            this.ai_test_status.insert(
+                                wid,
+                                (false, loc::t(loc::Key::ErrorAiUsageApiKey).to_owned()),
+                            );
                             cx.notify();
                         }
                     }),
@@ -868,7 +876,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("ai-key-clear-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeyClear"),
+                    loc::t(loc::Key::AiUsageApiKeyClear),
                     ButtonVariant::DangerSubtle,
                     has_dpapi || !raw_buf.is_empty(),
                     cx.listener(move |this, _, _, cx| {
@@ -888,7 +896,7 @@ impl SettingsView {
                     api_key_row_id,
                     t,
                     Some("\u{E8D7}"),
-                    loc::t("AiUsageApiKeyLabel"),
+                    loc::t(loc::Key::AiUsageApiKeyLabel).to_owned(),
                     Some(warning.into()),
                     key_controls,
                     SettingRowLayout::Inline,
@@ -898,11 +906,11 @@ impl SettingsView {
                     api_key_row_id,
                     t,
                     Some("\u{E8D7}"),
-                    loc::t("AiUsageApiKeyLabel"),
+                    loc::t(loc::Key::AiUsageApiKeyLabel).to_owned(),
                     Some(
-                        loc::t_fmt(
-                            "AiUsageEnvActiveWithVariable",
-                            &[&loc::t("AiUsageEnvActive"), probe.env_var_hint],
+                        loc::t(
+                            loc::Key::AiUsageEnvActiveWithVariable
+                                .args(&[loc::t(loc::Key::AiUsageEnvActive), probe.env_var_hint]),
                         )
                         .into(),
                     ),
@@ -914,7 +922,7 @@ impl SettingsView {
                     api_key_row_id,
                     t,
                     Some("\u{E8D7}"),
-                    loc::t("AiUsageApiKeyLabel"),
+                    loc::t(loc::Key::AiUsageApiKeyLabel).to_owned(),
                     None,
                     key_controls,
                     SettingRowLayout::Inline,
@@ -952,7 +960,7 @@ impl SettingsView {
         drawer_controls = drawer_controls.child(button(
             SharedString::from(format!("ai-open-accounts-{wid}")),
             t,
-            loc::t("AiAccountsHeading"),
+            loc::t(loc::Key::AiAccountsHeading),
             ButtonVariant::Secondary,
             cx.listener(move |this, _, _, cx| {
                 this.open_account_provider(wid, cx);
@@ -968,7 +976,7 @@ impl SettingsView {
                     SharedString::from(format!("ai-drawer-account-robot-{wid}")),
                     ai_account_robot_tooltip(drawer_robot_state),
                 )),
-                loc::t("AiUsageAccountLabel"),
+                loc::t(loc::Key::AiUsageAccountLabel),
                 None,
                 drawer_controls,
                 SettingRowLayout::Inline,
@@ -981,9 +989,9 @@ impl SettingsView {
             format!("ai-ring-{wid}"),
             t,
             vec![
-                (loc::t("AiUsageRingHighest"), AiUsageRing::Highest),
-                (loc::t("AiUsageRingSession"), AiUsageRing::Session),
-                (loc::t("AiUsageRingWeekly"), AiUsageRing::Weekly),
+                (loc::t(loc::Key::AiUsageRingHighest), AiUsageRing::Highest),
+                (loc::t(loc::Key::AiUsageRingSession), AiUsageRing::Session),
+                (loc::t(loc::Key::AiUsageRingWeekly), AiUsageRing::Weekly),
             ],
             current_ring,
             move |this, value, cx| {
@@ -1028,7 +1036,7 @@ impl SettingsView {
                 Some("AiUsageRingLabel"),
                 t,
                 Some("\u{E99A}"),
-                loc::t("AiUsageRingLabel"),
+                loc::t(loc::Key::AiUsageRingLabel),
                 None,
                 ring_dropdown,
                 SettingRowLayout::Inline,
@@ -1038,8 +1046,8 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E99A}"),
-                loc::t("AiUsageRingLabel"),
-                Some(loc::t("SettingDescAiUsageRing").into()),
+                loc::t(loc::Key::AiUsageRingLabel),
+                Some(loc::t(loc::Key::SettingDescAiUsageRing).into()),
                 ring_dropdown,
                 SettingRowLayout::Inline,
             )
@@ -1056,9 +1064,12 @@ impl SettingsView {
                 format!("ai-percent-{wid}"),
                 t,
                 vec![
-                    (loc::t("WidgetDetailOff"), AiPercentMode::Off),
-                    (loc::t("AiUsagePercentRemaining"), AiPercentMode::Remaining),
-                    (loc::t("AiUsagePercentUsed"), AiPercentMode::Used),
+                    (loc::t(loc::Key::WidgetDetailOff), AiPercentMode::Off),
+                    (
+                        loc::t(loc::Key::AiUsagePercentRemaining),
+                        AiPercentMode::Remaining,
+                    ),
+                    (loc::t(loc::Key::AiUsagePercentUsed), AiPercentMode::Used),
                 ],
                 AiPercentMode::for_provider(&self.settings, wid),
                 move |this, mode: AiPercentMode, cx| {
@@ -1076,8 +1087,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E9D9}"),
-                    loc::t("AiUsageShowPercent"),
-                    Some(loc::t("SettingDescAiUsageShowPercent").into()),
+                    loc::t(loc::Key::AiUsageShowPercent),
+                    Some(loc::t(loc::Key::SettingDescAiUsageShowPercent).into()),
                     percent_dropdown,
                     SettingRowLayout::Inline,
                 )
@@ -1139,8 +1150,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E8A7}"),
-                    loc::t("AiUsageOpenClaude"),
-                    Some(loc::t("SettingDescAiUsageOpenClaude").into()),
+                    loc::t(loc::Key::AiUsageOpenClaude),
+                    Some(loc::t(loc::Key::SettingDescAiUsageOpenClaude).into()),
                     self.bool_switch(
                         "sw-ai-open-claude",
                         t,

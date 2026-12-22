@@ -65,9 +65,9 @@ struct DurationFormats {
 impl DurationFormats {
     fn load() -> Self {
         Self {
-            minutes: loc::t("AwakeMinutesShort"),
-            hours: loc::t("AwakeHoursShort"),
-            both: loc::t("AwakeHoursMinutesShort"),
+            minutes: loc::t(loc::Key::AwakeMinutesShort).to_owned(),
+            hours: loc::t(loc::Key::AwakeHoursShort).to_owned(),
+            both: loc::t(loc::Key::AwakeHoursMinutesShort).to_owned(),
         }
     }
 
@@ -84,13 +84,13 @@ impl DurationFormats {
 #[must_use]
 pub fn format_screen_time_duration(secs: u64) -> String {
     if (1..60).contains(&secs) {
-        return loc::t("ScreenTimeLessThanMinute");
+        return loc::t(loc::Key::ScreenTimeLessThanMinute).to_owned();
     }
     let minutes = secs / 60;
     match (minutes / 60, minutes % 60) {
-        (0, m) => loc::t_fmt("AwakeMinutesShort", &[&m.to_string()]),
-        (h, 0) => loc::t_fmt("AwakeHoursShort", &[&h.to_string()]),
-        (h, m) => loc::t_fmt("AwakeHoursMinutesShort", &[&h.to_string(), &m.to_string()]),
+        (0, m) => loc::t(loc::Key::AwakeMinutesShort.arg(&m.to_string())),
+        (h, 0) => loc::t(loc::Key::AwakeHoursShort.arg(&h.to_string())),
+        (h, m) => loc::t(loc::Key::AwakeHoursMinutesShort.args(&[&h.to_string(), &m.to_string()])),
     }
 }
 
@@ -574,6 +574,7 @@ mod tests {
             selected_day_date: days[selected_day].full_date.clone(),
             selected_day_total_secs: days[selected_day].total_secs,
             selected_day_total_text: days[selected_day].duration_text.clone(),
+            today_tag: "Today".to_owned(),
             apps: vec![
                 ScreenTimeAppRow {
                     accessible_name: String::new(),
@@ -596,6 +597,7 @@ mod tests {
             ],
             days,
             average_ratio: 0.57,
+            footer: "The last seven days".to_owned(),
             empty_message: "Empty".to_owned(),
             tracking_paused: false,
         }
@@ -612,7 +614,7 @@ mod tests {
         panel.apps[0].accessible_name = "Editor · 2h 10m".into();
         let mut spec = FlyoutSpec {
             width_dips: 356.0,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             atmosphere: None,
             blocks: vec![FlyoutBlock::ScreenTimePanel(Box::new(panel))],

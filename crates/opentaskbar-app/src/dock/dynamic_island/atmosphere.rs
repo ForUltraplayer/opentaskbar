@@ -25,6 +25,8 @@ use windows::Win32::Graphics::DirectComposition::IDCompositionSurface;
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::dock::dcomp::surface_px;
+
 // Scene types, moods, and palettes now live in `opentaskbar-ui` (shared with
 // the flyout layer); re-exported here so every `dynamic_island::*` path and
 // the engine code below keep resolving unchanged.
@@ -54,139 +56,6 @@ pub(crate) fn live_ambient_mode(
             visible,
         },
     )
-}
-
-/// Ambient mesh and sky behind one full-size card outside the Island window.
-pub(crate) struct CardBackdrop {
-    pub(crate) palette: Option<AmbientPalette>,
-    pub(crate) mode: AmbientRenderMode,
-    pub(crate) scene: Option<AtmosphereScene>,
-}
-
-/// Opacity multiplier of the ambient mesh for a capsule background.
-fn ambient_surface_scale(background: SurfaceBackground, is_dark: bool) -> f32 {
-    match (background, is_dark) {
-        (SurfaceBackground::Glass | SurfaceBackground::Unknown, true) => 0.56,
-        (SurfaceBackground::Glass | SurfaceBackground::Unknown, false) => 0.38,
-        (SurfaceBackground::Solid, true) => 0.62,
-        (SurfaceBackground::Solid, false) => 0.40,
-        (SurfaceBackground::TrueBlack, _) => 0.48,
-        (SurfaceBackground::None, _) => 0.45,
-    }
-}
-
-/// Picks the backdrop of `widget_id` with the policy the Island window applies to the same
-/// expanded page (`DynamicIslandWindow::sync_media_ambient`), so the Dock's card matches it.
-pub(crate) fn card_backdrop(
-    runtime: &mut crate::widgets::WidgetRuntime,
-    widget_id: &str,
-    settings: &opentaskbar_core::settings::DockSettings,
-    is_dark: bool,
-    os_animations: bool,
-) -> CardBackdrop {
-    use crate::widgets::media_ambient::{AmbientModeInput, resolve_ambient_mode};
-
-    let none = CardBackdrop {
-        palette: None,
-        mode: AmbientRenderMode::Disabled,
-        scene: None,
-    };
-    if crate::platform::win32::forced_colors_enabled() {
-        return none;
-    }
-    if crate::widgets::LivePlatform::from_widget_id(widget_id).is_some() {
-        let live = runtime
-            .chip_spec(widget_id, settings, is_dark)
-            .live_ambient();
-        // Live cards draw their own contrast veil, so their mesh is not dimmed further.
-        return CardBackdrop {
-            palette: live.map(|source| source.palette),
-            mode: live_ambient_mode(live, settings, true, os_animations),
-            scene: None,
-        };
-    }
-    let dark_family = is_dark || settings.dynamic_island_background == SurfaceBackground::TrueBlack;
-    let info = crate::widgets::telemetry::local_clock_info();
-    let minutes_of_day = info.hour * 60 + info.minute;
-    let (palette, scene) = match crate::widgets::registry::canonical_widget_id(widget_id) {
-        "media" => (runtime.media_ambient_palette(), None),
-        "weather" => {
-            let kind = runtime
-                .weather_snapshot_for_widget(widget_id, settings)
-                .kind;
-            (
-                Some(weather_ambient_palette(kind, minutes_of_day)),
-                Some(AtmosphereScene::Weather {
-                    kind,
-                    minutes_of_day,
-                }),
-            )
-        }
-        "clock" => (
-            Some(clock_sky_palette(minutes_of_day)),
-            Some(AtmosphereScene::Clock { minutes_of_day }),
-        ),
-        "prayer" => match runtime.prayer_period_for_widget(widget_id, settings) {
-            Some(period) => (
-                Some(prayer_ambient_palette(period, dark_family)),
-                Some(AtmosphereScene::Prayer { period }),
-            ),
-            None => return none,
-        },
-        "awake" => {
-            let mood = runtime.awake.snapshot(settings, Instant::now()).mood;
-            (
-                Some(caffeine_ambient_palette(mood, dark_family)),
-                Some(AtmosphereScene::Caffeine { mood }),
-            )
-        }
-        _ => return none,
-    };
-    let mode = match scene {
-        None => resolve_ambient_mode(
-            settings,
-            AmbientModeInput {
-                has_palette: palette.is_some(),
-                playing: runtime.is_media_playing(),
-                os_animations,
-                visible: true,
-            },
-        ),
-        Some(scene)
-            if scene.is_animated()
-                && os_animations
-                && crate::dock::layout::effective_animations_enabled(
-                    settings.animations_enabled,
-                    settings.focus_mode,
-                ) =>
-        {
-            AmbientRenderMode::Animated {
-                opacity: 0.92,
-                cycle_secs: 20.0,
-            }
-        }
-        Some(_) => AmbientRenderMode::Static { opacity: 0.85 },
-    };
-    let scale = ambient_surface_scale(settings.dynamic_island_background, is_dark);
-    let dim = |opacity: f32| (opacity * scale).clamp(0.14, 0.64);
-    let mode = match mode {
-        AmbientRenderMode::Animated {
-            opacity,
-            cycle_secs,
-        } => AmbientRenderMode::Animated {
-            opacity: dim(opacity),
-            cycle_secs,
-        },
-        AmbientRenderMode::Static { opacity } => AmbientRenderMode::Static {
-            opacity: dim(opacity),
-        },
-        AmbientRenderMode::Disabled => AmbientRenderMode::Disabled,
-    };
-    CardBackdrop {
-        palette,
-        mode,
-        scene,
-    }
 }
 
 /// Active atmospheric scene behind the Dynamic Island Weather, Clock or Prayer page.
@@ -496,8 +365,8 @@ impl IslandAtmosphereState {
         let h = height_dips.max(1.0);
         let is_static = !scene.is_animated();
         let dpi = dpi.max(0.5);
-        let w_px = (w * dpi).ceil().max(1.0) as u32;
-        let h_px = (h * dpi).ceil().max(1.0) as u32;
+        let w_px = surface_px(w, dpi);
+        let h_px = surface_px(h, dpi);
         // Static prayer skies: on a key match the retained surface already holds the
         // exact pixels, so skip BeginDraw/EndDraw and every redundant D2D stroke. Only
         // a key miss (period change, resize, DPI or theme flip, device replacement) pays

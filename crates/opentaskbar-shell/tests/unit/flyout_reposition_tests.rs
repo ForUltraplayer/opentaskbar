@@ -946,3 +946,14 @@ fn search_monitor_action_recomputes_from_current_size_and_waits_on_canvas() {
         Some(resized_target)
     );
 }
+
+/// The Start/Search fast paths take the dock edge from the snapshot the app
+/// publishes on every settings reload instead of reading settings.json.
+#[test]
+fn configured_edge_uses_the_published_snapshot() {
+    let _guard = serial();
+    set_configured_edge(DockEdge::Left);
+    assert_eq!(configured_edge(), DockEdge::Left);
+    set_configured_edge(DockEdge::Right);
+    assert_eq!(configured_edge(), DockEdge::Right);
+}

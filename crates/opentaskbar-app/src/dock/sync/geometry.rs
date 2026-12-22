@@ -4,6 +4,23 @@
 #![allow(clippy::map_unwrap_or)]
 use super::frame::{FrameGeometry, FrameLayout, strip_widths};
 use crate::dock::*;
+use std::sync::Arc;
+
+/// Reusable slot-width buffer borrowed from [`DockState::width_scratch`].
+/// Drop returns it to the cell (keeping the larger of the two buffers).
+pub(crate) struct WidthScratch<'a> {
+    cell: &'a std::cell::RefCell<Vec<f32>>,
+    widths: Vec<f32>,
+}
+
+impl Drop for WidthScratch<'_> {
+    fn drop(&mut self) {
+        let mut cell = self.cell.borrow_mut();
+        if cell.capacity() <= self.widths.capacity() {
+            *cell = std::mem::take(&mut self.widths);
+        }
+    }
+}
 
 /// Project the shared inventory onto a Dock without changing the inventory itself.
 pub(crate) fn dock_windows_for_monitor(
@@ -57,6 +74,57 @@ pub(crate) fn stabilize_window_snapshot(
 
 fn tracked_window_is_live(window: &RunningWindow) -> bool {
     tracked_window_is_alive(window.hwnd, window.pid) && tracked_window_is_visible(window.hwnd)
+}
+
+/// Liveness knowledge carried by the latest worker snapshot.
+///
+/// The worker only emits windows it just enumerated as visible top-level
+/// windows owned by a live process, so a tracked window present in the
+/// snapshot needs no second `IsWindowVisible` / `GetWindowThreadProcessId`
+/// query on the UI thread. Windows missing from it (hidden, destroyed or
+/// filtered out) still get the real Win32 check.
+pub(crate) struct SnapshotLiveness<'a> {
+    snapshot: &'a [RunningWindow],
+    fresh: bool,
+}
+
+/// How old a worker snapshot may be and still vouch for liveness. Beyond it
+/// (a stalled enumeration) the UI thread verifies with Win32 again instead of
+/// trusting stale data.
+const SNAPSHOT_LIVENESS_MAX_AGE: Duration = Duration::from_secs(2);
+
+impl<'a> SnapshotLiveness<'a> {
+    pub(crate) fn new(
+        snapshot: &'a [RunningWindow],
+        captured_at: Option<Instant>,
+        now: Instant,
+    ) -> Self {
+        Self {
+            snapshot,
+            fresh: captured_at
+                .is_some_and(|at| now.saturating_duration_since(at) <= SNAPSHOT_LIVENESS_MAX_AGE),
+        }
+    }
+
+    fn confirms(&self, hwnd: usize, pid: u32) -> bool {
+        self.fresh
+            && self
+                .snapshot
+                .iter()
+                .any(|window| window.hwnd == hwnd && window.pid == pid)
+    }
+
+    fn confirms_hwnd(&self, hwnd: usize) -> bool {
+        self.fresh && self.snapshot.iter().any(|window| window.hwnd == hwnd)
+    }
+
+    pub(crate) fn is_alive(&self, window: &RunningWindow) -> bool {
+        self.confirms(window.hwnd, window.pid) || tracked_window_is_alive(window.hwnd, window.pid)
+    }
+
+    pub(crate) fn is_visible(&self, hwnd: usize) -> bool {
+        self.confirms_hwnd(hwnd) || tracked_window_is_visible(hwnd)
+    }
 }
 
 /// Structural identity comparison between two reconciliations of the same dock
@@ -261,8 +329,47 @@ impl DockState {
         }
     }
 
+    /// Purges cached `EVENT_SYSTEM_ALERT` counts for slots that became foreground or
+    /// closed, and resets icon retry backoff when a slot's identity improved.
+    fn sync_slot_alerts_and_icon_retries(&mut self) {
+        if let Ok(mut counts) = NOTIFICATION_COUNTS.lock() {
+            for slot in &self.slots {
+                if slot.is_foreground || slot.windows.is_empty() {
+                    let real_exe = slot_real_exe_path(slot, &self.pins, &self.running_windows);
+                    counts.retain(|(exe, _)| {
+                        !exe.eq_ignore_ascii_case(&slot.launch_path)
+                            && real_exe.is_none_or(|re| !exe.eq_ignore_ascii_case(re))
+                            && !slot
+                                .icon_candidates
+                                .iter()
+                                .any(|c| c.eq_ignore_ascii_case(exe))
+                    });
+                }
+            }
+        }
+        for slot in &self.slots {
+            if let Some(icon_key) = slot_icon_key(slot) {
+                let should_clear = self
+                    .icon_retries
+                    .get(icon_key.as_ref())
+                    .is_some_and(|retry| {
+                        let expected_sig = match self.icon_surfaces.get(icon_key.as_ref()) {
+                            Some(loaded) if loaded.upgrade_prefix_len > 0 => {
+                                &slot.icon_candidates
+                                    [..loaded.upgrade_prefix_len.min(slot.icon_candidates.len())]
+                            }
+                            _ => slot.icon_candidates.as_slice(),
+                        };
+                        retry.signature != expected_sig
+                    });
+                if should_clear && self.icon_retries.remove(icon_key.as_ref()).is_some() {
+                    self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);
+                }
+            }
+        }
+    }
+
     pub(crate) fn sync_slots(&mut self, animate_closes: bool) -> bool {
-        self.bump_layout_revision();
         if self.drag.is_some() || self.stack_drag.is_some() || self.widget_drag.is_some() {
             return false;
         }
@@ -285,18 +392,20 @@ impl DockState {
                         &windows,
                         tracked_window_is_live,
                     );
-                    self.window_inventory = if animate_closes {
+                    let inventory = if animate_closes {
+                        let liveness = SnapshotLiveness::new(&windows, Some(now), now);
                         keep_graced_windows(
                             &self.window_inventory,
                             stable,
                             &self.window_hidden_since,
                             now,
-                            |window| tracked_window_is_alive(window.hwnd, window.pid),
-                            tracked_window_is_visible,
+                            |window| liveness.is_alive(window),
+                            |hwnd| liveness.is_visible(hwnd),
                         )
                     } else {
                         stable
                     };
+                    self.window_inventory = Arc::new(inventory);
                     self.window_snapshot_previous = windows;
                     self.last_window_snapshot = Some(now);
                     self.window_snapshot_in_flight = false;
@@ -311,12 +420,17 @@ impl DockState {
         }
         let mut pruned_closed = false;
         if animate_closes {
+            let liveness = SnapshotLiveness::new(
+                &self.window_snapshot_previous,
+                self.last_window_snapshot,
+                now,
+            );
             pruned_closed = prune_hidden_windows(
-                &mut self.window_inventory,
+                Arc::make_mut(&mut self.window_inventory),
                 &mut self.window_hidden_since,
                 now,
-                |window| tracked_window_is_alive(window.hwnd, window.pid),
-                tracked_window_is_visible,
+                |window| liveness.is_alive(window),
+                |hwnd| liveness.is_visible(hwnd),
             );
         } else {
             // A frozen reconcile neither prunes nor ages the grace windows.
@@ -331,8 +445,13 @@ impl DockState {
             self.all_monitors.len(),
         );
         if self.settings.current_desktop_only {
-            self.running_windows
-                .retain(|window| tracker::is_on_current_desktop(window.hwnd));
+            let snapshot = &self.window_snapshot_previous;
+            self.running_windows.retain(|window| {
+                let in_snapshot = snapshot
+                    .iter()
+                    .any(|seen| seen.hwnd == window.hwnd && seen.pid == window.pid);
+                tracker::is_on_current_desktop_cached(window.hwnd, window.pid, in_snapshot)
+            });
         }
         if animate_closes {
             let aggregate = layout::aggregate_by_executable_path(&self.settings);
@@ -352,7 +471,7 @@ impl DockState {
         let urgent_snapshot = self.window_snapshot_dirty || pruned_closed;
         if !self.window_snapshot_in_flight
             && (urgent_snapshot
-                || layout::window_snapshot_due(self.last_window_snapshot, false, now))
+                || layout::window_snapshot_reconcile_due(self.last_window_snapshot, now))
         {
             let show_desktop_refresh = self.show_desktop_snapshot_pending.is_some()
                 && self.show_desktop_snapshot_force_refresh;
@@ -373,150 +492,183 @@ impl DockState {
         // SAFETY: GetForegroundWindow only reads the current foreground HWND.
         let foreground = unsafe { GetForegroundWindow() } as usize;
         refresh_foreground_flags(&mut self.running_windows, foreground);
-        let mut next = build_dock_slots(
+        let running_only = light_strip_running_only(
+            &self.settings,
+            self.monitor.stable_id.as_deref(),
+            self.light_strip,
+        );
+        let widgets_only = monitor_widgets_only(
+            &self.settings,
+            self.monitor.stable_id.as_deref(),
+            self.is_secondary,
+        );
+        // The slot list is a fixpoint of the inputs digested below: with every
+        // input unchanged and no animation pending, rebuilding would reproduce
+        // `self.slots` exactly. Keep the existing list (its allocations and its
+        // in-place badge/attention updates) instead of re-deriving it.
+        let signature = slot_build_signature(
             &self.pins,
             &self.running_windows,
-            Some(&self.slots),
             &self.settings,
-            light_strip_running_only(
-                &self.settings,
-                self.monitor.stable_id.as_deref(),
-                self.light_strip,
-            ),
-            monitor_widgets_only(
-                &self.settings,
-                self.monitor.stable_id.as_deref(),
-                self.is_secondary,
-            ),
+            running_only,
+            widgets_only,
+            animate_closes,
         );
-        restore_recently_closed(&self.slots, &mut next, &self.recently_closed_keys, now);
-        // DComp close motion does not use the reference UI's client-area animation APIs, so the
-        // OS `SPI_GETCLIENTAREAANIMATION` flag must not veto it (it is frequently
-        // off in VMs / battery-saver even when the in-app toggle is on).
-        if animate_closes && self.animations_effective() {
-            keep_closing_slots(
-                &self.slots,
-                &mut next,
-                Instant::now(),
-                tracked_window_is_visible,
+        let reusable = self.slot_build_signature == Some(signature)
+            && self.slots.iter().all(|slot| {
+                slot.open_started.is_none()
+                    && slot.close_started.is_none()
+                    && slot.bounce_started.is_none()
+                    && slot.attention_started.is_none()
+            });
+        let mut changed = false;
+        if !reusable {
+            let mut next = build_dock_slots(
+                &self.pins,
+                &self.running_windows,
+                Some(&self.slots),
+                &self.settings,
+                running_only,
+                widgets_only,
             );
-        }
-        let len_changed = next.len() != self.slots.len();
-        let layout_changed = slot_layout_changed(&next, &self.slots);
-        // Detect indicator changes independently of structural changes: an earlier
-        // changed slot (or a changed length) must not short-circuit the animation wake.
-        let indicator_or_state_changed = next.iter().zip(&self.slots).any(|(a, b)| {
-            a.is_foreground != b.is_foreground
-                || a.windows.is_empty() != b.windows.is_empty()
-                || a.attention_lit() != b.attention_lit()
-        });
-        let changed = layout_changed || indicator_or_state_changed;
-        // Purge cached EVENT_SYSTEM_ALERT counts for any slot that became foreground or closed
-        // so stale counts cannot reappear on the next alert.
-        if let Ok(mut counts) = NOTIFICATION_COUNTS.lock() {
-            for slot in &next {
-                if slot.is_foreground || slot.windows.is_empty() {
-                    let real_exe = slot_real_exe_path(slot, &self.pins, &self.running_windows);
-                    counts.retain(|(exe, _)| {
-                        !exe.eq_ignore_ascii_case(&slot.launch_path)
-                            && real_exe.is_none_or(|re| !exe.eq_ignore_ascii_case(re))
-                            && !slot
-                                .icon_candidates
-                                .iter()
-                                .any(|c| c.eq_ignore_ascii_case(exe))
-                    });
-                }
+            restore_recently_closed(&self.slots, &mut next, &self.recently_closed_keys, now);
+            // DComp close motion does not use the reference UI's client-area animation APIs, so the
+            // OS `SPI_GETCLIENTAREAANIMATION` flag must not veto it (it is frequently
+            // off in VMs / battery-saver even when the in-app toggle is on).
+            if animate_closes && self.animations_effective() {
+                keep_closing_slots(
+                    &self.slots,
+                    &mut next,
+                    Instant::now(),
+                    tracked_window_is_visible,
+                );
+            }
+            let len_changed = next.len() != self.slots.len();
+            let layout_changed = slot_layout_changed(&next, &self.slots);
+            // Detect indicator changes independently of structural changes: an earlier
+            // changed slot (or a changed length) must not short-circuit the animation wake.
+            let indicator_or_state_changed = next.iter().zip(&self.slots).any(|(a, b)| {
+                a.is_foreground != b.is_foreground
+                    || a.windows.is_empty() != b.windows.is_empty()
+                    || a.attention_lit() != b.attention_lit()
+            });
+            changed = layout_changed || indicator_or_state_changed;
+            // The new layout is computed once; the displayed strip reflows into it
+            // (pinned slots leave at once, so their neighbours glide instead).
+            let reflow = if layout_changed {
+                self.reflow_snapshot()
+            } else {
+                None
+            };
+            self.slots = next;
+            self.slot_build_signature = Some(signature);
+            if len_changed
+                && let Some(signaled) = self.window_creation_signaled_at.take()
+                && self
+                    .slots
+                    .iter()
+                    .any(|slot| !slot.windows.is_empty() && slot.close_started.is_none())
+            {
+                // Creation to dock-state latency. DEBUG only (`OT_VERBOSE_LOG=1`) so
+                // the 100 ms target is measurable in a live session; one call per new
+                // window.
+                let elapsed_ms = opentaskbar_core::log::elapsed_ms(signaled);
+                opentaskbar_core::log::debug(format!(
+                    "dock.window_created elapsed_ms={elapsed_ms} slots={} windows={}",
+                    self.slots.len(),
+                    self.running_windows.len()
+                ));
+            }
+            if len_changed {
+                self.rebuild_visual_tree();
+                self.sync_window_bounds();
+            }
+            self.finish_reflow(reflow);
+            if changed {
+                // The slot set was replaced above: geometry consumed by hit
+                // testing may have moved. A length change already invalidated
+                // through `rebuild_visual_tree`.
+                self.invalidate_layout();
+                // A window set / foreground change is a genuine shell change: request
+                // one overlap rescan (still gated by the 1 s minimum interval).
+                self.overlap_dirty = true;
+                self.update_hovered_index_from_mouse();
+                self.sync_preview_hover();
+            }
+            if len_changed
+                || indicator_or_state_changed
+                || self.slots.iter().any(|slot| {
+                    slot.close_started.is_some()
+                        || slot.open_started.is_some()
+                        || slot.attention_started.is_some()
+                })
+            {
+                self.ensure_animation();
+            }
+            if animate_closes && (pruned_closed || len_changed) {
+                self.window_close_fast_until = Some(now + WINDOW_CLOSE_FAST_HOLD);
             }
         }
-        // Reset icon retry backoff immediately whenever a slot's identity or candidates improved.
-        for slot in &next {
-            if let Some(icon_key) = slot_icon_key(slot) {
-                let should_clear = self
-                    .icon_retries
-                    .get(icon_key.as_ref())
-                    .is_some_and(|retry| {
-                        let expected_sig = match self.icon_surfaces.get(icon_key.as_ref()) {
-                            Some(loaded) if loaded.upgrade_prefix_len > 0 => {
-                                &slot.icon_candidates
-                                    [..loaded.upgrade_prefix_len.min(slot.icon_candidates.len())]
-                            }
-                            _ => slot.icon_candidates.as_slice(),
-                        };
-                        retry.signature != expected_sig
-                    });
-                if should_clear {
-                    self.icon_retries.remove(icon_key.as_ref());
-                }
-            }
-        }
-        // The new layout is computed once; the displayed strip reflows into it
-        // (pinned slots leave at once, so their neighbours glide instead).
-        let reflow = if layout_changed {
-            self.reflow_snapshot()
-        } else {
-            None
-        };
-        self.slots = next;
-        if len_changed
-            && let Some(signaled) = self.window_creation_signaled_at.take()
-            && self
-                .slots
-                .iter()
-                .any(|slot| !slot.windows.is_empty() && slot.close_started.is_none())
-        {
-            // Creation to dock-state latency. DEBUG only (`OT_VERBOSE_LOG=1`) so
-            // the 100 ms target is measurable in a live session; one call per new
-            // window.
-            let elapsed_ms = opentaskbar_core::log::elapsed_ms(signaled);
-            opentaskbar_core::log::debug(format!(
-                "dock.window_created elapsed_ms={elapsed_ms} slots={} windows={}",
-                self.slots.len(),
-                self.running_windows.len()
-            ));
-        }
-        if len_changed {
-            self.rebuild_visual_tree();
-            self.sync_window_bounds();
-        }
-        self.finish_reflow(reflow);
-        if changed {
-            // A window set / foreground change is a genuine shell change: request
-            // one overlap rescan (still gated by the 1 s minimum interval).
-            self.overlap_dirty = true;
-            self.update_hovered_index_from_mouse();
-            self.sync_preview_hover();
-        }
-        if len_changed
-            || indicator_or_state_changed
-            || self.slots.iter().any(|slot| {
-                slot.close_started.is_some()
-                    || slot.open_started.is_some()
-                    || slot.attention_started.is_some()
-            })
-        {
-            self.ensure_animation();
-        }
-        if animate_closes && (pruned_closed || len_changed) {
-            self.window_close_fast_until = Some(now + WINDOW_CLOSE_FAST_HOLD);
-        }
+        self.sync_slot_alerts_and_icon_retries();
         self.sync_window_close_timer();
         self.request_missing_icons();
         self.prune_icon_surfaces();
         changed
     }
 
+    /// Identity of every input [`Self::prune_icon_surfaces`] keeps cache entries
+    /// for, plus the cache epoch. An equal revision means the same keep set over
+    /// the same cache contents, so pruning again could remove nothing. Keep the
+    /// hashed fields in sync with the keep sources below and with
+    /// `slot_icon_key`/`group_member_icon_key`.
+    fn icon_prune_revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.icon_cache_epoch.hash(&mut hasher);
+        for slot in &self.slots {
+            slot.key.hash(&mut hasher);
+            slot.pinned.hash(&mut hasher);
+            slot.aumid.hash(&mut hasher);
+            slot.icon_source.hash(&mut hasher);
+            slot.icon_candidates.hash(&mut hasher);
+            slot.rep_hwnd.hash(&mut hasher);
+            slot.group_index.hash(&mut hasher);
+            slot.secondary_icon_source.hash(&mut hasher);
+            for member in slot.group_members.iter().skip(1).take(3) {
+                member.aumid.hash(&mut hasher);
+                member.icon_source.hash(&mut hasher);
+                member.icon_candidates.hash(&mut hasher);
+                member.rep_hwnd.hash(&mut hasher);
+            }
+        }
+        self.settings.user_pinned_background_apps.hash(&mut hasher);
+        for stack in &self.stack_visuals {
+            stack.path.hash(&mut hasher);
+        }
+        // Order-independent fingerprint of the in-flight set.
+        let mut in_flight = 0u64;
+        for key in &self.in_flight_icons {
+            let mut item = std::collections::hash_map::DefaultHasher::new();
+            key.hash(&mut item);
+            in_flight ^= item.finish();
+        }
+        in_flight.hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Drops DComp surfaces and retry records for icons that are no longer active.
     /// Without this, the cache grows with every icon source ever seen (each surface is
     /// 64×64 BGRA ≈ 16 KiB of VRAM).
     pub(crate) fn prune_icon_surfaces(&mut self) {
+        let revision = self.icon_prune_revision();
+        if self.last_icon_prune == Some(revision) {
+            return;
+        }
+        self.last_icon_prune = Some(revision);
         let slot_icon_keys: Vec<String> = self
             .slots
             .iter()
             .filter_map(|slot| slot_icon_key(slot).map(Cow::into_owned))
-            .collect();
-        let hover_keys: Vec<String> = slot_icon_keys
-            .iter()
-            .map(|key| icon_cache::hover_variant_key(key, true))
             .collect();
         let member_keys: Vec<String> = self
             .slots
@@ -538,7 +690,6 @@ impl DockState {
                     .iter()
                     .filter_map(|slot| slot.secondary_icon_source.as_deref()),
             )
-            .chain(hover_keys.iter().map(String::as_str))
             .chain(member_keys.iter().map(String::as_str))
             .chain(live_tray_keys.iter().map(String::as_str))
             .chain(
@@ -550,14 +701,20 @@ impl DockState {
             .chain(self.stack_visuals.iter().map(|sv| sv.path.as_str()))
             .chain(self.in_flight_icons.iter().map(String::as_str))
             .collect();
+        let before = self.icon_surfaces.len() + self.icon_retries.len();
         self.icon_surfaces
             .retain(|source, _| keep.contains(source.as_str()));
         self.icon_retries
             .retain(|source, _| keep.contains(source.as_str()));
+        if self.icon_surfaces.len() + self.icon_retries.len() != before {
+            // The maps changed outside the hashed inputs; re-run once more
+            // before the gate can close again.
+            self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);
+        }
     }
 
     pub(crate) fn sync_window_bounds(&mut self) {
-        self.bump_layout_revision();
+        self.invalidate_layout();
         // Feed the live resting content width (dynamic widget widths, stacks,
         // plus any growing widget width transition reserve) into the window
         // sizing so the HWND always holds the whole resting strip without
@@ -596,7 +753,7 @@ impl DockState {
         let (x, y, w, h) = compute_window_rect_with(
             &self.settings,
             self.slots.len(),
-            self.monitor.clone(),
+            &self.monitor,
             &self.effective,
         );
         (x, y, w, h)
@@ -788,6 +945,9 @@ impl DockState {
 
     // Measure without placing cells until a frame is actually submitted.
     pub(super) fn prepare_frame(&mut self, now: Instant, growth: Option<f32>) -> FrameGeometry {
+        crate::dock::dcomp::counters::record(
+            crate::dock::dcomp::counters::Counter::LayoutCalculated,
+        );
         let mut widths = std::mem::take(&mut self.frame_scratch.widths);
         let frame = self.measure_frame(now, &mut widths, growth);
         self.frame_scratch.widths = widths;
@@ -860,12 +1020,32 @@ impl DockState {
         )
     }
 
-    fn app_strip_width_at(&self, now: Instant, resting: bool) -> f32 {
-        let mut widths = Vec::new();
-        if !resting {
-            self.live_widths(now, &mut widths);
+    /// Borrow the reusable slot-width buffer. The buffer is taken out of the
+    /// cell for the guard's lifetime, so a nested live measurement gets its own
+    /// fresh buffer instead of a double borrow; drop returns the larger one.
+    /// The taken buffer is always empty, so stale widths can never leak in.
+    fn width_scratch(&self) -> WidthScratch<'_> {
+        let mut widths = std::mem::take(&mut *self.width_scratch.borrow_mut());
+        widths.clear();
+        WidthScratch {
+            cell: &self.width_scratch,
+            widths,
         }
-        (self.strip_widths_at(now, &widths).1 - self.app_or_stack_removal_gap()).max(0.0)
+    }
+
+    /// [`Self::width_scratch`] filled with per-slot live widths (empty at rest
+    /// or when nothing is magnified).
+    fn live_widths_scratch(&self, now: Instant, resting: bool) -> WidthScratch<'_> {
+        let mut scratch = self.width_scratch();
+        if !resting {
+            self.live_widths(now, &mut scratch.widths);
+        }
+        scratch
+    }
+
+    fn app_strip_width_at(&self, now: Instant, resting: bool) -> f32 {
+        let widths = self.live_widths_scratch(now, resting);
+        (self.strip_widths_at(now, &widths.widths).1 - self.app_or_stack_removal_gap()).max(0.0)
     }
 
     fn fisheye_growth_available(&self, now: Instant) -> f32 {
@@ -938,7 +1118,8 @@ impl DockState {
     }
 
     pub(crate) fn live_scroll_metrics(&self) -> ScrollMetrics {
-        self.measure_frame(Instant::now(), &mut Vec::new(), None)
+        let mut widths = self.width_scratch();
+        self.measure_frame(Instant::now(), &mut widths.widths, None)
             .scroll
     }
 
@@ -986,17 +1167,14 @@ impl DockState {
         let base = self.size_profile().cell;
         let gap = self.slot_gap();
         let widget_gap = self.widget_gap();
-        let mut widths = Vec::new();
-        if !resting {
-            self.live_widths(now, &mut widths);
-        }
-        let (apps_only, apps_w) = self.strip_widths_at(now, &widths);
+        let widths = self.live_widths_scratch(now, resting);
+        let (apps_only, apps_w) = self.strip_widths_at(now, &widths.widths);
         let mut cells = Vec::with_capacity(
             self.slots.len() + self.stack_visuals.len() + self.widget_visuals.len() + 2,
         );
         let mut cursor = sm.apps_start_x;
         for (index, slot) in self.slots.iter().enumerate() {
-            let width = widths.get(index).copied().unwrap_or(base);
+            let width = widths.widths.get(index).copied().unwrap_or(base);
             let fraction = slot.layout_fraction(now);
             cells.push(ContentCell {
                 item: ContentItem::App(index),
@@ -1013,6 +1191,7 @@ impl DockState {
         let inset = layout::cell_inset_dips(cross_end - cross_start);
         for (index, stack) in self.stack_visuals.iter().enumerate() {
             let width = widths
+                .widths
                 .get(self.slots.len() + index)
                 .copied()
                 .unwrap_or(base);
@@ -1113,11 +1292,8 @@ impl DockState {
         now: Instant,
         resting: bool,
     ) {
-        let mut widths = Vec::new();
-        if !resting {
-            self.live_widths(now, &mut widths);
-        }
-        let (apps_only, apps_w) = self.strip_widths_at(now, &widths);
+        let widths = self.live_widths_scratch(now, resting);
+        let (apps_only, apps_w) = self.strip_widths_at(now, &widths.widths);
         let layout = self.frame_layout(apps_w);
         let natural = layout.pill(layout.content(apps_w));
         let (left, _, w, _) = if resting {
@@ -1134,7 +1310,7 @@ impl DockState {
             apps_only,
             apps_w,
         };
-        self.place_frame_cells(&frame, &widths, out);
+        self.place_frame_cells(&frame, &widths.widths, out);
     }
 
     pub(crate) fn place_frame_cells(
@@ -1414,12 +1590,36 @@ impl DockState {
         self.hover_rest_sm = None;
     }
 
+    /// Current horizontal/vertical main-axis span `(start, end)` of the live pill.
+    #[inline]
+    pub(crate) fn live_pill_main_span(&self) -> (f32, f32) {
+        let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        axis.main_span((pill_left, pill_top, pill_left + pill_w, pill_top + pill_h))
+    }
+
+    /// Converts a physical client pointer `(mx, my)` to its logical main-axis
+    /// coordinate (involution across the live pill span for horizontal RTL docks).
+    #[inline]
+    pub(crate) fn logical_main_coordinate(&self, axis: layout::DockAxis, mx: f32, my: f32) -> f32 {
+        let raw = axis.main_coordinate(mx, my);
+        if layout::rtl_horizontal(axis) {
+            let (pill_left, _, pill_w, _) = self.live_pill_geometry();
+            axis.phys_main_x((pill_left, pill_left + pill_w), raw)
+        } else {
+            raw
+        }
+    }
+
     pub(crate) fn hit_scroll_button(&self, mx: f32, my: f32) -> Option<bool> {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         let (cross_start, cross_end) =
             axis.cross_span((pill_left, pill_top, pill_left + pill_w, pill_top + pill_h));
-        let main = axis.main_coordinate(mx, my);
+        let main = axis.phys_main_x(
+            (pill_left, pill_left + pill_w),
+            axis.main_coordinate(mx, my),
+        );
         let cross = if axis == layout::DockAxis::Vertical {
             mx
         } else {
@@ -1605,11 +1805,7 @@ impl DockState {
 
     pub(crate) fn right_widget_rects_dips(
         &self,
-    ) -> (
-        Option<DipRect>,
-        Option<DipRect>,
-        Vec<(&'static str, DipRect)>,
-    ) {
+    ) -> (Option<DipRect>, Option<DipRect>, Vec<(usize, DipRect)>) {
         let now = Instant::now();
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry_at(now);
         let pill = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
@@ -1626,7 +1822,7 @@ impl DockState {
                 let (main_start, main_end) = axis.main_span(cell.rect);
                 let (cross_start, cross_end) = axis.cross_span(cell.rect);
                 widget_rects.push((
-                    widget.id,
+                    index,
                     axis.rect(
                         main_start + widget.slide_x,
                         cross_start,
@@ -1752,7 +1948,10 @@ impl DockState {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
         let sm = self.live_scroll_metrics();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let main = axis.phys_main_x(
+            (pill_left, pill_left + pill_w),
+            axis.main_coordinate(mx, my),
+        );
         let cross = if axis == layout::DockAxis::Vertical {
             mx
         } else {
@@ -1845,7 +2044,12 @@ impl DockState {
             GetWindowRect(self.hwnd as HWND, &mut win_rc);
         }
         let window = (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom);
-        shell_button_screen_anchor_in(window, self.shell_button_anchor_dips(kind), self.dpi)
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
+        let cell = self
+            .shell_button_anchor_dips(kind)
+            .map(|rc| axis.phys_rect((pill_left, pill_left + pill_w), rc));
+        shell_button_screen_anchor_in(window, cell, self.dpi)
     }
 
     /// Publishes the screen rects of the dock's Start, Search and tray/notification
@@ -1859,6 +2063,9 @@ impl DockState {
             GetWindowRect(self.hwnd as HWND, &mut win_rc);
         }
         let window = (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
+        let pill_span = (pill_left, pill_left + pill_w);
 
         for (shell, kind) in [
             (ShellButton::Start, FlyoutKind::Start),
@@ -1866,7 +2073,8 @@ impl DockState {
         ] {
             let anchor = shell_button_screen_anchor_in(
                 window,
-                self.shell_button_anchor_dips(shell),
+                self.shell_button_anchor_dips(shell)
+                    .map(|rc| axis.phys_rect(pill_span, rc)),
                 self.dpi,
             );
             publish_shell_button_anchor(self.hwnd, kind, anchor);
@@ -1876,7 +2084,7 @@ impl DockState {
         // edge of the pill (the same rect used for tray hit testing).
         let (tray, _, _) = self.right_widget_rects_dips();
         let anchor = tray
-            .map(|rc| anchor_from_window_rect(window, rc, self.dpi))
+            .map(|rc| anchor_from_window_rect(window, axis.phys_rect(pill_span, rc), self.dpi))
             .unwrap_or((0, 0, 0, 0));
         publish_shell_button_anchor(self.hwnd, FlyoutKind::ControlCenter, anchor);
     }
@@ -2007,6 +2215,8 @@ impl DockState {
         let gap = (8.0 * self.dpi).round() as i32;
         let edge = self.dock_flyout_edge();
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let rect = axis.phys_rect((pill_left, pill_left + pill_w), rect);
         let Some(pill) = self.visible_pill_screen_rect() else {
             let (win_x, win_y, _, _) = self.dock_screen_rect();
             return match edge {
@@ -2088,19 +2298,28 @@ impl DockState {
         mx: f32,
         my: f32,
     ) -> bool {
-        Self::hit_rect_in_viewport(
-            sm,
-            layout::axis_for_edge(effective_edge(&self.settings)),
-            rc,
-            mx,
-            my,
-        )
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (mx, my) = if layout::rtl_horizontal(axis) {
+            (self.logical_main_coordinate(axis, mx, my), my)
+        } else {
+            (mx, my)
+        };
+        Self::hit_rect_in_viewport(sm, axis, rc, mx, my)
     }
 
     pub(crate) fn hit_tray_pin(&self, tray: Option<DipRect>, mx: f32, my: f32) -> Option<usize> {
         let sm = self.live_scroll_metrics();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
+        let main = axis.phys_main_x(
+            (pill_left, pill_left + pill_w),
+            axis.main_coordinate(mx, my),
+        );
+        let (mx, my) = if layout::rtl_horizontal(axis) {
+            (main, my)
+        } else {
+            (mx, my)
+        };
         if main < sm.vp_left || main > sm.vp_right {
             return None;
         }
@@ -2170,7 +2389,8 @@ impl DockState {
         }
         let mut cache = self.hit_test.borrow_mut();
         let key = HitTestKey {
-            revision: self.layout_revision.get(),
+            layout: self.invalidation.layout(),
+            structure: self.invalidation.structure(),
             slots: self.slots.len(),
             stacks: self.stack_visuals.len(),
             widgets: self.widget_visuals.len(),
@@ -2191,7 +2411,13 @@ impl DockState {
         let pill = frame.rect();
         let cells = &cache.scratch.placed_cells;
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let pill_span = axis.main_span(pill);
+        let main = axis.phys_main_x(pill_span, axis.main_coordinate(mx, my));
+        let (hit_mx, hit_my) = if layout::rtl_horizontal(axis) {
+            (main, my)
+        } else {
+            (mx, my)
+        };
         let cross = if axis == layout::DockAxis::Vertical {
             mx
         } else {
@@ -2202,7 +2428,7 @@ impl DockState {
         if tray.is_some_and(|tray| main > apps.1 && main < tray.0) {
             return false;
         }
-        if Self::hit_rect(Some(pill), mx, my) {
+        if Self::hit_rect(Some(pill), hit_mx, hit_my) {
             return true;
         }
         if main < sm.vp_left || main > sm.vp_right {
@@ -2282,7 +2508,10 @@ impl DockState {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
         let sm = self.live_scroll_metrics();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let main = axis.phys_main_x(
+            (pill_left, pill_left + pill_w),
+            axis.main_coordinate(mx, my),
+        );
         let cross = if axis == layout::DockAxis::Vertical {
             mx
         } else {
@@ -2332,7 +2561,10 @@ impl DockState {
             return over_artwork;
         }
         let sm = self.live_scroll_metrics();
-        let over_app_strip = mx >= sm.vp_left && mx <= sm.vp_right && self.hit_test_dips(mx, my);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let main = self.logical_main_coordinate(axis, mx, my);
+        let over_app_strip =
+            main >= sm.vp_left && main <= sm.vp_right && self.hit_test_dips(mx, my);
         layout::hover_session_continues(true, over_artwork, over_app_strip)
     }
 
@@ -2341,7 +2573,10 @@ impl DockState {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
         let sm = self.live_scroll_metrics();
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let main = axis.phys_main_x(
+            (pill_left, pill_left + pill_w),
+            axis.main_coordinate(mx, my),
+        );
         let cross = if axis == layout::DockAxis::Vertical {
             mx
         } else {
@@ -2448,16 +2683,18 @@ impl DockState {
 
 #[cfg(test)]
 mod stabilization_tests {
-    use super::stabilize_window_snapshot;
-    use crate::dock::RunningWindow;
+    use super::{SNAPSHOT_LIVENESS_MAX_AGE, SnapshotLiveness, stabilize_window_snapshot};
+    use crate::dock::{RunningWindow, prune_hidden_windows};
+    use std::collections::HashMap;
+    use std::time::Instant;
 
     fn window(hwnd: usize, pid: u32) -> RunningWindow {
         RunningWindow {
             hwnd,
             pid,
-            title: format!("window-{hwnd}"),
-            exe_path: format!("C:\\apps\\app-{pid}.exe"),
-            aumid: String::new(),
+            title: format!("window-{hwnd}").into(),
+            exe_path: format!("C:\\apps\\app-{pid}.exe").into(),
+            aumid: "".into(),
             is_foreground: false,
         }
     }
@@ -2550,6 +2787,48 @@ mod stabilization_tests {
             |_| false,
         );
         assert!(stable.is_empty());
+    }
+
+    #[test]
+    fn worker_snapshot_answers_liveness_without_a_second_win32_query() {
+        let now = Instant::now();
+        let tracked = window(0x5000_0004, 42);
+        let snapshot = [tracked.clone()];
+        let liveness = SnapshotLiveness::new(&snapshot, Some(now), now);
+        assert!(liveness.is_alive(&tracked));
+        assert!(liveness.is_visible(tracked.hwnd));
+        // A recycled HWND owned by another process is not vouched for.
+        let recycled = window(0x5000_0004, 43);
+        assert!(!liveness.is_alive(&recycled));
+        // Windows missing from the snapshot fall back to the real query; an
+        // invalid handle is neither alive nor visible.
+        let gone = window(0x7FFF_FFF0, 42);
+        assert!(!liveness.is_alive(&gone));
+        assert!(!liveness.is_visible(gone.hwnd));
+        // A stale snapshot trusts nothing and verifies with Win32 again.
+        let stale =
+            SnapshotLiveness::new(&snapshot, Some(now), now + SNAPSHOT_LIVENESS_MAX_AGE * 2);
+        assert!(!stale.is_alive(&gone));
+        assert!(!stale.is_visible(gone.hwnd));
+    }
+
+    #[test]
+    fn snapshot_confirmed_window_is_not_pruned_on_a_stale_visibility_query() {
+        let now = Instant::now();
+        let tracked = window(1, 10);
+        let snapshot = [tracked.clone()];
+        let mut windows = vec![tracked];
+        let mut hidden_since = HashMap::new();
+        let liveness = SnapshotLiveness::new(&snapshot, Some(now), now);
+        let pruned = prune_hidden_windows(
+            &mut windows,
+            &mut hidden_since,
+            now,
+            |window| liveness.is_alive(window),
+            |hwnd| liveness.is_visible(hwnd),
+        );
+        assert!(!pruned);
+        assert!(hidden_since.is_empty());
     }
 }
 
@@ -2750,9 +3029,9 @@ mod tests {
         RunningWindow {
             hwnd,
             pid: 1,
-            title: String::new(),
-            exe_path: String::new(),
-            aumid: String::new(),
+            title: "".into(),
+            exe_path: "".into(),
+            aumid: "".into(),
             is_foreground,
         }
     }

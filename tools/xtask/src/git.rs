@@ -36,7 +36,7 @@ impl Git {
         format!("{} ({})", self.version, self.path.display())
     }
 
-    fn run(&self, root: &Path, args: &[&str]) -> Result<String, String> {
+    pub(crate) fn run_bytes(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         let output = Command::new(&self.path)
             .args(args)
             .current_dir(root)
@@ -51,7 +51,13 @@ impl Git {
                 stderr.trim()
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        Ok(output.stdout)
+    }
+
+    fn run(&self, root: &Path, args: &[&str]) -> Result<String, String> {
+        Ok(String::from_utf8_lossy(&self.run_bytes(root, args)?)
+            .trim()
+            .to_owned())
     }
 }
 
@@ -209,15 +215,68 @@ pub(crate) fn run(root: &Path, args: &[&str]) -> Result<String, String> {
 
 pub(crate) fn head(root: &Path) -> Result<String, String> {
     let sha = run(root, &["rev-parse", "HEAD"])?;
+    parse_sha(&sha)
+}
+
+fn parse_sha(sha: &str) -> Result<String, String> {
     if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid Git commit SHA".to_owned());
     }
     Ok(sha.to_ascii_lowercase())
 }
 
+fn parse_clean_head(status: &str) -> Result<String, String> {
+    let mut sha = None;
+    for line in status.lines() {
+        if let Some(oid) = line.strip_prefix("# branch.oid ") {
+            if sha.is_some() {
+                return Err("duplicate Git commit SHA".to_owned());
+            }
+            sha = Some(parse_sha(oid)?);
+        } else if !line.starts_with("# ") {
+            return Err("release production requires a clean Git checkout".to_owned());
+        }
+    }
+    sha.ok_or_else(|| "missing Git commit SHA".to_owned())
+}
+
+pub(crate) fn clean_head(root: &Path) -> Result<String, String> {
+    // The porcelain header and worktree records describe the same status query.
+    let status = run(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "--no-renames",
+            "--untracked-files=normal",
+        ],
+    )?;
+    parse_clean_head(&status)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_head_requires_a_valid_commit_and_no_worktree_changes() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let status = format!("# branch.oid {sha}\n# branch.head (detached)");
+        assert_eq!(parse_clean_head(&status).as_deref(), Ok(sha));
+        for record in [
+            "1 .M tracked",
+            "2 R. renamed",
+            "u UU conflict",
+            "? new-file",
+        ] {
+            assert!(parse_clean_head(&format!("{status}\n{record}")).is_err());
+        }
+        assert!(parse_clean_head("# branch.oid (initial)\n# branch.head master").is_err());
+        assert!(parse_clean_head("# branch.head master").is_err());
+        assert!(parse_clean_head(&format!("{status}\n# branch.oid {sha}")).is_err());
+    }
 
     #[test]
     fn explicit_override_is_authoritative() {

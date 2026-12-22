@@ -533,7 +533,7 @@ fn dump_service_panels(dir: &std::path::Path) {
     );
     let heat = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 360.0,
         blocks: heat_blocks,

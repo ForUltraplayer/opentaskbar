@@ -22,7 +22,7 @@ pub(crate) fn hotkey_clear_button(
     on_clear: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> IconButton {
     square_icon_button(id, icon_glyph("\u{E711}", 10.0, t.text_secondary), 28.0)
-        .label(format!("{}: {title}", loc::t("WidgetRemove")))
+        .label(format!("{}: {title}", loc::t(loc::Key::WidgetRemove)))
         .style(
             Style::new()
                 .rounded(7.0)
@@ -58,7 +58,9 @@ impl SettingsView {
                 } else {
                     return None;
                 };
-                Some(loc::t_fmt("HotkeyConflict", &[&loc::t(other.title_key())]))
+                Some(loc::t(
+                    loc::Key::HotkeyConflict.arg(loc::t(other.title_key())),
+                ))
             })
         };
 
@@ -87,7 +89,7 @@ impl SettingsView {
             let has_conflict = conflict_for_slot(slot).is_some();
 
             let title = loc::t(slot.title_key());
-            let recorder = Button::with_id(btn_id, title.clone())
+            let recorder = Button::with_id(btn_id, title)
                 .variant(PlainButtonVariant::Secondary)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.start_hotkey_recording(slot, window, cx);
@@ -105,7 +107,7 @@ impl SettingsView {
                             .text_size(px(fonts::scaled_size(11.5)))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgba(t.accent))
-                            .child(loc::t("HotkeyRecording")),
+                            .child(loc::t(loc::Key::HotkeyRecording)),
                     );
                 // Keep the animated border outside the button so focus and hover
                 // cannot override its alpha during recording.
@@ -177,7 +179,7 @@ impl SettingsView {
                         div()
                             .text_size(px(fonts::scaled_size(12.0)))
                             .text_color(rgba(t.text_secondary))
-                            .child(loc::t("HotkeyDisabled")),
+                            .child(loc::t(loc::Key::HotkeyDisabled)),
                     );
                 }
                 pill = pill.child(icon_glyph("\u{E70F}", 12.0, t.text_secondary));
@@ -219,7 +221,7 @@ impl SettingsView {
                     row.child(hotkey_clear_button(
                         clear_id,
                         t,
-                        &title,
+                        title,
                         cx.listener(move |this, _, window, cx| {
                             this.clear_hotkey(slot, window, cx);
                         }),
@@ -293,7 +295,7 @@ impl SettingsView {
                         .min_w_0()
                         .text_size(px(fonts::scaled_size(11.5)))
                         .text_color(rgba(t.text_secondary))
-                        .child(loc::t("HotkeyCaptureHint")),
+                        .child(loc::t(loc::Key::HotkeyCaptureHint)),
                 )
                 .into_any_element(),
             wrap_hotkey_row(
@@ -302,7 +304,7 @@ impl SettingsView {
                     Some("LauncherHotkey"),
                     t,
                     Some("\u{E721}"),
-                    loc::t("LauncherHotkey"),
+                    loc::t(loc::Key::LauncherHotkey),
                     None,
                     hotkey_control(
                         HotkeySlot::Launcher,
@@ -319,7 +321,7 @@ impl SettingsView {
                     Some("DockHotkey"),
                     t,
                     Some("\u{E765}"),
-                    loc::t("DockHotkey"),
+                    loc::t(loc::Key::DockHotkey),
                     None,
                     hotkey_control(
                         HotkeySlot::Dock,
@@ -336,7 +338,7 @@ impl SettingsView {
                     Some("HotkeyIslandToggle"),
                     t,
                     Some("\u{E8A1}"),
-                    loc::t("HotkeyIslandToggle"),
+                    loc::t(loc::Key::HotkeyIslandToggle),
                     None,
                     hotkey_control(
                         HotkeySlot::IslandToggle,
@@ -354,11 +356,11 @@ impl SettingsView {
                 .map(|(a, b)| {
                     let a_name = HotkeySlot::from_settings_key(a)
                         .map(|s| loc::t(s.title_key()))
-                        .unwrap_or_else(|| a.clone());
+                        .unwrap_or(a.as_str());
                     let b_name = HotkeySlot::from_settings_key(b)
                         .map(|s| loc::t(s.title_key()))
-                        .unwrap_or_else(|| b.clone());
-                    loc::t_fmt("HotkeyConflictPair", &[&a_name, &b_name])
+                        .unwrap_or(b.as_str());
+                    loc::t(loc::Key::HotkeyConflictPair.args(&[a_name, b_name]))
                 })
                 .collect::<Vec<_>>()
                 .join(" · ");
@@ -387,17 +389,17 @@ impl SettingsView {
                                     .text_size(px(fonts::scaled_size(11.5)))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rgba(warn_fg))
-                                    .child(loc::t_fmt(
-                                        "HotkeyConflictWithDetail",
-                                        &[&loc::t("HotkeyConflictWarning"), &detail],
-                                    )),
+                                    .child(loc::t(loc::Key::HotkeyConflictWithDetail.args(&[
+                                        loc::t(loc::Key::HotkeyConflictWarning),
+                                        &detail,
+                                    ]))),
                             ),
                     )
                     .into_any_element(),
             );
         }
 
-        setting_section(loc::t("SectionHotkeys"), hotkey_rows)
+        setting_section(loc::t(loc::Key::SectionHotkeys), hotkey_rows)
     }
 
     pub(crate) fn render_preferences(
@@ -433,36 +435,39 @@ impl SettingsView {
             self.shortcuts_card(t, cx),
             if opentaskbar_platform::app_identity::is_packaged() {
                 setting_section(
-                    loc::t("CheckForUpdates"),
+                    loc::t(loc::Key::CheckForUpdates),
                     vec![self.setting_row(
                         Some("StoreUpdates"),
                         t,
                         Some("\u{E895}"),
-                        loc::t("StoreUpdates"),
+                        loc::t(loc::Key::StoreUpdates),
                         None,
                         {
                             let entity = cx.entity().downgrade();
-                            Button::with_id("btn-store-updates", loc::t("OpenMicrosoftStore"))
-                                .variant(PlainButtonVariant::Secondary)
-                                .size(ButtonSize::Md)
-                                .style_override(crate::plainui_theme::secondary_button_override(t))
-                                .on_click(move |_, window, app| {
-                                    let _ = entity
-                                        .update(app, |this, cx| this.check_updates(window, cx));
-                                })
+                            Button::with_id(
+                                "btn-store-updates",
+                                loc::t(loc::Key::OpenMicrosoftStore),
+                            )
+                            .variant(PlainButtonVariant::Secondary)
+                            .size(ButtonSize::Md)
+                            .style_override(crate::plainui_theme::secondary_button_override(t))
+                            .on_click(move |_, window, app| {
+                                let _ =
+                                    entity.update(app, |this, cx| this.check_updates(window, cx));
+                            })
                         },
                         SettingRowLayout::Inline,
                     )],
                 )
             } else {
                 setting_section(
-                    loc::t("CheckForUpdates"),
+                    loc::t(loc::Key::CheckForUpdates),
                     vec![
                         self.setting_row(
                             Some("CheckUpdatesSetting"),
                             t,
                             Some("\u{E895}"),
-                            loc::t("CheckUpdatesSetting"),
+                            loc::t(loc::Key::CheckUpdatesSetting),
                             None,
                             self.bool_switch(
                                 "sw-check-updates",
@@ -479,8 +484,8 @@ impl SettingsView {
                             Some("AutoUpdateSetting"),
                             t,
                             Some("\u{E896}"),
-                            loc::t("AutoUpdateSetting"),
-                            Some(loc::t("AutoUpdateSettingDescription").into()),
+                            loc::t(loc::Key::AutoUpdateSetting),
+                            Some(loc::t(loc::Key::AutoUpdateSettingDescription).into()),
                             self.bool_switch(
                                 "sw-auto-update",
                                 t,
@@ -502,17 +507,22 @@ impl SettingsView {
                                 .gap(px(8.0))
                                 .child({
                                     let entity = cx.entity().downgrade();
-                                    Button::with_id("btn-check-update", loc::t("CheckForUpdates"))
-                                        .variant(PlainButtonVariant::Secondary)
-                                        .size(ButtonSize::Md)
-                                        .style_override(
-                                            crate::plainui_theme::secondary_button_override(t),
-                                        )
-                                        .on_click(move |_, window, app| {
+                                    Button::with_id(
+                                        "btn-check-update",
+                                        loc::t(loc::Key::CheckForUpdates),
+                                    )
+                                    .variant(PlainButtonVariant::Secondary)
+                                    .size(ButtonSize::Md)
+                                    .style_override(
+                                        crate::plainui_theme::secondary_button_override(t),
+                                    )
+                                    .on_click(
+                                        move |_, window, app| {
                                             let _ = entity.update(app, |this, cx| {
                                                 this.check_updates(window, cx);
                                             });
-                                        })
+                                        },
+                                    )
                                 })
                                 .when(!self.update_status.is_empty(), |row| {
                                     row.child(
@@ -529,7 +539,7 @@ impl SettingsView {
                                 controls = controls.child(
                                     Button::with_id(
                                         "btn-download-update",
-                                        loc::t_fmt("UpdateDownload", &[&release.version]),
+                                        loc::t(loc::Key::UpdateDownload.arg(&release.version)),
                                     )
                                     .variant(PlainButtonVariant::Secondary)
                                     .size(ButtonSize::Md)
@@ -551,14 +561,14 @@ impl SettingsView {
                 )
             }
             .into_any_element(),
-            setting_section(loc::t("SectionSystem"), {
+            setting_section(loc::t(loc::Key::SectionSystem), {
                 let mut rows: Vec<AnyElement> = vec![
                     self.setting_row(
                         Some("Language"),
                         t,
                         Some("\u{E774}"),
-                        loc::t("Language"),
-                        Some(loc::t("LanguageDescription").into()),
+                        loc::t(loc::Key::Language),
+                        Some(loc::t(loc::Key::LanguageDescription).into()),
                         self.make_dropdown("prefs-language", t, lang_opts, cx),
                         SettingRowLayout::Inline,
                     ),
@@ -566,8 +576,8 @@ impl SettingsView {
                         Some("ReplaceWindowsTaskbar"),
                         t,
                         Some("\u{E8FB}"),
-                        loc::t("ReplaceWindowsTaskbar"),
-                        Some(loc::t("SettingDescReplaceWindowsTaskbar").into()),
+                        loc::t(loc::Key::ReplaceWindowsTaskbar),
+                        Some(loc::t(loc::Key::SettingDescReplaceWindowsTaskbar).into()),
                         self.bool_switch(
                             "sw-replace-windows-taskbar",
                             t,
@@ -583,7 +593,7 @@ impl SettingsView {
                         Some("Startup"),
                         t,
                         Some("\u{E7E8}"),
-                        loc::t("Startup"),
+                        loc::t(loc::Key::Startup),
                         None,
                         self.bool_switch(
                             "sw-startup",
@@ -602,7 +612,8 @@ impl SettingsView {
                                     this.startup_enabled = enabled;
                                     this.startup_elevated =
                                         enabled && startup_registration::elevated();
-                                    this.startup_status = error.map(loc::t).unwrap_or_default();
+                                    this.startup_status =
+                                        error.map(loc::t).unwrap_or_default().to_owned();
                                     cx.notify();
                                 }),
                             },
@@ -617,8 +628,8 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{EA18}"),
-                        loc::t("StartupElevated"),
-                        Some(loc::t("StartupElevatedDescription").into()),
+                        loc::t(loc::Key::StartupElevated),
+                        Some(loc::t(loc::Key::StartupElevatedDescription).into()),
                         self.bool_switch(
                             "sw-startup-elevated",
                             t,
@@ -638,8 +649,11 @@ impl SettingsView {
                                     let (elevated, error) =
                                         resolve_startup_toggle(next, write_error, observed);
                                     this.startup_elevated = elevated;
-                                    this.startup_status =
-                                        error.or(read_error).map(loc::t).unwrap_or_default();
+                                    this.startup_status = error
+                                        .or(read_error)
+                                        .map(loc::t)
+                                        .unwrap_or_default()
+                                        .to_owned();
                                     cx.notify();
                                 }),
                             },
@@ -664,8 +678,8 @@ impl SettingsView {
                     Some("CommandPaletteCompat"),
                     t,
                     Some("\u{E756}"),
-                    loc::t("CommandPaletteCompat"),
-                    Some(loc::t("SettingDescCommandPaletteCompat").into()),
+                    loc::t(loc::Key::CommandPaletteCompat),
+                    Some(loc::t(loc::Key::SettingDescCommandPaletteCompat).into()),
                     self.bool_switch(
                         "sw-command-palette-compat",
                         t,
@@ -684,8 +698,8 @@ impl SettingsView {
                         Some("UriProtocolRegistration"),
                         t,
                         Some("\u{E71B}"),
-                        loc::t("UriProtocolRegistration"),
-                        Some(loc::t("SettingDescUriProtocolRegistration").into()),
+                        loc::t(loc::Key::UriProtocolRegistration),
+                        Some(loc::t(loc::Key::SettingDescUriProtocolRegistration).into()),
                         self.bool_switch(
                             "sw-uri-protocol",
                             t,
@@ -708,7 +722,8 @@ impl SettingsView {
                                         "UriProtocolEnablePendingSave"
                                     } else {
                                         "UriProtocolDisablePendingSave"
-                                    });
+                                    })
+                                    .to_owned();
                                     this.auto_save(cx);
                                 }),
                             },
@@ -731,13 +746,13 @@ impl SettingsView {
                 }
                 rows
             }),
-            setting_section(loc::t("Backup"), {
+            setting_section(loc::t(loc::Key::Backup), {
                 let mut backup_rows: Vec<AnyElement> = vec![
                             self.setting_row(
                                 Some("SettingsBackup"),
                                 t,
                                 Some("\u{EDE1}"),
-                                loc::t("SettingsBackup"),
+                                loc::t(loc::Key::SettingsBackup),
                                 None,
                                 div()
                                     .flex()
@@ -745,7 +760,7 @@ impl SettingsView {
                                     .gap(px(6.0))
                                     .child({
                                         let entity = cx.entity().downgrade();
-                                        Button::with_id("btn-export", loc::t("ExportSettings"))
+                                        Button::with_id("btn-export", loc::t(loc::Key::ExportSettings))
                                             .variant(PlainButtonVariant::Secondary)
                                             .size(ButtonSize::Md)
                                             .style_override(
@@ -755,14 +770,14 @@ impl SettingsView {
                                             .on_click(move |_, _, app| {
                                                 let _ = entity.update(app, |this, cx| {
                                                     let exported = this.settings_for_export();
-                                                    let filter = loc::t("SettingsBackup");
+                                                    let filter = loc::t(loc::Key::SettingsBackup);
                                                     run_modal_then(
                                                         cx,
                                                         move || {
                                                             prompt::save_file(
-                                                                &loc::t("ExportSettings"),
+                                                                loc::t(loc::Key::ExportSettings),
                                                                 "opentaskbar-settings.json",
-                                                                &filter,
+                                                                filter,
                                                                 "*.json",
                                                             )
                                                         },
@@ -774,16 +789,10 @@ impl SettingsView {
                                                                 match settings::save_to(
                                                                     &path, &exported,
                                                                 ) {
-                                                                    Ok(()) => loc::t_fmt(
-                                                                        "BackupExported",
-                                                                        &[path
+                                                                    Ok(()) => loc::t(loc::Key::BackupExported.arg(path
                                                                             .to_string_lossy()
-                                                                            .as_ref()],
-                                                                    ),
-                                                                    Err(err) => loc::t_fmt(
-                                                                        "BackupExportFailed",
-                                                                        &[&err.to_string()],
-                                                                    ),
+                                                                            .as_ref())),
+                                                                    Err(err) => loc::t(loc::Key::BackupExportFailed.arg(&err.to_string())),
                                                                 };
                                                             cx.notify();
                                                         },
@@ -793,7 +802,7 @@ impl SettingsView {
                                     })
                                     .child({
                                         let entity = cx.entity().downgrade();
-                                        Button::with_id("btn-import", loc::t("ImportSettings"))
+                                        Button::with_id("btn-import", loc::t(loc::Key::ImportSettings))
                                             .variant(PlainButtonVariant::Secondary)
                                             .size(ButtonSize::Md)
                                             .style_override(
@@ -801,13 +810,13 @@ impl SettingsView {
                                             )
                                             .on_click(move |_, _, app| {
                                                 let _ = entity.update(app, |_this, cx| {
-                                                    let filter = loc::t("SettingsBackup");
+                                                    let filter = loc::t(loc::Key::SettingsBackup);
                                                     run_modal_then(
                                                         cx,
                                                         move || {
                                                             prompt::open_file(
-                                                                &loc::t("ImportSettings"),
-                                                                &filter,
+                                                                loc::t(loc::Key::ImportSettings),
+                                                                filter,
                                                                 "*.json",
                                                             )
                                                         },
@@ -836,7 +845,7 @@ impl SettingsView {
                                                                         cx,
                                                                         move || {
                                                                             prompt::confirm_replace(
-                                                                                &title, &message,
+                                                                                title, message,
                                                                             )
                                                                         },
                                                                         move |this,
@@ -851,31 +860,22 @@ impl SettingsView {
                                                                                 )
                                                                             {
                                                                                 this.backup_status =
-                                                                                    loc::t_fmt(
-                                                                                        "BackupImported",
-                                                                                        &[path
+                                                                                    loc::t(loc::Key::BackupImported.arg(path
                                                                                             .to_string_lossy()
-                                                                                            .as_ref()],
-                                                                                    );
+                                                                                            .as_ref()));
                                                                             } else if let Some(
                                                                                 err,
                                                                             ) = &this.save_error
                                                                             {
                                                                                 this.backup_status =
-                                                                                    loc::t_fmt(
-                                                                                        "BackupImportFailed",
-                                                                                        &[err],
-                                                                                    );
+                                                                                    loc::t(loc::Key::BackupImportFailed.arg(err));
                                                                             }
                                                                             cx.notify();
                                                                         },
                                                                     );
                                                                 }
                                                                 Err(err) => {
-                                                                    this.backup_status = loc::t_fmt(
-                                                                        "BackupImportFailed",
-                                                                        &[&err.to_string()],
-                                                                    );
+                                                                    this.backup_status = loc::t(loc::Key::BackupImportFailed.arg(&err.to_string()));
                                                                 }
                                                             }
                                                             cx.notify();
@@ -891,23 +891,23 @@ impl SettingsView {
                                 Some("ResetDefaults"),
                                 t,
                                 Some("\u{E777}"),
-                                loc::t("ResetDefaults"),
+                                loc::t(loc::Key::ResetDefaults),
                                 None,
                                 {
                                     let entity = cx.entity().downgrade();
-                                    Button::with_id("btn-reset-all", loc::t("Reset"))
+                                    Button::with_id("btn-reset-all", loc::t(loc::Key::Reset))
                                         .variant(PlainButtonVariant::Destructive)
                                         .size(ButtonSize::Md)
                                         .on_click(move |_, _, app| {
                                             let _ = entity.update(app, |_this, cx| {
                                                 let title =
-                                                    loc::t("SettingResetDefaultsConfirmTitle");
+                                                    loc::t(loc::Key::SettingResetDefaultsConfirmTitle);
                                                 let message =
-                                                    loc::t("SettingResetDefaultsConfirmMessage");
+                                                    loc::t(loc::Key::SettingResetDefaultsConfirmMessage);
                                                 run_modal_then(
                                                     cx,
                                                     move || {
-                                                        prompt::confirm_replace(&title, &message)
+                                                        prompt::confirm_replace(title, message)
                                                     },
                                                     move |this, confirmed, cx| {
                                                         if confirmed
@@ -939,7 +939,7 @@ impl SettingsView {
                             t,
                             StatusBannerKind::Info,
                             if self.backup_status.is_empty() {
-                                loc::t("BackupNoOperation")
+                                loc::t(loc::Key::BackupNoOperation).to_owned()
                             } else {
                                 self.backup_status.clone()
                             },

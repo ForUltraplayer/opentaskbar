@@ -94,6 +94,10 @@ fn refresh_flag_is_cleared_when_the_worker_panics() {
 fn monitor_stop_flag_can_be_raised_and_reset() {
     stop_state_monitor();
     assert!(*MONITOR_STOP.lock().unwrap());
+    // The interval wait returns immediately once a stop is requested.
+    let started = std::time::Instant::now();
+    assert!(monitor_wait_interval());
+    assert!(started.elapsed() < Duration::from_secs(1));
     reset_monitor_stop();
     assert!(!*MONITOR_STOP.lock().unwrap());
 }

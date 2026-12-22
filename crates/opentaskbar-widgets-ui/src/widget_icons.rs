@@ -21,15 +21,25 @@ use serde_json::Value;
 use opentaskbar_design::widget_pack::parse_json_lenient;
 use opentaskbar_ui::chip_spec::WidgetIcon;
 
-use super::catalog_ops::setting_value;
+use super::catalog_ops::setting_extra_value;
 
 const MAX_ICON_DIMENSION: u32 = 256;
 const MAX_DECODE_CACHE: usize = 64;
+/// Byte ceiling for cached premultiplied BGRA widget icons (4 MiB holds 64 typical
+/// 128x128 icons or 16 full 256x256 icons, down from an unbounded 16 MiB worst case).
+const MAX_DECODE_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ICON_CACHE: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
 
 struct CachedIcon {
-    fingerprint: String,
+    /// Raw `settings.theme_pack` the entry was resolved under.
+    theme_pack: String,
+    /// User icon override text, if any, at resolution time.
+    override_text: Option<String>,
+    /// Theme generation at resolution time.
+    pack_generation: u64,
+    /// Theme icon manifest modification time (ms since epoch) at resolution time.
+    pack_modified: Option<u128>,
     icon: WidgetIcon,
 }
 
@@ -37,12 +47,71 @@ static ICON_CACHE: LazyLock<RwLock<HashMap<String, CachedIcon>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 struct DecodedIcon {
-    modified: SystemTime,
     pixels: Arc<(u32, u32, Vec<u8>)>,
+    bytes: usize,
+    last_used: u64,
 }
 
-static DECODE_CACHE: LazyLock<RwLock<HashMap<PathBuf, DecodedIcon>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+#[derive(Default)]
+struct DecodeCache {
+    entries: HashMap<PathBuf, DecodedIcon>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl DecodeCache {
+    fn get(&mut self, path: &Path) -> Option<Arc<(u32, u32, Vec<u8>)>> {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        let entry = self.entries.get_mut(path)?;
+        entry.last_used = stamp;
+        Some(Arc::clone(&entry.pixels))
+    }
+
+    fn insert(&mut self, path: PathBuf, pixels: Arc<(u32, u32, Vec<u8>)>) {
+        let bytes = pixels.2.len();
+        if bytes > MAX_DECODE_CACHE_BYTES {
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&path) {
+            self.bytes = self.bytes.saturating_sub(prev.bytes);
+        }
+        while self.entries.len() >= MAX_DECODE_CACHE
+            || self.bytes.saturating_add(bytes) > MAX_DECODE_CACHE_BYTES
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.insert(
+            path,
+            DecodedIcon {
+                pixels,
+                bytes,
+                last_used: self.clock,
+            },
+        );
+    }
+
+    fn clear_and_shrink(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.bytes = 0;
+    }
+}
+
+static DECODE_CACHE: LazyLock<RwLock<DecodeCache>> =
+    LazyLock::new(|| RwLock::new(DecodeCache::default()));
 
 /// Rejects ids that could escape their folder when used as a path component.
 pub fn safe_id(id: &str) -> Option<&str> {
@@ -107,18 +176,17 @@ fn icon_from_manifest(value: &Value, id: &str, dir: &Path) -> Option<WidgetIcon>
     None
 }
 
-fn user_override(settings: &DockSettings, id: &str) -> Option<String> {
-    setting_value(settings, "CustomWidgetIcons")?
+fn user_override<'a>(settings: &'a DockSettings, id: &str) -> Option<&'a str> {
+    setting_extra_value(settings, "CustomWidgetIcons")?
         .as_object()?
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(id))
         .and_then(|(_, v)| v.as_str())
-        .map(str::to_owned)
 }
 
 fn resolve_uncached(id: &str, settings: &DockSettings) -> Option<WidgetIcon> {
     if let Some(text) = user_override(settings, id)
-        && let Some(icon) = icon_from_text(&text)
+        && let Some(icon) = icon_from_text(text)
     {
         return Some(icon);
     }
@@ -151,14 +219,31 @@ fn resolve_uncached(id: &str, settings: &DockSettings) -> Option<WidgetIcon> {
     is_file.then_some(WidgetIcon::Asset(own))
 }
 
-/// Modification time of the active theme's icon manifest. Part of the cache fingerprint so
-/// editing `pack.json` (or reloading widgets) cannot keep serving a stale icon.
-fn pack_fingerprint(settings: &DockSettings) -> String {
-    let theme = settings.theme_pack.trim();
+/// Last manifest modification time: `(theme id, theme generation, mtime millis)`.
+///
+/// The stat result is cached per theme generation instead of being queried on
+/// every chip paint. `invalidate()` drops it together with the icon cache, so
+/// the existing Reload/theme-change path still observes edited manifests.
+type PackFingerprint = Option<(String, u64, Option<u128>)>;
+
+static PACK_FINGERPRINT: LazyLock<RwLock<PackFingerprint>> = LazyLock::new(|| RwLock::new(None));
+
+/// Modification time of the active theme's icon manifest. Part of the cache
+/// validity check so editing `pack.json` (or reloading widgets) cannot keep
+/// serving a stale icon.
+fn pack_modified(theme_pack: &str, generation: u64) -> Option<u128> {
+    let theme = theme_pack.trim();
     if theme.is_empty() {
-        return String::new();
+        return None;
     }
-    paths::theme_root()
+    if let Ok(cache) = PACK_FINGERPRINT.read()
+        && let Some((cached_theme, cached_generation, modified)) = cache.as_ref()
+        && cached_theme == theme
+        && *cached_generation == generation
+    {
+        return *modified;
+    }
+    let modified = paths::theme_root()
         .join(theme)
         .join("widgets")
         .join("icons")
@@ -167,21 +252,42 @@ fn pack_fingerprint(settings: &DockSettings) -> String {
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or_else(String::new, |age| age.as_millis().to_string())
+        .map(|age| age.as_millis());
+    if let Ok(mut cache) = PACK_FINGERPRINT.write() {
+        *cache = Some((theme.to_owned(), generation, modified));
+    }
+    modified
+}
+
+/// Whether a cached resolution is still valid for the current inputs.
+fn cache_entry_matches(
+    cached: &CachedIcon,
+    theme_pack: &str,
+    override_text: Option<&str>,
+    generation: u64,
+    pack_modified: Option<u128>,
+) -> bool {
+    cached.theme_pack == theme_pack
+        && cached.override_text.as_deref() == override_text
+        && cached.pack_generation == generation
+        && cached.pack_modified == pack_modified
 }
 
 /// Resolves the icon for `id`, falling back to `default`. Cached on the settings
 /// fingerprint so repeated `chip_spec()` calls during animation stay allocation-light.
 pub fn resolve_widget_icon(id: &str, settings: &DockSettings, default: WidgetIcon) -> WidgetIcon {
-    let fingerprint = format!(
-        "{}|{}|{}",
-        settings.theme_pack,
-        user_override(settings, id).unwrap_or_default(),
-        pack_fingerprint(settings)
-    );
+    let generation = opentaskbar_design::theme::ThemeManager::generation();
+    let override_text = user_override(settings, id);
+    let pack_modified = pack_modified(&settings.theme_pack, generation);
     if let Ok(cache) = ICON_CACHE.read()
         && let Some(cached) = cache.get(id)
-        && cached.fingerprint == fingerprint
+        && cache_entry_matches(
+            cached,
+            &settings.theme_pack,
+            override_text,
+            generation,
+            pack_modified,
+        )
     {
         return cached.icon.clone();
     }
@@ -195,7 +301,10 @@ pub fn resolve_widget_icon(id: &str, settings: &DockSettings, default: WidgetIco
         cache.insert(
             id.to_owned(),
             CachedIcon {
-                fingerprint,
+                theme_pack: settings.theme_pack.clone(),
+                override_text: override_text.map(str::to_owned),
+                pack_generation: generation,
+                pack_modified,
                 icon: icon.clone(),
             },
         );
@@ -203,38 +312,36 @@ pub fn resolve_widget_icon(id: &str, settings: &DockSettings, default: WidgetIco
     icon
 }
 
-/// Drops icon resolutions after a widget Reload / theme change. The decode cache stays:
-/// it is keyed by path + modification time and invalidates its own entries lazily.
+/// Drops icon resolutions and decoded PNG buffers after a widget Reload or theme change,
+/// reclaiming capacity so stale theme icon assets are not retained across switches.
 pub fn invalidate() {
     if let Ok(mut cache) = ICON_CACHE.write() {
         cache.clear();
+        cache.shrink_to_fit();
+    }
+    if let Ok(mut cache) = DECODE_CACHE.write() {
+        cache.clear_and_shrink();
+    }
+    if let Ok(mut fingerprint) = PACK_FINGERPRINT.write() {
+        *fingerprint = None;
     }
 }
 
 /// Decodes a PNG into premultiplied BGRA32 pixels for Direct2D upload. Results
-/// are cached by path + modification time.
+/// are cached by path under a strict byte and entry budget. A cache hit does no
+/// filesystem work: [`invalidate`] (widget Reload / theme change) is the only
+/// invalidation point, so a repaint never stats the asset.
 pub fn load_bgra(path: &Path) -> Option<Arc<(u32, u32, Vec<u8>)>> {
-    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
-    if let Ok(cache) = DECODE_CACHE.read()
-        && let Some(cached) = cache.get(path)
-        && cached.modified == modified
+    if let Ok(mut cache) = DECODE_CACHE.write()
+        && let Some(pixels) = cache.get(path)
     {
-        return Some(cached.pixels.clone());
+        return Some(pixels);
     }
 
     let image = decode_icon_rgba(path)?;
     let decoded = rgba_to_premultiplied_bgra(image);
     if let Ok(mut cache) = DECODE_CACHE.write() {
-        if cache.len() >= MAX_DECODE_CACHE {
-            cache.clear();
-        }
-        cache.insert(
-            path.to_path_buf(),
-            DecodedIcon {
-                modified,
-                pixels: decoded.clone(),
-            },
-        );
+        cache.insert(path.to_path_buf(), decoded.clone());
     }
     Some(decoded)
 }

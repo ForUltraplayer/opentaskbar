@@ -39,7 +39,6 @@ windows = { workspace = true, features = [
   "Devices_Display_Core",
   "Devices_Enumeration",
   "Foundation",
-  "Foundation_Collections",
   "Foundation_Numerics",
   "Graphics_Capture",
   "Graphics_DirectX",

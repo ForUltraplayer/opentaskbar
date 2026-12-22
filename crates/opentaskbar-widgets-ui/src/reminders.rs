@@ -165,12 +165,12 @@ pub struct DueReminder {
 impl DueReminder {
     pub fn toast_text(&self, use_24_hour: bool) -> String {
         if self.missed {
-            loc::t_fmt(
-                "ReminderMissedToast",
-                &[&moment_text(self.at, use_24_hour), &self.text],
+            loc::t(
+                loc::Key::ReminderMissedToast
+                    .args(&[&moment_text(self.at, use_24_hour), &self.text]),
             )
         } else {
-            loc::t_fmt("ReminderToast", &[&self.text])
+            loc::t(loc::Key::ReminderToast.arg(&self.text))
         }
     }
 }
@@ -707,7 +707,9 @@ impl ReminderPanel {
         let mut blocks = vec![
             FlyoutBlock::Spacer(6.0),
             FlyoutBlock::StatRow {
-                label: loc::t_fmt("CalendarNotesHeading", &[&day_text(day)]),
+                label: std::borrow::Cow::Owned(loc::t(
+                    loc::Key::CalendarNotesHeading.arg(&day_text(day)),
+                )),
                 value: String::new(),
             },
             FlyoutBlock::Spacer(12.0),
@@ -725,17 +727,17 @@ impl ReminderPanel {
         match &self.mode {
             Mode::Viewing => blocks.push(FlyoutBlock::InlineAddRow {
                 input_id: QUICK_NOTE_INPUT_ID,
-                placeholder: loc::t("CalendarNotePlaceholder"),
+                placeholder: loc::t(loc::Key::CalendarNotePlaceholder).to_owned(),
                 value: self.quick_note_draft.clone(),
                 button_id: QUICK_NOTE_ADD_ID,
-                button_label: loc::t("CalendarAddAction"),
+                button_label: loc::t(loc::Key::CalendarAddAction).to_owned(),
                 button_glyph: None,
                 accent: Some(tones.blue),
             }),
             Mode::CreatingNote { text } => {
                 blocks.push(FlyoutBlock::TextInput {
                     id: TEXT_ID,
-                    label: loc::t("CalendarNotePlaceholder"),
+                    label: std::borrow::Cow::Borrowed(loc::t(loc::Key::CalendarNotePlaceholder)),
                     value: text.clone(),
                     numeric: false,
                     password: false,
@@ -743,14 +745,15 @@ impl ReminderPanel {
                     max: 0.0,
                 });
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(SAVE_ID, loc::t("ReminderSave"), true),
-                    FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false).with_glyph(0xE711),
+                    FlyoutButton::new(SAVE_ID, loc::t(loc::Key::ReminderSave), true),
+                    FlyoutButton::new(CANCEL_ID, loc::t(loc::Key::Cancel), false)
+                        .with_glyph(0xE711),
                 ]));
             }
             Mode::Creating { text, minute } => {
                 blocks.push(FlyoutBlock::TextInput {
                     id: TEXT_ID,
-                    label: loc::t("ReminderText"),
+                    label: std::borrow::Cow::Borrowed(loc::t(loc::Key::ReminderText)),
                     value: text.clone(),
                     numeric: false,
                     password: false,
@@ -759,7 +762,7 @@ impl ReminderPanel {
                 });
                 blocks.push(FlyoutBlock::TextInput {
                     id: TIME_ID,
-                    label: loc::t("ReminderTime"),
+                    label: std::borrow::Cow::Borrowed(loc::t(loc::Key::ReminderTime)),
                     value: time_of_day_text(*minute, use_24_hour),
                     numeric: false,
                     password: false,
@@ -767,13 +770,14 @@ impl ReminderPanel {
                     max: 0.0,
                 });
                 blocks.push(FlyoutBlock::ButtonBar(vec![
-                    FlyoutButton::new(SAVE_ID, loc::t("ReminderSave"), true),
-                    FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false).with_glyph(0xE711),
+                    FlyoutButton::new(SAVE_ID, loc::t(loc::Key::ReminderSave), true),
+                    FlyoutButton::new(CANCEL_ID, loc::t(loc::Key::Cancel), false)
+                        .with_glyph(0xE711),
                 ]));
             }
             Mode::ConfirmDelete(_) => blocks.push(FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(DELETE_ID, loc::t("ReminderDelete"), true),
-                FlyoutButton::new(CANCEL_ID, loc::t("Cancel"), false).with_glyph(0xE711),
+                FlyoutButton::new(DELETE_ID, loc::t(loc::Key::ReminderDelete), true),
+                FlyoutButton::new(CANCEL_ID, loc::t(loc::Key::Cancel), false).with_glyph(0xE711),
             ])),
         }
         let notice = match self.notice {
@@ -783,7 +787,7 @@ impl ReminderPanel {
             Notice::InThePast => Some("ReminderInThePast"),
             Notice::SaveFailed => Some("ReminderSaveFailed"),
         };
-        blocks.extend(notice.map(|key| FlyoutBlock::Note(loc::t(key))));
+        blocks.extend(notice.map(|key| FlyoutBlock::Note(std::borrow::Cow::Borrowed(loc::t(key)))));
         blocks
     }
 }

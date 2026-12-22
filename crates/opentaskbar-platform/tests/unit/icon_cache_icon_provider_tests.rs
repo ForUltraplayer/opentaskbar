@@ -68,6 +68,42 @@ fn fingerprint_distinguishes_same_size_updates_within_the_same_second() {
     assert_ne!(before, after);
 }
 
+#[test]
+fn package_identity_fingerprint_changes_with_package_version() {
+    let identify = |entries: &[(String, PathBuf, u64)]| {
+        package_identity_fingerprint(
+            entries
+                .iter()
+                .map(|(name, root, mtime)| (name.as_str(), root.as_path(), *mtime)),
+        )
+    };
+    let installed = [(
+        "Microsoft.Widget_1.0.0.0_x64__abcd".to_owned(),
+        PathBuf::from(r"C:\Program Files\WindowsApps\Microsoft.Widget_1.0.0.0_x64__abcd"),
+        111,
+    )];
+    let updated = [(
+        "Microsoft.Widget_2.0.0.0_x64__abcd".to_owned(),
+        PathBuf::from(r"C:\Program Files\WindowsApps\Microsoft.Widget_2.0.0.0_x64__abcd"),
+        222,
+    )];
+    assert_eq!(
+        identify(&installed),
+        identify(&installed.clone()),
+        "the identity must be stable while the package is unchanged"
+    );
+    assert_ne!(
+        identify(&installed),
+        identify(&updated),
+        "a package update must invalidate the cached shell-namespace icon"
+    );
+    assert_eq!(
+        package_identity_fingerprint(std::iter::empty()),
+        0,
+        "an unknown identity keeps the permissive fallback"
+    );
+}
+
 fn cache_entry(name: &str, len: u64, modified_secs: u64) -> DiskCacheEntry {
     DiskCacheEntry {
         path: PathBuf::from(name),

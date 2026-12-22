@@ -1,5 +1,5 @@
-//! Unsigned multilingual MSI installer (base `en-US` plus 13 embedded
-//! language transforms in `_Storages`) using pinned WiX.
+//! Unsigned multilingual MSI installer (base `en-US` plus one embedded
+//! language transform per WiX localization file) using pinned WiX.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ const WIX_VERSION: &str = "5.0.2";
 
 /// Extracts the primary numeric LCID from an MSI `PID_TEMPLATE` value such as
 /// `"x64;1055"` or `"Intel;3082"`.
+#[cfg(any(windows, test))]
 pub(crate) fn extract_template_language(template: &str) -> Result<String, String> {
     let (_, langs) = template
         .split_once(';')
@@ -25,6 +26,7 @@ pub(crate) fn extract_template_language(template: &str) -> Result<String, String
 /// Appends embedded transform LCIDs onto the base MSI `PID_TEMPLATE` value
 /// (`"x64;1033"` -> `"x64;1033,1031,1055,..."`) while preserving architecture
 /// prefix, base language order, and deduplicating entries.
+#[cfg(any(windows, test))]
 pub(crate) fn merge_template_languages(
     existing: &str,
     extra_lcids: &[String],
@@ -573,25 +575,73 @@ fn license_rtf(text: &str) -> String {
     format!("{{\\rtf1\\ansi\\deff0{{\\fonttbl{{\\f0 Calibri;}}}}\\f0\\fs20 {escaped}}}")
 }
 
-pub(super) fn cultures(root: &Path) -> Result<Vec<String>, String> {
+/// Installer cultures are the WiX localization files, independently of the
+/// in-app catalogs: the app can ship a language WiX has no culture for
+/// (Cantonese is installed as `zh-HK`), and one app language can have several
+/// installer scripts (Serbian Cyrillic and Latin).
+pub(crate) fn cultures(root: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(root.join("crates/opentaskbar-core/locales"))
-        .map_err(|error| error.to_string())?
+    for entry in
+        fs::read_dir(root.join("packaging/msi/localization")).map_err(|error| error.to_string())?
     {
         let path = entry.map_err(|error| error.to_string())?.path();
-        if path.extension().and_then(|value| value.to_str()) == Some("json") {
+        if path.extension().and_then(|value| value.to_str()) == Some("wxl") {
             let name = path
                 .file_stem()
                 .and_then(|value| value.to_str())
-                .ok_or("invalid locale filename")?;
+                .ok_or("invalid WiX localization filename")?;
             names.push(name.to_owned());
         }
     }
     names.sort();
-    if names.len() != 15 || !names.iter().any(|name| name == "en-US") {
-        return Err("expected 15 locale catalogs including en-US".to_owned());
+    if !names.iter().any(|name| name == "en-US") {
+        return Err("the WiX localization set must include en-US".to_owned());
     }
     Ok(names)
+}
+
+fn build_localizations(
+    cultures: &[&str],
+    workers: usize,
+    build: impl Fn(&str) -> Result<(PathBuf, PathBuf), String> + Sync,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let chunk_size = cultures.len().div_ceil(workers.clamp(1, 4)).max(1);
+    // Join every worker before validation or staging cleanup, even on failure.
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        let mut failure = None;
+        for chunk in cultures.chunks(chunk_size) {
+            let build = &build;
+            match std::thread::Builder::new().spawn_scoped(scope, move || {
+                chunk
+                    .iter()
+                    .map(|culture| build(culture))
+                    .collect::<Result<Vec<_>, _>>()
+            }) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    failure = Some(format!("cannot start MSI localization worker: {error}"));
+                    break;
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(mut completed)) => files.append(&mut completed),
+                Ok(Err(error)) => {
+                    failure.get_or_insert(error);
+                }
+                Err(_) => {
+                    failure.get_or_insert_with(|| "MSI localization worker failed".to_owned());
+                }
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(files),
+        }
+    })
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
@@ -621,9 +671,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let (version, channel) = crate::version::parse_tag(tag).ok_or("invalid release tag")?;
     let options = super::parse(&build_args)?;
     let arch = &options.arch;
+    let root = crate::repo_root();
+    let cultures = cultures(&root)?;
     println!(
-        "Unsigned multilingual MSI: {} (13 embedded transforms)",
-        super::msi_name(arch)
+        "Unsigned multilingual MSI: {} ({} embedded transforms)",
+        super::msi_name(arch),
+        cultures.len().saturating_sub(1)
     );
     if options.dry_run {
         return Ok(());
@@ -632,14 +685,25 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         return Err("MSI packaging requires Windows".to_owned());
     }
     crate::version::run(Some(tag)).map_err(|errors| errors.join("\n"))?;
-    let root = crate::repo_root();
     let commit = super::source_commit(&root)?;
-    let cultures = cultures(&root)?;
     let payload = root.join(format!("artifacts/release/OpenTaskbar-{arch}.exe"));
     super::validate(&payload, if arch == "x64" { 0x8664 } else { 0x014c })?;
     let wix = resolve_wix(&root, install)?;
     let output = root.join("artifacts/msi-rust");
     fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+    let destination = output.join(super::msi_name(arch));
+    let stamp = root.join(format!("artifacts/msi-cache/{arch}.stamp"));
+    let inputs =
+        super::msi_cache::Inputs::read(&root, tag, arch, &payload, &wix, WIX_VERSION, &cultures)?;
+    if let Some(inputs) = &inputs
+        && inputs.current(&stamp, &destination)?
+    {
+        if super::source_commit(&root)? != commit {
+            return Err("source changed during MSI validation".to_owned());
+        }
+        println!("MSI is current: {}", destination.display());
+        return Ok(());
+    }
     let staging = output.join(format!("transform-build-{arch}-{}", std::process::id()));
     fs::create_dir(&staging).map_err(|error| error.to_string())?;
     let result: Result<(), String> = (|| {
@@ -652,12 +716,25 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             format!("Platform={arch}"),
             format!("Version={version}.{field}"),
             format!("Payload={}", payload.display()),
+            format!(
+                "IconFile={}",
+                root.join("crates/opentaskbar-app/resources/OpenTaskBar.ico")
+                    .display()
+            ),
             format!("Readme={}", root.join("README.md").display()),
             format!("License={}", license.display()),
             format!("LicenseRtf={}", rtf.display()),
         ];
         let wxs = root.join("packaging/msi/OpenTaskbar.wxs");
         let loc_dir = root.join("packaging/msi/localization");
+        let extension = inputs
+            .as_ref()
+            .map_or(Ok("WixToolset.UI.wixext"), |inputs| {
+                inputs
+                    .extension
+                    .to_str()
+                    .ok_or("invalid WiX extension path")
+            })?;
         let build = |culture: &str, destination: &Path| {
             let loc_file = loc_dir.join(format!("{culture}.wxl"));
             if !loc_file.is_file() {
@@ -672,16 +749,22 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 "-arch",
                 arch.as_str(),
                 "-ext",
-                "WixToolset.UI.wixext",
+                extension,
             ];
             for definition in &definitions {
                 args.extend(["-d", definition.as_str()]);
             }
+            args.extend(["-culture", culture]);
+            // The WiX UI extension 5.0.2 has no wizard localization for a few
+            // app cultures (for example id-ID, si-LK and ta-LK). Those WXL
+            // files carry the WixUI variables themselves, and en-US remains the
+            // fallback for extension strings a WXL does not override.
+            if culture != "en-US" {
+                args.extend(["-culture", "en-US"]);
+            }
             args.extend([
                 "-pdbtype",
                 "none",
-                "-culture",
-                culture,
                 "-loc",
                 loc_file.to_str().ok_or("invalid WiX localization path")?,
                 "-out",
@@ -694,10 +777,20 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         let msi = staging.join(format!("{base}.msi"));
         build("en-US", &msi)?;
         let msi_path = msi.to_str().ok_or("invalid MSI path")?;
-        let mut embedded_transforms: Vec<(String, PathBuf)> = Vec::new();
-        for culture in cultures.iter().filter(|name| name.as_str() != "en-US") {
+        let translations: Vec<_> = cultures
+            .iter()
+            .filter(|name| name.as_str() != "en-US")
+            .map(String::as_str)
+            .collect();
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        // Each culture has distinct output files and reads the completed base MSI.
+        let localized_files = build_localizations(&translations, workers, |culture| {
             let localized = staging.join(format!("{culture}.msi"));
             let transform = staging.join(format!("{base}-{culture}.mst"));
+            // WiX exports fixed names such as _ForceCodepage.idt into
+            // its intermediate folder during a transform.
+            let intermediate = staging.join(format!("transform-{culture}"));
+            fs::create_dir(&intermediate).map_err(|error| error.to_string())?;
             build(culture, &localized)?;
             super::execute(
                 &root,
@@ -709,17 +802,23 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                     localized.to_str().ok_or("invalid localized MSI path")?,
                     "-out",
                     transform.to_str().ok_or("invalid transform path")?,
+                    "-intermediateFolder",
+                    intermediate.to_str().ok_or("invalid intermediate path")?,
                     "-t",
                     "language",
                 ],
             )?;
+            Ok((localized, transform))
+        })?;
+        let mut embedded_transforms: Vec<(String, PathBuf)> = Vec::new();
+        for (localized, transform) in localized_files {
             #[cfg(windows)]
             {
                 let lcid = msi_db::read_template_language(&localized)?;
                 embedded_transforms.push((lcid, transform));
             }
             #[cfg(not(windows))]
-            let _ = (&mut embedded_transforms, transform);
+            let _ = (&mut embedded_transforms, localized, transform);
         }
         // Validate the single-language base package: WiX cannot open a package
         // whose template lists several languages (WIX0309), and the transforms
@@ -737,8 +836,15 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         if super::source_commit(&root)? != commit {
             return Err("source changed during MSI build".to_owned());
         }
-        let destination = output.join(format!("{base}.msi"));
+        if super::msi_cache::Inputs::read(&root, tag, arch, &payload, &wix, WIX_VERSION, &cultures)?
+            != inputs
+        {
+            return Err("MSI inputs changed during build".to_owned());
+        }
         fs::rename(&msi, &destination).map_err(|error| error.to_string())?;
+        if let Some(inputs) = &inputs {
+            inputs.save(&stamp, &destination)?;
+        }
         Ok(())
     })();
     let cleanup = fs::remove_dir_all(&staging);
@@ -749,6 +855,49 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn localization_workers_preserve_culture_order() {
+        let cultures = ["de-DE", "fr-FR", "ja-JP", "zh-CN"];
+        let files = build_localizations(&cultures, 2, |culture| {
+            Ok((PathBuf::from(culture), PathBuf::from(culture)))
+        })
+        .expect("localizations");
+        assert_eq!(
+            files
+                .iter()
+                .map(|(path, _)| path.as_path())
+                .collect::<Vec<_>>(),
+            cultures.map(Path::new)
+        );
+        assert_eq!(
+            build_localizations(&[], 0, |_| unreachable!()).expect("empty"),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn localization_failure_waits_for_other_workers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let completed = AtomicUsize::new(0);
+        let result = build_localizations(&["de-DE", "fr-FR"], 2, |culture| {
+            completed.fetch_add(1, Ordering::SeqCst);
+            if culture == "de-DE" {
+                Err("translation failed".to_owned())
+            } else {
+                Ok((PathBuf::from(culture), PathBuf::from(culture)))
+            }
+        });
+        assert_eq!(result, Err("translation failed".to_owned()));
+        assert_eq!(completed.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn localization_worker_panic_is_reported() {
+        let result = build_localizations(&["de-DE"], 1, |_| panic!("worker failed"));
+        assert_eq!(result, Err("MSI localization worker failed".to_owned()));
+    }
 
     #[test]
     fn escapes_rtf_control_characters() {

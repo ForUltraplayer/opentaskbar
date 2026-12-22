@@ -201,6 +201,54 @@ pub fn group_content_width(widths: &[f32], group: &[usize], gap: f32) -> f32 {
     chips + gap * group.len().saturating_sub(1) as f32
 }
 
+/// Writes the resting chip rects (island DIPs, no slide offset) of one page into
+/// `rects`, clearing it first so its capacity is reused across pages and renders.
+pub fn page_chip_rects_into(
+    groups: &[Vec<usize>],
+    chip_widths: &[f32],
+    page_ids: &[String],
+    page: usize,
+    header: &IslandHeaderLayout,
+    gap: f32,
+    rects: &mut Vec<(usize, DipRect)>,
+) {
+    rects.clear();
+    let Some(group) = groups.get(page) else {
+        return;
+    };
+    let vp_w = header.content_width();
+    // A lone Media/Weather chip owns the whole content box instead of its measured width.
+    if group.len() == 1
+        && let Some(&idx) = group.first()
+        && page_ids
+            .get(idx)
+            .is_some_and(|id| matches!(registry::canonical_widget_id(id), "media" | "weather"))
+    {
+        rects.push((
+            idx,
+            (
+                header.content_left,
+                header.chip_top,
+                header.content_right,
+                header.chip_top + header.chip_h,
+            ),
+        ));
+        return;
+    }
+    let content_w = group_content_width(chip_widths, group, gap);
+    let mut x = header.content_left + ((vp_w - content_w) * 0.5).max(0.0);
+    let top = header.chip_top;
+    for &idx in group {
+        let w = chip_widths
+            .get(idx)
+            .copied()
+            .map_or(96.0, sanitize_width)
+            .min(vp_w);
+        rects.push((idx, (x, top, x + w, top + header.chip_h)));
+        x += w + gap;
+    }
+}
+
 /// Width of each symmetric detail control cluster (pin on the left, collapse on the right).
 /// Paging uses drag/scroll/dots rather than arrow buttons. Both sides reserve the
 /// same width so the content is always centered.
@@ -346,19 +394,24 @@ pub fn island_header_layout_for_height(
     let btn_h = 32.0_f32.min(header_h - 8.0);
     let btn_top = (header_h - btn_h) * 0.5;
     let prev = None;
-    let pin = show_detail_controls.then_some((
+    let dir = opentaskbar_ui::direction::direction();
+    let flip = |r: (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+        let (l, right) = opentaskbar_ui::direction::mirror_span(dir, 0.0, width, r.0, r.2);
+        (l, r.1, right, r.3)
+    };
+    let pin = show_detail_controls.then_some(flip((
         HEADER_PAD_X_DIPS,
         btn_top,
         HEADER_PAD_X_DIPS + EXPAND_BUTTON_DIPS,
         btn_top + btn_h,
-    ));
+    )));
     let right_x = width - HEADER_PAD_X_DIPS;
-    let expand = show_detail_controls.then_some((
+    let expand = show_detail_controls.then_some(flip((
         right_x - EXPAND_BUTTON_DIPS,
         btn_top,
         right_x,
         btn_top + btn_h,
-    ));
+    )));
     let next = None;
 
     let dots_at_bottom = total_h > header_h + 1.0;
@@ -394,13 +447,21 @@ pub fn island_header_layout_for_height(
         } else {
             header_h - 7.0
         };
+        let dot_bounds = if dots_at_bottom {
+            (0.0, width)
+        } else {
+            (content_left, content_right)
+        };
+        let dir = opentaskbar_ui::direction::direction();
         for page in first..first + visible {
             let w = if page == current {
                 ACTIVE_DOT_W_DIPS
             } else {
                 DOT_DIPS
             };
-            dots.push((page, (x, cy - DOT_DIPS * 0.5, x + w, cy + DOT_DIPS * 0.5)));
+            let (dl, dr) =
+                opentaskbar_ui::direction::mirror_span(dir, dot_bounds.0, dot_bounds.1, x, x + w);
+            dots.push((page, (dl, cy - DOT_DIPS * 0.5, dr, cy + DOT_DIPS * 0.5)));
             x += w + DOT_GAP_DIPS;
         }
     }
@@ -415,5 +476,353 @@ pub fn island_header_layout_for_height(
         dots,
         chip_top,
         chip_h,
+    }
+}
+
+#[cfg(test)]
+mod page_sync_tests {
+    use super::*;
+
+    #[test]
+    fn empty_widget_list_produces_no_groups_or_focus() {
+        assert_eq!(paged_groups(0), Vec::<Vec<usize>>::new());
+        assert_eq!(pack_strip_pages(&[], 480.0, 6.0), Vec::<Vec<usize>>::new());
+        assert_eq!(widget_focus_position(&[], &[], "clock"), None);
+        assert_eq!(group_position(&[], 0), None);
+    }
+
+    #[test]
+    fn page_chip_rects_center_the_group_with_the_gap() {
+        let header = island_header_layout_for_height(540.0, 50.0, 50.0, 1, 0, false, false);
+        let groups = vec![vec![0, 1]];
+        let widths = [100.0, 60.0];
+        let ids = ["first".to_owned(), "second".to_owned()];
+        let mut rects = Vec::new();
+        page_chip_rects_into(&groups, &widths, &ids, 0, &header, 10.0, &mut rects);
+
+        let content_w = group_content_width(&widths, &groups[0], 10.0);
+        let x0 = header.content_left + ((header.content_width() - content_w) * 0.5).max(0.0);
+        assert_eq!(
+            rects,
+            vec![
+                (
+                    0,
+                    (
+                        x0,
+                        header.chip_top,
+                        x0 + 100.0,
+                        header.chip_top + header.chip_h
+                    )
+                ),
+                (
+                    1,
+                    (
+                        x0 + 110.0,
+                        header.chip_top,
+                        x0 + 170.0,
+                        header.chip_top + header.chip_h
+                    )
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn page_chip_rects_reuse_the_buffer_and_replace_stale_pages() {
+        let header = island_header_layout_for_height(540.0, 50.0, 50.0, 2, 0, false, false);
+        let groups = vec![vec![0, 1], vec![2]];
+        let widths = [120.0, 140.0, 220.0];
+        let ids = ["clock".to_owned(), "weather".to_owned(), "media".to_owned()];
+        let mut rects = Vec::with_capacity(8);
+        page_chip_rects_into(&groups, &widths, &ids, 0, &header, 6.0, &mut rects);
+        assert_eq!(rects.len(), 2);
+        let capacity = rects.capacity();
+
+        // A lone Media page fills the content box; the previous page's rects are gone.
+        page_chip_rects_into(&groups, &widths, &ids, 1, &header, 6.0, &mut rects);
+        assert_eq!(
+            rects,
+            vec![(
+                2,
+                (
+                    header.content_left,
+                    header.chip_top,
+                    header.content_right,
+                    header.chip_top + header.chip_h
+                )
+            )]
+        );
+        assert_eq!(rects.capacity(), capacity, "buffer capacity is reused");
+
+        // A missing page clears the buffer instead of keeping the last page.
+        page_chip_rects_into(&groups, &widths, &ids, 9, &header, 6.0, &mut rects);
+        assert_eq!(rects.len(), 0);
+        assert_eq!(rects.capacity(), capacity);
+    }
+
+    #[test]
+    fn focus_tracks_widget_across_reorder_and_strip_paged_transitions() {
+        let ids = vec!["clock".to_owned(), "weather".to_owned(), "media".to_owned()];
+        let widths = [120.0, 140.0, 220.0];
+        let paged = paged_groups(ids.len());
+        let strip = pack_strip_pages(&widths, 300.0, 6.0);
+        assert_eq!(paged, vec![vec![0], vec![1], vec![2]]);
+        assert_eq!(strip, vec![vec![0, 1], vec![2]]);
+
+        // Switching Paged -> Strip preserves focused widget identity.
+        assert_eq!(widget_focus_position(&ids, &paged, "weather"), Some((1, 0)));
+        assert_eq!(widget_focus_position(&ids, &strip, "weather"), Some((0, 1)));
+        assert_eq!(widget_focus_position(&ids, &strip, "media"), Some((1, 0)));
+
+        // Reordering keeps focus following the same widget id.
+        let reordered = vec!["media".to_owned(), "clock".to_owned(), "weather".to_owned()];
+        let strip_reordered = pack_strip_pages(&[220.0, 120.0, 140.0], 300.0, 6.0);
+        assert_eq!(strip_reordered, vec![vec![0], vec![1, 2]]);
+        assert_eq!(
+            widget_focus_position(&reordered, &strip_reordered, "weather"),
+            Some((1, 1))
+        );
+    }
+
+    #[test]
+    fn removed_widget_falls_back_cleanly_without_out_of_bounds_page() {
+        let remaining = vec!["clock".to_owned(), "weather".to_owned()];
+        let groups = paged_groups(remaining.len());
+        assert_eq!(widget_focus_position(&remaining, &groups, "media"), None);
+        // Clamp matches `relayout()` fallback when the focused widget disappears.
+        let fallback_page = 2_usize.min(groups.len().saturating_sub(1));
+        assert_eq!(fallback_page, 1);
+    }
+
+    #[test]
+    fn chip_expand_action_transitions_compact_switch_and_collapse() {
+        assert_eq!(
+            island_chip_expand_action(false, 0, 1),
+            IslandChipExpandAction::ExpandSlot(1)
+        );
+        assert_eq!(
+            island_chip_expand_action(true, 1, 0),
+            IslandChipExpandAction::SwitchSlot(0)
+        );
+        assert_eq!(
+            island_chip_expand_action(true, 1, 1),
+            IslandChipExpandAction::Collapse
+        );
+    }
+
+    #[test]
+    fn layout_and_focus_sync_micro_benchmark() {
+        let ids: Vec<String> = (0..16).map(|i| format!("widget_{i}")).collect();
+        let widths: [f32; 16] = [
+            120.0, 148.0, 196.0, 112.0, 116.0, 120.0, 114.0, 156.0, 96.0, 136.0, 244.0, 84.0,
+            104.0, 140.0, 184.0, 216.0,
+        ];
+        let iters = 1_000_usize;
+        let start = std::time::Instant::now();
+        let mut last_pages = 0_usize;
+        let mut last_focus = None;
+        for _ in 0..iters {
+            let groups = pack_strip_pages(&widths, 540.0, 6.0);
+            last_pages = groups.len();
+            last_focus = widget_focus_position(&ids, &groups, "widget_10");
+            let header =
+                island_header_layout_for_height(540.0, 50.0, 246.0, last_pages, 1, true, true);
+            assert!(header.content_width() > 1.0);
+        }
+        let elapsed_us = start.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+        assert!(last_pages > 1);
+        assert!(last_focus.is_some());
+        eprintln!(
+            "DI-03 bench: pack_strip_pages+widget_focus_position+header_layout avg={elapsed_us:.2} us/iter ({iters} iters, 16 widgets)"
+        );
+    }
+
+    #[test]
+    fn maximized_height_respects_mixed_dpi_and_monitor_bounds() {
+        // 1080p at 100% DPI: 246 * 1.45 = 356.7 DIP fits comfortably.
+        let h_100 = maximized_height_dips(246.0, 1080, 1.0);
+        assert!((h_100 - 356.7).abs() < 0.1, "got {h_100}");
+        // 1080p at 200% DPI: logical height = 540 DIP, minus 48 = 492 DIP -> fits.
+        let h_200 = maximized_height_dips(246.0, 1080, 2.0);
+        assert!((h_200 - 356.7).abs() < 0.1, "got {h_200}");
+        // 1080p at 300% DPI: logical height = 360 DIP, minus 48 = 312 DIP -> clamped.
+        let h_300 = maximized_height_dips(246.0, 1080, 3.0);
+        assert!((h_300 - 312.0).abs() < 0.1, "got {h_300}");
+        // Non-finite inputs stay safe and bounded.
+        assert!(maximized_height_dips(f32::NAN, 1080, f32::NAN).is_finite());
+        // Spring tuning comes from the active core motion engine.
+        let mut ch = opentaskbar_ui::motion::MotionChannel::new(0.0, maximize_spring_params());
+        ch.aim(1.0, true);
+        assert!(ch.active);
+        let _ = ch.step(1.0 / 60.0);
+        assert!(ch.value > 0.0 && ch.value <= 1.05);
+    }
+
+    #[test]
+    fn derive_view_mode_enforces_single_consistent_state() {
+        assert_eq!(
+            derive_view_mode(Presentation::Minimal, false, false),
+            IslandViewMode::Minimized
+        );
+        // Stale expanded/maximized flags cannot leak into Minimized.
+        assert_eq!(
+            derive_view_mode(Presentation::Minimal, true, true),
+            IslandViewMode::Minimized
+        );
+        // Stale maximized flag cannot leak into Compact.
+        assert_eq!(
+            derive_view_mode(Presentation::Full, false, true),
+            IslandViewMode::Compact
+        );
+        assert_eq!(
+            derive_view_mode(Presentation::Full, true, false),
+            IslandViewMode::Expanded
+        );
+        assert_eq!(
+            derive_view_mode(Presentation::Full, true, true),
+            IslandViewMode::Maximized
+        );
+        assert_eq!(
+            derive_view_mode(Presentation::Overlay, true, true),
+            IslandViewMode::Expanded
+        );
+    }
+
+    #[test]
+    fn di04_release_latency_percentiles() {
+        use std::hint::black_box;
+
+        fn percentiles(mut samples: Vec<f64>) -> (f64, f64, f64) {
+            samples.sort_by(f64::total_cmp);
+            let n = samples.len();
+            let p = |q: f64| samples[((n - 1) as f64 * q).round() as usize];
+            (p(0.50), p(0.95), p(0.99))
+        }
+
+        let ids: Vec<String> = (0..16).map(|i| format!("widget_{i}")).collect();
+        let widths: [f32; 16] = [
+            120.0, 148.0, 196.0, 112.0, 116.0, 120.0, 114.0, 156.0, 96.0, 136.0, 244.0, 84.0,
+            104.0, 140.0, 184.0, 216.0,
+        ];
+        // Batch 100 ops per sample so measurements stay well above OS timer resolution,
+        // and feed every input/output through `black_box` to prevent dead-code elimination.
+        let rounds = 100_usize;
+        let batch = 100_usize;
+
+        let mut layout_us = Vec::with_capacity(rounds);
+        let mut hittest_us = Vec::with_capacity(rounds);
+        let mut event_us = Vec::with_capacity(rounds);
+        let mut spring_us = Vec::with_capacity(rounds);
+        let mut easing_us = Vec::with_capacity(rounds);
+        let mut sizing_us = Vec::with_capacity(rounds);
+
+        let header = island_header_layout_for_height(540.0, 50.0, 246.0, 4, 1, true, true);
+        let mut spring = opentaskbar_ui::motion::MotionChannel::new(0.0, maximize_spring_params());
+        spring.aim(1.0, true);
+        let groups_fixture = pack_strip_pages(&widths, 540.0, 6.0);
+
+        for r in 0..rounds {
+            let t = std::time::Instant::now();
+            for _ in 0..batch {
+                let groups = pack_strip_pages(black_box(&widths), black_box(540.0), black_box(6.0));
+                let h = island_header_layout_for_height(
+                    black_box(540.0),
+                    50.0,
+                    246.0,
+                    groups.len(),
+                    1,
+                    true,
+                    true,
+                );
+                black_box(h.content_width());
+            }
+            layout_us.push(t.elapsed().as_secs_f64() * 1_000_000.0 / batch as f64);
+
+            let t = std::time::Instant::now();
+            for b in 0..batch {
+                let px = black_box(((r * batch + b) % 540) as f32);
+                let py = black_box(((r * batch + b) % 246) as f32);
+                let hit = header
+                    .expand
+                    .is_some_and(|rc| px >= rc.0 && px <= rc.2 && py >= rc.1 && py <= rc.3)
+                    || header
+                        .pin
+                        .is_some_and(|rc| px >= rc.0 && rc.2 >= px && py >= rc.1 && py <= rc.3);
+                black_box(hit);
+            }
+            hittest_us.push(t.elapsed().as_secs_f64() * 1_000_000.0 / batch as f64);
+
+            let t = std::time::Instant::now();
+            for b in 0..batch {
+                let i = r * batch + b;
+                let act =
+                    island_chip_expand_action(black_box(i.is_multiple_of(2)), 0, black_box(i % 3));
+                let pos = widget_focus_position(&ids, &groups_fixture, black_box("widget_10"));
+                let mode =
+                    derive_view_mode(Presentation::Full, true, black_box(i.is_multiple_of(2)));
+                black_box((act, pos, mode));
+            }
+            event_us.push(t.elapsed().as_secs_f64() * 1_000_000.0 / batch as f64);
+
+            let t = std::time::Instant::now();
+            for _ in 0..batch {
+                if !spring.active {
+                    let target = if spring.value > 0.5 { 0.0 } else { 1.0 };
+                    spring.aim(target, true);
+                }
+                let moving = spring.step(black_box(1.0 / 60.0));
+                black_box((moving, spring.value));
+            }
+            spring_us.push(t.elapsed().as_secs_f64() * 1_000_000.0 / batch as f64);
+
+            let t = std::time::Instant::now();
+            for b in 0..batch {
+                let u = black_box(((r * batch + b) % 100) as f32 / 100.0);
+                black_box(cubic_ease_out(u));
+                black_box(opentaskbar_design::tokens::ease_in_out_f32(u));
+            }
+            easing_us.push(t.elapsed().as_secs_f64() * 1_000_000.0 / batch as f64);
+
+            let t = std::time::Instant::now();
+            for b in 0..batch {
+                let dpi = black_box([1.0_f32, 1.25, 1.5, 2.0, 3.0][b % 5]);
+                black_box(maximized_height_dips(
+                    black_box(246.0),
+                    black_box(1080),
+                    dpi,
+                ));
+            }
+            sizing_us.push(t.elapsed().as_secs_f64() * 1_000_000.0 / batch as f64);
+        }
+
+        let (lp50, lp95, lp99) = percentiles(layout_us);
+        let (hp50, hp95, hp99) = percentiles(hittest_us);
+        let (ep50, ep95, ep99) = percentiles(event_us);
+        let (sp50, sp95, sp99) = percentiles(spring_us);
+        let (kp50, kp95, kp99) = percentiles(easing_us);
+        let (zp50, zp95, zp99) = percentiles(sizing_us);
+        eprintln!(
+            "Foundation batched latency us/op (rounds={rounds}, batch={batch}): layout p50={lp50:.3} p95={lp95:.3} p99={lp99:.3} | hittest p50={hp50:.3} p95={hp95:.3} p99={hp99:.3} | event p50={ep50:.3} p95={ep95:.3} p99={ep99:.3} | spring p50={sp50:.3} p95={sp95:.3} p99={sp99:.3} | easing p50={kp50:.3} p95={kp95:.3} p99={kp99:.3} | sizing p50={zp50:.3} p95={zp95:.3} p99={zp99:.3}"
+        );
+    }
+
+    #[test]
+    fn shared_target_fps_for_hz_covers_common_monitor_rates() {
+        let mut settings = DockSettings {
+            animations_enabled: true,
+            focus_mode: false,
+            animation_fps: None,
+            animation_fps_cap: 0,
+            ..DockSettings::default()
+        };
+        for hz in [60_u32, 120, 144, 165, 240] {
+            assert_eq!(crate::dock::target_fps_for_hz(&settings, hz), 0);
+        }
+        settings.animation_fps_cap = 60;
+        for hz in [120_u32, 144, 165, 240] {
+            assert_eq!(crate::dock::target_fps_for_hz(&settings, hz), 60);
+        }
+        settings.focus_mode = true;
+        assert_eq!(crate::dock::target_fps_for_hz(&settings, 144), 0);
     }
 }

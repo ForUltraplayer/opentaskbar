@@ -46,6 +46,85 @@ fn trigger_content_min_width(border_width: f32) -> f32 {
     (CONTROL_RAIL_WIDTH - TRIGGER_PADDING_X * 2.0 - border_width.max(0.0) * 2.0).max(0.0)
 }
 
+pub(super) fn trigger_content(
+    theme: &UiTheme,
+    open: bool,
+    flag: Option<SharedString>,
+    glyph: Option<&'static str>,
+    label: impl IntoElement,
+) -> Div {
+    let rtl = opentaskbar_core::i18n::direction().is_rtl();
+    let mut left = div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .when(rtl, gpui::Styled::flex_row_reverse)
+        .gap(px(8.0))
+        .min_w_0()
+        .overflow_hidden();
+    if let Some(path) = flag {
+        left = left.child(
+            img(path)
+                .w(px(18.0))
+                .h(px(13.0))
+                .rounded(px(2.5))
+                .flex_shrink_0(),
+        );
+    } else if let Some(glyph) = glyph {
+        left = left.child(icon_glyph(glyph, 12.0, theme.text_secondary));
+    }
+    div()
+        .min_w(px(trigger_content_min_width(theme.border_width)))
+        .flex()
+        .items_center()
+        .when(rtl, gpui::Styled::flex_row_reverse)
+        .justify_between()
+        .gap(px(10.0))
+        .overflow_hidden()
+        .child(left.child(label))
+        .child(icon_glyph(
+            if open { "\u{E70E}" } else { "\u{E70D}" },
+            10.0,
+            if open {
+                theme.accent
+            } else {
+                theme.text_secondary
+            },
+        ))
+}
+
+/// Both picker types use the same trigger geometry and interaction styling.
+pub(super) fn trigger_button(
+    id: SharedString,
+    label: SharedString,
+    theme: &UiTheme,
+    open: bool,
+    content: impl IntoElement,
+) -> Button {
+    let focus_border = trigger_focus_border_color(theme, open);
+    let border_width = theme.border_width;
+    Button::with_id(id, label)
+        .variant(PlainButtonVariant::Secondary)
+        .size(PlainButtonSize::Md)
+        .style_override(trigger_style_override(theme, open))
+        .style(
+            Style::new()
+                .min_w(CONTROL_RAIL_WIDTH)
+                .h(CONTROL_HEIGHT)
+                .px(TRIGGER_PADDING_X)
+                .rounded(CONTROL_RADIUS)
+                .border_width(border_width),
+        )
+        .focus(move |style| {
+            style
+                .border_width(border_width)
+                .border_color(StyleColor::Custom(rgba_u32_to_hsla(focus_border)))
+        })
+        .active(|style| style.opacity(0.88))
+        .on_mouse_down(|_, _, cx| cx.stop_propagation())
+        .content(content)
+}
+
 pub(super) const fn trigger_accessibility(open: bool, is_action_menu: bool) -> AccessibilityConfig {
     let role = if is_action_menu {
         SemanticRole::Button
@@ -238,7 +317,12 @@ fn dropdown_scroll_shell(
                 .absolute()
                 .top(px(4.0))
                 .bottom(px(4.0))
-                .right(px(2.0))
+                .when(!opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                    d.right(px(2.0))
+                })
+                .when(opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                    d.left(px(2.0))
+                })
                 .child(
                     plainui::components::Scrollbar::vertical(
                         SharedString::from(format!("scroll-bar-{id}")),
@@ -284,10 +368,12 @@ pub fn dropdown_option_row(
         theme.surface_hover
     };
     let cb = opt.on_select.clone();
+    let rtl = opentaskbar_core::i18n::direction().is_rtl();
     let mut left = div()
         .flex()
         .flex_1()
         .items_center()
+        .when(rtl, gpui::Styled::flex_row_reverse)
         .gap(px(8.0))
         .min_w_0()
         .overflow_hidden();
@@ -321,6 +407,7 @@ pub fn dropdown_option_row(
         .w_full()
         .flex()
         .items_center()
+        .when(rtl, gpui::Styled::flex_row_reverse)
         .justify_between()
         .gap(px(gap))
         .child(left)
@@ -495,27 +582,11 @@ pub fn dropdown_labeled_with_state(
         .and_then(|o| o.glyph);
 
     let ring = theme.focus_indicator;
-    let focus_border = trigger_focus_border_color(theme, open);
-    let border_width = theme.border_width;
-    let mut trigger_left = div()
-        .flex()
-        .flex_1()
-        .items_center()
-        .gap(px(8.0))
-        .min_w_0()
-        .overflow_hidden();
-    if let Some(path) = current_flag {
-        trigger_left = trigger_left.child(
-            img(path)
-                .w(px(18.0))
-                .h(px(13.0))
-                .rounded(px(2.5))
-                .flex_shrink_0(),
-        );
-    } else if let Some(g) = current_glyph {
-        trigger_left = trigger_left.child(icon_glyph(g, 12.0, theme.text_secondary));
-    }
-    trigger_left = trigger_left.child(
+    let trigger_content = trigger_content(
+        theme,
+        open,
+        current_flag,
+        current_glyph,
         div()
             .text_size(px(fonts::scaled_size(CONTROL_FONT_SIZE)))
             .font_weight(gpui::FontWeight::MEDIUM)
@@ -526,32 +597,14 @@ pub fn dropdown_labeled_with_state(
             .child(current_label.clone()),
     );
 
-    let trigger_content = div()
-        .min_w(px(trigger_content_min_width(border_width)))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .overflow_hidden()
-        .child(trigger_left)
-        .child(icon_glyph(
-            if open { "\u{E70E}" } else { "\u{E70D}" },
-            10.0,
-            if open {
-                theme.accent
-            } else {
-                theme.text_secondary
-            },
-        ));
-
     // Keep OpenTaskbar's ViewportPopover controller (titlebar clearance, shared menu
     // width for long translations, zero exit-animation repaint loop, and root
     // outside-click/Escape coordination) while backing the trigger with PlainUI Button.
     let trigger_id = SharedString::from(format!("dd-trig-{id}"));
     let button_id = trigger_id.clone();
     let button_label = current_label.clone();
+    let trigger_theme = *theme;
     let menu_name = current_label.clone();
-    let style_override = trigger_style_override(theme, open);
     let inner_toggle: DropdownSelectHandler = std::rc::Rc::new(on_toggle);
     let toggle_id = id.clone();
     // Every toggle ends the current menu session: opening starts a fresh
@@ -569,25 +622,13 @@ pub fn dropdown_labeled_with_state(
         current_label,
         on_toggle.clone(),
         move || {
-            Button::with_id(button_id, button_label)
-                .variant(PlainButtonVariant::Secondary)
-                .size(PlainButtonSize::Md)
-                .style_override(style_override)
-                .style(
-                    Style::new()
-                        .min_w(CONTROL_RAIL_WIDTH)
-                        .h(CONTROL_HEIGHT)
-                        .px(TRIGGER_PADDING_X)
-                        .rounded(CONTROL_RADIUS)
-                        .border_width(border_width),
-                )
-                .focus(move |s| {
-                    s.border_width(border_width)
-                        .border_color(StyleColor::Custom(rgba_u32_to_hsla(focus_border)))
-                })
-                .active(|s| s.opacity(0.88))
-                .on_mouse_down(|_, _, cx| cx.stop_propagation())
-                .content(trigger_content)
+            trigger_button(
+                button_id,
+                button_label,
+                &trigger_theme,
+                open,
+                trigger_content,
+            )
         },
     );
 

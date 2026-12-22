@@ -272,18 +272,24 @@ impl SettingsView {
         let (email_accounts, email_client_id_changed, email_status) = if email_client_id.is_empty()
             && google_client_id.is_empty()
         {
-            (Vec::new(), false, Some(loc::t("EmailClientIdMissing")))
+            (
+                Vec::new(),
+                false,
+                Some(loc::t(loc::Key::EmailClientIdMissing).to_owned()),
+            )
         } else {
             match widgets::telemetry::connected_email_accounts(&email_client_id, &google_client_id)
             {
                 Ok(accounts) => {
-                    let status = accounts.is_empty().then(|| loc::t("EmailNotConnected"));
+                    let status = accounts
+                        .is_empty()
+                        .then(|| loc::t(loc::Key::EmailNotConnected).to_owned());
                     (accounts, false, status)
                 }
                 Err(state) => (
                     Vec::new(),
                     state == widgets::telemetry::EmailActivityState::ClientIdChanged,
-                    Some(loc::t(widgets::email_activity_state_key(state))),
+                    Some(loc::t(widgets::email_activity_state_key(state)).to_owned()),
                 ),
             }
         };
@@ -471,7 +477,7 @@ impl SettingsView {
             open_dropdown: None,
             startup_enabled,
             startup_elevated,
-            startup_status: startup_error.map(loc::t).unwrap_or_default(),
+            startup_status: startup_error.map(loc::t).unwrap_or_default().to_owned(),
             uri_protocol_registered,
             uri_protocol_status: String::new(),
             scroll_handle,
@@ -484,7 +490,7 @@ impl SettingsView {
             // blocked for the session, so the banner (with "Start clean")
             // must not wait for a failed Save attempt to appear.
             save_error: settings_unreadable
-                .map(|reason| loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()])),
+                .map(|reason| loc::t(loc::Key::SettingsFileUnreadableReason.arg(reason.kind()))),
             saved_confirmation: false,
             saved_confirmation_generation: 0,
             saved_confirmation_task: None,
@@ -529,7 +535,7 @@ impl SettingsView {
             prayer_reload_generation: 0,
             prayer_default_country: None,
             token_name: "AccentBrush".to_owned(),
-            token_apply_status: loc::t("TokenApplyHint"),
+            token_apply_status: loc::t(loc::Key::TokenApplyHint).to_owned(),
             brush_picker_open: false,
             brush_snapshot: None,
             brush_modal_offset: (0.0, 0.0),
@@ -554,7 +560,8 @@ impl SettingsView {
                 "AiCursorSignedIn"
             } else {
                 "AiCursorNotSignedIn"
-            }),
+            })
+            .to_owned(),
             display_monitors: win32::enumerate_display_monitors(),
             display_friendly_names: win32::friendly_monitor_names(),
             selected_display: None,
@@ -593,11 +600,18 @@ impl SettingsView {
                         if changes.theme {
                             view.system_is_dark =
                                 opentaskbar_design::windows_palette::system_is_dark();
-                            if view.settings.theme == AppTheme::System
-                                && view.resolve_is_dark()
+                            let dark = view.resolve_is_dark();
+                            let polarity_changed = view.settings.theme == AppTheme::System
+                                && dark
                                     != (opentaskbar_design::theme::ThemeManager::effective_theme()
-                                        == AppTheme::Dark)
-                            {
+                                        == AppTheme::Dark);
+                            // Accent changes keep the same polarity, so compare the
+                            // Windows palette as well instead of only light/dark.
+                            let palette_changed =
+                                opentaskbar_design::theme::windows_palette_differs(
+                                    &opentaskbar_design::windows_palette::read_for(dark),
+                                );
+                            if polarity_changed || palette_changed {
                                 sync_from_settings(&view.settings);
                                 cx.notify();
                             }
@@ -647,7 +661,7 @@ impl SettingsView {
             self.page = SettingsPage::Widgets;
             self.widget_category = "All";
             self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-            self.open_widget_editor(WidgetEditor::Widget(widget_id), cx);
+            self.open_widget_editor(WidgetEditor::Widget(widget_id.clone()), cx);
 
             let target = format!("widget-{widget_id}");
             self.highlight_row = Some(target.clone());
@@ -1003,11 +1017,13 @@ impl SettingsView {
         next.push_str(&buf[end_byte..]);
 
         if field == ActiveTextField::StockMarketSecret && next.len() > 4096 {
-            self.stock_market_key_status = Some(loc::t("StockMarketApiKeyTooLong"));
+            self.stock_market_key_status =
+                Some(loc::t(loc::Key::StockMarketApiKeyTooLong).to_owned());
             return;
         }
         if field == ActiveTextField::GitHubActivitySecret && next.len() > 4096 {
-            self.github_activity_key_status = Some(loc::t("GitHubActivityTokenTooLong"));
+            self.github_activity_key_status =
+                Some(loc::t(loc::Key::GitHubActivityTokenTooLong).to_owned());
             return;
         }
 
@@ -1544,29 +1560,11 @@ impl SettingsView {
         control: impl IntoElement,
         layout: SettingRowLayout,
     ) -> AnyElement {
-        let description = match description {
-            Some(description) => Some(description),
-            None => id
-                .and_then(setting_description_key)
-                .map(|key| SharedString::from(loc::t(key))),
-        };
-        let highlighted = id.is_some_and(|id| self.highlight_row.as_deref() == Some(id));
-        let anchor = if highlighted {
-            self.scroll_anchor.clone()
-        } else {
-            None
-        };
-        crate::components::build_setting_row(
-            t,
-            id.map(SharedString::from),
-            anchor,
-            highlighted,
-            icon,
-            title,
-            description,
-            control,
-            layout,
-        )
+        let icon = icon.map(|glyph| {
+            crate::components::icon_glyph(glyph, crate::components::SETTING_ICON_GLYPH, t.accent)
+                .into_any_element()
+        });
+        self.setting_row_with_icon(id, t, icon, None, title, description, control, layout)
     }
 
     /// Same as [`Self::setting_row`], placing a custom vector/element icon inside the
@@ -1576,7 +1574,7 @@ impl SettingsView {
         &self,
         id: Option<&'static str>,
         t: &UiTheme,
-        icon: AnyElement,
+        icon: impl Into<Option<AnyElement>>,
         icon_tooltip: Option<(SharedString, String)>,
         title: impl Into<SharedString>,
         description: Option<SharedString>,
@@ -1585,9 +1583,13 @@ impl SettingsView {
     ) -> AnyElement {
         let description = match description {
             Some(description) => Some(description),
-            None => id
-                .and_then(setting_description_key)
-                .map(|key| SharedString::from(loc::t(key))),
+            None => id.and_then(setting_description_key).map(|key| {
+                let query = opentaskbar_core::i18n::StrTranslationExt::cow(key);
+                match loc::t(query) {
+                    std::borrow::Cow::Borrowed(s) => SharedString::new_static(s),
+                    std::borrow::Cow::Owned(s) => SharedString::from(s),
+                }
+            }),
         };
         let highlighted = id.is_some_and(|id| self.highlight_row.as_deref() == Some(id));
         let anchor = if highlighted {
@@ -1600,7 +1602,7 @@ impl SettingsView {
             id.map(SharedString::from),
             anchor,
             highlighted,
-            Some(icon),
+            icon.into(),
             icon_tooltip,
             title,
             description,
@@ -1663,9 +1665,9 @@ impl SettingsView {
         editor: WidgetEditor,
         cx: &mut Context<Self>,
     ) {
-        match editor {
-            WidgetEditor::Widget("weather") => self.sync_weather_picker(cx),
-            WidgetEditor::Widget("prayer") => self.ensure_prayer_cities_loaded(cx),
+        match &editor {
+            WidgetEditor::Widget(id) if id == "weather" => self.sync_weather_picker(cx),
+            WidgetEditor::Widget(id) if id == "prayer" => self.ensure_prayer_cities_loaded(cx),
             _ => {}
         }
     }
@@ -1673,9 +1675,9 @@ impl SettingsView {
     pub(crate) fn open_widget_editor(&mut self, editor: WidgetEditor, cx: &mut Context<Self>) {
         self.finish_stepper_edit(cx);
         self.open_dropdown = None;
-        match editor {
-            WidgetEditor::Widget("weather") => self.ensure_weather_cities_loaded(cx),
-            WidgetEditor::Widget("prayer") => self.ensure_prayer_cities_loaded(cx),
+        match &editor {
+            WidgetEditor::Widget(id) if id == "weather" => self.ensure_weather_cities_loaded(cx),
+            WidgetEditor::Widget(id) if id == "prayer" => self.ensure_prayer_cities_loaded(cx),
             _ => {}
         }
         self.widget_panel = Some(WidgetPanel {
@@ -1857,8 +1859,9 @@ impl SettingsView {
                 "UriProtocolRegistered"
             } else {
                 "UriProtocolUnregistered"
-            }),
-            Err(err_key) => loc::t(err_key),
+            })
+            .to_owned(),
+            Err(err_key) => loc::t(err_key).to_owned(),
         };
     }
 
@@ -1884,12 +1887,12 @@ impl SettingsView {
             return false;
         }
         self.close_confirm_pending = true;
-        let title = loc::t("SettingsCloseConfirmTitle");
-        let message = loc::t("SettingsCloseConfirmMessage");
+        let title = loc::t(loc::Key::SettingsCloseConfirmTitle);
+        let message = loc::t(loc::Key::SettingsCloseConfirmMessage);
         cx.spawn(async move |this, cx| {
             let confirmed = cx
                 .background_executor()
-                .spawn(async move { prompt::confirm_replace(&title, &message) })
+                .spawn(async move { prompt::confirm_replace(title, message) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.close_confirm_pending = false;
@@ -1955,7 +1958,9 @@ impl SettingsView {
         if let Some(reason) = self.settings_unreadable {
             // The session runs on defaults; writing them would erase the recoverable
             // file. Surface the reason and keep blocking until "Start clean".
-            self.save_error = Some(loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()]));
+            self.save_error = Some(loc::t(
+                loc::Key::SettingsFileUnreadableReason.arg(reason.kind()),
+            ));
             cx.notify();
             return;
         }
@@ -1997,14 +2002,16 @@ impl SettingsView {
         // never leave the other credential already committed.
         let stock_value = self.stock_market_secret_buffer.trim().to_owned();
         if stock_pending && stock_value.len() > 4096 {
-            self.stock_market_key_status = Some(loc::t("StockMarketApiKeyTooLong"));
+            self.stock_market_key_status =
+                Some(loc::t(loc::Key::StockMarketApiKeyTooLong).to_owned());
             return Err(());
         }
         let github_value = self.github_activity_secret_buffer.trim().to_owned();
         if github_pending
             && (github_value.len() > 4096 || github_value.chars().any(char::is_control))
         {
-            self.github_activity_key_status = Some(loc::t("GitHubActivityTokenTooLong"));
+            self.github_activity_key_status =
+                Some(loc::t(loc::Key::GitHubActivityTokenTooLong).to_owned());
             return Err(());
         }
         if stock_pending {
@@ -2017,7 +2024,8 @@ impl SettingsView {
             .is_err()
             {
                 self.rollback_staged_secrets(&staged);
-                self.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                self.stock_market_key_status =
+                    Some(loc::t(loc::Key::ErrorAiUsageApiKey).to_owned());
                 return Err(());
             }
             staged.stock_market = true;
@@ -2045,7 +2053,8 @@ impl SettingsView {
             };
             if result.is_err() {
                 self.rollback_staged_secrets(&staged);
-                self.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                self.github_activity_key_status =
+                    Some(loc::t(loc::Key::ErrorAiUsageApiKey).to_owned());
                 return Err(());
             }
             staged.github_activity = true;
@@ -2063,9 +2072,11 @@ impl SettingsView {
             };
             opentaskbar_core::log::error(format!("Restoring a credential failed: {error}"));
             if change.key == widgets::telemetry::STOCK_MARKET_API_KEY_SECRET {
-                self.stock_market_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                self.stock_market_key_status =
+                    Some(loc::t(loc::Key::ErrorAiUsageApiKey).to_owned());
             } else {
-                self.github_activity_key_status = Some(loc::t("ErrorAiUsageApiKey"));
+                self.github_activity_key_status =
+                    Some(loc::t(loc::Key::ErrorAiUsageApiKey).to_owned());
             }
         }
     }
@@ -2115,7 +2126,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Some(reason) = self.settings_unreadable {
-            self.save_error = Some(loc::t_fmt("SettingsFileUnreadableReason", &[reason.kind()]));
+            self.save_error = Some(loc::t(
+                loc::Key::SettingsFileUnreadableReason.arg(reason.kind()),
+            ));
             cx.notify();
             return false;
         }

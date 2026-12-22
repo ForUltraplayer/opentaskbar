@@ -113,7 +113,7 @@ fn builtin_catalog_ids() -> Vec<&'static str> {
     WIDGET_BUILTINS
         .iter()
         .filter(|w| w.catalog)
-        .map(|w| w.id)
+        .map(|w| w.id.as_ref())
         .collect()
 }
 
@@ -1527,7 +1527,7 @@ fn every_search_entry_maps_to_real_target_row() {
     }
 
     let prev_lang = loc::language();
-    for lang in ["en-US", "tr-TR"] {
+    for lang in ["en-US", "tr-TR", "ar"] {
         assert!(loc::set_language(lang), "must switch to {lang}");
         let entries = SettingsSearchCatalog::load().items();
         assert!(!entries.is_empty(), "search catalog must not be empty");
@@ -1883,9 +1883,9 @@ fn app_group_rebuild_performs_no_filesystem_or_com_resolutions() {
     let win = |hwnd: usize, exe: &str| RunningWindow {
         hwnd,
         pid: 4000 + hwnd as u32,
-        title: format!("Window {hwnd}"),
-        exe_path: exe.to_owned(),
-        aumid: String::new(),
+        title: format!("Window {hwnd}").into(),
+        exe_path: exe.into(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let running = vec![

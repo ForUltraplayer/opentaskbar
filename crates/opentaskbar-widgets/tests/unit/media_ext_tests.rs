@@ -18,6 +18,89 @@ fn cover_art_uses_the_shared_art_folder() {
 }
 
 #[test]
+fn cover_art_lookup_is_shared_within_its_ttl() {
+    let cache = Mutex::new(None);
+    let now = Instant::now();
+    let probes = std::cell::Cell::new(0);
+    let probe = || {
+        probes.set(probes.get() + 1);
+        Some("art/shared.jpg".to_owned())
+    };
+    assert_eq!(
+        cover_art_cached_at(&cache, now, "Title", "Artist", probe),
+        Some("art/shared.jpg".to_owned())
+    );
+    // The media chip, its tooltip and the island details all read the same track.
+    assert_eq!(
+        cover_art_cached_at(
+            &cache,
+            now + Duration::from_secs(1),
+            "Title",
+            "Artist",
+            probe
+        ),
+        Some("art/shared.jpg".to_owned())
+    );
+    assert_eq!(probes.get(), 1);
+}
+
+#[test]
+fn cover_art_lookup_misses_when_the_track_identity_changes() {
+    let cache = Mutex::new(None);
+    let now = Instant::now();
+    let probe = |name: &'static str| move || Some(name.to_owned());
+    assert_eq!(
+        cover_art_cached_at(&cache, now, "Title", "Artist", probe("a.jpg")),
+        Some("a.jpg".to_owned())
+    );
+    // A different title, a different artist, and the original again all miss on the key.
+    assert_eq!(
+        cover_art_cached_at(&cache, now, "Other", "Artist", probe("b.jpg")),
+        Some("b.jpg".to_owned())
+    );
+    assert_eq!(
+        cover_art_cached_at(&cache, now, "Title", "Other", probe("c.jpg")),
+        Some("c.jpg".to_owned())
+    );
+    assert_eq!(
+        cover_art_cached_at(&cache, now, "Title", "Artist", probe("d.jpg")),
+        Some("d.jpg".to_owned())
+    );
+}
+
+#[test]
+fn cover_art_lookup_expires_after_its_ttl() {
+    let cache = Mutex::new(None);
+    let now = Instant::now();
+    let probes = std::cell::Cell::new(0);
+    let probe = || {
+        probes.set(probes.get() + 1);
+        None
+    };
+    // A miss is memoized too, but only for the TTL: the art file may appear later.
+    assert_eq!(
+        cover_art_cached_at(&cache, now, "Title", "Artist", probe),
+        None
+    );
+    assert_eq!(
+        cover_art_cached_at(
+            &cache,
+            now + Duration::from_secs(1),
+            "Title",
+            "Artist",
+            probe
+        ),
+        None
+    );
+    assert_eq!(probes.get(), 1);
+    assert_eq!(
+        cover_art_cached_at(&cache, now + COVER_ART_CACHE_TTL, "Title", "Artist", probe),
+        None
+    );
+    assert_eq!(probes.get(), 2);
+}
+
+#[test]
 fn media_time_formatting() {
     assert_eq!(format_time(0), "0:00");
     assert_eq!(format_time(65), "1:05");
@@ -507,6 +590,18 @@ fn waveform_bars_are_zero_when_not_playing_and_bounded_when_playing() {
 }
 
 #[test]
+fn utf16_librewolf_matcher_matches_exact_stem_without_allocating() {
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    assert!(utf16_is_librewolf(&wide(
+        r"C:\Program Files\LibreWolf\librewolf.exe"
+    )));
+    assert!(utf16_is_librewolf(&wide(r"C:/Apps/LIBREWOLF.EXE")));
+    assert!(utf16_is_librewolf(&wide("librewolf")));
+    assert!(!utf16_is_librewolf(&wide(r"C:\Apps\not-librewolf.exe")));
+    assert!(!utf16_is_librewolf(&wide(r"C:\Apps\firefox.exe")));
+}
+
+#[test]
 fn fractional_progress_and_playback_rates_advance_and_clamp_accurately() {
     let epoch = Instant::now();
     for (rate_opt, expected_pos) in [
@@ -642,6 +737,38 @@ fn media_timeline_row_layout_aligns_labels_and_handles_long_durations_across_wid
             layout.bar_top >= layout.text_top
                 && layout.bar_top + layout.bar_height <= layout.text_bottom
         );
+    }
+}
+
+#[test]
+fn media_controls_are_shared_by_painter_and_pointer_geometry() {
+    for (width, band, bare) in [
+        (200.0_f32, 38.0_f32, true),
+        (240.0, 44.0, true),
+        (360.0, 44.0, true),
+        (244.0, 42.0, false),
+        (120.0, 20.0, true),
+    ] {
+        let controls = crate::media_chip_controls(width, band, bare);
+        assert!(controls.art.0 >= 0.0 && controls.art.0 < controls.art.1);
+        assert_eq!(controls.art, crate::media_chip_art_span(band, bare));
+        let mut previous = controls.art.1;
+        for (left, right) in controls.buttons {
+            assert!(
+                left >= previous,
+                "controls must not overlap the art or each other"
+            );
+            assert!(right > left);
+            previous = right;
+        }
+        // Wide chips keep every control inside the chip; very narrow chips
+        // deliberately overflow to the right (clamped by the surface) rather
+        // than covering the artwork.
+        if width >= 160.0 {
+            assert!(previous <= width + 0.5);
+        } else {
+            assert!(controls.buttons[0].0 > controls.art.1);
+        }
     }
 }
 
@@ -1020,4 +1147,38 @@ fn slider_paint_and_hit_test_round_trip_over_the_same_range() {
     // Degenerate bars keep the thumb centred instead of producing NaN.
     assert!((island_slider_thumb_x(0.7, 8.0, 5.5) - 4.0).abs() < 1e-6);
     assert!(island_slider_thumb_x(f32::NAN, f32::NAN, 5.5).is_finite());
+}
+
+#[test]
+fn app_slider_write_keeps_the_cached_row_in_sync_only_on_success() {
+    let mut session = AudioAppSession {
+        session_id: "42:app".to_owned(),
+        app_name: "App".to_owned(),
+        exe_path: None,
+        volume: 10,
+        muted: false,
+        icon_glyph: 0,
+    };
+    let mut written = None;
+    assert!(apply_app_volume(&mut session, 0.374, |id, pct| {
+        written = Some((id.to_owned(), pct));
+        true
+    }));
+    assert_eq!(written, Some(("42:app".to_owned(), 37)));
+    assert_eq!(session.volume, 37);
+
+    // A failed write leaves the row at the last known value.
+    assert!(!apply_app_volume(&mut session, 0.9, |_, _| false));
+    assert_eq!(session.volume, 37);
+
+    // Out-of-range and non-finite ratios clamp exactly like the slider range.
+    let mut seen = Vec::new();
+    for ratio in [-0.5, 1.5, f32::NAN] {
+        let _ = apply_app_volume(&mut session, ratio, |_, pct| {
+            seen.push(pct);
+            true
+        });
+    }
+    assert_eq!(seen, vec![0, 100, 0]);
+    assert_eq!(session.volume, 0);
 }

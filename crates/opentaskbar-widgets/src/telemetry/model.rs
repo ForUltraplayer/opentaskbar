@@ -3,7 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
 use crate::telemetry::*;
-use opentaskbar_platform::connectivity::SpawnInherited as _;
+use opentaskbar_core::i18n::StrTranslationExt as _;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const SPARKLINE_CAPACITY: usize = 60;
@@ -14,12 +14,14 @@ pub const HTTP_MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const HTTP_TIMEOUTS_FAST: (i32, i32, i32, i32) = (4_000, 4_000, 5_000, 6_000);
 pub const HTTP_TIMEOUTS_AI: (i32, i32, i32, i32) = (15_000, 15_000, 15_000, 15_000);
 
-/// Spawns `work` on a named thread, discarding the join handle (fire-and-forget workers).
+/// Submits `work` to the shared worker pool, keeping the caller's background
+/// marking (fire-and-forget workers).
+///
+/// The per-job `name` is only used by callers that inject their own spawner in
+/// tests: pooled threads share a fixed name, and the pool bounds how many run.
 pub fn spawn_named(name: String, work: Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()> {
-    std::thread::Builder::new()
-        .name(name)
-        .spawn_inherited(work)
-        .map(|_| ())
+    let _ = name;
+    worker_pool::submit(Box::new(opentaskbar_platform::connectivity::inherit(work)))
 }
 
 /// Seconds since the Unix epoch (0 if the system clock predates the epoch).
@@ -126,9 +128,9 @@ pub(crate) fn ensure_catalog_worker<S, V, F, A>(
     F: FnOnce() -> Option<V> + Send + 'static,
     A: FnOnce(&'static Mutex<S>, V) -> bool + Send + 'static,
 {
-    let _ = std::thread::Builder::new()
-        .name(thread_name.to_owned())
-        .spawn_inherited(move || {
+    let _ = spawn_named(
+        thread_name.to_owned(),
+        Box::new(move || {
             let applied = fetch().is_some_and(|value| apply(lock, value));
             if !applied {
                 let mut guard = lock
@@ -136,7 +138,81 @@ pub(crate) fn ensure_catalog_worker<S, V, F, A>(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 *guard.catalog_status_mut() = SymbolCatalogStatus::Failed;
             }
-        });
+        }),
+    );
+}
+
+/// Persisted symbol catalogs are reused for a day before the provider is queried again.
+pub(crate) const CATALOG_CACHE_TTL: Duration = Duration::from_hours(24);
+
+pub(crate) fn catalog_cache_path(name: &str) -> std::path::PathBuf {
+    opentaskbar_core::paths::shared_app_data_dir()
+        .join("rust-cache")
+        .join(name)
+}
+
+/// Loads a persisted catalog when it is younger than [`CATALOG_CACHE_TTL`].
+pub(crate) fn load_fresh_catalog<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    max_bytes: usize,
+) -> Option<T> {
+    load_catalog_within(path, max_bytes, CATALOG_CACHE_TTL)
+}
+
+fn load_catalog_within<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    max_bytes: usize,
+    ttl: Duration,
+) -> Option<T> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let age = SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default();
+    if age >= ttl {
+        return None;
+    }
+    load_json_cache(path, max_bytes, |raw| serde_json::from_str(raw).ok())
+}
+
+/// Persists a catalog for the next process; failures are ignored like other caches.
+pub(crate) fn store_catalog<T: serde::Serialize>(path: &std::path::Path, value: &T) {
+    let _ = store_json_cache(path, value);
+}
+
+#[cfg(test)]
+mod catalog_cache_tests {
+    use super::{load_catalog_within, store_catalog};
+    use std::time::Duration;
+
+    #[test]
+    fn catalogs_round_trip_and_expire_by_age() {
+        let directory = std::env::temp_dir().join(format!(
+            "opentaskbar-catalog-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let path = directory.join("catalog.json");
+        let codes = vec!["USD".to_owned(), "EUR".to_owned()];
+        store_catalog(&path, &codes);
+        assert_eq!(
+            load_catalog_within::<Vec<String>>(&path, 1024, Duration::from_secs(60)),
+            Some(codes.clone())
+        );
+        // No TTL left: the persisted catalog is treated as stale.
+        assert_eq!(
+            load_catalog_within::<Vec<String>>(&path, 1024, Duration::ZERO),
+            None
+        );
+        // Oversized or foreign content is rejected.
+        assert_eq!(
+            load_catalog_within::<Vec<String>>(&path, 4, Duration::from_secs(60)),
+            None
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
 }
 /// `LOCALE_IFIRSTDAYOFWEEK`: 0 = Monday .. 6 = Sunday.
 pub const LOCALE_IFIRSTDAYOFWEEK: u32 = 0x0000_100C;
@@ -171,32 +247,34 @@ pub fn timezone_display_name() -> String {
     let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
     let value = String::from_utf16_lossy(&name[..len]).trim().to_owned();
     if value.is_empty() {
-        loc::t("TimeZoneLocal")
+        loc::t(loc::Key::TimeZoneLocal).to_owned()
     } else {
         value
     }
 }
 
 /// Culture's first day of week, `0 = Sunday .. 6 = Saturday` (`FirstDayOfWeek`).
+///
+/// Queries Windows NLS for the **active OpenTaskbar locale** via `locale_info_native`
+/// (never `LOCALE_USER_DEFAULT`) and caches the result per `locale_generation()` in a
+/// single `AtomicU64` (`(gen << 8) | day`).
 pub fn first_day_of_week() -> u32 {
-    let mut buf = [0u16; 4];
-    let len = unsafe {
-        GetLocaleInfoW(
-            LOCALE_USER_DEFAULT,
-            LOCALE_IFIRSTDAYOFWEEK,
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-        )
-    };
-    if len <= 1 {
-        return 0;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CACHE: AtomicU64 = AtomicU64::new(0);
+    let locale_gen = u64::from(loc::locale_generation());
+    let cached = CACHE.load(Ordering::Acquire);
+    if cached != 0 && (cached >> 8) == locale_gen {
+        return (cached & 0xFF) as u32;
     }
-    let raw = String::from_utf16_lossy(&buf[..(len - 1) as usize])
-        .trim()
-        .parse::<u32>()
-        .unwrap_or(0);
-    // Win32 reports Monday = 0; .NET DayOfWeek reports Sunday = 0.
-    (raw + 1) % 7
+    let day =
+        opentaskbar_core::l10n_format::locale_info_native(loc::language(), LOCALE_IFIRSTDAYOFWEEK)
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .map_or(0, |raw| {
+                // Win32 reports Monday = 0; .NET DayOfWeek reports Sunday = 0.
+                (raw + 1) % 7
+            });
+    CACHE.store((locale_gen << 8) | u64::from(day), Ordering::Release);
+    day
 }
 
 // PKEY_Device_FriendlyName = {a45c254e-df1c-4efd-8020-67d146a850e0}, pid 14
@@ -234,13 +312,19 @@ impl MetricHistory {
         samples.push_back(value.clamp(0.0, 1.0));
     }
 
-    pub fn as_vec(&self) -> Vec<f32> {
-        self.samples
+    /// Runs `f` on the samples under one short lock, without copying them:
+    /// the ring is made contiguous in place (a no-op unless it wrapped).
+    pub fn with_samples<R>(&self, f: impl FnOnce(&[f32]) -> R) -> R {
+        let mut samples = self
+            .samples
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .copied()
-            .collect()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        samples.make_contiguous();
+        f(samples.as_slices().0)
+    }
+
+    pub fn as_vec(&self) -> Vec<f32> {
+        self.with_samples(<[f32]>::to_vec)
     }
 
     pub fn clear(&mut self) {
@@ -263,32 +347,38 @@ struct StatsSampleCore {
     last_gpu: Option<(Instant, f32)>,
 }
 
+/// Raw CPU counters of one read, taken before the shared lock is acquired.
+#[derive(Clone, Copy, Default)]
+struct CpuTimes {
+    idle: u64,
+    kernel: u64,
+    user: u64,
+}
+
+/// `GetSystemTimes` without touching the sampler state.
+fn read_cpu_times() -> Option<CpuTimes> {
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+    (unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0).then(|| CpuTimes {
+        idle: ft_to_u64(idle),
+        kernel: ft_to_u64(kernel),
+        user: ft_to_u64(user),
+    })
+}
+
 impl StatsSampleCore {
-    fn sample_cpu(&mut self) -> u32 {
-        let (mut idle, mut kernel, mut user) = (
-            FILETIME {
-                dwLowDateTime: 0,
-                dwHighDateTime: 0,
-            },
-            FILETIME {
-                dwLowDateTime: 0,
-                dwHighDateTime: 0,
-            },
-            FILETIME {
-                dwLowDateTime: 0,
-                dwHighDateTime: 0,
-            },
-        );
-        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
-            return 0;
-        }
-        let (iv, kv, uv) = (ft_to_u64(idle), ft_to_u64(kernel), ft_to_u64(user));
+    /// Busy percentage since the previous reading, updating the baseline.
+    fn cpu_percent(&mut self, times: CpuTimes) -> u32 {
         let pct = if self.prev_kernel != 0 || self.prev_user != 0 {
-            let total = kv
+            let total = times
+                .kernel
                 .saturating_sub(self.prev_kernel)
-                .saturating_add(uv.saturating_sub(self.prev_user));
+                .saturating_add(times.user.saturating_sub(self.prev_user));
             if total > 0 {
-                let busy = total.saturating_sub(iv.saturating_sub(self.prev_idle));
+                let busy = total.saturating_sub(times.idle.saturating_sub(self.prev_idle));
                 ((busy.saturating_mul(100)) / total).min(100) as u32
             } else {
                 0
@@ -296,7 +386,7 @@ impl StatsSampleCore {
         } else {
             0
         };
-        (self.prev_idle, self.prev_kernel, self.prev_user) = (iv, kv, uv);
+        (self.prev_idle, self.prev_kernel, self.prev_user) = (times.idle, times.kernel, times.user);
         pct
     }
 }
@@ -327,19 +417,36 @@ impl Clone for SystemStatsSampler {
 }
 
 impl SystemStatsSampler {
+    /// The last published reading, under one short lock.
+    fn last_reading(&self) -> Option<(Instant, u32, u32)> {
+        self.core
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last
+    }
+
     pub fn sample(&mut self) -> (u32, u32) {
+        let now = Instant::now();
+        // A clone that ticked within the interval reuses the reading.
+        if let Some((at, cpu, ram)) = self.last_reading()
+            && now.duration_since(at) < STATS_SAMPLE_MIN_INTERVAL
+        {
+            return (cpu, ram);
+        }
+        // Read the Win32 counters before taking the lock the clones share.
+        let cpu_times = read_cpu_times();
+        let ram = sample_ram_info().0;
         let mut core = self
             .core
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = Instant::now();
+        // Another dock may have sampled while the counters were read.
         if let Some((at, cpu, ram)) = core.last
             && now.duration_since(at) < STATS_SAMPLE_MIN_INTERVAL
         {
             return (cpu, ram);
         }
-        let cpu = core.sample_cpu();
-        let ram = sample_ram_info().0;
+        let cpu = cpu_times.map_or(0, |times| core.cpu_percent(times));
         core.last = Some((now, cpu, ram));
         drop(core);
         self.cpu_history.push(cpu as f32 / 100.0);
@@ -399,6 +506,9 @@ pub struct TopProcess {
     pub bytes: u64,
     /// Total kernel + user CPU time of every merged process, in 100 ns units.
     pub cpu_time: u64,
+    /// GPU utilization percent summed over the merged processes and capped at
+    /// 100; `None` when GPU sampling was unavailable for this sweep.
+    pub gpu_percent: Option<f32>,
 }
 
 /// Processes ranked by CPU share between two [`sample_processes`] snapshots:
@@ -438,13 +548,16 @@ pub fn rank_processes_by_cpu<S: std::hash::BuildHasher>(
 }
 
 /// Display name of a process image: its file name without the `.exe` extension.
-pub fn process_name_from_path(path: &str) -> String {
+fn process_name_slice(path: &str) -> &str {
     path.rsplit(['\\', '/'])
         .next()
         .unwrap_or(path)
         .trim_end_matches(".exe")
         .trim_end_matches(".EXE")
-        .to_owned()
+}
+
+pub fn process_name_from_path(path: &str) -> String {
+    process_name_slice(path).to_owned()
 }
 
 /// Full image path of process `pid`, when this user may query it.
@@ -473,7 +586,7 @@ pub fn identify_traffic_process(pid: u32) -> AppIdentity {
             exe_path: Some(path),
         },
         None => AppIdentity {
-            name: loc::t("NetworkSystemTraffic"),
+            name: loc::t(loc::Key::NetworkSystemTraffic).to_owned(),
             exe_path: None,
         },
     }
@@ -482,7 +595,18 @@ pub fn identify_traffic_process(pid: u32) -> AppIdentity {
 /// Every queryable real process, merged by executable name, with its memory and
 /// cumulative CPU time.
 pub fn sample_processes() -> Vec<TopProcess> {
-    let mut pids = vec![0u32; 1024];
+    sample_processes_with_gpu(None::<&HashMap<u32, f32>>)
+}
+
+/// [`sample_processes`] with per-process GPU utilization: `gpu` maps process
+/// IDs to percent, as returned by [`crate::telemetry::sample_gpu_per_process`]. Names that own
+/// several processes sum their shares (capped at 100); a process missing from
+/// the map counts as zero while the map itself exists, and every entry stays
+/// `None` when GPU sampling failed entirely.
+pub fn sample_processes_with_gpu<S: std::hash::BuildHasher>(
+    gpu: Option<&HashMap<u32, f32, S>>,
+) -> Vec<TopProcess> {
+    let mut pids = [0u32; 1024];
     let mut needed = 0u32;
     if unsafe {
         EnumProcesses(
@@ -496,13 +620,14 @@ pub fn sample_processes() -> Vec<TopProcess> {
     }
     let count = (needed as usize / size_of::<u32>()).min(pids.len());
     // Merge helpers as we enumerate them so duplicate paths are dropped immediately.
-    let mut merged: HashMap<String, (Option<String>, u64, u64)> = HashMap::new();
+    let mut merged: HashMap<String, (Option<String>, u64, u64, Option<f32>)> = HashMap::new();
     let mut path_buf = [0u16; 260];
     let filetime = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     for &pid in &pids[..count] {
         if pid <= 4 {
             continue;
         }
+        let gpu_percent = gpu.map(|gpu| gpu.get(&pid).copied().unwrap_or(0.0));
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
             if h.is_null() {
@@ -511,9 +636,17 @@ pub fn sample_processes() -> Vec<TopProcess> {
             let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
             pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
             let got_mem = GetProcessMemoryInfo(h, &mut pmc, pmc.cb) != 0;
+            if !got_mem {
+                let _ = CloseHandle(h);
+                continue;
+            }
             let mut len = path_buf.len() as u32;
             let got_name =
                 QueryFullProcessImageNameW(h, 0, path_buf.as_mut_ptr(), &mut len) != 0 && len > 0;
+            if !got_name {
+                let _ = CloseHandle(h);
+                continue;
+            }
             let zero = FILETIME {
                 dwLowDateTime: 0,
                 dwHighDateTime: 0,
@@ -526,28 +659,37 @@ pub fn sample_processes() -> Vec<TopProcess> {
                     0
                 };
             let _ = CloseHandle(h);
-            if got_mem && got_name {
-                let full = String::from_utf16_lossy(&path_buf[..len as usize]);
-                let name = process_name_from_path(&full);
-                if !name.is_empty() {
-                    let entry = merged.entry(name).or_insert((None, 0, 0));
-                    if entry.0.is_none() && !full.is_empty() {
-                        entry.0 = Some(full);
-                    }
-                    entry.1 += pmc.WorkingSetSize as u64;
-                    entry.2 = entry.2.saturating_add(cpu_time);
+            let full = String::from_utf16_lossy(&path_buf[..len as usize]);
+            let name = process_name_slice(&full);
+            if !name.is_empty() {
+                let entry = if let Some(existing) = merged.get_mut(name) {
+                    existing
+                } else {
+                    merged.entry(name.to_owned()).or_insert((None, 0, 0, None))
+                };
+                if entry.0.is_none() && !full.is_empty() {
+                    entry.0 = Some(full);
                 }
+                entry.1 += pmc.WorkingSetSize as u64;
+                entry.2 = entry.2.saturating_add(cpu_time);
+                entry.3 = match (entry.3, gpu_percent) {
+                    (Some(total), Some(share)) => Some((total + share).min(100.0)),
+                    (total, share) => total.or(share),
+                };
             }
         }
     }
     merged
         .into_iter()
-        .map(|(name, (exe_path, bytes, cpu_time))| TopProcess {
-            name,
-            exe_path,
-            bytes,
-            cpu_time,
-        })
+        .map(
+            |(name, (exe_path, bytes, cpu_time, gpu_percent))| TopProcess {
+                name,
+                exe_path,
+                bytes,
+                cpu_time,
+                gpu_percent,
+            },
+        )
         .collect()
 }
 
@@ -591,80 +733,87 @@ pub fn month_key(month: u32) -> &'static str {
 
 /// Localized full month name (1-based).
 pub fn month_name(month: u32) -> String {
-    loc::t(month_key(month))
+    loc::t(month_key(month)).to_owned()
 }
 
 /// Localized month and day, optionally using an abbreviated month name.
 pub fn format_month_day(culture: &str, month: u32, day: u32, short_month: bool) -> String {
-    let month = loc::tr(culture, month_key(month));
+    let month = loc::t(month_key(month).locale(culture));
+    let month_owned;
     let month = if short_month {
-        short_name(month)
+        month_owned = short_name(month.to_owned());
+        month_owned.as_str()
     } else {
         month
     };
-    loc::t_fmt_culture(
-        culture,
-        "CalendarMonthDayFormat",
-        &[&day.to_string(), &month],
+    loc::t(
+        loc::Key::CalendarMonthDayFormat
+            .locale(culture)
+            .args(&[&day.to_string(), month]),
     )
 }
 
 pub fn format_month_year(culture: &str, year: i32, month: u32) -> String {
-    loc::t_fmt_culture(
-        culture,
-        "CalendarMonthYearFormat",
-        &[&loc::tr(culture, month_key(month)), &year.to_string()],
+    loc::t(
+        loc::Key::CalendarMonthYearFormat
+            .locale(culture)
+            .args(&[loc::t(month_key(month).locale(culture)), &year.to_string()]),
     )
 }
 
 pub fn format_long_date(culture: &str, year: i32, month: u32, day: u32) -> String {
-    loc::t_fmt_culture(
-        culture,
-        "CalendarLongDateFormat",
-        &[
-            &day.to_string(),
-            &loc::tr(culture, month_key(month)),
-            &year.to_string(),
-        ],
-    )
+    loc::t(loc::Key::CalendarLongDateFormat.locale(culture).args(&[
+        &day.to_string(),
+        loc::t(month_key(month).locale(culture)),
+        &year.to_string(),
+    ]))
 }
 
 pub fn format_full_date(culture: &str, year: i32, month: u32, day: u32, weekday: &str) -> String {
     let date = format_long_date(culture, year, month, day);
-    loc::t_fmt_culture(culture, "CalendarFullDateFormat", &[weekday, &date])
+    loc::t(
+        loc::Key::CalendarFullDateFormat
+            .locale(culture)
+            .args(&[weekday, &date]),
+    )
 }
 
 pub fn format_short_date_with_weekday(culture: &str, date: &str, weekday: &str) -> String {
-    loc::t_fmt_culture(culture, "ClockDayAndShortDateFormat", &[weekday, date])
+    loc::t(
+        loc::Key::ClockDayAndShortDateFormat
+            .locale(culture)
+            .args(&[weekday, date]),
+    )
 }
 
 /// Localized month/day and short weekday. Chinese adds the word 星期 to the short form.
 pub fn format_month_day_weekday(culture: &str, month: u32, day: u32, weekday: &str) -> String {
-    loc::t_fmt_culture(
-        culture,
-        "ClockMonthDayWeekdayFormat",
-        &[&month.to_string(), &day.to_string(), weekday],
-    )
+    loc::t(loc::Key::ClockMonthDayWeekdayFormat.locale(culture).args(&[
+        &month.to_string(),
+        &day.to_string(),
+        weekday,
+    ]))
 }
 
 /// Localized weekday name. `index` is 0 = Sunday .. 6 = Saturday (Win32 convention).
 pub fn weekday_name(index: u32) -> String {
     match index {
-        0 => loc::t("WeekdaySunday"),
-        1 => loc::t("WeekdayMonday"),
-        2 => loc::t("WeekdayTuesday"),
-        3 => loc::t("WeekdayWednesday"),
-        4 => loc::t("WeekdayThursday"),
-        5 => loc::t("WeekdayFriday"),
-        _ => loc::t("WeekdaySaturday"),
+        0 => loc::t(loc::Key::WeekdaySunday),
+        1 => loc::t(loc::Key::WeekdayMonday),
+        2 => loc::t(loc::Key::WeekdayTuesday),
+        3 => loc::t(loc::Key::WeekdayWednesday),
+        4 => loc::t(loc::Key::WeekdayThursday),
+        5 => loc::t(loc::Key::WeekdayFriday),
+        _ => loc::t(loc::Key::WeekdaySaturday),
     }
+    .to_owned()
 }
 
 pub fn short_name(full: String) -> String {
-    if full.chars().count() <= 3 {
+    if opentaskbar_core::text::grapheme_count(&full) <= 3 {
         full
     } else {
-        full.chars().take(3).collect()
+        opentaskbar_core::text::truncate_graphemes(&full, 3).to_owned()
     }
 }
 
@@ -841,9 +990,9 @@ pub fn format_clock(info: &LocalClockInfo, settings: &DockSettings) -> (String, 
             value => value,
         };
         let suffix = if info.hour < 12 {
-            loc::t("ClockAm")
+            loc::t(loc::Key::ClockAm)
         } else {
-            loc::t("ClockPm")
+            loc::t(loc::Key::ClockPm)
         };
         if settings.clock_show_seconds {
             format!("{hour_12}:{:02}:{:02} {suffix}", info.minute, info.second)
@@ -875,21 +1024,22 @@ pub fn format_date_parts(year: i32, month: u32, day: u32, format: ClockDateForma
         ClockDateFormat::YyyyMmDd => format!("{year:04}-{month:02}-{day:02}"),
         ClockDateFormat::DdMmYyyyDots => format!("{day:02}.{month:02}.{year:04}"),
         ClockDateFormat::System | ClockDateFormat::Unknown => {
-            let lang = loc::language().to_ascii_lowercase();
-            if lang.starts_with("en-us") {
-                format!("{month:02}/{day:02}/{year:04}")
-            } else if lang.starts_with("ja") || lang.starts_with("ko") || lang.starts_with("zh") {
-                format!("{year:04}-{month:02}-{day:02}")
-            } else if lang.starts_with("tr")
-                || lang.starts_with("de")
-                || lang.starts_with("ru")
-                || lang.starts_with("uk")
-                || lang.starts_with("pl")
-            {
-                format!("{day:02}.{month:02}.{year:04}")
-            } else {
-                format!("{day:02}/{month:02}/{year:04}")
-            }
+            let lang = loc::language();
+            let native = (1..=i32::from(u16::MAX))
+                .contains(&year)
+                .then(|| {
+                    opentaskbar_core::l10n_format::format_date_native(
+                        lang,
+                        year as u16,
+                        month as u16,
+                        day as u16,
+                        false,
+                    )
+                })
+                .flatten();
+            native.unwrap_or_else(|| {
+                opentaskbar_core::l10n_format::format_date_numeric(lang, year, month, day)
+            })
         }
     }
 }
@@ -900,6 +1050,15 @@ pub fn format_date_parts(year: i32, month: u32, day: u32, format: ClockDateForma
 static UPTIME_STRING_CACHE: Mutex<Option<(u64, String)>> = Mutex::new(None);
 
 pub fn system_uptime_string() -> String {
+    let mut out = String::new();
+    update_system_uptime_string(&mut out);
+    out
+}
+
+/// Updates `out` in place from the minute-granularity uptime cache, returning
+/// `true` only when `out` changed. Avoids a `String` allocation on 59 of 60
+/// one-second Stats polls.
+pub fn update_system_uptime_string(out: &mut String) -> bool {
     let uptime_minutes = unsafe { GetTickCount64() } / 60_000;
     let mut cache = UPTIME_STRING_CACHE
         .lock()
@@ -907,11 +1066,19 @@ pub fn system_uptime_string() -> String {
     if let Some((cached_minutes, cached)) = cache.as_ref()
         && *cached_minutes == uptime_minutes
     {
-        return cached.clone();
+        if out.as_str() == cached.as_str() {
+            return false;
+        }
+        out.clone_from(cached);
+        return true;
     }
     let formatted = format_system_uptime(uptime_minutes);
-    *cache = Some((uptime_minutes, formatted.clone()));
-    formatted
+    let changed = out.as_str() != formatted.as_str();
+    if changed {
+        out.clone_from(&formatted);
+    }
+    *cache = Some((uptime_minutes, formatted));
+    changed
 }
 
 /// `d`/`h`/`m` labels for whole uptime minutes (`secs / 60`); mathematically identical to
@@ -923,14 +1090,15 @@ pub(crate) fn format_system_uptime(uptime_minutes: u64) -> String {
         uptime_minutes % 60,
     );
     if d > 0 {
-        loc::t_fmt(
-            "StatsUptimeDaysFormat",
-            &[&d.to_string(), &h.to_string(), &m.to_string()],
-        )
+        loc::t(loc::Key::StatsUptimeDaysFormat.args(&[
+            &d.to_string(),
+            &h.to_string(),
+            &m.to_string(),
+        ]))
     } else if h > 0 {
-        loc::t_fmt("StatsUptimeHoursFormat", &[&h.to_string(), &m.to_string()])
+        loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&h.to_string(), &m.to_string()]))
     } else {
-        loc::t_fmt("StatsUptimeMinutesFormat", &[&m.to_string()])
+        loc::t(loc::Key::StatsUptimeMinutesFormat.args(&[&m.to_string()]))
     }
 }
 
@@ -1046,6 +1214,7 @@ pub fn empty_recycle_bin(owner_hwnd: usize, refresh_message: u32) {
 
 // --- Core Audio (Output & Microphone Input) ---
 
+#[derive(Clone, Copy, Debug)]
 pub struct BatteryInfo {
     pub has_battery: bool,
     pub percent: u32,
@@ -1094,15 +1263,45 @@ pub struct DriveSpace {
     pub total_gb: f64,
 }
 
-/// Culture-aware fixed-point rendering (comma decimal separator for tr/de/fr/ru/... locales).
+/// Culture-aware fixed-point rendering using the active locale's Windows NLS
+/// decimal separator (`LOCALE_SDECIMAL`), cached per `locale_generation()`.
 pub fn culture_number(value: f64, decimals: usize) -> String {
     let text = format!("{value:.decimals$}");
-    let language = loc::language().to_ascii_lowercase();
-    if language == "en-us" || language == "en-gb" {
+    let sep = cached_decimal_separator();
+    if sep == '.' {
         text
     } else {
-        text.replace('.', ",")
+        text.replace('.', &sep.to_string())
     }
+}
+
+fn cached_decimal_separator() -> char {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // Packs `(gen << 32) | (scalar as u32)`.
+    static CACHE: AtomicU64 = AtomicU64::new(0);
+    let locale_gen = u64::from(loc::locale_generation());
+    let cached = CACHE.load(Ordering::Acquire);
+    if cached != 0
+        && (cached >> 32) == locale_gen
+        && let Some(ch) = char::from_u32(cached as u32)
+    {
+        return ch;
+    }
+    let ch = opentaskbar_core::l10n_format::locale_info_native(
+        loc::language(),
+        windows::Win32::Globalization::LOCALE_SDECIMAL,
+    )
+    .and_then(|s| s.chars().next())
+    .unwrap_or_else(|| {
+        let language = loc::language();
+        if language.eq_ignore_ascii_case("en-US") || language.eq_ignore_ascii_case("en-GB") {
+            '.'
+        } else {
+            ','
+        }
+    });
+    CACHE.store((locale_gen << 32) | u64::from(ch as u32), Ordering::Release);
+    ch
 }
 
 impl DriveSpace {

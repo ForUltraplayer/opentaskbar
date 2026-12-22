@@ -63,18 +63,21 @@ pub mod win32 {
 /// receives the finished label as data).
 pub(crate) fn widget_settings_menu_label(widget_id: &str) -> String {
     if let Some(desc) = crate::widgets::registry::widget_descriptor(widget_id) {
-        let localized = opentaskbar_core::i18n::t(desc.name_key);
-        let widget_label = if localized.is_empty() || localized == desc.name_key {
-            desc.name
+        let localized = opentaskbar_core::i18n::t(desc.name_key.as_ref());
+        let widget_label = if localized.is_empty() || localized == desc.name_key.as_ref() {
+            desc.name.as_ref()
         } else {
-            localized.as_str()
+            localized
         };
-        format!("{widget_label} — {}", opentaskbar_core::i18n::t("Settings"))
+        format!(
+            "{widget_label} — {}",
+            opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Settings)
+        )
     } else {
         format!(
             "{} — {}",
-            opentaskbar_core::i18n::t("Widgets"),
-            opentaskbar_core::i18n::t("Settings")
+            opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Widgets),
+            opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::Settings)
         )
     }
 }

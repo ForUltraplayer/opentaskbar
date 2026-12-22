@@ -641,15 +641,13 @@ fn clean_title(raw: Option<&str>, path: &str) -> String {
             .find(|line| {
                 !line
                     .trim_matches(|c: char| {
-                        c.is_whitespace()
-                            || matches!(c, '\u{202a}' | '\u{202c}' | '\u{200e}' | '\u{200f}')
+                        c.is_whitespace() || opentaskbar_core::text::is_bidi_control(c)
                     })
                     .is_empty()
             })
             .map(|line| {
                 line.trim_matches(|c: char| {
-                    c.is_whitespace()
-                        || matches!(c, '\u{202a}' | '\u{202c}' | '\u{200e}' | '\u{200f}')
+                    c.is_whitespace() || opentaskbar_core::text::is_bidi_control(c)
                 })
                 .to_owned()
             })
@@ -661,7 +659,7 @@ fn clean_title(raw: Option<&str>, path: &str) -> String {
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| loc::t("TrayFallbackAppName"))
+        .unwrap_or_else(|| loc::t(loc::Key::TrayFallbackAppName).to_owned())
 }
 
 /// `NotifyIconSettings` kayıtlarından çalışan/çalışmayan tüm arka plan ikonlarını okur.

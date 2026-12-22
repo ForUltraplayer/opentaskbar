@@ -49,17 +49,17 @@ impl SettingsView {
     /// Imports a theme pack. The file picker is a blocking Win32 modal, so it runs on the
     /// background executor and only the result is applied here (see [`run_modal_then`]).
     pub(crate) fn import_theme(&mut self, cx: &mut Context<Self>) {
-        let title = loc::t("ThemePackChooseFile");
-        let filter_name = loc::t("ThemePack");
+        let title = loc::t(loc::Key::ThemePackChooseFile);
+        let filter_name = loc::t(loc::Key::ThemePack);
         run_modal_then(
             cx,
-            move || prompt::open_file(&title, &filter_name, "*.ottheme;*.zip"),
+            move || prompt::open_file(title, filter_name, "*.ottheme;*.zip"),
             |this, picked, cx| {
                 let Some(archive) = picked else {
                     return;
                 };
                 if !archive.is_file() {
-                    this.theme_status = loc::t("ThemePackMissing");
+                    loc::t(loc::Key::ThemePackMissing).clone_into(&mut this.theme_status);
                     cx.notify();
                     return;
                 }
@@ -67,7 +67,7 @@ impl SettingsView {
                 {
                     Ok(id) => {
                         this.theme_packs_cache = None;
-                        loc::t_fmt("ThemePackImported", &[&id])
+                        loc::t(loc::Key::ThemePackImported.arg(&id))
                     }
                     Err(error) => localize_theme_error(&error),
                 };
@@ -78,20 +78,20 @@ impl SettingsView {
 
     /// Exports a theme pack. Same background-modal rule as [`Self::import_theme`].
     pub(crate) fn export_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        let title = loc::t("ThemePackSaveFile");
-        let filter_name = loc::t("ThemePack");
+        let title = loc::t(loc::Key::ThemePackSaveFile);
+        let filter_name = loc::t(loc::Key::ThemePack);
         let default_name = format!("{id}.ottheme");
         let pack_id = id.to_owned();
         run_modal_then(
             cx,
-            move || prompt::save_file(&title, &default_name, &filter_name, "*.ottheme"),
+            move || prompt::save_file(title, &default_name, filter_name, "*.ottheme"),
             move |this, picked, cx| {
                 let Some(path) = picked else {
                     return;
                 };
                 this.theme_status =
                     match theme_packs::export_theme(&Self::themes_root(), &pack_id, &path) {
-                        Ok(()) => loc::t("ThemePackExported"),
+                        Ok(()) => loc::t(loc::Key::ThemePackExported).to_owned(),
                         Err(error) => localize_theme_error(&error),
                     };
                 cx.notify();
@@ -112,7 +112,7 @@ impl SettingsView {
         match theme_packs::delete_theme(&Self::themes_root(), id) {
             Ok(()) => {
                 self.theme_packs_cache = None;
-                self.theme_status = loc::t("ThemePackDeleted");
+                loc::t(loc::Key::ThemePackDeleted).clone_into(&mut self.theme_status);
                 if was_active {
                     self.settings.theme_pack.clear();
                     self.custom_theme_name.clear();
@@ -247,7 +247,8 @@ impl SettingsView {
                         vk,
                     ) {
                         Err(err) => {
-                            self.hotkey_error = Some((rec.slot, loc::t(err.error_key())));
+                            self.hotkey_error =
+                                Some((rec.slot, loc::t(err.error_key()).to_owned()));
                             rec.modifiers = modifiers;
                             self.recording_hotkey = Some(rec);
                             dirty = true;
@@ -262,9 +263,9 @@ impl SettingsView {
                             }) {
                                 self.hotkey_error = Some((
                                     rec.slot,
-                                    loc::t_fmt(
-                                        "HotkeyConflict",
-                                        &[&loc::t(conflict_slot.title_key())],
+                                    loc::t(
+                                        loc::Key::HotkeyConflict
+                                            .arg(loc::t(conflict_slot.title_key())),
                                     ),
                                 ));
                                 rec.modifiers = modifiers;
@@ -605,13 +606,34 @@ impl SettingsView {
                 };
             return Some(radial_brush_to_json(gradient, &stops));
         }
-        Some(brush_to_json(&build_brush(
-            self.brush_mode,
-            self.brush_hsv,
-            self.brush_alpha,
-            self.brush_angle,
-            &self.brush_stops,
-        )))
+        // The picker edits colours per stop index; when the stop count is
+        // unchanged the authored positions still line up and are carried
+        // through. Adding/removing a stop drops them (even spacing).
+        let positions: Option<Vec<f64>> = match current {
+            Some(opentaskbar_design::tokens::TokenValue::Gradient(gradient))
+                if self.brush_mode == BrushMode::Gradient
+                    && gradient.stops.len() == self.brush_stops.len() =>
+            {
+                Some(
+                    gradient
+                        .stops
+                        .iter()
+                        .map(|stop| stop.position * 100.0)
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
+        Some(crate::theme_editor::brush_to_json_with_positions(
+            &build_brush(
+                self.brush_mode,
+                self.brush_hsv,
+                self.brush_alpha,
+                self.brush_angle,
+                &self.brush_stops,
+            ),
+            positions.as_deref(),
+        ))
     }
 
     pub(crate) fn edit_border_color(&mut self, surface: usize, cx: &mut Context<Self>) {
@@ -628,7 +650,7 @@ impl SettingsView {
     ) -> gpui::Div {
         let color = opentaskbar_ui::chip_spec::shell_button_color(&self.settings, kind);
         let label = color.map_or_else(
-            || loc::t("Automatic"),
+            || loc::t(loc::Key::Automatic).to_owned(),
             |c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
         );
         color_field(
@@ -665,10 +687,13 @@ impl SettingsView {
             t,
             enabled,
             vec![
-                (loc::t("SurfaceGlass"), SurfaceBackground::Glass),
-                (loc::t("SurfaceSolid"), SurfaceBackground::Solid),
-                (loc::t("SurfaceNone"), SurfaceBackground::None),
-                (loc::t("SurfaceTrueBlack"), SurfaceBackground::TrueBlack),
+                (loc::t(loc::Key::SurfaceGlass), SurfaceBackground::Glass),
+                (loc::t(loc::Key::SurfaceSolid), SurfaceBackground::Solid),
+                (loc::t(loc::Key::SurfaceNone), SurfaceBackground::None),
+                (
+                    loc::t(loc::Key::SurfaceTrueBlack),
+                    SurfaceBackground::TrueBlack,
+                ),
             ],
             current,
             move |this, background, win, cx| {
@@ -735,7 +760,7 @@ impl SettingsView {
                 17,
                 {
                     let pct = (current * 100.0).round() as i32;
-                    loc::t_fmt("OpacityPercent", &[&pct.to_string()])
+                    loc::t(loc::Key::OpacityPercent.arg(&pct.to_string()))
                 },
                 move |this, i, win, cx| {
                     let next = (0.20 + (i as f64) * 0.05).clamp(0.20, 1.0);
@@ -784,7 +809,7 @@ impl SettingsView {
             return;
         }
 
-        self.update_status = loc::t("QuickLoading");
+        loc::t(loc::Key::QuickLoading).clone_into(&mut self.update_status);
         self.update_release = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -795,14 +820,17 @@ impl SettingsView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(Some(release)) => {
-                        view.update_status = loc::t_fmt("UpdateAvailable", &[&release.version]);
+                        view.update_status =
+                            loc::t(loc::Key::UpdateAvailable.arg(&release.version));
                         view.update_release = Some(release);
                     }
                     Ok(None) => {
                         view.update_status =
-                            loc::t_fmt("UpdateCurrent", &[update::DISPLAY_VERSION]);
+                            loc::t(loc::Key::UpdateCurrent.arg(update::DISPLAY_VERSION));
                     }
-                    Err(()) => view.update_status = loc::t("ErrorUpdateCheck"),
+                    Err(()) => {
+                        loc::t(loc::Key::ErrorUpdateCheck).clone_into(&mut view.update_status);
+                    }
                 }
                 cx.notify();
             });
@@ -814,7 +842,7 @@ impl SettingsView {
         let Some(release) = self.update_release.clone() else {
             return;
         };
-        self.update_status = loc::t_fmt("UpdateDownloading", &[&release.version]);
+        self.update_status = loc::t(loc::Key::UpdateDownloading.arg(&release.version));
         cx.notify();
         let task_release = release.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -826,10 +854,10 @@ impl SettingsView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if result.handoff_started {
-                    let title = loc::t("UpdateAvailableTitle");
-                    let body = loc::t_fmt("UpdateToastBody", &[&release.version]);
-                    let action = loc::t_fmt("UpdateDownload", &[&release.version]);
-                    toast::show_update_toast(&title, &body, &action, &release.url);
+                    let title = loc::t(loc::Key::UpdateAvailableTitle);
+                    let body = loc::t(loc::Key::UpdateToastBody.arg(&release.version));
+                    let action = loc::t(loc::Key::UpdateDownload.arg(&release.version));
+                    toast::show_update_toast(title, &body, &action, &release.url);
                     // Release this process's COM/WinRT/D2D resources before exiting so
                     // `LdrShutdownProcess` never drops them under the loader lock.
                     view.spatial_glass = None;
@@ -841,9 +869,9 @@ impl SettingsView {
                 }
                 let key = result.error_key.unwrap_or("UpdateFailed");
                 view.update_status = if key.is_empty() {
-                    loc::t("UpdateFailed")
+                    loc::t(loc::Key::UpdateFailed).to_owned()
                 } else {
-                    loc::t(key)
+                    loc::t(key).to_owned()
                 };
                 cx.notify();
             });

@@ -93,16 +93,36 @@ pub fn build_brush(
 /// convention (`0° = bottom→top`, `90° = left→right`), so the angle is converted
 /// here - the single save boundary - instead of storing the raw picker value.
 pub fn brush_to_json(spec: &BrushSpec) -> Value {
+    brush_to_json_with_positions(spec, None)
+}
+
+/// Like [`brush_to_json`] but keeps authored stop positions (percent) when the
+/// caller still has one position per stop. The parser re-spaces stops evenly
+/// when positions are absent, so dropping them silently rewrites the theme.
+pub fn brush_to_json_with_positions(spec: &BrushSpec, positions: Option<&[f64]>) -> Value {
     match spec {
         BrushSpec::Solid(color) => json!(color.hex()),
-        BrushSpec::Gradient(gradient) => json!({
-            "stops": gradient
-                .stops
-                .iter()
-                .map(|color| color.hex())
-                .collect::<Vec<_>>(),
-            "angle": picker_to_theme_angle(gradient.angle_deg),
-        }),
+        BrushSpec::Gradient(gradient) => {
+            let mut object = serde_json::Map::new();
+            object.insert(
+                "stops".to_owned(),
+                json!(
+                    gradient
+                        .stops
+                        .iter()
+                        .map(|color| color.hex())
+                        .collect::<Vec<_>>()
+                ),
+            );
+            object.insert(
+                "angle".to_owned(),
+                json!(picker_to_theme_angle(gradient.angle_deg)),
+            );
+            if let Some(positions) = positions.filter(|list| list.len() == gradient.stops.len()) {
+                object.insert("positions".to_owned(), json!(positions));
+            }
+            Value::Object(object)
+        }
     }
 }
 
@@ -148,5 +168,54 @@ pub fn persist_theme_tokens(settings: &mut DockSettings, map: Map<String, Value>
         settings
             .extra
             .insert("ThemeTokens".to_owned(), Value::Object(map));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentaskbar_design::brush::GradientSpec;
+    use opentaskbar_design::tokens::{Rgba, TokenValue};
+
+    #[test]
+    fn gradient_positions_survive_serialization() {
+        let spec = BrushSpec::Gradient(GradientSpec::new(
+            vec![
+                Rgba::from_rgb(1, 2, 3),
+                Rgba::from_rgb(4, 5, 6),
+                Rgba::from_rgb(7, 8, 9),
+            ],
+            0.0,
+        ));
+        let value = brush_to_json_with_positions(&spec, Some(&[0.0, 20.0, 100.0]));
+        assert_eq!(
+            value.get("positions"),
+            Some(&serde_json::json!([0.0, 20.0, 100.0]))
+        );
+
+        let mut object = serde_json::Map::new();
+        object.insert("DockMaterial".to_owned(), value);
+        let tokens = opentaskbar_design::theme::token_overrides_from_json(&object);
+        let Some(TokenValue::Gradient(gradient)) = tokens.get("DockMaterial") else {
+            panic!("expected gradient")
+        };
+        assert_eq!(
+            gradient
+                .stops
+                .iter()
+                .map(|stop| stop.position)
+                .collect::<Vec<_>>(),
+            vec![0.0, 0.2, 1.0]
+        );
+    }
+
+    #[test]
+    fn mismatched_positions_are_dropped() {
+        let spec = BrushSpec::Gradient(GradientSpec::new(
+            vec![Rgba::from_rgb(1, 2, 3), Rgba::from_rgb(4, 5, 6)],
+            0.0,
+        ));
+        let value = brush_to_json_with_positions(&spec, Some(&[0.0, 50.0, 100.0]));
+        assert!(value.get("positions").is_none());
     }
 }

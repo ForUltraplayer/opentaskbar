@@ -200,6 +200,32 @@ pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
     }
     if first_request {
         opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
+        // Forensic breadcrumb, written once per shutdown and removed only after
+        // the native taskbar has been restored. If the process is terminated by
+        // the deadline (or crashes) before restoration, the next start reports
+        // the unfinished reason instead of leaving the user with a hidden
+        // taskbar and no diagnosis. One small file write, never per frame.
+        let _ = std::fs::write(
+            opentaskbar_core::paths::journal_path(SHUTDOWN_MARKER),
+            reason.to_string(),
+        );
+    }
+}
+
+/// Marks a shutdown that has not yet restored the native taskbar.
+pub const SHUTDOWN_MARKER: &str = "shutdown-in-progress.txt";
+
+/// Restores the native taskbar and clears the forensic marker only when no
+/// recovery is pending. A failed or unverified restore keeps the marker so the
+/// next start can report the unfinished shutdown. Idempotent: every shutdown
+/// path may call it, and only the first call does the restore work.
+pub(crate) fn end_replacement_for_shutdown() {
+    // A prepared-but-unused watchdog image holds file handles; release them
+    // with the session that requested them.
+    opentaskbar_shell::watchdog::cancel_preparation();
+    opentaskbar_shell::taskbar::end_replacement();
+    if !opentaskbar_shell::journal::has_pending() {
+        let _ = std::fs::remove_file(opentaskbar_core::paths::journal_path(SHUTDOWN_MARKER));
     }
 }
 
@@ -324,6 +350,9 @@ pub(crate) const WM_APP_SHELL_RESTARTED: u32 = WM_APP + 0x36;
 /// existing Genie engine can animate the operation on the UI thread.
 pub(crate) const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 0x37;
 pub(crate) const WM_APP_SHELL_WINDOW_EVENT: u32 = WM_APP + 0x38;
+/// First message-loop turn after the dock painted: applies startup work that
+/// was kept out of the first frame (Dynamic Island windows).
+pub(crate) const WM_APP_STARTUP_DEFERRED: u32 = WM_APP + 0x3C;
 
 /// Only the main dock registers the shell hook. Relay window lifecycle events
 /// so secondary docks run the same creation follow-ups and reconciliation.
@@ -2331,11 +2360,37 @@ impl Drop for DockUiComGuard {
     }
 }
 
-pub fn run(mut settings: DockSettings) {
+pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
+    // Display enumeration (GDI + CCD + WinRT) touches no UI-thread state, so it
+    // runs on a worker while the UI thread initializes OLE and registers its
+    // window class and messages; the result is joined before migrations need it.
+    let monitors_worker = std::thread::Builder::new()
+        .name("otb-monitors".to_owned())
+        .spawn(win32::enumerate_display_monitors)
+        .ok();
+    // Warm the process-wide Direct3D/Direct2D device in parallel with monitor
+    // enumeration and the rest of startup: its first creation is the single
+    // most expensive step of the first frame. Both paths meet at the same
+    // mutex-guarded OnceLock, so exactly one device generation is published.
+    let _graphics_warm = std::thread::Builder::new()
+        .name("otb-graphics-warm".to_owned())
+        .spawn(|| {
+            let _ = design::spatial_glass::shared_d3d11_device();
+            let _ = design::spatial_glass::shared_d2d_resources();
+        });
     let _com_guard = DockUiComGuard::init();
-    let mut all_monitors = win32::enumerate_display_monitors();
-    monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
-    monitors::migrate_monitor_bindings(&mut settings, &all_monitors);
+    // Overlapped enumeration result; a failed worker falls back to enumerating
+    // here so startup still gets the same monitor snapshot.
+    let mut all_monitors = monitors_worker
+        .and_then(|worker| worker.join().ok())
+        .unwrap_or_else(win32::enumerate_display_monitors);
+    // Migrate the in-memory snapshot first: only a snapshot that actually holds
+    // legacy bindings takes the write lock and re-reads the file.
+    monitors::migrate_reloaded_monitor_bindings(
+        &settings::settings_path(),
+        &mut settings,
+        &all_monitors,
+    );
 
     let class_name = wide("OpenTaskBarDock");
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -2364,17 +2419,13 @@ pub fn run(mut settings: DockSettings) {
     let shellhook_msg = unsafe { RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()) };
     SHELLHOOK_MSG.store(shellhook_msg, Ordering::Relaxed);
 
-    // The snapshot `run` was started with is the dock's merge baseline until the first
-    // write; reconcile it with the file once so startup writes never clobber a newer edit.
+    // The startup snapshot is the dock's merge baseline until the first write. It came
+    // from `settings.json` moments ago, so re-reading the file here would only repeat
+    // the same parse; the save path still re-reads under the lock before merging.
     // A rejected file keeps the dock on its defaults and flags writes as blocked, so the
     // recoverable original is never replaced; a later readable reload clears the flag.
-    let startup_load = settings::load_with_recovery(&settings::settings_path());
-    let mut settings_unreadable = startup_load.unreadable;
-    let mut settings_baseline = if settings_unreadable.is_some() {
-        startup_load.settings
-    } else {
-        settings::try_load_from(&settings::settings_path()).unwrap_or_else(|_| settings.clone())
-    };
+    let mut settings_unreadable = startup.unreadable;
+    let mut settings_baseline = startup.settings;
     // Omit WS_EX_NOACTIVATE so WM_MOUSEACTIVATE can selectively return
     // MA_ACTIVATE when clicking an app icon over an open Windows Start/Search
     // flyout (natively light-dismissing it and granting SetForegroundWindow
@@ -2389,10 +2440,20 @@ pub fn run(mut settings: DockSettings) {
             })
             .ok();
 
+    // The graphics warm thread was already started at the top of `run`; the
+    // device creation there overlaps with everything above.
+
     loop {
         super::widget_overflow::clear();
         UPDATE_DOCK_READY.set(false);
         let startup_t0 = Instant::now();
+        // Queue the initial window enumeration on the persistent snapshot
+        // worker before the rest of startup: the result is plain data and is
+        // awaited only when slots are built, so the pass overlaps the settings
+        // loads, class setup and monitor migrations below instead of blocking
+        // the UI thread after them.
+        let (initial_snapshot_tx, initial_snapshot_rx) = std::sync::mpsc::channel();
+        tracker::enumerate_windows_async(initial_snapshot_tx);
         super::autohide::reset_hidden_dock_count();
         crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&settings);
@@ -2430,9 +2491,17 @@ pub fn run(mut settings: DockSettings) {
         #[cfg(not(feature = "store"))]
         crate::platform::live_tray::start();
 
-        let initial_pins = load_effective_pins(&settings);
-        let initial_inventory = tracker::enumerate_windows();
-        let mut initial_running = initial_inventory.clone();
+        // One pin-directory load per startup: every monitor derives its own
+        // effective pins from this base instead of re-resolving all shortcuts.
+        let base_pins = load_base_pins();
+        let initial_pins = effective_pins(&base_pins, &settings);
+        // Awaited here: everything before this point ran while the worker was
+        // enumerating. A dead worker (sender dropped) falls back to the
+        // synchronous pass so startup still sees the live window set.
+        let initial_inventory: WindowSnapshot = initial_snapshot_rx
+            .recv()
+            .unwrap_or_else(|_| tracker::enumerate_windows().into());
+        let mut initial_running = initial_inventory.to_vec();
         if settings.current_desktop_only {
             initial_running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
@@ -2443,6 +2512,9 @@ pub fn run(mut settings: DockSettings) {
 
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
         let mut main_created = false;
+        // Taskbar replacement inputs captured from the main monitor's dock and
+        // started once the whole monitor loop has finished painting.
+        let mut main_replacement: Option<(usize, bool, i32, *mut DockState)> = None;
 
         for (mut monitor, is_main) in target_monitors {
             if shutdown_requested() {
@@ -2455,7 +2527,7 @@ pub fn run(mut settings: DockSettings) {
                     .monitor_dock_pins
                     .contains_key(monitor.settings_id())
             {
-                load_effective_pins(&settings)
+                effective_pins(&base_pins, &settings)
             } else {
                 initial_pins.clone()
             };
@@ -2494,12 +2566,8 @@ pub fn run(mut settings: DockSettings) {
                 monitor.width() as f32 / dpi_scale,
                 dpi_scale,
             );
-            let rect = compute_window_rect_with(
-                &settings,
-                initial_count,
-                monitor.clone(),
-                &monitor_effective,
-            );
+            let rect =
+                compute_window_rect_with(&settings, initial_count, &monitor, &monitor_effective);
             let create_param: *const std::ffi::c_void = if is_main {
                 std::ptr::dangling::<std::ffi::c_void>()
             } else {
@@ -2543,15 +2611,19 @@ pub fn run(mut settings: DockSettings) {
             }
             // Show without activating so startup never steals focus from the
             // user's active window now that activation is gated in WM_MOUSEACTIVATE.
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    hwnd,
-                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
-                );
+            // The window stays hidden until `DockState::new` committed the first
+            // DirectComposition frame (see the success arm below), so startup
+            // never displays an empty redirection-bitmap-less window.
+            let session_notifications_registered =
+                unsafe { WTSRegisterSessionNotification(hwnd, 0) != 0 };
+            if !session_notifications_registered {
+                let error = std::io::Error::last_os_error();
+                opentaskbar_core::log::warn(format!(
+                    "Could not register dock session notifications: {error}"
+                ));
             }
             let power_notify = unsafe {
                 DragAcceptFiles(hwnd, 1);
-                let _ = WTSRegisterSessionNotification(hwnd, 0);
                 if reload_msg != 0 {
                     ChangeWindowMessageFilterEx(
                         hwnd,
@@ -2590,9 +2662,24 @@ pub fn run(mut settings: DockSettings) {
                 rect,
                 !is_main,
                 light_strip,
+                monitor_effective,
             ) {
                 Ok(mut state) => {
                     main_created |= is_main;
+                    // `DockState::new` committed the first frame: reveal the
+                    // window now (never before) so no empty frame is shown.
+                    // SW_SHOWNOACTIVATE keeps focus on the user's active window.
+                    // Re-seed the native-visibility cache from the now-visible
+                    // HWND and reconcile, so a dock that must start hidden
+                    // (auto-hide, fullscreen) hides again immediately.
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                            hwnd,
+                            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                        );
+                    }
+                    state.invalidate_native_visibility();
+                    state.sync_window_input_and_visibility();
                     // Modern Explorer desktop drags use OLE IDataObject instead of
                     // WM_DROPFILES. Keep legacy DragAcceptFiles only as fallback.
                     if external_drop::register(hwnd_val) {
@@ -2689,6 +2776,7 @@ pub fn run(mut settings: DockSettings) {
                         }
                     }
                     state.power_notify = power_notify;
+                    state.session_notifications_registered = session_notifications_registered;
                     state.log_monitor_geometry("startup");
                     state.shell_hook_registered = is_main;
                     if is_main {
@@ -2703,15 +2791,12 @@ pub fn run(mut settings: DockSettings) {
                             ));
                         })
                         .ok();
-                    }
-                    state.sync_power_mode_watcher();
-                    if is_main {
                         state.sync_standalone_appbar(main_desired_total_px);
                         if settings.is_widget_enabled("stats") {
                             state.widget_runtime.ensure_system_info_async();
                         }
-                        crate::dock::tray::warm_tray_snapshot_cache();
                     }
+                    state.sync_power_mode_watcher();
                     state.sync_window_close_timer();
                     super::widget_transfer::register_surface(
                         super::widget_transfer::WidgetTransferSurface::Dock,
@@ -2725,17 +2810,23 @@ pub fn run(mut settings: DockSettings) {
                     if !is_main {
                         super::widget_overflow::register_target(&state.monitor);
                     }
+                    state.wakes.set_at(
+                        super::wake_scheduler::WakeSource::Poll,
+                        std::time::Instant::now() + super::poll_interval(state.target_hidden),
+                    );
+                    state.arm_wake_timer();
                     let ptr = Box::into_raw(Box::new(state));
                     // Retain the original allocation pointer for panic recovery.
                     // DockState::drop unregisters it before the box is released.
                     super::genie::register_live_show_desktop_state(ptr);
                     unsafe {
                         set_window_long_ptr(hwnd, GWLP_USERDATA, ptr as isize);
-                        SetTimer(hwnd, TIMER_POLL, 800, None);
-                        SetTimer(hwnd, TIMER_WIDGETS, 2000, None);
                         // Kick off the initial widget poll immediately instead of
                         // waiting 2 s for the first periodic timer tick.
                         let _ = PostMessageW(hwnd, WM_TIMER, TIMER_WIDGETS, 0);
+                        // Create the Dynamic Island windows only after the dock's
+                        // first frame is on screen.
+                        let _ = PostMessageW(hwnd, WM_APP_STARTUP_DEFERRED, 0, 0);
                     }
                     created.push((hwnd, ptr));
                     if is_main && crate::taskbar_consent::replacement_enabled() {
@@ -2747,11 +2838,12 @@ pub fn run(mut settings: DockSettings) {
                             // avoid reserving a bottom AppBar on Monitor 1.
                             0
                         };
-                        opentaskbar_shell::taskbar::begin_replacement(
-                            hwnd_val,
-                            auto_hide,
-                            replacement_appbar_px,
-                        );
+                        // Deferred until every dock has painted: replacement starts in a
+                        // fixed order inside `begin_replacement` (journal -> watchdog ->
+                        // hide) and only the moment it starts moves, never the fail-closed
+                        // contract. Running it here would make the second monitor's window
+                        // creation and first paint wait on the watchdog and AppBar RPCs.
+                        main_replacement = Some((hwnd_val, auto_hide, replacement_appbar_px, ptr));
                     }
                 }
                 Err(err) => {
@@ -2759,7 +2851,9 @@ pub fn run(mut settings: DockSettings) {
                         "Failed to initialize DirectComposition on monitor {mon_handle}: {err}",
                     ));
                     unsafe {
-                        WTSUnRegisterSessionNotification(hwnd);
+                        if session_notifications_registered {
+                            let _ = WTSUnRegisterSessionNotification(hwnd);
+                        }
                         if power_notify != 0 {
                             let _ = UnregisterPowerSettingNotification(power_notify);
                         }
@@ -2770,6 +2864,24 @@ pub fn run(mut settings: DockSettings) {
                     }
                 }
             }
+        }
+
+        // Taskbar replacement starts only once every dock has painted. The order
+        // inside `begin_replacement` (journal -> watchdog -> hide) is unchanged;
+        // moving the whole call out of the monitor loop just stops it from
+        // delaying the remaining monitors' window creation and first paint.
+        if main_created
+            && let Some((hwnd, auto_hide, appbar_px, ptr)) = main_replacement
+            && matches!(
+                opentaskbar_shell::taskbar::begin_replacement(hwnd, auto_hide, appbar_px),
+                opentaskbar_shell::taskbar::ReplacementStart::ShellPending
+            )
+        {
+            // SAFETY: The newly created dock owns this allocation on the UI
+            // thread, and no state borrow remains after startup.
+            unsafe {
+                (*ptr).taskbar_start_retries = TASKBAR_START_RETRY_ATTEMPTS;
+            };
         }
 
         opentaskbar_core::log::info(format!(
@@ -2791,7 +2903,9 @@ pub fn run(mut settings: DockSettings) {
             );
         }
 
-        win32::trim_working_set();
+        // Post-startup housekeeping (working-set trim, tray snapshot warm) runs
+        // on the first poll tick so it never delays the first interactive turn
+        // of the message loop.
 
         DOCK_HWNDS.with(|list| {
             let mut guard = list.borrow_mut();
@@ -2879,6 +2993,11 @@ pub fn run(mut settings: DockSettings) {
             // chords, wait for an in-flight one and release whatever it still
             // holds before the process can exit with Win/Ctrl/Alt down.
             opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            // Restore Explorer before the remaining dock teardown (window
+            // destruction, GPU/DComp release, worker joins). Those steps are
+            // bounded by the shutdown deadline; the user's taskbar must not
+            // depend on them finishing first. Idempotent with the wndproc path.
+            end_replacement_for_shutdown();
             // The Settings UI is a separate `--settings` process; quitting the dock from the Exit
             // menu must close it as reference MainWindow.Window_Closed does with
             // SettingsWindow.CloseForShutdown(), otherwise its window stays on screen.
@@ -2950,7 +3069,10 @@ pub fn run(mut settings: DockSettings) {
                     let _ = DeregisterShellHookWindow(hwnd);
                     (*ptr).shell_hook_registered = false;
                 }
-                WTSUnRegisterSessionNotification(hwnd);
+                if (*ptr).session_notifications_registered {
+                    let _ = WTSUnRegisterSessionNotification(hwnd);
+                    (*ptr).session_notifications_registered = false;
+                }
                 // User data is cleared before DestroyWindow, so WM_DESTROY can
                 // no longer reach DockState: release the accessible children
                 // while the dock and its state still exist.
@@ -2983,6 +3105,7 @@ pub fn run(mut settings: DockSettings) {
             // Shutdown can arrive after take_rebuild and during teardown.
             // Complete the shutdown-only work that the rebuild path skipped.
             opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            end_replacement_for_shutdown();
             settings_ui::close_spawned_settings_windows();
             stop_shutdown_monitors();
             if !restored_desktop {
@@ -3004,10 +3127,17 @@ pub fn run(mut settings: DockSettings) {
                 "Display enumeration incomplete during rebuild; keeping the last monitor snapshot.",
             );
         }
-        monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
         // Refresh the rejection flag with the rebuild's reload: re-applying the
         // startup value would mark a file repaired since then unreadable again.
-        let reloaded = settings::load_with_recovery(&settings::settings_path());
+        let mut reloaded = settings::load_with_recovery(&settings::settings_path());
+        if monitors::migrate_reloaded_monitor_bindings(
+            &settings::settings_path(),
+            &mut reloaded.settings,
+            &all_monitors,
+        ) {
+            // Migration rewrote the file under the lock; use the persisted snapshot.
+            reloaded = settings::load_with_recovery(&settings::settings_path());
+        }
         settings = reloaded.settings;
         settings_unreadable = reloaded.unreadable;
         settings_baseline = settings.clone();

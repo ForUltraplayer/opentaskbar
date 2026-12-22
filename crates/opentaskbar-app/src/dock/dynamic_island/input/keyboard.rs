@@ -26,7 +26,7 @@ impl DynamicIslandWindow {
     /// the no-activate island.
     pub(crate) fn handle_key(&mut self, vk: u16) {
         let page = self.current_page;
-        let expanded = self.island.expanded;
+        let view_mode = self.view_mode();
         let pinned = self.pinned;
         let overlay_button = self.hovered_action;
         self.handle_key_inner(vk);
@@ -38,7 +38,7 @@ impl DynamicIslandWindow {
                 AccessibleTarget::Header(IslandButton::Dot(page)),
             );
         }
-        if self.island.expanded != expanded {
+        if self.view_mode() != view_mode {
             self.accessible.announce_focus(
                 self.hwnd as HWND,
                 AccessibleTarget::Header(IslandButton::Expand),
@@ -92,6 +92,9 @@ impl DynamicIslandWindow {
                 }
             } else if vk == u16::from(b'P') {
                 self.toggle_pin();
+            } else if vk == u16::from(b'M') && has_expandable_content(self.current_widget_id()) {
+                let maximize = self.view_mode() != IslandViewMode::Maximized;
+                self.set_maximized(maximize);
             }
             return;
         }
@@ -219,6 +222,10 @@ impl DynamicIslandWindow {
             self.close_clock_notes_drawer();
             return;
         }
+        if self.view_mode() == IslandViewMode::Maximized {
+            self.set_maximized(false);
+            return;
+        }
         // Escape collapses the in-place details panel (shared state machine).
         if self.island.pre_process_input(IslandInput::Escape) == InputDisposition::Consumed {
             self.restore_expanded_focus();
@@ -245,16 +252,10 @@ impl DynamicIslandWindow {
         crate::dock::widget_transfer::unregister_surface(self.hwnd);
         crate::dock::drag_input::cancel(self.hwnd);
         unsafe {
-            KillTimer(self.hwnd as HWND, TIMER_TRANSITION);
             KillTimer(self.hwnd as HWND, TIMER_VISIBILITY);
-            KillTimer(self.hwnd as HWND, TIMER_WIDGETS);
-            KillTimer(self.hwnd as HWND, TIMER_ANIM);
-            KillTimer(self.hwnd as HWND, TIMER_HIDE_ANIM);
-            KillTimer(self.hwnd as HWND, TIMER_OVERLAY);
-            KillTimer(self.hwnd as HWND, TIMER_HOVER_EXPAND);
-            KillTimer(self.hwnd as HWND, TIMER_AUTO_CLOSE);
-            KillTimer(self.hwnd as HWND, TIMER_WAVEFORM);
-            KillTimer(self.hwnd as HWND, TIMER_ATMOSPHERE);
+            for id in PAUSABLE_TIMERS {
+                KillTimer(self.hwnd as HWND, id);
+            }
             set_window_long_ptr(self.hwnd as HWND, GWLP_USERDATA, 0);
         }
         // With USERDATA cleared, child teardown notifications can no longer

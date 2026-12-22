@@ -36,7 +36,10 @@ fn render(output: &Path, tag: &str) -> Result<[(&'static str, String); 4], Strin
     };
     let base = "https://github.com/alztrk/opentaskbar/releases/download";
     let common = format!("PackageIdentifier: OpenTaskbar.OpenTaskbar\nPackageVersion: {version}\n");
-    let mut installer = format!("{common}InstallerType: wix\nScope: user\nInstallers:\n");
+    let mut installer = format!(
+        "{}\n{common}InstallerType: wix\nScope: user\nInstallers:\n",
+        crate::manifests::winget_schema_header("installer")
+    );
     for arch in ["x64", "x86"] {
         let name = super::msi_name(arch);
         let hash = lookup(&name)?;
@@ -46,13 +49,23 @@ fn render(output: &Path, tag: &str) -> Result<[(&'static str, String); 4], Strin
         )
         .map_err(|error| error.to_string())?;
     }
-    installer.push_str("ManifestType: installer\nManifestVersion: 1.10.0\n");
+    writeln!(
+        installer,
+        "ManifestType: installer\nManifestVersion: {}",
+        crate::manifests::WINGET_SCHEMA_VERSION
+    )
+    .map_err(|error| error.to_string())?;
     let locale = format!(
-        "{common}PackageLocale: en-US\nPublisher: alztrk\nPackageName: OpenTaskbar\nLicense: MIT\nShortDescription: A customizable Windows desktop dock.\nManifestVersion: 1.10.0\n"
+        "{}\n{common}PackageLocale: en-US\nPublisher: alztrk\nPackageName: OpenTaskbar\nLicense: MIT\nShortDescription: A customizable Windows desktop dock.\nManifestVersion: {}\n",
+        crate::manifests::winget_schema_header("defaultLocale"),
+        crate::manifests::WINGET_SCHEMA_VERSION
     );
     let default = format!("{locale}ManifestType: defaultLocale\n");
-    let version_manifest =
-        format!("{common}DefaultLocale: en-US\nManifestType: version\nManifestVersion: 1.10.0\n");
+    let version_manifest = format!(
+        "{}\n{common}DefaultLocale: en-US\nManifestType: version\nManifestVersion: {}\n",
+        crate::manifests::winget_schema_header("version"),
+        crate::manifests::WINGET_SCHEMA_VERSION
+    );
     let mut architectures = serde_json::Map::new();
     for (key, arch) in [("64bit", "x64"), ("32bit", "x86")] {
         let name = super::zip_name(arch);
@@ -99,14 +112,20 @@ pub(super) fn verify_expected(output: &Path, tag: &str) -> Result<(), String> {
 }
 
 pub(super) fn generate(output: &Path, tag: &str) -> Result<(), String> {
-    // Full verification when the complete bundle is present (CI packaging);
-    // checksums-only when regenerating descriptors after the technical
-    // artifact expired, where only a published checksums.txt is available.
     if output.join("release-manifest.json").is_file() {
-        super::archive::verify(output)?;
-    } else {
-        super::archive::verify_checksums_only(output)?;
+        return generate_complete(output, tag);
     }
+    // Published checksums can regenerate descriptors after the technical artifact expires.
+    super::archive::verify_checksums_only(output)?;
+    write_descriptors(output, tag)
+}
+
+pub(super) fn generate_complete(output: &Path, tag: &str) -> Result<(), String> {
+    super::archive::verify(output)?;
+    write_descriptors(output, tag)
+}
+
+fn write_descriptors(output: &Path, tag: &str) -> Result<(), String> {
     for (name, content) in render(output, tag)? {
         let path = output.join(name);
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -168,6 +187,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complete_generation_requires_a_verified_manifest() {
+        let stage = super::super::workspace::Stage::new(&std::env::temp_dir(), "descriptor-verify")
+            .expect("test directory");
+        let output = stage.path();
+        fs::write(
+            output.join("checksums.txt"),
+            format!("{} *payload.exe\n", "a".repeat(64)),
+        )
+        .expect("checksums");
+        assert!(generate_complete(output, "v1.2.3-stable").is_err());
+        assert!(!output.join(super::super::WINGET_VERSION_FILE).exists());
+        fs::write(output.join("release-manifest.json"), "{}").expect("manifest");
+        assert!(generate_complete(output, "v1.2.3-stable").is_err());
+        assert!(!output.join(super::super::WINGET_VERSION_FILE).exists());
+    }
+
+    #[test]
     fn renders_required_descriptors_and_detects_changes() {
         let stage = super::super::workspace::Stage::new(&std::env::temp_dir(), "descriptor-test")
             .expect("test directory");
@@ -194,6 +230,19 @@ mod tests {
         );
         let path = output.join(super::super::WINGET_VERSION_FILE);
         let content = fs::read_to_string(&path).expect("version manifest");
+        assert!(content.starts_with(&crate::manifests::winget_schema_header("version")));
+        fs::write(
+            &path,
+            content.lines().skip(1).collect::<Vec<_>>().join("\n"),
+        )
+        .expect("remove schema header");
+        assert!(
+            crate::manifests::run(
+                Some(tag.to_owned()),
+                Some(output.to_string_lossy().into_owned())
+            )
+            .is_err()
+        );
         assert!(content.contains("ManifestType: version"));
         assert!(content.contains("DefaultLocale: en-US"));
         fs::write(

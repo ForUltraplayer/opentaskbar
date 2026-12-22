@@ -400,7 +400,7 @@ pub(crate) fn paint_team_b_button_bar(
                 d2d_rect(start + icon_w + gap_w, yf, left + bwf - pad_x, yf + hf),
                 ctx.sf(13.5),
                 weight,
-                TextAlign::Left,
+                TextAlign::Start,
                 fg,
                 false,
             );
@@ -444,10 +444,18 @@ pub(crate) fn paint_team_b_calendar_grid(
     let nav_top = *y as f32;
     let nav_bot = (*y + nav_h) as f32;
 
-    for (id, glyph, bl, br) in [
-        (prev_month_id, '\u{E76B}', left, left + btn_w),
-        (next_month_id, '\u{E76C}', right - btn_w, right),
-    ] {
+    let nav_buttons = if crate::direction::direction().is_rtl() {
+        [
+            (prev_month_id, '\u{E76C}', right - btn_w, right),
+            (next_month_id, '\u{E76B}', left, left + btn_w),
+        ]
+    } else {
+        [
+            (prev_month_id, '\u{E76B}', left, left + btn_w),
+            (next_month_id, '\u{E76C}', right - btn_w, right),
+        ]
+    };
+    for (id, glyph, bl, br) in nav_buttons {
         if ctx.is_hot(id) {
             d2d.fill_rrect(
                 bl as f32,
@@ -718,7 +726,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f + icon_sz + ctx.sf(10.0), yf, title_right, yf + row_hf),
                 ctx.sf(15.8),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 false,
             );
@@ -764,7 +772,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f, yf - ctx.sf(2.0), text_right, yf + ctx.sf(42.0)),
                 ctx.sf(36.4),
                 DWRITE_FONT_WEIGHT_MEDIUM,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );
@@ -773,7 +781,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f, yf + ctx.sf(42.0), text_right, yf + hf),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 false,
             );
@@ -805,7 +813,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f, yf, text_right, yf + hf),
                 main_px,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );
@@ -815,7 +823,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f + whole_w, yf + drop, text_right, yf + hf + drop),
                 frac_px,
                 DWRITE_FONT_WEIGHT_MEDIUM,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.accent_color(*accent, 1.0),
                 true,
             );
@@ -982,7 +990,7 @@ pub(crate) fn paint_team_b_block(
                 ),
                 ctx.sf(13.5),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 body_text_col,
             );
 
@@ -999,7 +1007,7 @@ pub(crate) fn paint_team_b_block(
                 ),
                 ctx.sf(12.6),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 true,
             );
@@ -1244,7 +1252,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f, yf, box_l - ctx.sf(10.0), yf + row_h),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 false,
             );
@@ -1283,7 +1291,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(box_l + ctx.sf(10.0), yf, right_f - ctx.sf(10.0), yf + row_h),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 D2D1_COLOR_F {
                     a: ctx.text_fg.a * alpha_mul,
                     ..ctx.text_fg
@@ -1315,7 +1323,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f + ctx.sf(2.0), yf, c0_r, yf + hdr_h),
                 ctx.sf(13.0),
                 DWRITE_FONT_WEIGHT_MEDIUM,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 false,
             );
@@ -1351,7 +1359,7 @@ pub(crate) fn paint_team_b_block(
                     d2d_rect(pad_f + ctx.sf(2.0), cy, c0_r, cy + row_h),
                     ctx.sf(13.0),
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    TextAlign::Left,
+                    TextAlign::Start,
                     fg,
                     true,
                 );
@@ -1382,7 +1390,7 @@ pub(crate) fn paint_team_b_block(
                     d2d_rect(pad_f, cy + ctx.sf(14.0), right_f, cy + ctx.sf(34.0)),
                     ctx.sf(12.6),
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    TextAlign::Left,
+                    TextAlign::Start,
                     ctx.sub_fg,
                     true,
                 );
@@ -1439,7 +1447,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(text_l, yf + ctx.sf(7.0), text_r, text_bot),
                 ctx.sf(13.5),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
             );
             if let Some(m) = meta {
@@ -1448,7 +1456,7 @@ pub(crate) fn paint_team_b_block(
                     d2d_rect(text_l, text_bot, text_r, yf + content_h),
                     ctx.sf(11.8),
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    TextAlign::Left,
+                    TextAlign::Start,
                     ctx.sub_fg,
                     true,
                 );
@@ -1505,7 +1513,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f + ctx.sf(11.0), yf, input_r - ctx.sf(10.0), yf + h),
                 ctx.sf(13.5),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 fg,
                 false,
             );
@@ -1613,7 +1621,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(name_l, yf, right_f - ctx.sf(4.0), yf + hf),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_MEDIUM,
-                TextAlign::Left,
+                TextAlign::Start,
                 if *active {
                     ctx.accent_color(ctx.amber, 1.0)
                 } else {
@@ -1683,7 +1691,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(text_l, text_top, text_r, yf + hf - ctx.sf(6.0)),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 text_col,
             );
             if *completed {
@@ -1742,7 +1750,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f + icon_w + ctx.sf(6.0), yf, right_f, yf + hf),
                 ctx.sf(13.5),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 false,
             );
@@ -1775,7 +1783,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(left_x, yf, split_x, yf + ctx.sf(20.0)),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.accent_color(*accent, 1.0),
                 false,
             );
@@ -1784,7 +1792,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(left_x, yf + ctx.sf(20.0), split_x, yf + hf),
                 ctx.sf(35.0),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );
@@ -1835,7 +1843,7 @@ pub(crate) fn paint_team_b_block(
                     d2d_rect(cl, ct, mid, ct + row_hf),
                     ctx.sf(13.8),
                     DWRITE_FONT_WEIGHT_NORMAL,
-                    TextAlign::Left,
+                    TextAlign::Start,
                     ctx.sub_fg,
                     false,
                 );
@@ -1877,7 +1885,7 @@ pub(crate) fn paint_team_b_block(
                 d2d_rect(pad_f, top, mid - ctx.sf(6.0), top + ctx.sf(18.0)),
                 ctx.sf(12.6),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 false,
             );
@@ -1891,7 +1899,7 @@ pub(crate) fn paint_team_b_block(
                 ),
                 ctx.sf(14.4),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );
@@ -1948,7 +1956,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
                 d2d_rect(pad_f, yf, right_f - pct_w, yf + spread_h),
                 ctx.sf(13.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 false,
             );
@@ -2033,7 +2041,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
                 d2d_rect(pad_f, hrs_top, pad_f + content_wf * 0.33, hrs_bot),
                 ctx.sf(11.8),
                 DWRITE_FONT_WEIGHT_NORMAL,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.sub_fg,
                 true,
             );
@@ -2076,7 +2084,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
                 d2d_rect(pad_f, yf, right_f - pct_w, yf + head_h),
                 ctx.sf(21.0),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );
@@ -2169,7 +2177,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
                 d2d_rect(pad_f, yf, right_f - pct_w, yf + head_h),
                 ctx.sf(21.0),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );
@@ -2257,7 +2265,7 @@ fn paint_period_visual(d2d: &mut DcD2d, ctx: &TeamBPaintCtx<'_>, y: i32, visual:
                 d2d_rect(pad_f, yf, right_f - pct_w, yf + head_h),
                 ctx.sf(21.0),
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                TextAlign::Left,
+                TextAlign::Start,
                 ctx.text_fg,
                 true,
             );

@@ -284,7 +284,7 @@ impl crate::SettingsView {
         use plainui::semantic_actions::{ActionError, SemanticAction};
         let (text, _) = self.text_field_ref(field);
         let value: SharedString = if field.is_secret() {
-            "\u{2022}".repeat(text.chars().count()).into()
+            opentaskbar_core::text::mask_secret_graphemes(text, '\u{2022}').into()
         } else {
             SharedString::from(text.to_owned())
         };
@@ -414,9 +414,13 @@ mod tests {
             assert!(switch.focusable, "switches are keyboard focusable");
             assert!(switch.info.checked.is_some(), "switches report a state");
         }
-        named(&nodes, SemanticRole::Switch, &loc::t("PreviewsEnabled"));
+        named(
+            &nodes,
+            SemanticRole::Switch,
+            loc::t(loc::Key::PreviewsEnabled),
+        );
 
-        let combo = named(&nodes, SemanticRole::ComboBox, &loc::t("DockSize"));
+        let combo = named(&nodes, SemanticRole::ComboBox, loc::t(loc::Key::DockSize));
         assert_eq!(combo.info.expanded, Some(false));
         assert!(combo.focusable);
         assert!(
@@ -446,13 +450,13 @@ mod tests {
         let search = named(
             &nodes,
             SemanticRole::TextInput,
-            &loc::t("SettingsSearchPlaceholder"),
+            loc::t(loc::Key::SettingsSearchPlaceholder),
         );
         assert!(search.focusable);
         assert_eq!(search.info.value_text.as_deref(), Some(""));
 
-        named(&nodes, SemanticRole::Button, &loc::t("Minimize"));
-        named(&nodes, SemanticRole::Button, &loc::t("Close"));
+        named(&nodes, SemanticRole::Button, loc::t(loc::Key::Minimize));
+        named(&nodes, SemanticRole::Button, loc::t(loc::Key::Close));
 
         let current: Vec<_> = nodes
             .iter()
@@ -478,7 +482,11 @@ mod tests {
 
         // Toggle pattern on a row switch flips the setting and its node.
         let nodes = tree(cx);
-        let switch = named(&nodes, SemanticRole::Switch, &loc::t("PreviewsEnabled"));
+        let switch = named(
+            &nodes,
+            SemanticRole::Switch,
+            loc::t(loc::Key::PreviewsEnabled),
+        );
         let before = cx.update(|_, app| view.read(app).settings.previews_enabled);
         assert_eq!(switch.info.checked, Some(before));
         dispatch(cx, &switch, SemanticAction::Toggle);
@@ -489,7 +497,11 @@ mod tests {
         assert_eq!(by_path(&tree(cx), &switch).info.checked, Some(!before));
 
         // Expand opens the dropdown; its options are named list items.
-        let combo = named(&tree(cx), SemanticRole::ComboBox, &loc::t("DockSize"));
+        let combo = named(
+            &tree(cx),
+            SemanticRole::ComboBox,
+            loc::t(loc::Key::DockSize),
+        );
         dispatch(cx, &combo, SemanticAction::Expand);
         assert!(cx.update(|_, app| view.read(app).open_dropdown.is_some()));
         let nodes = tree(cx);
@@ -512,18 +524,18 @@ mod tests {
         let search = named(
             &tree(cx),
             SemanticRole::TextInput,
-            &loc::t("SettingsSearchPlaceholder"),
+            loc::t(loc::Key::SettingsSearchPlaceholder),
         );
         dispatch(cx, &search, SemanticAction::Focus);
         assert!(cx.update(|window, app| view.read(app).search_focus.is_focused(window)));
         // PlainUI paths carry a per-frame generated segment, so a re-rendered
         // field may register under a new path; match by role and name.
-        let search_name = loc::t("SettingsSearchPlaceholder");
+        let search_name = loc::t(loc::Key::SettingsSearchPlaceholder);
         let focused = tree(cx)
             .into_iter()
             .find(|node| {
                 node.info.role == SemanticRole::TextInput
-                    && node.info.name.as_deref() == Some(search_name.as_str())
+                    && node.info.name.as_deref() == Some(search_name)
                     && node.focused
             })
             .expect("the focused search field reports keyboard focus");

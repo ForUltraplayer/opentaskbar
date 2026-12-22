@@ -54,7 +54,6 @@ windows = { workspace = true, features = [
   "Devices_Display_Core",
   "Devices_Enumeration",
   "Foundation",
-  "Foundation_Collections",
   "Foundation_Numerics",
   "Graphics_Capture",
   "Graphics_DirectX",
@@ -132,7 +131,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
-embed-resource = "3.0.12"
+embed-resource.workspace = true
 
 [dev-dependencies]
 opentaskbar-design = { path = "../opentaskbar-design", features = ["testing"] }

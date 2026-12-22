@@ -1,5 +1,6 @@
 //! Native release command dispatcher and portable build.
 
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Command;
 
@@ -134,21 +135,34 @@ pub(super) fn execute_captured(
     Ok(captured)
 }
 
-fn pe_machine(bytes: &[u8]) -> Option<u16> {
-    if bytes.get(..2)? != b"MZ" {
-        return None;
+fn pe_machine(mut file: impl Read + Seek) -> std::io::Result<Option<u16>> {
+    let mut dos = [0_u8; 64];
+    match file.read_exact(&mut dos) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
     }
-    let offset = u32::from_le_bytes(bytes.get(60..64)?.try_into().ok()?) as usize;
-    let header = bytes.get(offset..)?.get(..6)?;
-    if header.get(..4)? != b"PE\0\0" {
-        return None;
+    if &dos[..2] != b"MZ" {
+        return Ok(None);
     }
-    Some(u16::from_le_bytes(header.get(4..6)?.try_into().ok()?))
+    let offset = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]);
+    file.seek(SeekFrom::Start(u64::from(offset)))?;
+    let mut header = [0_u8; 6];
+    match file.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    if &header[..4] != b"PE\0\0" {
+        return Ok(None);
+    }
+    Ok(Some(u16::from_le_bytes([header[4], header[5]])))
 }
 
 fn validate(path: &Path, expected: u16) -> Result<(), String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if pe_machine(&bytes) != Some(expected) {
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let machine = pe_machine(file).map_err(|error| format!("{}: {error}", path.display()))?;
+    if machine != Some(expected) {
         return Err(format!("invalid PE architecture: {}", path.display()));
     }
     Ok(())
@@ -200,10 +214,7 @@ fn target_for_arch(arch: &str) -> (&'static str, u16) {
 /// Release production starts from a clean checkout. The commit is kept in
 /// `release-manifest.json`; no separate provenance file is written.
 pub(super) fn source_commit(root: &Path) -> Result<String, String> {
-    if !crate::git::run(root, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
-        return Err("release production requires a clean Git checkout".to_owned());
-    }
-    crate::git::head(root)
+    crate::git::clean_head(root)
 }
 
 fn build(options: &Options, tag: &str) -> Result<(), String> {
@@ -247,6 +258,19 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
     let output = root.join("artifacts/release");
     std::fs::create_dir_all(&output).map_err(|error| error.to_string())?;
     let destination = output.join(format!("OpenTaskbar-{}.exe", options.arch));
+    // Distributed uncompressed: UPX costs +254 ms startup and +32.6 MB private
+    // bytes per process (measured), which contradicts the low-resource goals.
+    // The zip, MSI cab and MSIX carry their own compression.
+    let inputs = portable_cache::Inputs::read(&source, None)?;
+    let stamp = root.join(format!("artifacts/portable-cache/{}.stamp", options.arch));
+    if inputs.current(&stamp, &destination)? {
+        validate(&destination, machine)?;
+        if source_commit(&root)? != commit {
+            return Err("source changed during portable build".to_owned());
+        }
+        println!("Portable executable is current: {}", destination.display());
+        return Ok(());
+    }
     let staging = output.join(format!(
         ".portable-{}-{}.tmp.exe",
         options.arch,
@@ -254,20 +278,13 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
     ));
     let result: Result<(), String> = (|| {
         std::fs::copy(&source, &staging).map_err(|error| error.to_string())?;
-        let upx = root.join("tools/upx/upx.exe");
-        if upx.is_file() {
-            // UPX does not reliably accept Windows verbatim paths. Use the
-            // staging directory as cwd and pass only the local file name.
-            let payload = staging
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .ok_or("invalid UPX staging filename")?;
-            execute(&output, &upx, &["--best", payload])?;
-            execute(&output, &upx, &["-t", payload])?;
-        } else {
-            eprintln!("warning: UPX not found; skipping compression");
+        if !inputs.source_matches(&staging)? {
+            return Err("portable source changed while copying".to_owned());
         }
         validate(&staging, machine)?;
+        if portable_cache::Inputs::read(&source, None)? != inputs {
+            return Err("portable inputs changed during compression".to_owned());
+        }
         std::fs::rename(&staging, &destination).map_err(|error| error.to_string())?;
         Ok(())
     })();
@@ -275,6 +292,7 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&staging);
     }
     result?;
+    inputs.save(&stamp, &destination)?;
     if source_commit(&root)? != commit {
         return Err("source changed during portable build".to_owned());
     }
@@ -283,11 +301,15 @@ fn build(options: &Options, tag: &str) -> Result<(), String> {
 }
 
 mod archive;
+mod artifact_cache;
 mod cli;
 mod descriptors;
 mod doctor;
 pub(crate) mod installer;
+mod msi_cache;
+mod msix_cache;
 mod pipeline;
+mod portable_cache;
 mod store;
 mod workspace;
 
@@ -376,13 +398,20 @@ mod tests {
 
     #[test]
     fn checks_pe_header() {
-        assert_eq!(pe_machine(b"MZ"), None);
+        use std::io::Cursor;
+
+        assert_eq!(pe_machine(Cursor::new(b"MZ")).expect("read"), None);
         let mut bytes = [0_u8; 70];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[60..64].copy_from_slice(&64_u32.to_le_bytes());
         bytes[64..68].copy_from_slice(b"PE\0\0");
         bytes[68..70].copy_from_slice(&0x8664_u16.to_le_bytes());
-        assert_eq!(pe_machine(&bytes), Some(0x8664));
+        assert_eq!(pe_machine(Cursor::new(bytes)).expect("read"), Some(0x8664));
+        bytes[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(pe_machine(Cursor::new(bytes)).expect("read"), None);
+        bytes[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        bytes[64] = 0;
+        assert_eq!(pe_machine(Cursor::new(bytes)).expect("read"), None);
     }
 
     #[test]

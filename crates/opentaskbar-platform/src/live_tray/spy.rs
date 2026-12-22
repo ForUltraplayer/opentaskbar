@@ -18,6 +18,7 @@
 //! those primitives confined to this file.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -39,10 +40,28 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    LiveTrayIcon, LiveTrayStore, SHELL_TRAY_MIN_BYTES, is_live_icon_valid, parse_shell_tray_data,
-    process_image_path,
+    LiveTrayIcon, LiveTrayKey, LiveTrayStore, MAX_LIVE_TRAY_ICONS, NIM_DELETE, ParsedTrayEvent,
+    SHELL_TRAY_MIN_BYTES, TrayValidationCandidate, parse_shell_tray_data, process_image_path,
+    tray_icon_may_have_changed, validated_visible_icons,
 };
 use crate::win32_helpers::wide;
+
+thread_local! {
+    /// Last successfully decoded `HICON` per tray identity, so a repeated
+    /// `NIM_MODIFY` neither decodes the same artwork again nor churns the
+    /// dock surface that already shows it.
+    static LAST_DECODED_HANDLES: RefCell<HashMap<LiveTrayKey, usize>> =
+        RefCell::new(HashMap::new());
+}
+
+fn tray_event_identity(event: &ParsedTrayEvent) -> LiveTrayKey {
+    event
+        .guid
+        .as_ref()
+        .map_or(LiveTrayKey::HwndUid(event.hwnd, event.uid), |guid| {
+            LiveTrayKey::Guid(guid.clone())
+        })
+}
 
 #[path = "cache.rs"]
 mod cache;
@@ -327,27 +346,58 @@ pub fn unsubscribe_updates(hwnd: usize) {
     }
 }
 
+/// Drops only the subscriptions whose posted message failed to reach them.
+///
+/// A subscription re-registered with a different message while the post was in
+/// flight is kept: its entry no longer matches the attempted `(hwnd, message)`.
+pub(super) fn retain_delivered(
+    targets: &mut std::collections::HashMap<usize, u32>,
+    stale: &[(usize, u32)],
+) {
+    for &(hwnd, message) in stale {
+        if targets.get(&hwnd) == Some(&message) {
+            targets.remove(&hwnd);
+        }
+    }
+}
+
 fn notify_updates() {
     let Some(targets) = UPDATE_TARGETS.get() else {
         return;
     };
-    targets
+    // Copy the subscriptions out under the lock and post after unlocking: the
+    // same lock is held by dock startup/shutdown, and neither the process query
+    // nor `PostMessageW` may extend our hold on it.
+    let snapshot: Vec<(usize, u32)> = targets
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .retain(|hwnd, message| {
-            let mut pid = 0;
-            // SAFETY: Validate the owning process before posting to the subscribed window.
-            unsafe {
-                GetWindowThreadProcessId(*hwnd as HWND, &raw mut pid);
-                pid == std::process::id()
-                    && windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        *hwnd as HWND,
-                        *message,
-                        0,
-                        0,
-                    ) != 0
-            }
-        });
+        .iter()
+        .map(|(&hwnd, &message)| (hwnd, message))
+        .collect();
+    let mut stale = Vec::new();
+    for (hwnd, message) in snapshot {
+        let mut pid = 0;
+        // SAFETY: Validate the owning process before posting to the subscribed window.
+        let delivered = unsafe {
+            GetWindowThreadProcessId(hwnd as HWND, &raw mut pid);
+            pid == std::process::id()
+                && windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    hwnd as HWND,
+                    message,
+                    0,
+                    0,
+                ) != 0
+        };
+        if !delivered {
+            stale.push((hwnd, message));
+        }
+    }
+    if !stale.is_empty() {
+        retain_delivered(
+            &mut targets.lock().unwrap_or_else(PoisonError::into_inner),
+            &stale,
+        );
+    }
 }
 
 static TASKBAR_GENERATION: AtomicUsize = AtomicUsize::new(0);
@@ -504,6 +554,13 @@ unsafe extern "system" fn spy_wnd_proc(
                     // list OpenTaskbar's own duplicate icons.
                     if pid != std::process::id() && (pid != 0 || event.guid.is_some()) {
                         let exe_path = process_image_path(pid);
+                        let identity = tray_event_identity(&event);
+                        if event.message == NIM_DELETE {
+                            // A later registration may reuse the handle number.
+                            LAST_DECODED_HANDLES.with(|slot| {
+                                slot.borrow_mut().remove(&identity);
+                            });
+                        }
                         // The sender is still inside Shell_NotifyIcon. Read the icon
                         // while its borrowed handle is valid; retain only owned pixels.
                         event.image = event.icon_handle.and_then(|handle| {
@@ -514,7 +571,25 @@ unsafe extern "system" fn spy_wnd_proc(
                                     pixels: std::sync::Arc::from([0; 4]),
                                 })
                             } else {
-                                crate::icon_cache::tray_hicon_to_bgra(handle as _)
+                                let repeated = LAST_DECODED_HANDLES.with(|slot| {
+                                    let last = slot.borrow().get(&identity).copied();
+                                    !tray_icon_may_have_changed(event.message, handle, last)
+                                });
+                                if repeated {
+                                    // Same handle as the last decode: the artwork
+                                    // cannot have changed, so skip the GDI decode
+                                    // and the surface update that would follow.
+                                    return None;
+                                }
+                                let image = crate::icon_cache::tray_hicon_to_bgra(handle as _)?;
+                                LAST_DECODED_HANDLES.with(|slot| {
+                                    let mut handles = slot.borrow_mut();
+                                    if handles.len() >= MAX_LIVE_TRAY_ICONS {
+                                        handles.clear();
+                                    }
+                                    handles.insert(identity, handle);
+                                });
+                                Some(image)
                             }
                         });
                         observed_event = Some((event, pid, exe_path));
@@ -841,12 +916,12 @@ pub fn is_running() -> bool {
 }
 
 /// Returns a validated snapshot of all currently active, visible live tray
-/// icons, pruning any dead/recycled HWNDs or exited processes on demand.
+/// icons, pruning any dead/recycled HWNDs or exited processes on demand. The
+/// Win32 validation runs outside the store lock: the table is copied under
+/// the lock, probed unlocked, and only the failed entries are pruned.
 #[must_use]
 pub fn snapshot() -> Vec<LiveTrayIcon> {
-    let mut guard = store().lock().unwrap_or_else(PoisonError::into_inner);
-    guard.prune_invalid(is_live_icon_valid);
-    guard.visible_icons()
+    validated_visible_icons(store(), TrayValidationCandidate::is_valid)
 }
 
 // Registry entries last beyond icon removal. Only use them as fallback for

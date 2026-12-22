@@ -140,3 +140,93 @@ fn flyout_check_settles_even_when_per_app_setting_was_false() {
     assert_eq!(client.status(), NetMonitorStatus::Idle);
     assert!(!client.removing);
 }
+
+fn identity(name: &str) -> AppIdentity {
+    AppIdentity {
+        name: name.to_owned(),
+        exe_path: Some(format!(r"C:\Apps\{name}.exe")),
+    }
+}
+
+fn read(samples: &[(u32, u64, u64)], build: Option<u64>) -> ReadDone {
+    ReadDone {
+        running: true,
+        build,
+        samples: samples.to_vec(),
+        identities: samples
+            .iter()
+            .map(|&(pid, _, _)| identity(&format!("App{pid}")))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_background_read_updates_the_tracker_and_marks_the_monitor_running() {
+    let start = Instant::now();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Starting,
+        start_deadline: Some(start + START_TIMEOUT),
+        ..NetMonitorClient::default()
+    };
+    let (sender, receiver) = mpsc::channel();
+    client.read_job = Some(receiver);
+    sender
+        .send(read(&[(4, 1_000, 100)], Some(build_id())))
+        .unwrap();
+
+    client.finish_read(start);
+    assert_eq!(client.status(), NetMonitorStatus::Running);
+    assert_eq!(client.last_read, Some(start));
+    assert_eq!(client.start_deadline, None);
+    // The first sample only sets the baseline.
+    assert_eq!(client.rows(5), []);
+
+    let (sender, receiver) = mpsc::channel();
+    client.read_job = Some(receiver);
+    let later = start + Duration::from_secs(2);
+    sender
+        .send(read(&[(4, 5_000, 300)], Some(build_id())))
+        .unwrap();
+    client.finish_read(later);
+    assert_eq!(client.rows(5).len(), 1);
+    assert_eq!(client.rows(5)[0].name, "App4");
+}
+
+#[test]
+fn an_inconsistent_read_before_the_start_deadline_keeps_waiting() {
+    let start = Instant::now();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Starting,
+        start_deadline: Some(start + START_TIMEOUT),
+        ..NetMonitorClient::default()
+    };
+    client.apply_read(start, read(&[], None));
+    assert_eq!(client.status(), NetMonitorStatus::Starting);
+    assert_eq!(client.last_read, None);
+}
+
+#[test]
+fn a_read_that_has_not_landed_changes_nothing() {
+    let (sender, receiver) = mpsc::channel();
+    let mut client = NetMonitorClient {
+        status: NetMonitorStatus::Starting,
+        read_job: Some(receiver),
+        ..NetMonitorClient::default()
+    };
+    client.finish_read(Instant::now());
+    assert_eq!(client.status(), NetMonitorStatus::Starting);
+    assert!(client.read_job.is_some());
+    drop(sender);
+}
+
+#[test]
+fn a_read_worker_that_exits_without_a_result_is_forgotten() {
+    let (sender, receiver) = mpsc::channel::<ReadDone>();
+    drop(sender);
+    let mut client = NetMonitorClient {
+        read_job: Some(receiver),
+        ..NetMonitorClient::default()
+    };
+    client.finish_read(Instant::now());
+    assert!(client.read_job.is_none());
+}

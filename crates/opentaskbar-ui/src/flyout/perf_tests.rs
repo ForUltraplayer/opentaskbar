@@ -66,7 +66,7 @@ fn fixture(path: String) -> FlyoutSpec {
             icon: Some(FlyoutIcon {
                 width: 32,
                 height: 32,
-                bgra: [32, 80, 160, 220].repeat(32 * 32),
+                bgra: [32, 80, 160, 220].repeat(32 * 32).into(),
             }),
             label: format!("Row {row}"),
             detail: None,

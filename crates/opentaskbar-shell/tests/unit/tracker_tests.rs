@@ -2,7 +2,7 @@ use super::*;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW, WS_CAPTION,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows_sys::core::PCWSTR;
 use windows_sys::w;
@@ -27,6 +27,30 @@ impl HiddenWindow {
                 200,
                 100,
                 std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        Self(hwnd)
+    }
+
+    /// A hidden child of `parent`, used to model the descendants of an
+    /// application frame without a real hosted app.
+    fn child(parent: HWND) -> Self {
+        // SAFETY: STATIC child of a live fixture window; never shown.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("child"),
+                WS_CHILD,
+                0,
+                0,
+                50,
+                20,
+                parent,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
@@ -106,9 +130,17 @@ fn background_app_lookup_skips_utility_windows_and_finds_a_hidden_app_window() {
     let _qt_tray = HiddenWindow::with_style(0, WS_CAPTION, w!("QTrayIconMessageWindow"));
     let _steam_vgui = steam_vgui_frame();
     assert_eq!(find_app_window(pid), None);
+    // The batched pass sees the same empty answer in one enumeration.
+    assert_eq!(find_app_windows(&[pid]), [0]);
+    assert_eq!(find_app_windows(&[u32::MAX]), [0]);
+    assert_eq!(find_app_windows(&[]), Vec::<usize>::new());
 
     let app = HiddenWindow::new(0, w!("Application window"));
     assert_eq!(find_app_window(pid), Some(app.0 as usize));
+    // One batched pass resolves every requested pid; duplicates agree.
+    let expected = app.0 as usize;
+    assert_eq!(find_app_windows(&[pid, pid]), [expected, expected]);
+    assert_eq!(find_app_windows(&[u32::MAX, pid]), [0, expected]);
 }
 
 #[test]
@@ -122,15 +154,85 @@ fn running_window_carries_the_packaged_aumid() {
         is_foreground: false,
     };
     let cloned = window.clone();
-    assert_eq!(cloned.aumid, "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App");
-    assert_eq!(cloned.exe_path, r"C:\WhatsApp.Root.exe");
+    assert_eq!(
+        cloned.aumid.as_ref(),
+        "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
+    );
+    assert_eq!(cloned.exe_path.as_ref(), r"C:\WhatsApp.Root.exe");
     assert_eq!(cloned.hwnd, 42);
 
     let classic = RunningWindow {
-        aumid: String::new(),
+        aumid: "".into(),
         ..window
     };
-    assert_eq!(classic.aumid, "");
+    assert_eq!(classic.aumid.as_ref(), "");
+}
+
+#[test]
+fn running_window_clone_shares_identity_strings() {
+    let window = RunningWindow {
+        hwnd: 7,
+        pid: 9,
+        title: "Editor".into(),
+        exe_path: r"C:\Apps\editor.exe".into(),
+        aumid: "Vendor.Editor_123!App".into(),
+        is_foreground: true,
+    };
+    let cloned = window.clone();
+    // Cloning a snapshot entry must hand out the same immutable text, not a copy.
+    assert!(Arc::ptr_eq(&window.title, &cloned.title));
+    assert!(Arc::ptr_eq(&window.exe_path, &cloned.exe_path));
+    assert!(Arc::ptr_eq(&window.aumid, &cloned.aumid));
+    assert_eq!(cloned.title.as_ref(), "Editor");
+}
+
+#[test]
+fn snapshot_handle_shares_the_window_list_across_docks() {
+    let snapshot: WindowSnapshot = Arc::new(vec![RunningWindow {
+        hwnd: 21,
+        pid: 3,
+        title: "Editor".into(),
+        exe_path: r"C:\Apps\editor.exe".into(),
+        aumid: "Vendor.Editor_123!App".into(),
+        is_foreground: false,
+    }]);
+    // Every dock receives the same pass, not a deep copy of it.
+    let other_dock = snapshot.clone();
+    assert!(Arc::ptr_eq(&snapshot, &other_dock));
+
+    // A dock projects into its own buffer; mutating that view stays local.
+    let mut dock_view = other_dock.to_vec();
+    dock_view[0].is_foreground = true;
+    dock_view[0].title = "renamed".into();
+    assert!(!snapshot[0].is_foreground);
+    assert!(!other_dock[0].is_foreground);
+    assert_eq!(snapshot[0].title.as_ref(), "Editor");
+    assert_eq!(other_dock[0].title.as_ref(), "Editor");
+}
+
+#[test]
+fn inventory_clone_is_shared_until_a_dock_mutates_it() {
+    let snapshot: WindowSnapshot = Arc::new(vec![RunningWindow {
+        hwnd: 1,
+        pid: 2,
+        title: "A".into(),
+        exe_path: "a.exe".into(),
+        aumid: "".into(),
+        is_foreground: false,
+    }]);
+    let mut inventory = snapshot.clone();
+    assert!(Arc::ptr_eq(&snapshot, &inventory));
+
+    // The first mutation copies the list; the shared pass stays untouched.
+    Arc::make_mut(&mut inventory).push(RunningWindow {
+        hwnd: 2,
+        ..snapshot[0].clone()
+    });
+    assert!(!Arc::ptr_eq(&snapshot, &inventory));
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(inventory.len(), 2);
+    // The copied entry still shares the immutable identity text.
+    assert!(Arc::ptr_eq(&inventory[0].title, &snapshot[0].title));
 }
 
 #[test]
@@ -403,6 +505,35 @@ fn virtual_desktop_manager_cache_releases_before_com_uninitialize() {
 }
 
 #[test]
+fn desktop_membership_cache_is_dropped_on_generation_or_presence_change() {
+    let now = Instant::now();
+    let entry = DesktopMembership {
+        generation: 3,
+        present: true,
+        at: now,
+        on_current: true,
+    };
+    assert!(desktop_membership_is_fresh(
+        &entry,
+        3,
+        true,
+        now + Duration::from_millis(1)
+    ));
+    assert!(
+        !desktop_membership_is_fresh(&entry, 4, true, now),
+        "a desktop switch invalidates every cached answer"
+    );
+    assert!(
+        !desktop_membership_is_fresh(&entry, 3, false, now),
+        "a window appearing/disappearing from the snapshot invalidates it"
+    );
+    assert!(
+        !desktop_membership_is_fresh(&entry, 3, true, now + DESKTOP_MEMBERSHIP_TTL),
+        "the TTL bounds a missed invalidation"
+    );
+}
+
+#[test]
 fn toggle_foreground_bridges_a_null_foreground_with_the_last_known_app() {
     assert_eq!(
         super::toggle_foreground(0x10, 0x20),
@@ -465,6 +596,48 @@ fn snapshot_pass_reuse_honours_every_max_age_in_the_batch() {
 }
 
 #[test]
+fn one_enumeration_pass_is_shared_by_every_request_that_reuses_it() {
+    let mut last_pass = None;
+    let mut enumerations = 0;
+    let periodic = Some(Duration::from_secs(60));
+
+    let first = pass_for_batch(
+        &mut last_pass,
+        Instant::now(),
+        [periodic].into_iter(),
+        || {
+            enumerations += 1;
+            Vec::new()
+        },
+    )
+    .expect("a batch always resolves to a pass");
+    let second = pass_for_batch(
+        &mut last_pass,
+        Instant::now(),
+        [periodic, periodic].into_iter(),
+        || {
+            enumerations += 1;
+            Vec::new()
+        },
+    )
+    .expect("a batch always resolves to a pass");
+    assert_eq!(enumerations, 1, "a reusable pass must not re-enumerate");
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "every request of a pass receives the same snapshot handle"
+    );
+
+    // An urgent request (creation/activation follow-up) forces a new pass.
+    let third = pass_for_batch(&mut last_pass, Instant::now(), [None].into_iter(), || {
+        enumerations += 1;
+        Vec::new()
+    })
+    .expect("a batch always resolves to a pass");
+    assert_eq!(enumerations, 2);
+    assert!(!Arc::ptr_eq(&second, &third));
+}
+
+#[test]
 fn aumid_memo_survives_a_transient_property_store_failure() {
     let memo = Some((7, "App.Id"));
     assert_eq!(
@@ -478,8 +651,14 @@ fn aumid_memo_survives_a_transient_property_store_failure() {
     let mut cache = SnapshotCache::new();
     let pass = |cache: &mut SnapshotCache, pid: u32, property: Option<&str>| {
         cache.begin_pass();
-        let aumid =
-            cache.resolve_window_aumid(1, pid, property.map(str::to_owned), "process".to_owned());
+        let aumid = cache.resolve_window_aumid(
+            1,
+            pid,
+            property.map(str::to_owned),
+            "process".to_owned(),
+            0,
+            property.is_some(),
+        );
         cache.end_pass();
         aumid
     };
@@ -495,4 +674,249 @@ fn aumid_memo_survives_a_transient_property_store_failure() {
     cache.begin_pass();
     cache.end_pass();
     assert!(cache.window_ids.is_empty());
+}
+
+#[test]
+fn property_store_read_is_skipped_only_while_owner_title_and_age_match() {
+    let title = title_digest("Document - App");
+    let other_title = title_digest("Other - App");
+    let mut cache = SnapshotCache::new();
+    cache.begin_pass();
+    assert!(!cache.window_aumid_is_fresh(1, 7, title));
+    let aumid = cache.resolve_window_aumid(
+        1,
+        7,
+        Some("App.Id".to_owned()),
+        "process".to_owned(),
+        title,
+        true,
+    );
+    assert_eq!(aumid, "App.Id");
+    assert!(cache.window_aumid_is_fresh(1, 7, title));
+    assert!(
+        !cache.window_aumid_is_fresh(1, 8, title),
+        "a recycled handle must re-read"
+    );
+    assert!(
+        !cache.window_aumid_is_fresh(1, 7, other_title),
+        "a title change must re-read"
+    );
+    assert!(
+        !cache.window_aumid_is_fresh(2, 7, title),
+        "another window has no memo"
+    );
+    cache.end_pass();
+
+    // The memo is trusted for a bounded number of passes, then re-read.
+    for _ in 0..(AUMID_REREAD_PASSES - 1) {
+        cache.begin_pass();
+        assert!(cache.window_aumid_is_fresh(1, 7, title));
+        assert_eq!(
+            cache.resolve_window_aumid(1, 7, None, "process".to_owned(), title, false),
+            "App.Id"
+        );
+        cache.end_pass();
+    }
+    cache.begin_pass();
+    assert!(
+        !cache.window_aumid_is_fresh(1, 7, title),
+        "the re-read cadence must expire"
+    );
+    cache.end_pass();
+}
+
+#[test]
+fn failed_property_read_keeps_retrying_instead_of_arming_the_memo() {
+    let title = title_digest("App");
+    let mut cache = SnapshotCache::new();
+    cache.begin_pass();
+    // First sighting without a successful property read: never fresh.
+    cache.resolve_window_aumid(1, 7, None, "process".to_owned(), title, false);
+    assert!(!cache.window_aumid_is_fresh(1, 7, title));
+    // A successful read arms it...
+    cache.resolve_window_aumid(
+        1,
+        7,
+        Some("App.Id".to_owned()),
+        "process".to_owned(),
+        title,
+        true,
+    );
+    assert!(cache.window_aumid_is_fresh(1, 7, title));
+    let read_pass = cache.window_ids.get(&1).and_then(|entry| entry.read_pass);
+    // ...and a later failure keeps the memo without extending its age.
+    cache.begin_pass();
+    assert_eq!(
+        cache.resolve_window_aumid(1, 7, None, "process".to_owned(), title, false),
+        "App.Id"
+    );
+    assert_eq!(
+        cache.window_ids.get(&1).and_then(|entry| entry.read_pass),
+        read_pass
+    );
+    cache.end_pass();
+}
+
+#[test]
+fn shell_noise_matching_stays_unicode_aware_without_allocating() {
+    assert!(ends_with_ignore_ascii_case(
+        r"C:\x\TextInputHost.EXE",
+        r"\textinputhost.exe"
+    ));
+    assert!(!ends_with_ignore_ascii_case(
+        r"C:\x\TextInputHost.exe.bak",
+        r"\textinputhost.exe"
+    ));
+    assert!(!ends_with_ignore_ascii_case("short", r"\textinputhost.exe"));
+    // Non-ASCII before the suffix still matches through the lowercase fallback.
+    assert!(is_shell_noise(r"C:\Wîndows\System32\SearchHost.exe"));
+    assert!(is_shell_noise(r"C:\Windows\System32\SearchHost.exe"));
+    assert!(!is_shell_noise(r"C:\Windows\System32\explorer.exe"));
+}
+fn frame_entry(children: &[(bool, u32, usize)]) -> FrameHostEntry {
+    FrameHostEntry {
+        frame_pid: 7,
+        has_com: true,
+        window_id: Some("Hosted.App".to_owned()),
+        children: children
+            .iter()
+            .map(|&(is_core, pid, hwnd)| FrameChild { is_core, pid, hwnd })
+            .collect(),
+        info: ProcessInfo {
+            exe_path: r"C:\hosted.exe".to_owned(),
+            aumid: "Hosted.App".to_owned(),
+        },
+        pass: 1,
+    }
+}
+
+#[test]
+fn frame_host_reuse_requires_the_same_frame_identity() {
+    let entry = frame_entry(&[(true, 10, 100)]);
+    assert!(frame_host_is_reusable(
+        &entry,
+        7,
+        true,
+        Some("Hosted.App"),
+        |child| if child == 100 { 10 } else { 0 },
+        || 100,
+    ));
+    // A different owner, COM availability or window AUMID can change the
+    // ranking, so none of them may reuse the resolved result.
+    for (pid, com, id) in [
+        (8, true, Some("Hosted.App")),
+        (7, false, Some("Hosted.App")),
+        (7, true, None),
+        (7, true, Some("Other.App")),
+    ] {
+        assert!(!frame_host_is_reusable(
+            &entry,
+            pid,
+            com,
+            id,
+            |_| unreachable!("identity mismatch must not query children"),
+            || unreachable!("identity mismatch must not query the CoreWindow"),
+        ));
+    }
+}
+
+#[test]
+fn frame_host_reuse_rejects_a_child_that_vanished_or_changed_owner() {
+    let entry = frame_entry(&[(true, 10, 100), (false, 11, 101)]);
+    let frame = |child| if child == 100 { 10 } else { 0 };
+    assert!(!frame_host_is_reusable(
+        &entry,
+        7,
+        true,
+        Some("Hosted.App"),
+        frame,
+        || 100
+    ));
+    let recycled = |child| if child == 100 { 10 } else { 12 };
+    assert!(!frame_host_is_reusable(
+        &entry,
+        7,
+        true,
+        Some("Hosted.App"),
+        recycled,
+        || 100
+    ));
+}
+
+#[test]
+fn frame_host_reuse_rejects_a_replaced_core_window() {
+    let entry = frame_entry(&[(true, 10, 100)]);
+    let alive = |_| 10;
+    let id = Some("Hosted.App");
+    assert!(frame_host_is_reusable(&entry, 7, true, id, alive, || 100));
+    // The frame now hosts a new CoreWindow: the cached app is stale.
+    assert!(!frame_host_is_reusable(&entry, 7, true, id, alive, || 200));
+    // The cached CoreWindow is gone entirely.
+    assert!(!frame_host_is_reusable(&entry, 7, true, id, alive, || 0));
+
+    // Without a cached CoreWindow, a newly appearing one invalidates too.
+    let classic = frame_entry(&[(false, 11, 101)]);
+    assert!(frame_host_is_reusable(&classic, 7, true, id, |_| 11, || 0));
+    assert!(!frame_host_is_reusable(
+        &classic,
+        7,
+        true,
+        id,
+        |_| 11,
+        || 200
+    ));
+}
+
+#[test]
+fn frame_host_cache_reuses_a_resolved_child_until_it_disappears() {
+    let frame = HiddenWindow::new(0, w!("Frame"));
+    let child = HiddenWindow::child(frame.0);
+    let pid = std::process::id();
+    let mut cache = SnapshotCache::new();
+    cache.begin_pass();
+    cache.store_frame_host(
+        frame.0 as usize,
+        FrameHostEntry {
+            frame_pid: pid,
+            has_com: false,
+            window_id: None,
+            children: vec![FrameChild {
+                is_core: false,
+                pid,
+                hwnd: child.0 as usize,
+            }],
+            info: ProcessInfo {
+                exe_path: r"C:\hosted.exe".to_owned(),
+                aumid: "Hosted.App".to_owned(),
+            },
+            pass: 0,
+        },
+    );
+    assert_eq!(
+        cache
+            .reusable_frame_host(frame.0 as usize, pid, false, None)
+            .expect("live child must validate the cached app")
+            .aumid,
+        "Hosted.App"
+    );
+    // A destroyed child no longer identifies the cached hosted app.
+    drop(child);
+    assert!(
+        cache
+            .reusable_frame_host(frame.0 as usize, pid, false, None)
+            .is_none()
+    );
+}
+
+#[test]
+fn frame_host_cache_entries_expire_with_the_pass() {
+    let mut cache = SnapshotCache::new();
+    cache.begin_pass();
+    cache.store_frame_host(0x10, frame_entry(&[]));
+    cache.end_pass();
+    assert_eq!(cache.frames.len(), 1);
+    // The frame was not observed in the next pass: nothing may answer for it.
+    cache.begin_pass();
+    cache.end_pass();
+    assert!(cache.frames.is_empty());
 }

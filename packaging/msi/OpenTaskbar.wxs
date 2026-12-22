@@ -15,9 +15,10 @@
     Readme    - full path to README.md
     License   - full path to LICENSE
     LicenseRtf - full path to the RTF rendering of LICENSE (WixUILicenseRtf)
-    Localization strings (DowngradeError / LaunchAfterInstall /
-    PerUserOnlyError) come from packaging/msi/localization/<culture>.wxl via
-    WiX -loc.
+    Localization strings come from packaging/msi/localization/<culture>.wxl via
+    WiX -loc. Cultures the UI extension does not ship (id-ID, si-LK,
+    sr-Cyrl-RS, sr-Latn-RS, ta-LK) also override its WixUI wizard variables
+    there, so the dialogs are not left in English.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -39,7 +40,10 @@
     <?error Unsupported Platform: $(var.Platform). Expected x64 or x86. ?>
   <?endif?>
 
-  <Package Name="OpenTaskbar ($(var.Platform))"
+  <!-- All language transforms must share a database code page. UTF-8 also
+       preserves cultures without a Windows ANSI code page. -->
+  <Package Codepage="65001"
+           Name="OpenTaskbar ($(var.Platform))"
            Manufacturer="OpenTaskbar"
            Version="$(var.Version)"
            UpgradeCode="$(var.UpgradeCode)"
@@ -71,7 +75,10 @@
     <MediaTemplate EmbedCab="yes" />
     <UIRef Id="WixUI_ErrorProgressText" />
 
-    <Icon Id="OpenTaskbarIcon" SourceFile="$(var.Payload)" />
+    <!-- The icon stream must be the small .ico, never the payload exe: WiX
+         embeds the whole SourceFile, so using the exe here duplicated the
+         10 MB binary inside the MSI (icon stream + cab) for no benefit. -->
+    <Icon Id="OpenTaskbarIcon" SourceFile="$(var.IconFile)" />
     <!-- afterInstallExecute installs the new files on top of the old product
          before RemoveExistingProducts runs. Windows Installer's default file
          versioning would skip a file whose version is not newer, which can
@@ -206,7 +213,7 @@
       <Component Id="StartMenuShortcut" Guid="$(var.ShortcutGuid)">
         <Shortcut Id="OpenTaskbarShortcut"
                   Name="OpenTaskbar ($(var.Platform))"
-                  Description="A customizable dock and taskbar for Windows."
+                  Description="!(loc.ShortcutDescription)"
                   Target="[INSTALLFOLDER]OpenTaskbar.exe"
                   Icon="OpenTaskbarIcon" />
         <RemoveFolder Id="RemoveOpenTaskbarMenu" On="uninstall" />
@@ -224,7 +231,7 @@
       <Component Id="DesktopShortcut" Guid="$(var.DesktopGuid)">
         <Shortcut Id="DesktopShortcutIcon"
                   Name="OpenTaskbar ($(var.Platform))"
-                  Description="A customizable dock and taskbar for Windows."
+                  Description="!(loc.ShortcutDescription)"
                   Target="[INSTALLFOLDER]OpenTaskbar.exe"
                   Icon="OpenTaskbarIcon" />
         <RegistryValue Root="HKCU"

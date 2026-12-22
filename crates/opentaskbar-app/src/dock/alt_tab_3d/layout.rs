@@ -181,11 +181,17 @@ impl Layout {
         self.style == AltTabStyle::CoverFlow
     }
 
-    /// Card-local `(x, y, side, side)` bounds for the top-right close (`×`) button.
+    /// Card-local `(x, y, side, side)` bounds for the inline-end close (`×`) button.
     pub fn close_button_rect(self) -> (f32, f32, f32, f32) {
         let side = (26.0 * self.dpi).round().clamp(20.0, 32.0);
         let pad = (8.0 * self.dpi).round();
-        let x = (self.width - side - pad).max(2.0);
+        let base_x = (self.width - side - pad).max(2.0);
+        let x = opentaskbar_ui::direction::inline_offset(
+            opentaskbar_ui::direction::direction(),
+            self.width,
+            side,
+            base_x,
+        );
         let y = pad.min((self.height - side).max(2.0));
         (x, y, side, side)
     }
@@ -195,8 +201,15 @@ impl Layout {
             return None;
         }
         let i = ((x - self.strip_left) / self.slot).floor();
-        (i >= 0.0 && i < count as f32 && (y - self.strip_y).abs() <= self.slot * 0.5)
-            .then_some(i as usize)
+        if i >= 0.0 && i < count as f32 && (y - self.strip_y).abs() <= self.slot * 0.5 {
+            Some(opentaskbar_ui::direction::grid_col(
+                opentaskbar_ui::direction::direction(),
+                i as usize,
+                count,
+            ))
+        } else {
+            None
+        }
     }
 
     pub fn grid_window(self, count: usize, selected: usize) -> (usize, usize) {

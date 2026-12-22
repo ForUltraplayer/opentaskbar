@@ -17,8 +17,7 @@ Partner Center texts, the Policy 10.2.8 consent story, and the tester script.
 
 - Full-trust desktop-bridge MSIX (`runFullTrust`, medium-IL, not AppContainer).
 - Same application as the GitHub builds, with the compile-time `store`
-  feature differences listed in §5. No UPX compression in Store builds
-  (enforced and tested in `tools/xtask/src/release/store.rs`).
+  feature differences listed in §5.
 - Identity/capabilities/extensions are inventoried by the policy gate;
   changing them requires updating the gate inventory in the same commit.
 

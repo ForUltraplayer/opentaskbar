@@ -142,16 +142,17 @@ impl SettingsView {
 
     /// Builds a dropdown for a copyable enum without repeating entity/closure boilerplate,
     /// passing `&mut Window` when the selection also syncs window-level state (glass/theme).
-    pub(crate) fn enum_dropdown_win<T, F>(
+    pub(crate) fn enum_dropdown_win<S, T, F>(
         &self,
         id: impl Into<String>,
         t: &UiTheme,
-        options: Vec<(String, T)>,
+        options: Vec<(S, T)>,
         current: T,
         on_select: F,
         cx: &mut Context<Self>,
     ) -> gpui::Div
     where
+        S: Into<SharedString>,
         T: Copy + Eq + 'static,
         F: Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     {
@@ -160,17 +161,18 @@ impl SettingsView {
 
     /// [`Self::enum_dropdown_win`] with an explicit enabled state for dependent rows.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn enum_dropdown_win_with_state<T, F>(
+    pub(crate) fn enum_dropdown_win_with_state<S, T, F>(
         &self,
         id: impl Into<String>,
         t: &UiTheme,
         enabled: bool,
-        options: Vec<(String, T)>,
+        options: Vec<(S, T)>,
         current: T,
         on_select: F,
         cx: &mut Context<Self>,
     ) -> gpui::Div
     where
+        S: Into<SharedString>,
         T: Copy + Eq + 'static,
         F: Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     {
@@ -182,7 +184,7 @@ impl SettingsView {
                 let entity = entity.clone();
                 let callback = callback.clone();
                 DropdownOption {
-                    label: SharedString::from(label),
+                    label: label.into(),
                     flag_path: None,
                     glyph: None,
                     selected: current == value,
@@ -200,16 +202,17 @@ impl SettingsView {
     }
 
     /// Builds a dropdown for a copyable enum without repeating the entity/closure boilerplate.
-    pub(crate) fn enum_dropdown<T, F>(
+    pub(crate) fn enum_dropdown<S, T, F>(
         &self,
         id: impl Into<String>,
         t: &UiTheme,
-        options: Vec<(String, T)>,
+        options: Vec<(S, T)>,
         current: T,
         on_select: F,
         cx: &mut Context<Self>,
     ) -> gpui::Div
     where
+        S: Into<SharedString>,
         T: Copy + Eq + 'static,
         F: Fn(&mut Self, T, &mut Context<Self>) + 'static,
     {
@@ -218,17 +221,18 @@ impl SettingsView {
 
     /// [`Self::enum_dropdown`] with an explicit enabled state for dependent rows.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn enum_dropdown_with_state<T, F>(
+    pub(crate) fn enum_dropdown_with_state<S, T, F>(
         &self,
         id: impl Into<String>,
         t: &UiTheme,
         enabled: bool,
-        options: Vec<(String, T)>,
+        options: Vec<(S, T)>,
         current: T,
         on_select: F,
         cx: &mut Context<Self>,
     ) -> gpui::Div
     where
+        S: Into<SharedString>,
         T: Copy + Eq + 'static,
         F: Fn(&mut Self, T, &mut Context<Self>) + 'static,
     {
@@ -1031,7 +1035,7 @@ impl SettingsView {
                             .unwrap_or_default();
                         map.insert(name.clone(), value);
                         persist_theme_tokens(&mut self.settings, map);
-                        self.token_apply_status = loc::t_fmt("BrushTokenSaved", &[&name]);
+                        self.token_apply_status = loc::t(loc::Key::BrushTokenSaved.arg(&name));
                         self.sync_settings_glass(window);
                         self.auto_save(cx);
                     }
@@ -1198,9 +1202,9 @@ impl SettingsView {
         // The district picker searches by typing (no offline list to browse),
         // so its placeholder says what to type instead of a generic "Search...".
         let placeholder = if id == "weather-place" {
-            loc::t("WeatherPlaceSearchPlaceholder")
+            loc::t(loc::Key::WeatherPlaceSearchPlaceholder)
         } else {
-            loc::t("DropdownSearchPlaceholder")
+            loc::t(loc::Key::DropdownSearchPlaceholder)
         };
 
         searchable_dropdown_with_state(
@@ -1212,7 +1216,7 @@ impl SettingsView {
             focus,
             options,
             placeholder,
-            loc::t("DropdownNoResults"),
+            loc::t(loc::Key::DropdownNoResults),
             SearchableDropdownHandlers {
                 on_toggle,
                 on_key_down,

@@ -140,6 +140,27 @@ pub fn decode_night_light_on(data: &[u8]) -> Option<bool> {
 }
 
 pub fn read_night_light() -> Option<bool> {
+    ensure_registry_watch();
+    read_through_cache(watch_running(), read_night_light_uncached)
+}
+
+/// Serves the cached value only while the registry watcher runs; otherwise
+/// every read samples the registry exactly as before the cache existed.
+fn read_through_cache(watched: bool, fetch: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    if watched
+        && let Ok(cached) = NIGHT_LIGHT_CACHE.lock()
+        && let NightLightCache::Sampled(value) = *cached
+    {
+        return value;
+    }
+    let value = fetch();
+    if watched && let Ok(mut cached) = NIGHT_LIGHT_CACHE.lock() {
+        *cached = NightLightCache::Sampled(value);
+    }
+    value
+}
+
+fn read_night_light_uncached() -> Option<bool> {
     let subkey: Vec<u16> = NIGHT_LIGHT_REG_PATH.encode_utf16().chain(Some(0)).collect();
     let val_name: Vec<u16> = "Data\0".encode_utf16().collect();
     unsafe {
@@ -177,6 +198,94 @@ pub fn read_night_light() -> Option<bool> {
         }
         let _ = RegCloseKey(hkey);
         result
+    }
+}
+
+/// Last decoded CloudStore value. `Invalid` must re-read; `Sampled` holds the
+/// value observed when the cache was filled (including an unreadable one).
+#[derive(Clone, Copy, Default)]
+enum NightLightCache {
+    #[default]
+    Invalid,
+    Sampled(Option<bool>),
+}
+
+static NIGHT_LIGHT_CACHE: Mutex<NightLightCache> = Mutex::new(NightLightCache::Invalid);
+
+/// `0` unstarted, `1` watcher running (the cache is valid), `2` unavailable
+/// (no watcher, so every read stays live and the cache is never used).
+static NIGHT_LIGHT_WATCH: AtomicU8 = AtomicU8::new(0);
+const WATCH_RUNNING: u8 = 1;
+const WATCH_UNAVAILABLE: u8 = 2;
+const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x4;
+/// The watch thread only blocks in `WaitForSingleObject` and re-arms one
+/// notification, so a small stack is ample.
+const WATCH_STACK_BYTES: usize = 64 * 1024;
+
+fn watch_running() -> bool {
+    NIGHT_LIGHT_WATCH.load(Ordering::Acquire) == WATCH_RUNNING
+}
+
+/// Drops the cached value; the next read samples the registry again. Called by
+/// the registry watcher and after this process writes the Night Light value.
+pub fn invalidate_night_light_cache() {
+    if let Ok(mut cached) = NIGHT_LIGHT_CACHE.lock() {
+        *cached = NightLightCache::Invalid;
+    }
+}
+
+/// Starts the one-shot `RegNotifyChangeKeyValue` watcher that invalidates the
+/// cache whenever the CloudStore value changes (Quick Settings toggle, our own
+/// write, another tool). Idempotent; without it reads are never cached.
+fn ensure_registry_watch() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("opentaskbar-night-light".to_owned())
+            .stack_size(WATCH_STACK_BYTES)
+            .spawn(watch_registry);
+        if spawned.is_err() {
+            NIGHT_LIGHT_WATCH.store(WATCH_UNAVAILABLE, Ordering::Release);
+        }
+    });
+}
+
+fn watch_registry() {
+    let subkey: Vec<u16> = NIGHT_LIGHT_REG_PATH.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the key and the event are created, used and closed on this thread.
+    unsafe {
+        let mut hkey = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            NIGHT_LIGHT_WATCH.store(WATCH_UNAVAILABLE, Ordering::Release);
+            return;
+        }
+        let event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+        if event.is_null() {
+            let _ = RegCloseKey(hkey);
+            NIGHT_LIGHT_WATCH.store(WATCH_UNAVAILABLE, Ordering::Release);
+            return;
+        }
+        if RegNotifyChangeKeyValue(hkey, 1, REG_NOTIFY_CHANGE_LAST_SET, event, 1) != 0 {
+            let _ = RegCloseKey(hkey);
+            CloseHandle(event);
+            NIGHT_LIGHT_WATCH.store(WATCH_UNAVAILABLE, Ordering::Release);
+            return;
+        }
+        NIGHT_LIGHT_WATCH.store(WATCH_RUNNING, Ordering::Release);
+        loop {
+            if WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0 {
+                break;
+            }
+            // Re-arm first, then invalidate: a change in between is either
+            // covered by the invalidation or already signals the new wait.
+            if RegNotifyChangeKeyValue(hkey, 1, REG_NOTIFY_CHANGE_LAST_SET, event, 1) != 0 {
+                break;
+            }
+            invalidate_night_light_cache();
+        }
+        NIGHT_LIGHT_WATCH.store(WATCH_UNAVAILABLE, Ordering::Release);
+        let _ = RegCloseKey(hkey);
+        CloseHandle(event);
     }
 }
 
@@ -274,6 +383,11 @@ pub fn toggle_night_light() -> bool {
             false
         };
         let _ = RegCloseKey(hkey);
+        if ok {
+            // The caller reads the new value right away; the registry watcher's
+            // notification is asynchronous and would still serve the old cache.
+            invalidate_night_light_cache();
+        }
         ok
     }
 }
@@ -445,5 +559,33 @@ mod bond_tests {
         assert_eq!(decode_night_light_on(&synth), Some(true));
         let state = decode_night_light_state(&synth).expect("decode synthesized blob");
         assert_eq!(state.header_size, NL_STORE_HEADER_SIZE);
+    }
+
+    #[test]
+    fn registry_reads_are_cached_only_while_the_watcher_runs() {
+        let calls = std::cell::Cell::new(0);
+        let fetch = || {
+            calls.set(calls.get() + 1);
+            Some(true)
+        };
+        invalidate_night_light_cache();
+        // Without the watcher nothing could invalidate a cache: every read samples.
+        assert_eq!(read_through_cache(false, fetch), Some(true));
+        assert_eq!(read_through_cache(false, fetch), Some(true));
+        assert_eq!(calls.get(), 2);
+        // With the watcher the registry is read once, then served from the cache...
+        assert_eq!(read_through_cache(true, fetch), Some(true));
+        assert_eq!(read_through_cache(true, fetch), Some(true));
+        assert_eq!(calls.get(), 3);
+        // ...until a registry change (or our own write) invalidates it.
+        invalidate_night_light_cache();
+        assert_eq!(read_through_cache(true, fetch), Some(true));
+        assert_eq!(calls.get(), 4);
+        // An unreadable value is cached too; a later change still invalidates it.
+        invalidate_night_light_cache();
+        assert_eq!(read_through_cache(true, || None), None);
+        assert_eq!(read_through_cache(true, fetch), None);
+        assert_eq!(calls.get(), 4);
+        invalidate_night_light_cache();
     }
 }

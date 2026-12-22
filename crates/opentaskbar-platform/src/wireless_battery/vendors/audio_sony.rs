@@ -939,15 +939,13 @@ fn query_inzone_serial_once(
         if write_ms < 25 {
             return None;
         }
-        let _ = overlapped_io(handle.raw(), true, write_ms, &INIT_GET_1, None);
-        let _ = overlapped_io(handle.raw(), true, write_ms, &INIT_GET_2, None);
+        let _ = overlapped_io(&handle, true, write_ms, &INIT_GET_1, None);
+        let _ = overlapped_io(&handle, true, write_ms, &INIT_GET_2, None);
     }
 
     let req = build_sony_inzone_hci_request(tid);
     let write_ms = budget.remaining_ms().min(120);
-    if write_ms < 25
-        || overlapped_io(handle.raw(), true, write_ms, &req, None).is_none_or(|n| n == 0)
-    {
+    if write_ms < 25 || overlapped_io(&handle, true, write_ms, &req, None).is_none_or(|n| n == 0) {
         return None;
     }
 
@@ -963,7 +961,7 @@ fn query_inzone_serial_once(
         if slice_ms < 20 {
             break;
         }
-        if let Some(n) = overlapped_io(handle.raw(), false, slice_ms, &[], Some(&mut chunk))
+        if let Some(n) = overlapped_io(&handle, false, slice_ms, &[], Some(&mut chunk))
             && n > 0
         {
             acc.extend_from_slice(&chunk[..n]);

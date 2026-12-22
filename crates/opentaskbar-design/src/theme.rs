@@ -36,20 +36,21 @@
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 
 use opentaskbar_core::settings::{AppTheme, DockSettings, SurfaceBackground};
 use serde_json::Value;
 
-use super::palette;
-use super::radius::RadiusManager;
+use super::radius::{NineKeys, RadiusManager};
 use super::tokens::{
-    CornerRadius, Gradient, Rgba, TokenKind, TokenMap, TokenValue, editor_token_kind,
-    resolve_motion_policy,
+    CornerRadius, Gradient, InteractionTokens, Rgba, TokenKind, TokenMap, TokenValue,
+    editor_token_kind, resolve_motion_policy,
 };
 use super::widget_pack::parse_brush;
 use super::windows_palette;
+use super::{Palette, palette};
 
 /// The four themed surfaces of the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,19 +161,14 @@ impl Default for SurfaceStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SurfaceMaterials {
     pub fill: TokenValue,
-    pub stroke: TokenValue,
-    pub sheen: TokenValue,
-    pub border_material: TokenValue,
-    pub border_thickness: f64,
-    pub shadow_opacity: f64,
-    pub sidebar: Option<TokenValue>,
-    pub content: Option<TokenValue>,
-    pub hover: TokenValue,
-    pub pressed: TokenValue,
     /// Snapshot of every registered editor token after all layers are applied.
-    pub tokens: TokenMap,
+    ///
+    /// Shared by every surface of one snapshot: the map is identical for all
+    /// four kinds, so cloning the `Arc` is O(1) instead of duplicating 48
+    /// owned token entries per surface.
+    pub tokens: Arc<TokenMap>,
     /// Concentric radii derived from the live dock radius and pack references.
-    pub radii: BTreeMap<String, CornerRadius>,
+    pub radii: Arc<BTreeMap<String, CornerRadius>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,7 +198,7 @@ struct ThemeSnapshot {
     /// Theme-editor tokens saved by the user. Highest layer so the real palette
     /// (and not just a preview swatch) reflects the editor's values.
     overrides: TokenMap,
-    generated: BTreeMap<SurfaceKind, SurfaceMaterials>,
+    generated: BTreeMap<SurfaceKind, Arc<SurfaceMaterials>>,
     generation: u64,
     legacy_opacity: f64,
     settings_opacity: f64,
@@ -240,7 +236,6 @@ impl Default for ThemeSnapshot {
             opacity_overrides: BTreeMap::new(),
             radii: RadiusManager::new(),
         };
-        state.refresh_radii();
         state.rebuild_all();
         state
     }
@@ -252,10 +247,7 @@ impl ThemeSnapshot {
     }
 
     fn resolve(&self, key: &str) -> Option<&TokenValue> {
-        self.layers()
-            .into_iter()
-            .rev()
-            .find_map(|layer| layer.get(key))
+        stack_resolve(&self.layers(), key)
     }
 
     /// Highest authored value for `key` (editor overrides > theme pack >
@@ -269,68 +261,19 @@ impl ThemeSnapshot {
     }
 
     /// Resolves an alias group over `layers` (ordered lowest to highest
-    /// priority). Layer precedence wins over alias order: all keys of a
-    /// higher layer are considered before any key of a lower layer, so a
-    /// manual override of the second alias beats a pack value of the first.
-    /// A suppressed dock-chrome key falls through to the next alias; a group
-    /// whose every candidate is suppressed resolves as transparent.
+    /// priority) with the shared layer-first policy.
     fn resolve_alias_in(&self, layers: &[&TokenMap], keys: &[&str]) -> Option<TokenValue> {
-        let mut suppressed = false;
-        for layer in layers.iter().rev() {
-            for key in keys {
-                let Some(value) = layer.get(*key) else {
-                    continue;
-                };
-                // `DockBackgroundMode = None` removes dock chrome whichever
-                // layer authored the border/highlight; see `dock_chrome_suppressed`.
-                if self.dock_chrome_suppressed(key) {
-                    suppressed = true;
-                    continue;
-                }
-                return Some(value.clone());
-            }
-        }
-        suppressed.then(transparent)
+        stack_resolve_alias(layers, keys)
     }
 
-    /// Like [`Self::resolve_alias_in`] but an explicitly transparent candidate is
-    /// treated as unset and the next alias is considered. Used by ink/accent/border
-    /// roles, where alpha 0 cannot render; a fully suppressed group still resolves
-    /// transparent so `DockBackgroundMode = None` never reverts to a stock colour.
+    /// Visible variant of [`Self::resolve_alias_in`].
     fn resolve_alias_visible_in(&self, layers: &[&TokenMap], keys: &[&str]) -> Option<TokenValue> {
-        let mut suppressed = false;
-        for layer in layers.iter().rev() {
-            for key in keys {
-                let Some(value) = layer.get(*key) else {
-                    continue;
-                };
-                if self.dock_chrome_suppressed(key) {
-                    suppressed = true;
-                    continue;
-                }
-                if token_rgba(value).is_some_and(|color| color.a == 0) {
-                    continue;
-                }
-                return Some(value.clone());
-            }
-        }
-        suppressed.then(transparent)
+        stack_resolve_alias_visible(layers, keys)
     }
-
-    /// Dock chrome keys that `DockBackgroundMode = None` removes.
-    const DOCK_CHROME_KEYS: [&'static str; 2] = ["DockBorderMaterial", "DockHighlight"];
 
     /// Whether `key` is dock chrome hidden by the effective `DockBackgroundMode`.
-    ///
-    /// The policy is applied while resolving instead of mutating the pack map,
-    /// so a manual `DockBackgroundMode` override follows exactly the same rule
-    /// as a pack value and switching the mode back restores the authored brush.
     fn dock_chrome_suppressed(&self, key: &str) -> bool {
-        Self::DOCK_CHROME_KEYS.contains(&key)
-            && matches!(
-                self.resolve("DockBackgroundMode"),
-                Some(TokenValue::Mode(mode)) if mode.as_str() == "None"
-            )
+        stack_dock_chrome_suppressed(&self.layers(), key)
     }
 
     fn brush(&self, key: &str) -> TokenValue {
@@ -367,25 +310,16 @@ impl ThemeSnapshot {
             .unwrap_or_else(|| self.brush(keys[0]))
     }
 
-    /// Border for one surface role over the full layer stack.
-    fn role_border(&self, role: SurfaceRole) -> TokenValue {
-        let keys = role.border_keys();
-        self.resolve_alias_in(&self.layers(), keys)
-            .unwrap_or_else(|| self.brush(keys[0]))
-    }
-
     /// Every reference editor token, resolved through the real layer stack. This is the
     /// snapshot handed to GPUI/DComp consumers via `ThemeManager::materials`.
     /// Uses [`Self::brush`] so `DockBackgroundMode = None` is reflected here too.
     fn editor_tokens(&self) -> TokenMap {
+        #[cfg(test)]
+        test_counters::record_derivation();
         super::tokens::EDITOR_TOKENS
             .iter()
             .map(|token| (token.key.to_owned(), self.brush(token.key)))
             .collect()
-    }
-
-    fn refresh_radii(&mut self) {
-        self.radii = RadiusManager::from_tokens(&self.editor_tokens());
     }
 
     /// Replaces the theme-pack layer (used by `apply_pack_tokens_to_palette`).
@@ -395,144 +329,57 @@ impl ThemeSnapshot {
     /// intact and every layer (pack or manual) follows the same policy.
     fn set_pack(&mut self, values: TokenMap) {
         self.pack = values;
-        self.refresh_radii();
         self.generation = self.generation.wrapping_add(1);
         self.rebuild_all();
     }
 
     fn rebuild_all(&mut self) {
+        // Derived data is global to the snapshot: resolve it once and share it
+        // with every surface instead of recomputing per surface.
+        let tokens = Arc::new(self.editor_tokens());
+        self.radii = RadiusManager::from_tokens(&tokens);
+        let radii = Arc::new(self.radii.rebuild());
         for kind in SurfaceKind::ALL {
-            let materials = self.build(kind);
+            let materials = self.build(kind, &tokens, &radii);
             self.store(kind, materials);
         }
     }
 
     fn rebuild(&mut self, kind: SurfaceKind) {
-        let materials = self.build(kind);
+        let tokens = Arc::new(self.editor_tokens());
+        self.radii = RadiusManager::from_tokens(&tokens);
+        let radii = Arc::new(self.radii.rebuild());
+        let materials = self.build(kind, &tokens, &radii);
         self.store(kind, materials);
     }
 
     fn store(&mut self, kind: SurfaceKind, m: SurfaceMaterials) {
-        self.generated.insert(kind, m);
+        self.generated.insert(kind, Arc::new(m));
     }
 
     fn style(&self, kind: SurfaceKind) -> SurfaceStyle {
         *self.styles.get(&kind).unwrap_or(&SurfaceStyle::default())
     }
 
-    fn build(&self, kind: SurfaceKind) -> SurfaceMaterials {
+    fn build(
+        &self,
+        kind: SurfaceKind,
+        tokens: &Arc<TokenMap>,
+        radii: &Arc<std::collections::BTreeMap<String, CornerRadius>>,
+    ) -> SurfaceMaterials {
         let style = self.style(kind);
-        // Glass/Solid/None is derived from the effective per-surface opacity so the
-        // material layer and the backdrop engine always agree on the same choice.
-        let background = background_for_opacity(style.background, style.opacity);
-        // Each surface resolves its own fill/stroke ladder: the widget
-        // material is the widget card, never the menu material.
+        // Each surface resolves its own fill ladder: the widget material is the
+        // widget card, never the menu material.
         let fill_source = match kind {
             SurfaceKind::Dock => self.material_source("DockMaterial"),
             SurfaceKind::Menu => self.role_material(SurfaceRole::Menu),
             SurfaceKind::Widget => self.role_material(SurfaceRole::Widget),
             SurfaceKind::Settings => self.material_source("SettingsBackground"),
         };
-        let stroke_source = match kind {
-            SurfaceKind::Dock => self.brush("DockBorderMaterial"),
-            SurfaceKind::Menu => self.role_border(SurfaceRole::Menu),
-            SurfaceKind::Widget => self.role_border(SurfaceRole::Widget),
-            SurfaceKind::Settings => self.brush("MenuStroke"),
-        };
-        let sheen_source = self.brush("DockHighlight");
-        let fill = apply_fill(fill_source, style);
-        let stroke = apply_stroke(stroke_source, style);
-        let sheen = apply_stroke(sheen_source, style);
-        let thickness = if style.border_thickness.is_finite() {
-            style.border_thickness.clamp(0.0, 12.0)
-        } else {
-            1.0
-        };
-        let border_material = if matches!(
-            background,
-            SurfaceBackground::None | SurfaceBackground::TrueBlack
-        ) {
-            transparent()
-        } else if let Some(color) = style.border_color {
-            TokenValue::Solid(color)
-        } else {
-            stroke.clone()
-        };
-
-        let mut sidebar = None;
-        let mut content = None;
-        if kind == SurfaceKind::Settings {
-            let source = self.brush("SettingsSidebarOverlay");
-            sidebar = Some(match background {
-                SurfaceBackground::None | SurfaceBackground::TrueBlack => transparent(),
-                SurfaceBackground::Solid => source.with_alpha(scaled_alpha(style.opacity)),
-                SurfaceBackground::Glass | SurfaceBackground::Unknown => {
-                    source.with_alpha(scaled_alpha(style.opacity))
-                }
-            });
-            content = Some(match background {
-                SurfaceBackground::Solid => self
-                    .brush("SettingsBackground")
-                    .with_alpha(scaled_alpha(style.opacity)),
-                // TrueBlack must never pick up the themed (accent-tinted) content brush.
-                SurfaceBackground::TrueBlack => {
-                    TokenValue::Solid(Rgba::new(0, 0, 0, scaled_alpha(style.opacity)))
-                }
-                // SettingsFrame already paints behind the window: avoid double stacking.
-                _ => transparent(),
-            });
-        }
-
-        // Interaction aliases follow the same layer-first rule: a
-        // manual `SurfaceHover`/`SurfacePressed` override must not be skipped
-        // just because a pack defines the more specific key.
-        let authored_hover = self.resolve_alias_in(
-            &[&self.pack, &self.overrides],
-            &["WidgetCardHover", "SurfaceHover"],
-        );
-        let hover_source = authored_hover
-            .clone()
-            .or_else(|| self.resolve_alias_in(&[&self.windows], &["WidgetCardHover"]))
-            .unwrap_or_else(|| self.brush("WidgetCardHover"));
-        let pressed_source = self
-            .resolve_alias_in(
-                &[&self.pack, &self.overrides],
-                &["WidgetCardPressed", "SurfacePressed"],
-            )
-            // No authored pressed brush: derive it from the authored hover so a
-            // hover-only theme keeps a visible press state.
-            .or_else(|| authored_hover.map(|hover| hover.scaled_alpha(PRESSED_HOVER_ALPHA_SCALE)))
-            .or_else(|| self.resolve_alias_in(&[&self.windows], &["WidgetCardPressed"]))
-            .unwrap_or_else(|| self.brush("WidgetCardPressed"));
-        let scale = if matches!(
-            background,
-            SurfaceBackground::None | SurfaceBackground::TrueBlack
-        ) {
-            1.0
-        } else {
-            style.opacity
-        };
-
         SurfaceMaterials {
-            fill,
-            stroke,
-            sheen,
-            border_material,
-            border_thickness: thickness,
-            shadow_opacity: if matches!(
-                background,
-                SurfaceBackground::None | SurfaceBackground::TrueBlack
-            ) {
-                0.0
-            } else {
-                0.45
-            },
-            sidebar,
-            content,
-            hover: hover_source.scaled_alpha(scale),
-            pressed: pressed_source.scaled_alpha(scale),
-            tokens: self.editor_tokens(),
-            radii: self.radii.rebuild(),
+            fill: apply_fill(fill_source, style),
+            tokens: Arc::clone(tokens),
+            radii: Arc::clone(radii),
         }
     }
 
@@ -546,10 +393,18 @@ impl ThemeSnapshot {
     fn interpolate_towards(&self, target: &Self, t: f64) -> Self {
         let t = t.clamp(0.0, 1.0);
         let mut generated = BTreeMap::new();
+        let fallback = SurfaceMaterials::default();
         for kind in SurfaceKind::ALL {
-            let from = self.generated.get(&kind).cloned().unwrap_or_default();
-            let to = target.generated.get(&kind).cloned().unwrap_or_default();
-            generated.insert(kind, interpolate_materials(&from, &to, t));
+            let from = self.generated.get(&kind);
+            let to = target.generated.get(&kind);
+            generated.insert(
+                kind,
+                Arc::new(interpolate_materials(
+                    from.map_or(&fallback, |m| m.as_ref()),
+                    to.map_or(&fallback, |m| m.as_ref()),
+                    t,
+                )),
+            );
         }
         let radii = radius_manager_from_map(&interpolate_radii(
             &self.radii.rebuild(),
@@ -719,20 +574,10 @@ fn interpolate_materials(
     to: &SurfaceMaterials,
     t: f64,
 ) -> SurfaceMaterials {
-    let token = |from: &TokenValue, to: &TokenValue| from.interpolate(to, t);
     SurfaceMaterials {
-        fill: token(&from.fill, &to.fill),
-        stroke: token(&from.stroke, &to.stroke),
-        sheen: token(&from.sheen, &to.sheen),
-        border_material: token(&from.border_material, &to.border_material),
-        border_thickness: lerp_f64(from.border_thickness, to.border_thickness, t),
-        shadow_opacity: lerp_f64(from.shadow_opacity, to.shadow_opacity, t),
-        sidebar: interpolate_optional_token(from.sidebar.as_ref(), to.sidebar.as_ref(), t),
-        content: interpolate_optional_token(from.content.as_ref(), to.content.as_ref(), t),
-        hover: token(&from.hover, &to.hover),
-        pressed: token(&from.pressed, &to.pressed),
-        tokens: interpolate_token_map(&from.tokens, &to.tokens, t),
-        radii: interpolate_radii(&from.radii, &to.radii, t),
+        fill: from.fill.interpolate(&to.fill, t),
+        tokens: Arc::new(interpolate_token_map(&from.tokens, &to.tokens, t)),
+        radii: Arc::new(interpolate_radii(&from.radii, &to.radii, t)),
     }
 }
 
@@ -757,7 +602,7 @@ pub fn clamp_opacity(opacity: f64) -> f64 {
 /// half again as strong as hover (`1.5x`, clamped to full alpha). Surface
 /// materials and chip-card overlays both use it, so an authored hover-only
 /// theme gets the same press depth everywhere.
-pub const PRESSED_HOVER_ALPHA_SCALE: f64 = 1.5;
+pub const PRESSED_HOVER_ALPHA_SCALE: f64 = InteractionTokens::PRESSED_HOVER_ALPHA_SCALE;
 
 /// Derives the pressed overlay from an authored hover colour.
 ///
@@ -828,7 +673,16 @@ pub fn visible_rgba(value: &TokenValue) -> Option<Rgba> {
 /// theme pack or editor override). Dock-specific legacy colours are kept as
 /// the visual default until a token actually diverges from this baseline.
 pub fn is_default_token(key: &str, is_dark: bool, value: &TokenValue) -> bool {
-    default_palette(is_dark).get(key) == Some(value)
+    // The stock palette is immutable per polarity; rebuilding it per call was
+    // a full BTreeMap allocation on the dock's theme-rebuild path.
+    static DARK: std::sync::OnceLock<TokenMap> = std::sync::OnceLock::new();
+    static LIGHT: std::sync::OnceLock<TokenMap> = std::sync::OnceLock::new();
+    let map = if is_dark {
+        DARK.get_or_init(|| default_palette(true))
+    } else {
+        LIGHT.get_or_init(|| default_palette(false))
+    };
+    map.get(key) == Some(value)
 }
 
 /// Decides Glass / Solid / None / TrueBlack from the effective per-surface opacity.
@@ -870,107 +724,55 @@ fn apply_fill(source: TokenValue, style: SurfaceStyle) -> TokenValue {
     }
 }
 
-fn apply_stroke(source: TokenValue, style: SurfaceStyle) -> TokenValue {
-    if matches!(
-        style.background,
-        SurfaceBackground::None | SurfaceBackground::TrueBlack
-    ) {
-        transparent()
-    } else {
-        source
-    }
-}
-
-fn default_palette(dark: bool) -> TokenMap {
+pub(crate) fn default_palette(dark: bool) -> TokenMap {
     let p = palette(dark);
     let mut map = TokenMap::new();
     let put = |map: &mut TokenMap, key: &str, color: Rgba| {
         map.insert(key.to_owned(), TokenValue::Solid(color));
     };
-    put(
-        &mut map,
-        "AccentBrush",
-        Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2),
-    );
-    put(
-        &mut map,
-        "AccentText",
-        Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),
-    );
-    put(
-        &mut map,
-        "TextPrimary",
-        Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),
-    );
-    put(
-        &mut map,
-        "TextSecondary",
-        Rgba::from_rgb(p.text_secondary.0, p.text_secondary.1, p.text_secondary.2),
-    );
-    put(
-        &mut map,
-        "StrokeFocus",
-        Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2),
-    );
-    put(
-        &mut map,
-        "MenuStroke",
-        Rgba::from_rgb(p.border_rgb.0, p.border_rgb.1, p.border_rgb.2),
-    );
-    put(
-        &mut map,
-        "DockBorderMaterial",
-        Rgba::from_rgb(p.border_rgb.0, p.border_rgb.1, p.border_rgb.2),
-    );
-    put(
-        &mut map,
-        "DockHighlight",
-        Rgba::from_rgb(p.specular_top.0, p.specular_top.1, p.specular_top.2),
-    );
-    put(
-        &mut map,
-        "SettingsBackground",
-        Rgba::from_rgb(p.canvas.0, p.canvas.1, p.canvas.2),
-    );
-    put(
-        &mut map,
-        "SettingsSidebarOverlay",
-        Rgba::from_rgb(p.sidebar.0, p.sidebar.1, p.sidebar.2),
-    );
+    put(&mut map, "AccentBrush", Rgba::from(p.accent));
+    put(&mut map, "AccentText", Rgba::from(p.text_primary));
+    put(&mut map, "TextPrimary", Rgba::from(p.text_primary));
+    put(&mut map, "TextSecondary", Rgba::from(p.text_secondary));
+    put(&mut map, "StrokeFocus", Rgba::from(p.accent));
+    put(&mut map, "MenuStroke", Rgba::from(p.border_rgb));
+    put(&mut map, "DockBorderMaterial", Rgba::from(p.border_rgb));
+    put(&mut map, "DockHighlight", Rgba::from(p.specular_top));
+    put(&mut map, "SettingsBackground", Rgba::from(p.canvas));
+    put(&mut map, "SettingsSidebarOverlay", Rgba::from(p.sidebar));
     put(
         &mut map,
         "WidgetCardHover",
-        Rgba::from_rgb(p.hover.0, p.hover.1, p.hover.2).with_alpha(if dark { 0x22 } else { 0x18 }),
+        Rgba::from(p.hover).with_alpha(InteractionTokens::hover_overlay_alpha(dark)),
     );
     put(
         &mut map,
         "WidgetCardPressed",
-        Rgba::from_rgb(p.hover.0, p.hover.1, p.hover.2).with_alpha(if dark { 0x38 } else { 0x2A }),
+        Rgba::from(p.hover).with_alpha(InteractionTokens::pressed_overlay_alpha(dark)),
     );
     put(&mut map, "SurfaceHover", transparent_color());
-    let dock = Rgba::from_rgb(p.dock_pill.0, p.dock_pill.1, p.dock_pill.2);
     map.insert(
         "DockMaterial".to_owned(),
         TokenValue::Gradient(Gradient::vertical(
-            dock,
-            Rgba::from_rgb(p.canvas.0, p.canvas.1, p.canvas.2),
+            Rgba::from(p.dock_pill),
+            Rgba::from(p.canvas),
         )),
     );
     map.insert(
         "MenuMaterial".to_owned(),
         TokenValue::Gradient(Gradient::vertical(
-            Rgba::from_rgb(p.surface.0, p.surface.1, p.surface.2),
-            Rgba::from_rgb(p.elevated.0, p.elevated.1, p.elevated.2),
+            Rgba::from(p.surface),
+            Rgba::from(p.elevated),
         )),
     );
-    add_reference_editor_defaults(&mut map, dark);
+    add_reference_editor_defaults(&mut map, dark, p);
     map
 }
 
 /// Seeds every reference editor token from `Design/Palettes/{Dark,Light}.xaml` and
 /// `Design/Theme.xaml` so `ThemeManager::resolve()` always has a typed value,
 /// even before a pack or the theme editor overrides it.
-fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool) {
+fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool, p: Palette) {
     let solid = |map: &mut TokenMap, key: &str, hex: &str| {
         if let Some(color) = Rgba::from_hex(hex) {
             map.entry(key.to_owned())
@@ -993,25 +795,25 @@ fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool) {
     solid(map, "SurfacePressed", color("#22FFFFFF", "#16000000"));
     map.entry("DockBackgroundMode".into())
         .or_insert(TokenValue::Mode("Glass".into()));
-    radius(map, "DockRadius", 20);
-    radius(map, "DockInnerRadius", 19);
-    radius(map, "ControlRadius", 12);
-    radius(map, "PopupRadius", 12);
-    radius(map, "WidgetRadius", 12);
-    radius(map, "DockWidgetRadius", 12);
-    radius(map, "DockWidgetActionRadius", 5);
-    radius(map, "WidgetFieldRadius", 7);
-    radius(map, "WidgetQuickActionRadius", 18);
+    // Radius references have one authority: `NineKeys::REFERENCES`. The
+    // theme layer only projects them into typed token values; the concentric
+    // formula and pack overrides stay in `RadiusManager`.
+    for (key, value) in NineKeys::REFERENCES {
+        radius(map, key, value);
+    }
 
     solid(map, "WidgetCard", "#00000000");
     solid(map, "WidgetCardStroke", "#00000000");
-    solid(map, "WidgetAccent", color("#FF2DD4BF", "#FF0D9488"));
+    // Exact palette duplicates stay derived: one authored RGB value.
+    map.entry("WidgetAccent".into())
+        .or_insert(TokenValue::Solid(Rgba::from(p.widget_accent)));
     solid(map, "DockWidgetSurface", color("#38252B34", "#AFFFFFFF"));
     solid(map, "MenuDivider", color("#FF323A48", "#FFE8E8E8"));
     solid(map, "SurfacePopup", color("#F7252B37", "#F7FFFFFF"));
     solid(map, "SettingsControl", color("#FF252B37", "#FFFFFFFF"));
     solid(map, "SettingsControlHover", color("#14FFFFFF", "#0D000000"));
-    solid(map, "WidgetWarning", color("#FFFBBF24", "#FFD97706"));
+    map.entry("WidgetWarning".into())
+        .or_insert(TokenValue::Solid(Rgba::from(p.warning)));
 
     let logo = if dark {
         ["#FF38BDF8", "#FF0284C7", "#FF0369A1"]
@@ -1038,11 +840,11 @@ fn add_reference_editor_defaults(map: &mut TokenMap, dark: bool) {
             end: (1.0, 1.0),
         })
     });
-    add_editor_remainder_defaults(map, dark);
+    add_editor_remainder_defaults(map, dark, p);
 }
 
 /// Defaults for the advanced keys exposed in the reference editor's "Advanced" tab.
-fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool) {
+fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool, p: Palette) {
     let solid = |map: &mut TokenMap, key: &str, hex: &str| {
         if let Some(color) = Rgba::from_hex(hex) {
             map.entry(key.to_owned())
@@ -1058,20 +860,18 @@ fn add_editor_remainder_defaults(map: &mut TokenMap, dark: bool) {
         color("#FFFFFFFF", "#E00F172A"),
     );
     solid(map, "SurfaceDanger", "#FFC43846");
-    solid(map, "WidgetBlue", color("#FFA2C0FF", "#FF1D66D7"));
+    map.entry("WidgetBlue".into())
+        .or_insert(TokenValue::Solid(Rgba::from(p.widget_blue)));
     solid(map, "WidgetIsland", color("#08FFFFFF", "#0A000000"));
     solid(map, "WidgetIslandStroke", color("#10FFFFFF", "#12000000"));
     solid(map, "WidgetSelectedFill", color("#335B92FF", "#262474E9"));
-    solid(
-        map,
-        "WidgetSelectedForeground",
-        color("#FFA2C0FF", "#FF1D66D7"),
-    );
+    map.entry("WidgetSelectedForeground".into())
+        .or_insert(TokenValue::Solid(Rgba::from(p.selected_fg)));
     solid(map, "WidgetSelectedStroke", color("#7891B8FF", "#702C74E9"));
     map.entry("DockSheenRadius".into())
         .or_insert(TokenValue::CornerRadius(CornerRadius {
-            top_left: 19,
-            top_right: 19,
+            top_left: RadiusManager::SHEEN_REFERENCE,
+            top_right: RadiusManager::SHEEN_REFERENCE,
             bottom_right: 0,
             bottom_left: 0,
         }));
@@ -1171,6 +971,8 @@ impl ThemeState {
 }
 
 fn lock() -> std::sync::MutexGuard<'static, ThemeState> {
+    #[cfg(test)]
+    test_counters::record_lock();
     static STATE: std::sync::LazyLock<Mutex<ThemeState>> =
         std::sync::LazyLock::new(|| Mutex::new(ThemeState::default()));
     STATE
@@ -1178,8 +980,271 @@ fn lock() -> std::sync::MutexGuard<'static, ThemeState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn subscribers() -> &'static Mutex<Vec<Sender<ThemeChangedEvent>>> {
-    static SUBSCRIBERS: Mutex<Vec<Sender<ThemeChangedEvent>>> = Mutex::new(Vec::new());
+/// Test-only call counters used to prove the optimization workstreams.
+///
+/// Thread-local so parallel tests cannot pollute each other. Compiled only for
+/// tests: nothing here exists in a release build.
+#[cfg(test)]
+pub(crate) mod test_counters {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOCKS: Cell<usize> = const { Cell::new(0) };
+        static DERIVATIONS: Cell<usize> = const { Cell::new(0) };
+        static MATERIAL_CLONES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn reset() {
+        LOCKS.with(|c| c.set(0));
+        DERIVATIONS.with(|c| c.set(0));
+        MATERIAL_CLONES.with(|c| c.set(0));
+    }
+
+    pub(crate) fn record_lock() {
+        LOCKS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn record_derivation() {
+        DERIVATIONS.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn record_material_clone() {
+        MATERIAL_CLONES.with(|c| c.set(c.get() + 1));
+    }
+
+    pub(crate) fn locks() -> usize {
+        LOCKS.with(Cell::get)
+    }
+
+    pub(crate) fn derivations() -> usize {
+        DERIVATIONS.with(Cell::get)
+    }
+
+    pub(crate) fn material_clones() -> usize {
+        MATERIAL_CLONES.with(Cell::get)
+    }
+}
+
+/// Highest-priority value for `key` across ordered token layers
+/// (lowest priority first).
+pub fn stack_resolve<'a>(layers: &[&'a TokenMap], key: &str) -> Option<&'a TokenValue> {
+    layers.iter().rev().find_map(|layer| layer.get(key))
+}
+
+/// Dock chrome keys hidden when `DockBackgroundMode = None`.
+const DOCK_CHROME_KEYS: [&str; 2] = ["DockBorderMaterial", "DockHighlight"];
+
+/// Whether `key` is dock chrome hidden by the effective background mode.
+pub fn stack_dock_chrome_suppressed(layers: &[&TokenMap], key: &str) -> bool {
+    DOCK_CHROME_KEYS.contains(&key)
+        && matches!(
+            stack_resolve(layers, "DockBackgroundMode"),
+            Some(TokenValue::Mode(mode)) if mode == "None"
+        )
+}
+
+/// Layer-first alias resolution: all keys of a higher layer are considered
+/// before any key of a lower layer, so a manual override of the second alias
+/// beats a pack value of the first. Suppressed groups resolve as transparent.
+pub fn stack_resolve_alias(layers: &[&TokenMap], keys: &[&str]) -> Option<TokenValue> {
+    stack_resolve_alias_impl(layers, keys, false)
+}
+
+/// Like [`stack_resolve_alias`] but skips explicitly transparent values, for
+/// ink roles that cannot render alpha 0.
+pub fn stack_resolve_alias_visible(layers: &[&TokenMap], keys: &[&str]) -> Option<TokenValue> {
+    stack_resolve_alias_impl(layers, keys, true)
+}
+
+fn stack_resolve_alias_impl(
+    layers: &[&TokenMap],
+    keys: &[&str],
+    visible: bool,
+) -> Option<TokenValue> {
+    let mut suppressed = false;
+    for layer in layers.iter().rev() {
+        for key in keys {
+            let Some(value) = layer.get(*key) else {
+                continue;
+            };
+            if stack_dock_chrome_suppressed(layers, key) {
+                suppressed = true;
+                continue;
+            }
+            if visible && token_rgba(value).is_some_and(|color| color.a == 0) {
+                continue;
+            }
+            return Some(value.clone());
+        }
+    }
+    suppressed.then(transparent)
+}
+
+/// Read-only projection of the theme at one instant.
+///
+/// Holds the lock for the duration of one [`read`] closure, so a consumer that
+/// needs many roles (a palette, a chip style) resolves them from one coherent
+/// snapshot instead of re-locking per token. Values interpolate exactly like
+/// the per-call accessors while a transition runs.
+pub struct ThemeReader<'a> {
+    from: &'a ThemeSnapshot,
+    to: &'a ThemeSnapshot,
+    t: Option<f64>,
+}
+
+impl ThemeReader<'_> {
+    fn blend(
+        from: Option<TokenValue>,
+        to: Option<TokenValue>,
+        t: Option<f64>,
+    ) -> Option<TokenValue> {
+        match (from, to, t) {
+            (Some(from), Some(to), Some(t)) => Some(from.interpolate(&to, t)),
+            (from, to, Some(t)) => {
+                if t < 0.5 {
+                    from
+                } else {
+                    to
+                }
+            }
+            (_, to, None) => to,
+        }
+    }
+
+    /// Whether either presented endpoint carries pack/editor customization.
+    pub fn has_customization(&self) -> bool {
+        fn active(state: &ThemeSnapshot) -> bool {
+            !state.pack.is_empty() || !state.overrides.is_empty()
+        }
+        match self.t {
+            Some(_) => active(self.from) || active(self.to),
+            None => active(self.to),
+        }
+    }
+
+    /// Authored value for an alias group from the pack/override layers.
+    pub fn custom(&self, keys: &[&str]) -> Option<TokenValue> {
+        Self::blend(
+            self.from
+                .resolve_alias_in(&[&self.from.pack, &self.from.overrides], keys),
+            self.to
+                .resolve_alias_in(&[&self.to.pack, &self.to.overrides], keys),
+            self.t,
+        )
+    }
+
+    /// Like [`Self::custom`] but skips explicitly transparent candidates.
+    pub fn custom_visible(&self, keys: &[&str]) -> Option<TokenValue> {
+        Self::blend(
+            self.from
+                .resolve_alias_visible_in(&[&self.from.pack, &self.from.overrides], keys),
+            self.to
+                .resolve_alias_visible_in(&[&self.to.pack, &self.to.overrides], keys),
+            self.t,
+        )
+    }
+
+    /// Value from the Windows personalization layer only.
+    pub fn windows(&self, key: &str) -> Option<TokenValue> {
+        Self::blend(
+            self.from.windows.get(key).cloned(),
+            self.to.windows.get(key).cloned(),
+            self.t,
+        )
+    }
+
+    /// Full layered token lookup.
+    pub fn token(&self, key: &str) -> Option<TokenValue> {
+        Self::blend(
+            self.from.resolve(key).cloned(),
+            self.to.resolve(key).cloned(),
+            self.t,
+        )
+    }
+
+    /// Per-surface style (background, opacity, border) at this instant.
+    pub fn style(&self, kind: SurfaceKind) -> SurfaceStyle {
+        match self.t {
+            Some(t) => interpolate_style(self.from.style(kind), self.to.style(kind), t),
+            None => self.to.style(kind),
+        }
+    }
+
+    /// Surface-role fill over the full layer stack.
+    pub fn surface_material(&self, role: SurfaceRole) -> TokenValue {
+        let keys = role.surface_keys();
+        Self::blend(
+            self.from.resolve_alias_in(&self.from.layers(), keys),
+            self.to.resolve_alias_in(&self.to.layers(), keys),
+            self.t,
+        )
+        .unwrap_or_else(|| self.to.brush(keys[0]))
+    }
+}
+
+/// Runs `f` against one coherent theme projection under a single lock.
+///
+/// No GPU work, disk I/O or callbacks may run inside `f`: it holds the global
+/// theme mutex. Keep it to pure lookups.
+pub fn read<R>(f: impl FnOnce(&ThemeReader<'_>) -> R) -> R {
+    let now = std::time::Instant::now();
+    let state = lock();
+    match (state.transition_progress(now), state.transition.as_ref()) {
+        (Some(t), Some(transition)) if t < 1.0 => f(&ThemeReader {
+            from: &transition.from,
+            to: &state.target,
+            t: Some(t),
+        }),
+        _ => f(&ThemeReader {
+            from: &state.target,
+            to: &state.target,
+            t: None,
+        }),
+    }
+}
+
+/// One subscriber's coalescing mailbox: only the latest event is kept and a
+/// single wake token announces it, so a slow consumer cannot grow memory.
+struct Subscriber {
+    latest: Arc<Mutex<Option<ThemeChangedEvent>>>,
+    wake: SyncSender<()>,
+}
+
+/// Receiving end of [`ThemeManager::subscribe`]. Events coalesce: after a slow
+/// consumer wakes up it sees the latest state, not every intermediate one.
+pub struct ThemeEvents {
+    latest: Arc<Mutex<Option<ThemeChangedEvent>>>,
+    wake: Receiver<()>,
+}
+
+impl ThemeEvents {
+    fn take_latest(&self) -> Option<ThemeChangedEvent> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    /// The latest pending event, if any.
+    pub fn try_recv(&self) -> Option<ThemeChangedEvent> {
+        while self.wake.try_recv().is_ok() {}
+        self.take_latest()
+    }
+
+    /// Blocks until an event is pending and returns the latest one; `None`
+    /// once every sender is gone.
+    pub fn recv(&self) -> Option<ThemeChangedEvent> {
+        loop {
+            self.wake.recv().ok()?;
+            if let Some(event) = self.take_latest() {
+                return Some(event);
+            }
+        }
+    }
+}
+
+fn subscribers() -> &'static Mutex<Vec<Subscriber>> {
+    static SUBSCRIBERS: Mutex<Vec<Subscriber>> = Mutex::new(Vec::new());
     &SUBSCRIBERS
 }
 
@@ -1191,7 +1256,30 @@ fn notify(state: &ThemeState, surface: Option<SurfaceKind>) {
         generation: state.generation,
     };
     let mut subs = subscribers().lock().unwrap_or_else(|p| p.into_inner());
-    subs.retain(|tx| tx.send(event.clone()).is_ok());
+    subs.retain(|sub| {
+        *sub.latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(event.clone());
+        // A full wake channel already has a token pending, which covers this
+        // event too; only a dropped receiver prunes the subscriber.
+        !matches!(sub.wake.try_send(()), Err(TrySendError::Disconnected(())))
+    });
+}
+
+/// Coherent answers to the theme questions consumers ask within one frame.
+///
+/// Reading them together takes the global theme lock once instead of once per
+/// query; each field equals what [`ThemeManager::generation`],
+/// [`ThemeManager::theme_transition_active`] and
+/// [`ThemeManager::theme_transition_exists`] would return individually.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThemeStatus {
+    /// Generation of the last applied theme change.
+    pub generation: u64,
+    /// A transition is running (its eased progress is still below 1.0).
+    pub transition_active: bool,
+    /// A transition record exists, running or already expired.
+    pub transition_exists: bool,
 }
 
 /// Theme manager with four independent surface styles and layered overrides.
@@ -1199,13 +1287,21 @@ pub struct ThemeManager;
 
 impl ThemeManager {
     /// Subscribes to rebuilt-theme notifications; dropped receivers are pruned automatically.
-    pub fn subscribe() -> Receiver<ThemeChangedEvent> {
-        let (tx, rx) = mpsc::channel();
+    /// Each subscriber keeps only the latest pending event.
+    pub fn subscribe() -> ThemeEvents {
+        let latest = Arc::new(Mutex::new(None));
+        let (wake, receiver) = mpsc::sync_channel(1);
         subscribers()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(tx);
-        rx
+            .push(Subscriber {
+                latest: Arc::clone(&latest),
+                wake,
+            });
+        ThemeEvents {
+            latest,
+            wake: receiver,
+        }
     }
 
     pub fn effective_theme() -> AppTheme {
@@ -1238,6 +1334,22 @@ impl ThemeManager {
     /// a final repaint.
     pub fn theme_transition_exists() -> bool {
         lock().transition.is_some()
+    }
+
+    /// Generation and transition state read together under one lock.
+    ///
+    /// Per-frame consumers need several of these facts at once; one snapshot
+    /// keeps them coherent and replaces a lock per query.
+    pub fn status() -> ThemeStatus {
+        let now = std::time::Instant::now();
+        let state = lock();
+        ThemeStatus {
+            generation: state.generation,
+            transition_active: state
+                .transition_progress(now)
+                .is_some_and(|progress| progress < 1.0),
+            transition_exists: state.transition.is_some(),
+        }
     }
 
     /// Aborts a running transition immediately, leaving the target snapshot
@@ -1281,7 +1393,6 @@ impl ThemeManager {
             state.settings_opacity = state.style(SurfaceKind::Settings).opacity;
             state.initialized = true;
             state.generation = state.generation.wrapping_add(1);
-            state.refresh_radii();
             state.rebuild_all();
         }
         Self::notify_all();
@@ -1554,14 +1665,23 @@ impl ThemeManager {
     }
 
     /// Materials produced for a surface by the latest rebuild.
-    pub fn materials(kind: SurfaceKind) -> SurfaceMaterials {
+    pub fn materials(kind: SurfaceKind) -> Arc<SurfaceMaterials> {
         let now = std::time::Instant::now();
         lock().presented(now, |from, to, t| {
-            let from = from.generated.get(&kind).cloned().unwrap_or_default();
-            let to = to.generated.get(&kind).cloned().unwrap_or_default();
+            let from = from.generated.get(&kind);
+            let to = to.generated.get(&kind);
             match t {
-                Some(t) => interpolate_materials(&from, &to, t),
-                None => to,
+                Some(t) => {
+                    #[cfg(test)]
+                    test_counters::record_material_clone();
+                    let fallback = SurfaceMaterials::default();
+                    Arc::new(interpolate_materials(
+                        from.map_or(&fallback, |m| m.as_ref()),
+                        to.map_or(&fallback, |m| m.as_ref()),
+                        t,
+                    ))
+                }
+                None => to.cloned().unwrap_or_default(),
             }
         })
     }
@@ -1639,7 +1759,6 @@ pub fn apply_token_overrides(values: TokenMap) {
         let mut state = lock();
         state.transition = None;
         state.overrides = values;
-        state.refresh_radii();
         state.generation = state.generation.wrapping_add(1);
         state.rebuild_all();
     }
@@ -1657,6 +1776,15 @@ pub fn apply_pack_tokens_to_palette(tokens: impl Borrow<TokenMap>) {
         state.set_pack(tokens.clone());
     }
     ThemeManager::notify_all();
+}
+
+/// Whether `palette` differs from the Windows layer currently resolved.
+///
+/// Personalization broadcasts arrive for many reasons; this lets a caller skip
+/// a full theme reload unless the accent/neutral ramp actually changed, even
+/// when the light/dark polarity did not.
+pub fn windows_palette_differs(palette: &windows_palette::WindowsPalette) -> bool {
+    lock().windows != *palette.tokens()
 }
 
 /// Returns `true` whenever `ThemeManager` currently has non-empty theme-pack
@@ -1880,24 +2008,6 @@ pub fn resolve_custom_surface(role: SurfaceRole) -> Option<TokenValue> {
     resolve_custom_token_alias(role.surface_keys())
 }
 
-/// Resolves a token strictly from the `windows` palette layer.
-pub(crate) fn resolve_windows_token(key: &str) -> Option<TokenValue> {
-    let now = std::time::Instant::now();
-    lock().presented(now, |from, to, t| match t {
-        Some(t) => match (from.windows.get(key), to.windows.get(key)) {
-            (Some(from), Some(to)) => Some(from.interpolate(to, t)),
-            (from, to) => {
-                if t < 0.5 {
-                    from.cloned()
-                } else {
-                    to.cloned()
-                }
-            }
-        },
-        None => to.windows.get(key).cloned(),
-    })
-}
-
 /// Authoritatively synchronizes `ThemeManager`, the Windows accent palette
 /// layer, the active theme pack's widget tokens, and saved manual token
 /// overrides from `settings`.
@@ -1985,7 +2095,6 @@ fn sync_snapshot(settings: &DockSettings, animate: bool) {
         state.overrides = overrides;
         state.initialized = true;
         state.generation = state.generation.wrapping_add(1);
-        state.refresh_radii();
         state.rebuild_all();
         // Only touch the transition when this commit has a reason to: a
         // second dock handling the same reload (`source_changed == false`)
@@ -2005,6 +2114,104 @@ fn sync_snapshot(settings: &DockSettings, animate: bool) {
     }
 }
 
+/// File identity for the theme-pack cache: the exact file contents.
+///
+/// `mtime + length` was not sufficient: an atomic replace with the same length
+/// inside the filesystem timestamp granularity was served stale (reproduced by
+/// a test). Comparing the bytes detects deletion, rename, atomic replace and
+/// rapid updates exactly. The files are small (a few KiB), so the read is cheap;
+/// the expensive JSON parse and token resolution stay cached.
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    bytes: Option<Vec<u8>>,
+}
+
+fn file_stamp(path: &std::path::Path) -> FileStamp {
+    FileStamp {
+        bytes: std::fs::read(path).ok(),
+    }
+}
+
+struct PackCacheEntry {
+    id: String,
+    variant: AppTheme,
+    manifest: FileStamp,
+    widgets: FileStamp,
+    tokens: TokenMap,
+}
+
+/// One-entry cache for the active pack: bounded by construction and keyed by
+/// everything that changes its resolved tokens.
+static PACK_CACHE: Mutex<Option<PackCacheEntry>> = Mutex::new(None);
+
+/// Last reported pack error, so a broken pack logs once instead of per sync.
+static LAST_PACK_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn report_pack_error(message: String) {
+    let should_log = {
+        let mut last = LAST_PACK_ERROR
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last.as_deref() == Some(message.as_str()) {
+            false
+        } else {
+            *last = Some(message.clone());
+            true
+        }
+    };
+    if should_log {
+        opentaskbar_core::log::warn(message);
+    }
+}
+
+/// Resolved widget tokens for one pack, reusing the last parse when the id,
+/// variant and both file stamps are unchanged. The caller owns `root` so this
+/// stays testable without the real user profile.
+fn pack_tokens_cached(root: &std::path::Path, id: &str, effective: AppTheme) -> TokenMap {
+    let dir = root.join(id);
+    let manifest = file_stamp(&dir.join(crate::theme_packs::MANIFEST_FILE_NAME));
+    let widgets = file_stamp(
+        &dir.join(crate::theme_packs::WIDGET_FOLDER)
+            .join("pack.json"),
+    );
+    if let Ok(cache) = PACK_CACHE.lock()
+        && let Some(entry) = cache.as_ref()
+        && entry.id == id
+        && entry.variant == effective
+        && entry.manifest == manifest
+        && entry.widgets == widgets
+    {
+        return entry.tokens.clone();
+    }
+    let tokens = match crate::theme_packs::ThemePack::load(&dir) {
+        Ok(pack) => {
+            if !pack.problems.is_empty() {
+                report_pack_error(format!(
+                    "Theme '{id}' loaded with problems: {}",
+                    pack.problems.join("; ")
+                ));
+            }
+            crate::theme_packs::widgets_override(&pack, effective)
+        }
+        Err(error) => {
+            if manifest.bytes.is_some() || widgets.bytes.is_some() {
+                report_pack_error(format!("Theme '{id}' could not be loaded: {error}"));
+            }
+            TokenMap::new()
+        }
+    };
+    if let Ok(mut cache) = PACK_CACHE.lock() {
+        *cache = Some(PackCacheEntry {
+            id: id.to_owned(),
+            variant: effective,
+            manifest,
+            widgets,
+            tokens: tokens.clone(),
+        });
+    }
+    tokens
+}
+
 /// Widget tokens of the active theme pack, or an empty map when no pack (or an
 /// invalid/missing one) is selected. Installs bundled packs on demand.
 fn active_pack_tokens(settings: &DockSettings, effective: AppTheme) -> TokenMap {
@@ -2012,13 +2219,13 @@ fn active_pack_tokens(settings: &DockSettings, effective: AppTheme) -> TokenMap 
     if id.is_empty() || !crate::theme_packs::is_safe_id(id) {
         return TokenMap::new();
     }
-    let dir = opentaskbar_core::paths::theme_root().join(id);
-    if !dir.is_dir() && crate::theme_packs::is_built_in_theme(id) {
-        let _ = crate::theme_packs::install_bundled();
+    let root = opentaskbar_core::paths::theme_root();
+    if crate::theme_packs::is_built_in_theme(id)
+        && let Err(error) = crate::theme_packs::install_bundled()
+    {
+        report_pack_error(format!("Bundled themes could not be installed: {error}"));
     }
-    crate::theme_packs::ThemePack::load(&dir)
-        .map(|pack| crate::theme_packs::widgets_override(&pack, effective))
-        .unwrap_or_default()
+    pack_tokens_cached(&root, id, effective)
 }
 
 /// OS `SPI_GETCLIENTAREAANIMATION` preference, read directly here so the design
@@ -2085,7 +2292,18 @@ pub fn token_overrides_from_json(map: &serde_json::Map<String, Value>) -> TokenM
             _ => None,
         };
         if let Some(token) = token {
-            out.insert(key.clone(), token);
+            // Canonical spelling wins; non-canonical variants only fill gaps.
+            let canonical = super::tokens::canonical_editor_key(key).unwrap_or(key);
+            match out.entry(canonical.to_owned()) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if key == canonical {
+                        entry.insert(token);
+                    }
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(token);
+                }
+            }
         }
     }
     out
@@ -2206,7 +2424,10 @@ impl ThemeSnapshot {
             radii: self.radii.clone(),
         };
         clone.styles.insert(kind, style);
-        clone.build(kind)
+        let tokens = Arc::new(clone.editor_tokens());
+        clone.radii = RadiusManager::from_tokens(&tokens);
+        let radii = Arc::new(clone.radii.rebuild());
+        clone.build(kind, &tokens, &radii)
     }
 }
 

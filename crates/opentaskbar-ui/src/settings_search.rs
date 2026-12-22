@@ -105,7 +105,7 @@ impl SettingsPage {
     }
 
     pub fn title(self) -> String {
-        loc::t(self.entry().1)
+        loc::t(self.entry().1).to_owned()
     }
 
     pub fn icon(self) -> opentaskbar_design::icons::AppIcon {
@@ -117,7 +117,7 @@ impl SettingsPage {
     }
 
     pub fn description(self) -> String {
-        loc::t(self.entry().3)
+        loc::t(self.entry().3).to_owned()
     }
 }
 
@@ -126,10 +126,10 @@ pub struct SettingsSearchEntry {
     pub page: SettingsPage,
     pub title: String,
     pub section: String,
-    pub keywords: &'static str,
-    pub widget_filter: Option<&'static str>,
+    pub keywords: String,
+    pub widget_filter: Option<String>,
     /// Widget card to auto-expand when jumping to a per-widget inline setting.
-    pub expand_widget: Option<&'static str>,
+    pub expand_widget: Option<String>,
     /// Stable id of the rendered row/card. Defaults to the locale key of `title` and can be
     /// overridden when the same label appears in more than one section.
     pub row_id: String,
@@ -150,9 +150,9 @@ impl SettingsSearchEntry {
     ) -> Self {
         Self {
             page,
-            title: loc::t(title_key),
-            section: loc::t(section_key),
-            keywords,
+            title: loc::t(title_key).to_owned(),
+            section: loc::t(section_key).to_owned(),
+            keywords: keywords.to_owned(),
             widget_filter: None,
             expand_widget: None,
             row_id: row_id.to_owned(),
@@ -168,11 +168,11 @@ impl SettingsSearchEntry {
     ) -> Self {
         Self {
             page: SettingsPage::Widgets,
-            title: loc::t(title_key),
-            section: loc::t(section_key),
-            keywords,
-            widget_filter: Some("All"),
-            expand_widget: Some(widget_id),
+            title: loc::t(title_key).to_owned(),
+            section: loc::t(section_key).to_owned(),
+            keywords: keywords.to_owned(),
+            widget_filter: Some("All".to_owned()),
+            expand_widget: Some(widget_id.to_owned()),
             row_id: row_id.to_owned(),
         }
     }
@@ -182,9 +182,9 @@ impl SettingsSearchEntry {
 /// by the caller (the app's widget registry) so this crate stays free of
 /// app-widget internals; `name`/`category_label` are already localized.
 pub struct SearchWidgetRef {
-    pub id: &'static str,
+    pub id: String,
     pub name: String,
-    pub category: &'static str,
+    pub category: String,
     pub category_label: String,
 }
 
@@ -1579,21 +1579,23 @@ pub fn catalog(
     }
 
     for widget in widgets {
-        let keywords = match widget.id {
+        let keywords = match widget.id.as_str() {
             "brightness" => {
                 "brightness monitorian ddc ci screen backlight display dimmer sun unison link"
+                    .to_owned()
             }
             "powermode" => {
                 "power mode plan efficiency balanced performance battery plugged ac dc gauge"
+                    .to_owned()
             }
-            other => other,
+            other => other.to_owned(),
         };
         entries.push(SettingsSearchEntry {
             page: SettingsPage::Widgets,
             title: widget.name.clone(),
             section: widget.category_label.clone(),
             keywords,
-            widget_filter: Some(widget.category),
+            widget_filter: Some(widget.category.clone()),
             expand_widget: None,
             row_id: format!("widget-{}", widget.id),
         });
@@ -1648,7 +1650,7 @@ fn search_entries<'a>(
             normalize_into(id, &mut haystack);
         }
         haystack.push(' ');
-        normalize_into(entry.keywords, &mut haystack);
+        normalize_into(&entry.keywords, &mut haystack);
         // Localized synonyms for the frequent English keyword terms, so a
         // query in the active language also matches synonym-only terms.
         expanded.clear();

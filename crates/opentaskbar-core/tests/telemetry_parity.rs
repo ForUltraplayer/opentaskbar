@@ -15,11 +15,34 @@
     )
 )]
 
-use opentaskbar_core::i18n;
+use opentaskbar_core::i18n::{self, StrTranslationExt as _};
 
 const LANGS: &[&str] = &[
-    "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
-    "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
+    "ar",
+    "bg-BG",
+    "de-DE",
+    "en-US",
+    "es-ES",
+    "fr-FR",
+    "hi-IN",
+    "id-ID",
+    "it-IT",
+    "ja-JP",
+    "ko-KR",
+    "nl-NL",
+    "pl-PL",
+    "pt-BR",
+    "ru-RU",
+    "si-LK",
+    "sr-Cyrl-RS",
+    "sr-Latn-RS",
+    "sv-SE",
+    "ta-LK",
+    "tr-TR",
+    "uk-UA",
+    "yue-Hant-HK",
+    "zh-CN",
+    "zh-TW",
 ];
 
 const AI_KEYS: &[&str] = &[
@@ -135,7 +158,7 @@ const FEATURE_KEYS: &[&str] = &[
 fn every_ai_usage_label_exists_in_every_locale() {
     for tag in LANGS {
         for key in AI_KEYS {
-            assert_ne!(i18n::tr(tag, key), *key, "{tag} missing AI key {key}");
+            assert_ne!(i18n::t(key.locale(tag)), *key, "{tag} missing AI key {key}");
         }
     }
 }
@@ -144,7 +167,11 @@ fn every_ai_usage_label_exists_in_every_locale() {
 fn every_new_feature_label_exists_in_every_locale() {
     for tag in LANGS {
         for key in FEATURE_KEYS {
-            assert_ne!(i18n::tr(tag, key), *key, "{tag} missing feature key {key}");
+            assert_ne!(
+                i18n::t(key.locale(tag)),
+                *key,
+                "{tag} missing feature key {key}"
+            );
         }
     }
 }
@@ -152,8 +179,8 @@ fn every_new_feature_label_exists_in_every_locale() {
 #[test]
 fn formatted_labels_keep_their_placeholders_replaceable() {
     for tag in LANGS {
-        let formatted = i18n::tr(tag, "PrayerRemaining").replace("{0}", "15");
-        // All 15 tags are valid, so the localized template must be substituted.
+        let formatted = i18n::t("PrayerRemaining".locale(tag)).replace("{0}", "15");
+        // Every listed tag is valid, so the localized template must be substituted.
         assert!(formatted.contains("15"), "{tag}: {formatted}");
         assert!(!formatted.contains("{0}"), "{tag}: {formatted}");
     }
@@ -162,7 +189,7 @@ fn formatted_labels_keep_their_placeholders_replaceable() {
 #[test]
 fn prayer_reminder_templates_keep_their_placeholders_replaceable() {
     for tag in LANGS {
-        let formatted = i18n::tr(tag, "PrayerReminderTitleLead")
+        let formatted = i18n::t("PrayerReminderTitleLead".locale(tag))
             .replace("{0}", "Asr")
             .replace("{1}", "5");
         assert!(formatted.contains("Asr"), "{tag}: {formatted}");
@@ -171,7 +198,7 @@ fn prayer_reminder_templates_keep_their_placeholders_replaceable() {
             !formatted.contains("{0}") && !formatted.contains("{1}"),
             "{tag}: {formatted}"
         );
-        let remaining = i18n::tr(tag, "PrayerRemaining").replace("{0}", "42");
+        let remaining = i18n::t("PrayerRemaining".locale(tag)).replace("{0}", "42");
         assert!(
             remaining.contains("42") && !remaining.contains("{0}"),
             "{tag}: {remaining}"
@@ -199,7 +226,7 @@ fn locale_key_counts_stay_at_the_contract_value() {
 
 #[test]
 fn unsupported_cultures_fall_back_without_panicking() {
-    assert_eq!(i18n::tr("xx-YY", "Settings"), "Settings");
+    assert_eq!(i18n::t("Settings".locale("xx-YY")), "Settings");
     assert_eq!(i18n::key_count("xx-YY"), 0);
     assert_eq!(i18n::keys("xx-YY"), [] as [std::string::String; 0]);
 }

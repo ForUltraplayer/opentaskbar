@@ -666,12 +666,8 @@ pub fn is_stack_visible_file(name: &str) -> bool {
 // Auto-hide / hover / keyboard policy helpers.
 // ---------------------------------------------------------------------------
 
-/// `CubicEase.EaseOut` / `EaseInOut` as plain functions.
-/// `t` is clamped to `0..=1`; NaN counts as the start of the animation.
-pub fn cubic_ease_out(t: f32) -> f32 {
-    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-    1.0 - (1.0 - t).powi(3)
-}
+/// Shared `CubicEase.EaseOut` curve re-exported from `opentaskbar_design::tokens`.
+pub use opentaskbar_design::tokens::cubic_ease_out;
 
 #[cfg(test)]
 pub fn cubic_ease_in_out(t: f32) -> f32 {

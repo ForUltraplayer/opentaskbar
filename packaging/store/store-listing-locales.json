@@ -1,0 +1,374 @@
+{
+  "_meta": {
+    "status": "draft-not-uploaded-to-partner-center",
+    "note": "Repository-managed Microsoft Store listing metadata for Partner Center review. Copy the fields into the CSV exported from Partner Center before importing; this JSON is not itself an import file. Live Partner Center listings have NOT been modified.",
+    "default_language": "en-us",
+    "store_language_notes": {
+      "ta-in": "Used in place of ta-LK because Microsoft Store lists ta and ta-in as supported Tamil package/listing codes; ta-LK is not a Store-supported code.",
+      "zh-hk": "Store code for Chinese (Traditional, Hong Kong); maps to the in-app Cantonese (yue-Hant-HK) catalog.",
+      "ar": "Modern Standard Arabic; RTL.",
+      "sr-cyrl-rs": "Serbian in Cyrillic script (the in-app default Serbian script).",
+      "sr-latn-rs": "Serbian in Latin script."
+    },
+    "locale_mapping": {
+      "en-us": "en-US",
+      "ar": "ar",
+      "bg-bg": "bg-BG",
+      "de-de": "de-DE",
+      "es-es": "es-ES",
+      "fr-fr": "fr-FR",
+      "hi-in": "hi-IN",
+      "id-id": "id-ID",
+      "it-it": "it-IT",
+      "ja-jp": "ja-JP",
+      "ko-kr": "ko-KR",
+      "nl-nl": "nl-NL",
+      "pl-pl": "pl-PL",
+      "pt-br": "pt-BR",
+      "ru-ru": "ru-RU",
+      "si-lk": "si-LK",
+      "sr-cyrl-rs": "sr-Cyrl-RS",
+      "sr-latn-rs": "sr-Latn-RS",
+      "sv-se": "sv-SE",
+      "ta-in": "ta-LK",
+      "tr-tr": "tr-TR",
+      "uk-ua": "uk-UA",
+      "zh-hk": "yue-Hant-HK",
+      "zh-cn": "zh-CN",
+      "zh-tw": "zh-TW"
+    }
+  },
+  "supported_languages": [
+    "en-us", "ar", "bg-bg", "de-de", "es-es", "fr-fr", "hi-in", "id-id",
+    "it-it", "ja-jp", "ko-kr", "nl-nl", "pl-pl", "pt-br", "ru-ru", "si-lk",
+    "sr-cyrl-rs", "sr-latn-rs", "sv-se", "ta-in", "tr-tr", "uk-ua", "zh-hk",
+    "zh-cn", "zh-tw"
+  ],
+  "listings": {
+    "en-us": {
+      "title": "OpenTaskbar",
+      "short_description": "A lightweight, customizable floating dock, taskbar replacement, and widget shell for Windows.",
+      "description": "OpenTaskbar brings a fast, native DirectComposition floating dock, optional Windows taskbar replacement, Dynamic Island overlays, customizable widgets, and a modern Settings experience to Windows 10 and 11.",
+      "features": [
+        "Native DirectComposition rendering with low idle resource usage",
+        "25 interface languages including right-to-left Arabic support",
+        "Built-in widgets for clock, weather, calendar, media, battery, system stats, notes, and developer tools",
+        "Customizable dock edge, themes, glass optical effects, app groups, and multi-monitor profiles"
+      ],
+      "keywords": ["dock", "taskbar", "widgets", "windows", "launcher", "dynamic island", "multilingual"],
+      "release_notes": "Localization Engine V2 with zero-allocation runtime lookups, CLDR plural rules, improved Unicode/grapheme editing, expanded RTL layout support, and catalog quality fixes."
+    },
+    "tr-tr": {
+      "title": "OpenTaskbar",
+      "short_description": "Windows için hafif, özelleştirilebilir yüzen dock, görev çubuğu alternatifi ve widget kabuğu.",
+      "description": "OpenTaskbar; Windows 10 ve 11 için hızlı ve yerel DirectComposition tabanlı yüzen dock, isteğe bağlı görev çubuğu değiştirme, Dinamik Ada katmanları, özelleştirilebilir widget'ler ve modern Ayarlar arayüzü sunar.",
+      "features": [
+        "Düşük boşta kaynak kullanımıyla yerel DirectComposition çizimi",
+        "Sağdan sola Arapça desteği dahil 25 arayüz dili",
+        "Saat, hava durumu, takvim, medya, pil, sistem istatistikleri, notlar ve geliştirici araçları için yerleşik widget'ler",
+        "Özelleştirilebilir dock kenarı, temalar, cam efektleri, uygulama grupları ve çoklu ekran profilleri"
+      ],
+      "keywords": ["dock", "görev çubuğu", "widget", "windows", "başlatıcı", "dynamic island", "çok dilli"],
+      "release_notes": "Sıfır bellek ayırmalı Yerelleştirme Motoru V2, CLDR çoğul kuralları, geliştirilmiş Unicode/grafem düzenleme, genişletilmiş RTL düzen desteği ve katalog düzeltmeleri."
+    },
+    "ar": {
+      "title": "OpenTaskbar",
+      "short_description": "شريط إرساء عائم خفيف الوزن وقابل للتخصيص وبديل لشريط المهام مع أدوات ذكية لنظام Windows.",
+      "description": "يوفر OpenTaskbar شريط إرساء عائم سريع يعمل بتقنية DirectComposition، وخيار استبدال شريط مهام Windows، وتراكبات الجزيرة الديناميكية، وأدوات قابلة للتخصيص، وتجربة إعدادات حديثة لنظامي Windows 10 و11.",
+      "features": [
+        "عرض أصلي عبر DirectComposition باستهلاك منخفض للموارد أثناء الخمول",
+        "25 لغة للواجهة تتضمن دعم الكتابة من اليمين إلى اليسار للغة العربية",
+        "أدوات مدمجة للساعة والطقس والتقويم والوسائط والبطارية وإحصائيات النظام والملاحظات وأدوات المطورين",
+        "حافة شريط إرساء وسمات وتأثيرات زجاجية ومجموعات تطبيقات وملفات تعريف متعددة الشاشات قابلة للتخصيص"
+      ],
+      "keywords": ["شريط إرساء", "شريط مهام", "أدوات", "windows", "سطح المكتب", "عربي"],
+      "release_notes": "محرك التوطين V2 مع بحث أثناء التشغيل دون تخصيص ذاكرة، وقواعد الجمع CLDR، وتحسين معالجة Unicode/المقاطع الرسومية، وتوسيع دعم RTL، وإصلاحات في جودة الكتالوجات."
+    },
+    "de-de": {
+      "title": "OpenTaskbar",
+      "short_description": "Ein leichtgewichtiges, anpassbares schwebendes Dock, Taskleisten-Ersatz und Widget-Shell für Windows.",
+      "description": "OpenTaskbar bringt ein schnelles, natives DirectComposition-Dock, optionalen Ersatz für die Windows-Taskleiste, Dynamic-Island-Overlays, anpassbare Widgets und eine moderne Einstellungen-Oberfläche auf Windows 10 und 11.",
+      "features": [
+        "Natives DirectComposition-Rendering mit geringem Ressourcenverbrauch im Leerlauf",
+        "25 Sprachen für die Oberfläche inklusive Rechts-nach-links-Unterstützung für Arabisch",
+        "Integrierte Widgets für Uhr, Wetter, Kalender, Medien, Akku, Systemwerte, Notizen und Entwicklertools",
+        "Anpassbarer Dock-Rand, Designs, Glaseffekte, App-Gruppen und Multi-Monitor-Profile"
+      ],
+      "keywords": ["dock", "taskleiste", "widgets", "windows", "launcher"],
+      "release_notes": "Lokalisierungs-Engine V2 mit allokationsfreien Laufzeit-Lookups, CLDR-Pluralregeln, verbesserter Unicode-/Graphem-Bearbeitung, erweiterter RTL-Unterstützung und Korrekturen in den Sprachkatalogen."
+    },
+    "es-es": {
+      "title": "OpenTaskbar",
+      "short_description": "Un dock flotante ligero y personalizable, alternativa a la barra de tareas y contenedor de widgets para Windows.",
+      "description": "OpenTaskbar ofrece un dock flotante nativo con DirectComposition, sustitución opcional de la barra de tareas de Windows, superposiciones Dynamic Island, widgets personalizables y una experiencia de configuración moderna en Windows 10 y 11.",
+      "features": [
+        "Renderizado nativo DirectComposition con bajo consumo en reposo",
+        "25 idiomas de interfaz con soporte RTL para árabe",
+        "Widgets integrados de reloj, tiempo, calendario, multimedia, batería, estadísticas del sistema, notas y herramientas de desarrollo",
+        "Borde del dock, temas, efectos de cristal, grupos de apps y perfiles multimonitor personalizables"
+      ],
+      "keywords": ["dock", "barra de tareas", "widgets", "windows", "lanzador"],
+      "release_notes": "Motor de localización V2 con búsquedas en tiempo de ejecución sin asignaciones, reglas de plural CLDR, edición de Unicode/grafemas mejorada, soporte RTL ampliado y correcciones de calidad en los catálogos."
+    },
+    "fr-fr": {
+      "title": "OpenTaskbar",
+      "short_description": "Un dock flottant léger et personnalisable, remplacement de la barre des tâches et interface de widgets pour Windows.",
+      "description": "OpenTaskbar apporte un dock flottant natif DirectComposition, le remplacement optionnel de la barre des tâches Windows, des superpositions Dynamic Island, des widgets personnalisables et une interface de paramètres moderne sur Windows 10 et 11.",
+      "features": [
+        "Rendu natif DirectComposition à faible consommation au repos",
+        "25 langues d'interface dont la prise en charge arabe de droite à gauche",
+        "Widgets intégrés pour horloge, météo, calendrier, médias, batterie, système, notes et outils de développement",
+        "Bord du dock, thèmes, effets de verre, groupes d'applications et profils multi-écrans personnalisables"
+      ],
+      "keywords": ["dock", "barre des tâches", "widgets", "windows", "lanceur"],
+      "release_notes": "Moteur de localisation V2 avec recherches à l'exécution sans allocation, règles de pluriel CLDR, édition Unicode/graphèmes améliorée, prise en charge RTL élargie et corrections des catalogues."
+    },
+    "ja-jp": {
+      "title": "OpenTaskbar",
+      "short_description": "Windows 向けの軽量でカスタマイズ可能なフローティングドック、タスクバー代替、ウィジェットシェル。",
+      "description": "OpenTaskbar は Windows 10/11 向けに高速なネイティブ DirectComposition ドック、タスクバー置換オプション、Dynamic Island オーバーレイ、カスタマイズ可能なウィジェット、モダンな設定画面を提供します。",
+      "features": [
+        "アイドル時の負荷を抑えたネイティブ DirectComposition 描画",
+        "アラビア語の RTL 表示を含む 25 言語に対応",
+        "時計、天気、カレンダー、メディア、バッテリー、システム統計、メモ、開発者ツールなどのウィジェットを内蔵",
+        "ドックの配置先（画面端）、テーマ、ガラス効果、アプリグループ、マルチモニタープロファイルをカスタマイズ可能"
+      ],
+      "keywords": ["ドック", "タスクバー", "ウィジェット", "windows", "ランチャー"],
+      "release_notes": "ゼロアロケーションの実行時ルックアップを備えたローカライゼーションエンジン V2、CLDR 複数形規則、Unicode/書記素編集の改善、RTL レイアウト対応の拡張、カタログ品質の修正。"
+    },
+    "zh-cn": {
+      "title": "OpenTaskbar",
+      "short_description": "适用于 Windows 的轻量、可自定义悬浮程序坞、任务栏替代方案与小组件外壳。",
+      "description": "OpenTaskbar 为 Windows 10 和 11 带来基于 DirectComposition 的高性能原生程序坞、可选任务栏替换、灵动岛浮层、可自定义小组件与现代化设置界面。",
+      "features": [
+        "原生 DirectComposition 渲染，空闲资源占用极低",
+        "支持包括阿拉伯语 RTL 在内的 25 种界面语言",
+        "内置时钟、天气、日历、媒体、电池、系统监控、便签与开发者工具小组件",
+        "支持自定义停靠边缘、主题、玻璃效果、应用分组与多显示器配置"
+      ],
+      "keywords": ["程序坞", "任务栏", "小组件", "windows", "启动器"],
+      "release_notes": "本地化引擎 V2、CLDR 复数规则、Unicode/字素编辑改进、RTL 布局支持扩展与语言库质量修正。"
+    },
+    "zh-tw": {
+      "title": "OpenTaskbar",
+      "short_description": "適用於 Windows 的輕量、可自訂浮動 Dock、工作列替代方案與小工具殼層。",
+      "description": "OpenTaskbar 為 Windows 10 與 11 帶來基於 DirectComposition 的高速原生 Dock、可選工作列替換、動態島浮層、可自訂小工具與現代化設定體驗。",
+      "features": [
+        "原生 DirectComposition 繪製，閒置資源佔用極低",
+        "支援包含阿拉伯語 RTL 在內的 25 種介面語言",
+        "內建時鐘、天氣、行事曆、媒體、電池、系統監控、便條與開發者工具小工具",
+        "可自訂停靠邊緣、主題、玻璃效果、應用程式群組與多螢幕設定檔"
+      ],
+      "keywords": ["dock", "工作列", "小工具", "windows", "啟動器"],
+      "release_notes": "本地化引擎 V2、CLDR 複數規則、Unicode/字素編輯改進、RTL 版面支援擴充與語言檔品質修正。"
+    },
+    "zh-hk": {
+      "title": "OpenTaskbar",
+      "short_description": "專為 Windows 設計嘅輕量、可自訂浮動 Dock、工作列替代同小工具殼層。",
+      "description": "OpenTaskbar 為 Windows 10 同 11 帶嚟原生 DirectComposition 高速 Dock、可選工作列替換、動態島浮層、可自訂小工具同現代化設定介面。",
+      "features": [
+        "原生 DirectComposition 繪製，閒置資源佔用低",
+        "支援包括阿拉伯文 RTL 在內嘅 25 種介面語言",
+        "內建時鐘、天氣、日曆、媒體、電量、系統監控、便條同開發者工具小工具",
+        "可自訂停靠邊緣、主題、玻璃效果、應用程式群組同多螢幕設定檔"
+      ],
+      "keywords": ["dock", "工作列", "小工具", "windows", "啟動器"],
+      "release_notes": "本地化引擎 V2、CLDR 複數規則、Unicode/字素編輯改進、RTL 版面支援擴充同語言檔品質修正。"
+    },
+    "bg-bg": {
+      "title": "OpenTaskbar",
+      "short_description": "Лек, персонализируем плаващ док, замяна на лентата на задачите и обвивка за приспособления за Windows.",
+      "description": "OpenTaskbar предлага бърз нативен плаващ док с DirectComposition, незадължителна замяна на лентата на задачите в Windows, слоеве Dynamic Island, персонализируеми приспособления и модерни настройки за Windows 10 и 11.",
+      "features": [
+        "Нативно изобразяване с DirectComposition и нисък разход на ресурси в режим на готовност",
+        "25 езика на интерфейса, включително поддръжка на арабски отдясно наляво",
+        "Вградени приспособления за часовник, време, календар, медии, батерия, системни показатели, бележки и инструменти за разработчици",
+        "Персонализируем ръб на дока, теми, стъклени оптични ефекти, групи приложения и профили за няколко монитора"
+      ],
+      "keywords": ["док", "лента на задачите", "приспособления", "windows", "лаунчер", "dynamic island", "многоезичен"],
+      "release_notes": "Двигател за локализация V2 с търсене по време на изпълнение без алокации, правила за множествено число на CLDR, подобрено редактиране на Unicode/графеми, разширена поддръжка на RTL оформление и поправки на качеството в каталозите."
+    },
+    "hi-in": {
+      "title": "OpenTaskbar",
+      "short_description": "Windows के लिए हल्का, अनुकूलन योग्य फ़्लोटिंग डॉक, टास्कबार प्रतिस्थापन और विजेट शेल।",
+      "description": "OpenTaskbar, Windows 10 और 11 पर तेज़ नेटिव DirectComposition फ़्लोटिंग डॉक, वैकल्पिक Windows टास्कबार प्रतिस्थापन, डायनामिक आइलैंड ओवरले, अनुकूलन योग्य विजेट और आधुनिक सेटिंग्स अनुभव लाता है।",
+      "features": [
+        "कम निष्क्रिय संसाधन खपत के साथ नेटिव DirectComposition रेंडरिंग",
+        "अरबी RTL समर्थन सहित 25 इंटरफ़ेस भाषाएँ",
+        "घड़ी, मौसम, कैलेंडर, मीडिया, बैटरी, सिस्टम आँकड़े, नोट्स और डेवलपर टूल के लिए अंतर्निहित विजेट",
+        "अनुकूलन योग्य डॉक किनारा, थीम, ग्लास प्रभाव, ऐप समूह और मल्टी-मॉनिटर प्रोफ़ाइल"
+      ],
+      "keywords": ["डॉक", "टास्कबार", "विजेट", "windows", "लॉन्चर", "dynamic island", "बहुभाषी"],
+      "release_notes": "शून्य-आवंटन रनटाइम लुकअप, CLDR बहुवचन नियम, बेहतर Unicode/ग्रेफ़ीम संपादन, विस्तारित RTL लेआउट समर्थन और कैटलॉग गुणवत्ता सुधार वाला स्थानीयकरण इंजन V2।"
+    },
+    "id-id": {
+      "title": "OpenTaskbar",
+      "short_description": "Dock mengambang yang ringan dan dapat disesuaikan, pengganti taskbar, dan shell widget untuk Windows.",
+      "description": "OpenTaskbar menghadirkan dock mengambang DirectComposition yang cepat dan native, penggantian taskbar Windows opsional, lapisan Dynamic Island, widget yang dapat disesuaikan, dan pengalaman Pengaturan modern di Windows 10 dan 11.",
+      "features": [
+        "Rendering DirectComposition native dengan penggunaan sumber daya rendah saat idle",
+        "25 bahasa antarmuka termasuk dukungan Arab kanan-ke-kiri (RTL)",
+        "Widget bawaan untuk jam, cuaca, kalender, media, baterai, statistik sistem, catatan, dan alat pengembang",
+        "Tepi dock, tema, efek kaca optik, grup aplikasi, dan profil multi-monitor yang dapat disesuaikan"
+      ],
+      "keywords": ["dock", "taskbar", "widget", "windows", "peluncur", "dynamic island", "multibahasa"],
+      "release_notes": "Mesin Pelokalan V2 dengan pencarian runtime tanpa alokasi, aturan jamak CLDR, penyuntingan Unicode/grapheme yang lebih baik, dukungan tata letak RTL yang diperluas, dan perbaikan kualitas katalog."
+    },
+    "it-it": {
+      "title": "OpenTaskbar",
+      "short_description": "Un dock flottante leggero e personalizzabile, sostituto della barra delle applicazioni e shell per widget per Windows.",
+      "description": "OpenTaskbar porta su Windows 10 e 11 un dock flottante nativo DirectComposition veloce, la sostituzione opzionale della barra delle applicazioni di Windows, overlay Dynamic Island, widget personalizzabili e un'esperienza Impostazioni moderna.",
+      "features": [
+        "Rendering nativo DirectComposition con basso consumo di risorse in inattività",
+        "25 lingue dell'interfaccia, incluso il supporto arabo da destra a sinistra",
+        "Widget integrati per orologio, meteo, calendario, contenuti multimediali, batteria, statistiche di sistema, note e strumenti per sviluppatori",
+        "Bordo del dock, temi, effetti ottici in vetro, gruppi di app e profili multi-monitor personalizzabili"
+      ],
+      "keywords": ["dock", "barra delle applicazioni", "widget", "windows", "launcher", "dynamic island", "multilingue"],
+      "release_notes": "Motore di localizzazione V2 con ricerche a runtime senza allocazioni, regole plurali CLDR, editing Unicode/grafemi migliorato, supporto RTL ampliato e correzioni alla qualità dei cataloghi."
+    },
+    "ko-kr": {
+      "title": "OpenTaskbar",
+      "short_description": "Windows용 가볍고 사용자 지정 가능한 플로팅 독, 작업 표시줄 대체 및 위젯 셸.",
+      "description": "OpenTaskbar는 Windows 10 및 11에 빠른 네이티브 DirectComposition 플로팅 독, 선택적 Windows 작업 표시줄 대체, Dynamic Island 오버레이, 사용자 지정 가능한 위젯과 현대적인 설정 환경을 제공합니다.",
+      "features": [
+        "유휴 시 낮은 리소스 사용량을 갖춘 네이티브 DirectComposition 렌더링",
+        "아랍어 RTL 지원을 포함한 25개 인터페이스 언어",
+        "시계, 날씨, 캘린더, 미디어, 배터리, 시스템 통계, 메모, 개발자 도구용 내장 위젯",
+        "사용자 지정 가능한 독 가장자리, 테마, 유리 효과, 앱 그룹, 다중 모니터 프로필"
+      ],
+      "keywords": ["독", "작업 표시줄", "위젯", "windows", "런처", "dynamic island", "다국어"],
+      "release_notes": "할당 없는 런타임 조회, CLDR 복수형 규칙, 개선된 Unicode/문자소 편집, 확장된 RTL 레이아웃 지원 및 카탈로그 품질 수정이 포함된 현지화 엔진 V2."
+    },
+    "nl-nl": {
+      "title": "OpenTaskbar",
+      "short_description": "Een lichtgewicht, aanpasbaar zwevend dock, vervanging voor de taakbalk en widget-shell voor Windows.",
+      "description": "OpenTaskbar brengt een snel, native DirectComposition-zwevend dock, optionele vervanging van de Windows-taakbalk, Dynamic Island-overlays, aanpasbare widgets en een moderne Instellingen-ervaring naar Windows 10 en 11.",
+      "features": [
+        "Native DirectComposition-weergave met laag resourcegebruik in rust",
+        "25 interfacetalen, inclusief rechts-naar-links ondersteuning voor Arabisch",
+        "Ingebouwde widgets voor klok, weer, agenda, media, batterij, systeemstatistieken, notities en ontwikkelaarstools",
+        "Aanpasbare dockrand, thema's, glasoptische effecten, app-groepen en profielen voor meerdere monitors"
+      ],
+      "keywords": ["dock", "taakbalk", "widgets", "windows", "launcher", "dynamic island", "meertalig"],
+      "release_notes": "Lokalisatie-engine V2 met zero-allocatie runtime-opzoekingen, CLDR-meervoudsregels, verbeterde Unicode/grafeem-bewerking, uitgebreide RTL-layoutondersteuning en kwaliteitscorrecties in de catalogi."
+    },
+    "pl-pl": {
+      "title": "OpenTaskbar",
+      "short_description": "Lekki, konfigurowalny pływający dok, zamiennik paska zadań i powłoka widżetów dla Windows.",
+      "description": "OpenTaskbar zapewnia szybki, natywny pływający dok DirectComposition, opcjonalne zastąpienie paska zadań Windows, nakładki Dynamic Island, konfigurowalne widżety i nowoczesne ustawienia w Windows 10 i 11.",
+      "features": [
+        "Natywne renderowanie DirectComposition przy niskim zużyciu zasobów w spoczynku",
+        "25 języków interfejsu, w tym obsługa arabskiego od prawej do lewej",
+        "Wbudowane widżety zegara, pogody, kalendarza, multimediów, baterii, statystyk systemu, notatek i narzędzi programistycznych",
+        "Konfigurowalna krawędź doka, motywy, efekty optyczne szkła, grupy aplikacji i profile wielu monitorów"
+      ],
+      "keywords": ["dok", "pasek zadań", "widżety", "windows", "launcher", "dynamic island", "wielojęzyczny"],
+      "release_notes": "Silnik lokalizacji V2 z bezalokacyjnym wyszukiwaniem w czasie działania, regułami liczby mnogiej CLDR, ulepszoną edycją Unicode/grafemów, rozszerzonym układem RTL i poprawkami jakości katalogów."
+    },
+    "pt-br": {
+      "title": "OpenTaskbar",
+      "short_description": "Um dock flutuante leve e personalizável, substituto da barra de tarefas e shell de widgets para Windows.",
+      "description": "O OpenTaskbar traz ao Windows 10 e 11 um dock flutuante nativo DirectComposition rápido, substituição opcional da barra de tarefas do Windows, sobreposições Dynamic Island, widgets personalizáveis e uma experiência de Configurações moderna.",
+      "features": [
+        "Renderização nativa DirectComposition com baixo uso de recursos em repouso",
+        "25 idiomas de interface, incluindo suporte a árabe da direita para a esquerda",
+        "Widgets integrados de relógio, clima, calendário, mídia, bateria, estatísticas do sistema, notas e ferramentas de desenvolvedor",
+        "Borda do dock, temas, efeitos ópticos de vidro, grupos de aplicativos e perfis multimonitor personalizáveis"
+      ],
+      "keywords": ["dock", "barra de tarefas", "widgets", "windows", "launcher", "dynamic island", "multilíngue"],
+      "release_notes": "Mecanismo de localização V2 com consultas em tempo de execução sem alocação, regras de plural do CLDR, edição de Unicode/grapheme aprimorada, suporte a layout RTL ampliado e correções de qualidade nos catálogos."
+    },
+    "ru-ru": {
+      "title": "OpenTaskbar",
+      "short_description": "Лёгкий настраиваемый плавающий док, замена панели задач и оболочка виджетов для Windows.",
+      "description": "OpenTaskbar приносит в Windows 10 и 11 быстрый нативный плавающий док на DirectComposition, необязательную замену панели задач Windows, оверлеи Dynamic Island, настраиваемые виджеты и современные параметры.",
+      "features": [
+        "Нативная отрисовка DirectComposition с низким потреблением ресурсов в простое",
+        "25 языков интерфейса, включая поддержку арабского с письмом справа налево",
+        "Встроенные виджеты: часы, погода, календарь, мультимедиа, батарея, системная статистика, заметки и инструменты разработчика",
+        "Настраиваемый край дока, темы, стеклянные оптические эффекты, группы приложений и профили для нескольких мониторов"
+      ],
+      "keywords": ["док", "панель задач", "виджеты", "windows", "лаунчер", "dynamic island", "многоязычный"],
+      "release_notes": "Механизм локализации V2 с поиском во время выполнения без выделения памяти, правилами множественного числа CLDR, улучшенной обработкой Unicode/графем, расширенной поддержкой RTL-вёрстки и исправлениями качества каталогов."
+    },
+    "si-lk": {
+      "title": "OpenTaskbar",
+      "short_description": "Windows සඳහා සැහැල්ලු, අභිරුචිකරණය කළ හැකි පාවෙන Dock, කාර්ය තීරු ප්‍රතිස්ථාපනය සහ විජට් කවචය.",
+      "description": "OpenTaskbar, Windows 10 සහ 11 සඳහා වේගවත් ස්වදේශීය DirectComposition පාවෙන Dock, විකල්ප Windows කාර්ය තීරු ප්‍රතිස්ථාපනය, Dynamic Island උඩු තට්ටු, අභිරුචිකරණය කළ හැකි විජට් සහ නවීන සැකසීම් අත්දැකීමක් ගෙන එයි.",
+      "features": [
+        "නිෂ්ක්‍රීය විට අඩු සම්පත් පරිභෝජනය සහිත ස්වදේශීය DirectComposition ප්‍රතිනිර්මාණය",
+        "අරාබි RTL සහාය ඇතුළුව අතුරුමුහුණත් භාෂා 25ක්",
+        "ඔරලෝසුව, කාලගුණය, දින දර්ශනය, මාධ්‍ය, බැටරිය, පද්ධති සංඛ්‍යාලේඛන, සටහන් සහ සංවර්ධක මෙවලම් සඳහා ගොඩනඟා ඇති විජට්",
+        "අභිරුචිකරණය කළ හැකි Dock දාරය, තේමා, වීදුරු ආලෝකක බලපෑම්, යෙදුම් කණ්ඩායම් සහ බහු මොනිටර පැතිකඩ"
+      ],
+      "keywords": ["dock", "කාර්ය තීරුව", "විජට්", "windows", "launcher", "dynamic island", "බහුභාෂා"],
+      "release_notes": "ශුන්‍ය වෙන්කිරීම් ධාවන විමසුම්, CLDR බහුවචන නීති, වැඩිදියුණු කළ Unicode/ග්‍රැෆීම් සංස්කරණය, පුළුල් කළ RTL පිරිසැලසුම් සහාය සහ නාමාවලි ගුණාත්මක නිවැරදි කිරීම් සහිත භාෂාකරණ එන්ජිම V2."
+    },
+    "sr-cyrl-rs": {
+      "title": "OpenTaskbar",
+      "short_description": "Лагани прилагодљиви плутајући док, замена за траку задатака и љуска виџета за Windows.",
+      "description": "OpenTaskbar доноси у Windows 10 и 11 брз, нативни плутајући док на DirectComposition, опциону замену Windows траке задатака, Dynamic Island слојеве, прилагодљиве виџете и модерна подешавања.",
+      "features": [
+        "Нативно испртавање преко DirectComposition уз ниску потрошњу ресурса у мировању",
+        "25 језика интерфејса, укључујући подршку за арапски здесна налево",
+        "Уграђени виџети за сат, време, календар, медије, батерију, системску статистику, белешке и алате за програмере",
+        "Прилагодљива ивица дока, теме, стаклени оптички ефекти, групе апликација и профили за више монитора"
+      ],
+      "keywords": ["док", "трака задатака", "виџети", "windows", "launcher", "dynamic island", "вишејезични"],
+      "release_notes": "Механизам локализације V2 са претрагама у време извршавања без алокација, CLDR правилима множине, побољшаним Unicode/графемским уређивањем, проширеном RTL подршком и исправкама квалитета каталога."
+    },
+    "sr-latn-rs": {
+      "title": "OpenTaskbar",
+      "short_description": "Lagani prilagodljivi plutajući dok, zamena za traku zadataka i ljuska vidžeta za Windows.",
+      "description": "OpenTaskbar donosi u Windows 10 i 11 brz, nativni plutajući dok na DirectComposition, opcionu zamenu Windows trake zadataka, Dynamic Island slojeve, prilagodljive vidžete i moderna podešavanja.",
+      "features": [
+        "Nativno iscrtavanje preko DirectComposition uz nisku potrošnju resursa u mirovanju",
+        "25 jezika interfejsa, uključujući podršku za arapski zdesna nalevo",
+        "Ugrađeni vidžeti za sat, vreme, kalendar, medije, bateriju, sistemsku statistiku, beleške i alate za programere",
+        "Prilagodljiva ivica doka, teme, stakleni optički efekti, grupe aplikacija i profili za više monitora"
+      ],
+      "keywords": ["dok", "traka zadataka", "vidžeti", "windows", "launcher", "dynamic island", "višejezični"],
+      "release_notes": "Mehanizam lokalizacije V2 sa pretragama u vreme izvršavanja bez alokacija, CLDR pravilima množine, poboljšanim Unicode/grafem uređivanjem, proširenom RTL podrškom i ispravkama kvaliteta kataloga."
+    },
+    "sv-se": {
+      "title": "OpenTaskbar",
+      "short_description": "En lättviktig, anpassningsbar flytande dock, ersättning för aktivitetsfältet och widget-skal för Windows.",
+      "description": "OpenTaskbar ger Windows 10 och 11 en snabb, nativ flytande DirectComposition-dock, valfri ersättning för Windows aktivitetsfält, Dynamic Island-overlägg, anpassningsbara widgetar och en modern inställningsupplevelse.",
+      "features": [
+        "Nativ DirectComposition-rendering med låg resursanvändning i vila",
+        "25 gränssnittsspråk, inklusive höger-till-vänster-stöd för arabiska",
+        "Inbyggda widgetar för klocka, väder, kalender, media, batteri, systemstatistik, anteckningar och utvecklarverktyg",
+        "Anpassningsbar dockkant, teman, glasoptiska effekter, appgrupper och profiler för flera skärmar"
+      ],
+      "keywords": ["dock", "aktivitetsfält", "widgetar", "windows", "launcher", "dynamic island", "flerspråkig"],
+      "release_notes": "Lokaliseringsmotor V2 med allokeringsfria uppslagningar vid körning, CLDR-regler för plural, förbättrad Unicode/grafem-redigering, utökat RTL-layoutstöd och kvalitetskorrigeringar i katalogerna."
+    },
+    "ta-in": {
+      "title": "OpenTaskbar",
+      "short_description": "Windows-க்கான இலகுரக, தனிப்பயனாக்கக்கூடிய மிதவை Dock, பணிப்பட்டி மாற்று மற்றும் விட்ஜெட் ஷெல்.",
+      "description": "OpenTaskbar, Windows 10 மற்றும் 11-க்கு வேகமான நேட்டிவ் DirectComposition மிதவை Dock, விருப்பத் தேர்வான Windows பணிப்பட்டி மாற்றம், Dynamic Island மேலடுக்குகள், தனிப்பயனாக்கக்கூடிய விட்ஜெட்டுகள் மற்றும் நவீன அமைப்புகள் அனுபவத்தை வழங்குகிறது.",
+      "features": [
+        "குறைந்த ஓய்வு வளப் பயன்பாட்டுடன் நேட்டிவ் DirectComposition வரைதல்",
+        "அரபு RTL ஆதரவு உட்பட 25 இடைமுக மொழிகள்",
+        "கடிகாரம், வானிலை, நாட்காட்டி, மீடியா, பேட்டரி, கணினி புள்ளிவிவரங்கள், குறிப்புகள் மற்றும் டெவலப்பர் கருவிகளுக்கான உள்ளமைந்த விட்ஜெட்டுகள்",
+        "தனிப்பயனாக்கக்கூடிய Dock விளிம்பு, தீம்கள், கண்ணாடி ஒளியியல் விளைவுகள், செயலி குழுக்கள் மற்றும் பல மானிட்டர் சுயவிவரங்கள்"
+      ],
+      "keywords": ["dock", "பணிப்பட்டி", "விட்ஜெட்டுகள்", "windows", "launcher", "dynamic island", "பல்மொழி"],
+      "release_notes": "பூஜ்ஜிய ஒதுக்கீட்டு இயக்கநேரத் தேடல்கள், CLDR பன்மை விதிகள், மேம்பட்ட Unicode/கிராஃபீம் திருத்தம், விரிவாக்கப்பட்ட RTL தளவமைப்பு ஆதரவு மற்றும் பட்டியல் தரச் சரிசெய்தல்களுடன் உள்ளூர்மயமாக்கல் எஞ்சின் V2."
+    },
+    "uk-ua": {
+      "title": "OpenTaskbar",
+      "short_description": "Легкий настроюваний плаваючий док, заміна панелі завдань і оболонка віджетів для Windows.",
+      "description": "OpenTaskbar приносить у Windows 10 і 11 швидкий нативний плаваючий док на DirectComposition, необов'язкову заміну панелі завдань Windows, накладки Dynamic Island, настроювані віджети та сучасні параметри.",
+      "features": [
+        "Нативне відтворення DirectComposition із низьким споживанням ресурсів у простої",
+        "25 мов інтерфейсу, включно з підтримкою арабської з письмом справа наліво",
+        "Вбудовані віджети: годинник, погода, календар, медіа, батарея, системна статистика, нотатки й інструменти розробника",
+        "Настроюваний край дока, теми, скляні оптичні ефекти, групи застосунків і профілі для кількох моніторів"
+      ],
+      "keywords": ["док", "панель завдань", "віджети", "windows", "лаунчер", "dynamic island", "багатомовний"],
+      "release_notes": "Механізм локалізації V2 з пошуком під час виконання без виділення пам'яті, правилами множини CLDR, покращеним редагуванням Unicode/графем, розширеною підтримкою RTL-компонування та виправленнями якості каталогів."
+    }
+  }
+}

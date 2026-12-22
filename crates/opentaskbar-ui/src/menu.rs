@@ -18,6 +18,7 @@
 
 use opentaskbar_design::d2d::d2d_color_channels as rgba_f;
 use opentaskbar_platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -227,20 +228,20 @@ pub enum MenuEntry {
         icon: MenuIcon,
         /// Optional app-supplied image drawn in the icon column in place of a glyph.
         image: Option<MenuBitmap>,
-        label: String,
-        shortcut: Option<String>,
+        label: Cow<'static, str>,
+        shortcut: Option<Cow<'static, str>>,
         destructive: bool,
     },
     Submenu {
         icon: MenuIcon,
-        label: String,
+        label: Cow<'static, str>,
         items: Vec<MenuEntry>,
     },
     Separator,
 }
 
 impl MenuEntry {
-    pub fn item(id: u32, icon: MenuIcon, label: impl Into<String>) -> Self {
+    pub fn item(id: u32, icon: MenuIcon, label: impl Into<Cow<'static, str>>) -> Self {
         Self::item_with_image(id, icon, None, label)
     }
 
@@ -250,7 +251,7 @@ impl MenuEntry {
         id: u32,
         icon: MenuIcon,
         image: Option<MenuBitmap>,
-        label: impl Into<String>,
+        label: impl Into<Cow<'static, str>>,
     ) -> Self {
         Self::Item {
             id,
@@ -265,8 +266,8 @@ impl MenuEntry {
     pub fn with_shortcut(
         id: u32,
         icon: MenuIcon,
-        label: impl Into<String>,
-        shortcut: impl Into<String>,
+        label: impl Into<Cow<'static, str>>,
+        shortcut: impl Into<Cow<'static, str>>,
     ) -> Self {
         Self::Item {
             id,
@@ -278,7 +279,7 @@ impl MenuEntry {
         }
     }
 
-    pub fn destructive(id: u32, icon: MenuIcon, label: impl Into<String>) -> Self {
+    pub fn destructive(id: u32, icon: MenuIcon, label: impl Into<Cow<'static, str>>) -> Self {
         Self::Item {
             id,
             icon,
@@ -289,7 +290,11 @@ impl MenuEntry {
         }
     }
 
-    pub fn submenu(icon: MenuIcon, label: impl Into<String>, items: Vec<MenuEntry>) -> Self {
+    pub fn submenu(
+        icon: MenuIcon,
+        label: impl Into<Cow<'static, str>>,
+        items: Vec<MenuEntry>,
+    ) -> Self {
         Self::Submenu {
             icon,
             label: label.into(),
@@ -753,12 +758,17 @@ impl MenuSession {
             margin,
             dpi,
         );
+        let default_side = crate::direction::pick(
+            crate::direction::direction(),
+            PopupSide::Right,
+            PopupSide::Left,
+        );
         let preferred_side = if parent_depth == 0 {
-            PopupSide::Right
+            default_side
         } else {
             self.submenus
                 .get(parent_depth - 1)
-                .map_or(PopupSide::Right, |parent_sub| parent_sub.side)
+                .map_or(default_side, |parent_sub| parent_sub.side)
         };
         let placement = compute_submenu_placement(
             ScreenRect {

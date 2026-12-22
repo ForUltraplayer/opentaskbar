@@ -70,14 +70,8 @@ impl DynamicIslandWindow {
             return 0;
         }
         let hz = self.refresh_hz.max(15);
-        let mut fps = self
-            .settings
-            .animation_fps
-            .map(|f| f.clamp(15, hz))
-            .unwrap_or(hz);
-        if self.settings.animation_fps_cap > 0 {
-            fps = fps.min(self.settings.animation_fps_cap as u32);
-        }
+        let capped = crate::dock::target_fps_for_hz(&self.settings, hz);
+        let fps = if capped == 0 { hz } else { capped };
         (1000 / fps.max(15)).max(4)
     }
 
@@ -153,7 +147,7 @@ impl DynamicIslandWindow {
         self.current_page = target;
         self.focus_slot = 0;
         self.detail_scroll_offset = 0.0;
-        self.island.page_index = target.min(self.page_ids.len().saturating_sub(1));
+        self.island.page_index = self.current_page;
         self.hovered_chip = None;
         self.hovered_widget_sub = None;
         self.hovered_action = None;
@@ -297,6 +291,50 @@ impl DynamicIslandWindow {
         }
     }
 
+    /// Returns the single mutually exclusive view mode of this host window.
+    pub(crate) fn view_mode(&self) -> IslandViewMode {
+        derive_view_mode(
+            self.current_presentation(),
+            self.island.expanded,
+            self.maximized,
+        )
+    }
+
+    /// Toggles the functional Maximized state inside the unified host using the
+    /// core `opentaskbar_ui::motion` spring engine. Entering Maximized expands
+    /// the host first when it is currently Compact.
+    pub(crate) fn set_maximized(&mut self, maximized: bool) {
+        if maximized && matches!(self.view_mode(), IslandViewMode::Minimized) {
+            return;
+        }
+        if maximized && matches!(self.view_mode(), IslandViewMode::Compact) {
+            self.set_expanded(true);
+        }
+        if self.maximized == maximized {
+            return;
+        }
+        self.maximized = maximized;
+        self.detail_scroll_offset = 0.0;
+        let target = if maximized { 1.0 } else { 0.0 };
+        let enabled = effective_animations_enabled(
+            self.settings.animations_enabled,
+            self.settings.focus_mode,
+        );
+        self.maximize_motion.aim(target, enabled);
+        if self.maximize_motion.active {
+            self.maximize_last_tick = Some(Instant::now());
+            self.arm_transition_timer();
+        } else {
+            self.maximize_last_tick = None;
+        }
+        self.detail_key.clear();
+        self.chrome_key.clear();
+        self.relayout();
+        self.position_window();
+        self.render_all();
+        self.update_fast_tick();
+    }
+
     pub(crate) fn set_expanded(&mut self, expanded: bool) {
         if !self.island.set_expanded(expanded) {
             return;
@@ -305,6 +343,9 @@ impl DynamicIslandWindow {
             self.expanded_focus_id = self.current_widget_id().map(str::to_owned);
             self.detail_scroll_offset = 0.0;
         } else {
+            self.maximized = false;
+            self.maximize_motion.jump(0.0);
+            self.maximize_last_tick = None;
             clear_detail(&mut self.detail_transition);
             self.close_clock_notes_drawer();
             self.restore_expanded_focus();
@@ -322,6 +363,7 @@ impl DynamicIslandWindow {
         self.render_all();
         self.start_morph_animation(expanded);
         self.update_fast_tick();
+        self.retune_visibility_timer();
         self.start_entrance();
     }
 
@@ -335,7 +377,7 @@ impl DynamicIslandWindow {
         {
             self.current_page = page;
             self.focus_slot = slot;
-            self.island.page_index = page.min(self.page_ids.len().saturating_sub(1));
+            self.island.page_index = self.current_page;
         }
     }
 
@@ -404,22 +446,15 @@ impl DynamicIslandWindow {
     /// Stops the timer-driven work and brings it to its resting state: no timer flag claims
     /// a live timer and no animation is left half applied.
     fn settle_timed_state(&mut self) {
-        for id in [
-            TIMER_WIDGETS,
-            TIMER_ANIM,
-            TIMER_HIDE_ANIM,
-            TIMER_TRANSITION,
-            TIMER_WAVEFORM,
-            TIMER_ATMOSPHERE,
-            TIMER_HOVER_EXPAND,
-            TIMER_AUTO_CLOSE,
-            TIMER_OVERLAY,
-        ] {
+        for id in PAUSABLE_TIMERS {
             unsafe {
                 KillTimer(self.hwnd as HWND, id);
             }
         }
         self.atmosphere.reset_clock();
+        self.maximize_motion
+            .jump(if self.maximized { 1.0 } else { 0.0 });
+        self.maximize_last_tick = None;
         let reset_capsule = TimedState {
             fast_tick: &mut self.fast_tick,
             waveform_timer: &mut self.waveform_timer,
@@ -523,7 +558,54 @@ impl DynamicIslandWindow {
         self.render_all();
         self.refresh_visibility();
     }
+    /// `TIMER_VISIBILITY` cadence for the island's current state.
+    pub(crate) fn desired_visibility_interval_ms(&self) -> u32 {
+        visibility_tick_interval_ms(
+            self.settings.dynamic_island_auto_hide
+                || self.settings.dynamic_island_follow_mouse()
+                || self.idle_mode == DynamicIslandIdleMode::Closed
+                || (self.idle_mode == DynamicIslandIdleMode::Minimal
+                    && self.closed_display == DynamicIslandClosedDisplay::Hidden),
+            self.pointer_inside
+                || self.pointer_down
+                || self.is_dragging
+                || self.island.expanded
+                || self.active_overlay.is_some()
+                || self.flyout_open
+                || self.modal_paused
+                || is_modal_flyout_active(),
+            self.hide_last_tick.is_some()
+                || self.slide_anim.is_some()
+                || self.morph_anim.is_some()
+                || self.entrance.is_some()
+                || self.detail_transition.is_some()
+                || self.maximize_motion.active,
+        )
+    }
+
+    /// Re-arms `TIMER_VISIBILITY` when the cadence its state needs changed, so an
+    /// idle island drops to the slow cadence and a pointer, overlay or animation
+    /// wakes it back up without waiting for the next tick.
+    pub(crate) fn retune_visibility_timer(&mut self) {
+        let wanted = self.desired_visibility_interval_ms();
+        if wanted == self.visibility_interval_ms {
+            return;
+        }
+        self.visibility_interval_ms = wanted;
+        if self.suspended {
+            return;
+        }
+        unsafe {
+            SetTimer(self.hwnd as HWND, TIMER_VISIBILITY, wanted, None);
+        }
+    }
+
     pub(crate) fn refresh_visibility(&mut self) {
+        self.refresh_visibility_now();
+        self.retune_visibility_timer();
+    }
+
+    fn refresh_visibility_now(&mut self) {
         if self.settings.dynamic_island_follow_mouse()
             && self
                 .settings

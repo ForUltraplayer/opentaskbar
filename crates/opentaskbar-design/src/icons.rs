@@ -144,10 +144,12 @@ pub const fn mdl2_glyph(icon: AppIcon) -> &'static str {
 
 /// `true` when Windows 11's `Segoe Fluent Icons` family is installed. On Windows 10
 /// the renderer switches to the MDL2 fallback list with the same semantic glyphs.
+///
+/// The installed font set is fixed for the process lifetime, so the linear scan of
+/// the system collection runs once instead of on every menu/chip format creation.
 pub fn fluent_font_installed() -> bool {
-    super::fonts::installed_fonts()
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case("Segoe Fluent Icons"))
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(|| super::fonts::font_family_installed("Segoe Fluent Icons"))
 }
 
 /// Font family to use for shell glyphs on this machine.

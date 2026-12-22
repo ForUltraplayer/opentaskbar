@@ -17,14 +17,14 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
         build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Loading, &pins);
     assert!(loading.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::Note(text) if text == &loc::t("QuickLoading")
+        FlyoutBlock::Note(text) if text == loc::t(loc::Key::QuickLoading)
     )));
 
     let unavailable =
         build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Failed, &pins);
     assert!(unavailable.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::Note(text) if text == &loc::t("SystemDataUnavailable")
+        FlyoutBlock::Note(text) if text == loc::t(loc::Key::SystemDataUnavailable)
     )));
 
     let empty = TrayFlyoutSnapshot {
@@ -40,7 +40,7 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
     );
     assert!(ready.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::Note(text) if text == &loc::t("TrayEmpty")
+        FlyoutBlock::Note(text) if text == loc::t(loc::Key::TrayEmpty)
     )));
 }
 
@@ -235,9 +235,9 @@ fn window(path: &str, pid: u32, hwnd: usize) -> RunningWindow {
     RunningWindow {
         hwnd,
         pid,
-        title: "Visible Window".to_owned(),
-        exe_path: path.to_owned(),
-        aumid: String::new(),
+        title: "Visible Window".into(),
+        exe_path: path.into(),
+        aumid: "".into(),
         is_foreground: false,
     }
 }
@@ -329,6 +329,23 @@ fn app_row_id_decoding_recovers_row_and_action_without_collisions() {
     assert_eq!(
         decode_app_row_id(5_000),
         Some((((5_000 - APP_ROW_ID_BASE) / APP_ROW_ID_STRIDE) as usize, 0))
+    );
+}
+
+#[test]
+fn live_pin_surface_key_reuses_the_buffer_and_matches_the_formatted_key() {
+    let mut key = String::new();
+    live_pin_surface_key_into(r"C:\Apps\Mouse.exe", &mut key);
+    assert_eq!(key, live_pin_surface_key(r"C:\Apps\Mouse.exe"));
+    assert_eq!(key, r"tray-live:C:\Apps\Mouse.exe");
+    let capacity = key.capacity();
+    // Same-length pin: the cached key is rewritten in place, no new allocation.
+    live_pin_surface_key_into(r"C:\Apps\Keyboard", &mut key);
+    assert_eq!(key, live_pin_surface_key(r"C:\Apps\Keyboard"));
+    assert_eq!(
+        key.capacity(),
+        capacity,
+        "reused buffer must not reallocate"
     );
 }
 
@@ -737,7 +754,7 @@ fn merge_background_apps_keeps_unpromoted_registry_apps() {
         pid: 5320,
         title: "ChatGPT".into(),
         exe_path: r"C:\Program Files\ChatGPT\ChatGPT.exe".into(),
-        aumid: String::new(),
+        aumid: "".into(),
         is_foreground: false,
     }];
     let apps = merge_background_apps(registry, windows);
@@ -1062,7 +1079,10 @@ fn grid_keeps_the_actions_while_loading_unavailable_or_empty() {
         (Some(&empty), TrayDiscoveryState::Loading, "TrayEmpty"),
     ] {
         let spec = build_tray_flyout_spec(TrayView::Grid, snapshot, &state, &[]);
-        assert_eq!(spec.blocks.first(), Some(&FlyoutBlock::Note(loc::t(key))));
+        assert_eq!(
+            spec.blocks.first(),
+            Some(&FlyoutBlock::Note(Cow::Borrowed(loc::t(key))))
+        );
         assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
     }
 }
@@ -1094,8 +1114,11 @@ fn manage_view_is_the_list_with_a_way_back_to_the_grid() {
         &TrayDiscoveryState::Loading,
         &[],
     );
-    assert_eq!(spec.title, loc::t("TrayApps"));
-    assert_eq!(spec.subtitle, Some(loc::t("TrayAppsRunningOne")));
+    assert_eq!(spec.title, loc::t(loc::Key::TrayApps));
+    assert_eq!(
+        spec.subtitle,
+        Some(loc::t(loc::Key::TrayAppsRunningOne).to_owned())
+    );
     assert!(matches!(
         spec.blocks.as_slice(),
         [
@@ -1170,7 +1193,7 @@ fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
 
 #[test]
 fn grid_actions_stack_only_when_a_translation_is_too_long() {
-    let side_by_side = tray_grid_actions("Manage apps".to_owned(), "Windows tray".to_owned());
+    let side_by_side = tray_grid_actions("Manage apps", "Windows tray");
     assert!(matches!(
         side_by_side.as_slice(),
         [FlyoutBlock::ButtonBar(buttons)] if buttons.len() == 2
@@ -1181,7 +1204,7 @@ fn grid_actions_stack_only_when_a_translation_is_too_long() {
         ("Gérer les apps", "Zone de notification Windows"),
         ("Gerenciar apps", "Área de notificação do Windows"),
     ] {
-        let stacked = tray_grid_actions(manage.to_owned(), system_tray.to_owned());
+        let stacked = tray_grid_actions(manage, system_tray);
         let [
             FlyoutBlock::ButtonBar(first),
             FlyoutBlock::ButtonBar(second),

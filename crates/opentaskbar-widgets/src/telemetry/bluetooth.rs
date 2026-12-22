@@ -73,21 +73,22 @@ pub const fn next_bluetooth_kind_override(
 /// Concise UI badge label for a device's kind override (`Auto` / `Mouse` / `Headset`).
 pub fn bluetooth_kind_override_label(current: Option<BluetoothDeviceKind>) -> String {
     match current {
-        None | Some(BluetoothDeviceKind::Generic) => loc::t("Automatic"),
-        Some(BluetoothDeviceKind::Mouse) => loc::t("LauncherMouse"),
-        Some(BluetoothDeviceKind::Headphones) => loc::t("WidgetDeviceHeadset"),
-        Some(BluetoothDeviceKind::Keyboard) => loc::t("DynamicIslandShortKeyboard"),
-        Some(BluetoothDeviceKind::Gamepad) => loc::t("WidgetDeviceGamepad"),
-        Some(BluetoothDeviceKind::Speaker) => loc::t("WidgetDeviceSpeaker"),
-        Some(BluetoothDeviceKind::Watch) => loc::t("WidgetDeviceWatch"),
-        Some(BluetoothDeviceKind::Phone) => loc::t("WidgetDevicePhone"),
+        None | Some(BluetoothDeviceKind::Generic) => loc::t(loc::Key::Automatic),
+        Some(BluetoothDeviceKind::Mouse) => loc::t(loc::Key::LauncherMouse),
+        Some(BluetoothDeviceKind::Headphones) => loc::t(loc::Key::WidgetDeviceHeadset),
+        Some(BluetoothDeviceKind::Keyboard) => loc::t(loc::Key::DynamicIslandShortKeyboard),
+        Some(BluetoothDeviceKind::Gamepad) => loc::t(loc::Key::WidgetDeviceGamepad),
+        Some(BluetoothDeviceKind::Speaker) => loc::t(loc::Key::WidgetDeviceSpeaker),
+        Some(BluetoothDeviceKind::Watch) => loc::t(loc::Key::WidgetDeviceWatch),
+        Some(BluetoothDeviceKind::Phone) => loc::t(loc::Key::WidgetDevicePhone),
     }
+    .to_owned()
 }
 
 /// Localized display label for a resolved Bluetooth device kind.
 pub fn bluetooth_kind_label(kind: BluetoothDeviceKind) -> String {
     match kind {
-        BluetoothDeviceKind::Generic => loc::t("WidgetDetailDevice"),
+        BluetoothDeviceKind::Generic => loc::t(loc::Key::WidgetDetailDevice).to_owned(),
         other => bluetooth_kind_override_label(Some(other)),
     }
 }
@@ -280,7 +281,7 @@ impl BluetoothBatteryDevice {
             name,
             percent,
             kind,
-            source_label: loc::t("Bluetooth"),
+            source_label: loc::t(loc::Key::Bluetooth).to_owned(),
             charging: false,
             stale: false,
             connected: true,
@@ -681,7 +682,7 @@ mod tests {
             name: "Watch".to_owned(),
             percent: 40,
             kind: BluetoothDeviceKind::Watch,
-            source_label: loc::t("Bluetooth"),
+            source_label: loc::t(loc::Key::Bluetooth).to_owned(),
             charging: false,
             stale: true,
             connected: false,
@@ -857,7 +858,7 @@ mod tests {
         }
         assert_eq!(
             bluetooth_kind_label(BluetoothDeviceKind::Generic),
-            loc::t("WidgetDetailDevice")
+            loc::t(loc::Key::WidgetDetailDevice)
         );
     }
 

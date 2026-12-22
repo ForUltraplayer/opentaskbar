@@ -12,6 +12,12 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
         let icon_font = HSTRING::from(opentaskbar_design::icons::icon_font_family());
         let locale = HSTRING::from(fonts::ui_locale().as_str());
 
+        let rtl = crate::direction::direction().is_rtl();
+        let reading_direction = if rtl {
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+        } else {
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+        };
         let text_fmt = dwrite
             .CreateTextFormat(
                 &ui_font,
@@ -24,6 +30,7 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
             )
             .ok()?;
         let _ = text_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = text_fmt.SetReadingDirection(reading_direction);
         let _ = text_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         let _ = text_fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         let trim = DWRITE_TRIMMING {
@@ -46,7 +53,17 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
                 &locale,
             )
             .ok()?;
-        let _ = hint_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        // Keep shortcut hints (e.g. `Ctrl+C`) in LTR reading order so `+`
+        // and key labels never bidi-reorder inside an RTL menu; align to the
+        // physical opposite edge of the menu row.
+        let _ = hint_fmt.SetTextAlignment(if rtl {
+            DWRITE_TEXT_ALIGNMENT_LEADING
+        } else {
+            DWRITE_TEXT_ALIGNMENT_TRAILING
+        });
+        let _ = hint_fmt.SetReadingDirection(
+            windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+        );
         let _ = hint_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         let _ = hint_fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
@@ -75,7 +92,11 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
                 &locale,
             )
             .ok()?;
-        let _ = chevron_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+        let _ = chevron_fmt.SetTextAlignment(if rtl {
+            DWRITE_TEXT_ALIGNMENT_LEADING
+        } else {
+            DWRITE_TEXT_ALIGNMENT_TRAILING
+        });
         let _ = chevron_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
         Some(MenuTextFormats {
@@ -341,7 +362,7 @@ fn draw_menu_icon_glyph(
     rt: &ID2D1RenderTarget,
     fmts: &MenuTextFormats,
     icon: MenuIcon,
-    left: f32,
+    inline: (f32, f32),
     top: f32,
     bottom: f32,
     brush: &ID2D1SolidColorBrush,
@@ -350,6 +371,7 @@ fn draw_menu_icon_glyph(
         return;
     };
     let glyph_w: Vec<u16> = icons::fluent_glyph(app_icon).encode_utf16().collect();
+    let (left, right) = inline;
     // SAFETY: `rt`, `fmts.icon_fmt` and `brush` are live D2D objects borrowed
     // from the active render pass; all rects are finite DIP coordinates.
     unsafe {
@@ -357,9 +379,9 @@ fn draw_menu_icon_glyph(
             &glyph_w,
             &fmts.icon_fmt,
             &D2D_RECT_F {
-                left: left + 6.0,
+                left,
                 top,
-                right: left + 30.0,
+                right,
                 bottom,
             },
             brush,
@@ -595,34 +617,58 @@ pub fn draw_menu_entries_rt(
                         } else {
                             &icon_br
                         };
+                        let rtl = crate::direction::direction().is_rtl();
                         if let Some(image) = image.as_ref().filter(|img| img.is_usable()) {
-                            draw_menu_item_image(rt, image, left, top, bottom, dpi);
+                            draw_menu_item_image(
+                                rt,
+                                image,
+                                if rtl { right - 30.0 } else { left },
+                                top,
+                                bottom,
+                                dpi,
+                            );
                         } else {
-                            draw_menu_icon_glyph(rt, fmts, *icon, left, top, bottom, glyph_brush);
+                            let inline = if rtl {
+                                (right - 30.0, right - 6.0)
+                            } else {
+                                (left + 6.0, left + 30.0)
+                            };
+                            draw_menu_icon_glyph(rt, fmts, *icon, inline, top, bottom, glyph_brush);
                         }
 
                         let label_w: Vec<u16> = label.encode_utf16().collect();
+                        let (text_left, text_right) = if rtl {
+                            (left + 10.0, (right - 36.0).max(left + 10.0))
+                        } else {
+                            (left + 36.0, (right - 10.0).max(left + 36.0))
+                        };
                         let text_rect = D2D_RECT_F {
-                            left: left + 36.0,
+                            left: text_left,
                             top,
-                            right: (right - 10.0).max(left + 36.0),
+                            right: text_right,
                             bottom,
                         };
-                        let label_right = match shortcut.as_deref() {
-                            Some(sc) if !sc.is_empty() => {
-                                let sc_w =
-                                    measure_text_width_dwrite(&fmts.dwrite, &fmts.hint_fmt, sc)
-                                        .unwrap_or_else(|| {
-                                            estimate_text_width_dips(sc, fonts::scaled_size(11.0))
-                                        });
-                                (text_rect.right - sc_w - MENU_LABEL_SHORTCUT_GAP_DIPS)
+                        let shortcut_width =
+                            shortcut.as_deref().filter(|sc| !sc.is_empty()).map(|sc| {
+                                measure_text_width_dwrite(&fmts.dwrite, &fmts.hint_fmt, sc)
+                                    .unwrap_or_else(|| {
+                                        estimate_text_width_dips(sc, fonts::scaled_size(11.0))
+                                    })
+                            });
+                        let label_rect = match shortcut_width {
+                            Some(sc_w) if rtl => D2D_RECT_F {
+                                left: (text_rect.left + sc_w + MENU_LABEL_SHORTCUT_GAP_DIPS)
+                                    .min(text_rect.right),
+                                right: text_rect.right,
+                                ..text_rect
+                            },
+                            Some(sc_w) => D2D_RECT_F {
+                                right: (text_rect.right - sc_w - MENU_LABEL_SHORTCUT_GAP_DIPS)
                                     .max(text_rect.left + 20.0)
-                            }
-                            _ => text_rect.right,
-                        };
-                        let label_rect = D2D_RECT_F {
-                            right: label_right.min(text_rect.right),
-                            ..text_rect
+                                    .min(text_rect.right),
+                                ..text_rect
+                            },
+                            None => text_rect,
                         };
                         rt.DrawText(
                             &label_w,
@@ -700,21 +746,32 @@ pub fn draw_menu_entries_rt(
                             }
                         }
 
+                        let rtl = crate::direction::direction().is_rtl();
+                        let inline = if rtl {
+                            (right - 30.0, right - 6.0)
+                        } else {
+                            (left + 6.0, left + 30.0)
+                        };
                         draw_menu_icon_glyph(
                             rt,
                             fmts,
                             *icon,
-                            left,
+                            inline,
                             top,
                             bottom,
                             if active { &text_br } else { &icon_br },
                         );
 
                         let label_w: Vec<u16> = label.encode_utf16().collect();
+                        let (text_left, text_right) = if rtl {
+                            (left + 24.0, (right - 36.0).max(left + 24.0))
+                        } else {
+                            (left + 36.0, (right - 24.0).max(left + 36.0))
+                        };
                         let text_rect = D2D_RECT_F {
-                            left: left + 36.0,
+                            left: text_left,
                             top,
-                            right: (right - 24.0).max(left + 36.0),
+                            right: text_right,
                             bottom,
                         };
                         rt.DrawText(
@@ -726,14 +783,20 @@ pub fn draw_menu_entries_rt(
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
 
-                        let chev_w: Vec<u16> = "\u{E76C}".encode_utf16().collect();
+                        let chevron = crate::direction::glyph("\u{E76C}");
+                        let chev_w: Vec<u16> = chevron.encode_utf16().collect();
+                        let (chev_left, chev_right) = if rtl {
+                            (left + 8.0, (left + 24.0).max(left))
+                        } else {
+                            ((right - 24.0).max(left), (right - 8.0).max(left))
+                        };
                         rt.DrawText(
                             &chev_w,
                             &fmts.chevron_fmt,
                             &D2D_RECT_F {
-                                left: (right - 24.0).max(left),
+                                left: chev_left,
                                 top,
-                                right: (right - 8.0).max(left),
+                                right: chev_right,
                                 bottom,
                             },
                             if open_submenu_idx == Some(idx) {

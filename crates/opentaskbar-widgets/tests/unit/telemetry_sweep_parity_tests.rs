@@ -112,7 +112,7 @@ fn weather_forecast_labels_tomorrow_and_formats_fahrenheit() {
         }
     });
     let days = parse_weather_forecast(&root);
-    assert_eq!(days[0].0, loc::t("WeatherTomorrow"));
+    assert_eq!(days[0].0, loc::t(loc::Key::WeatherTomorrow));
     assert_eq!(
         format_temperature(10.0, TemperatureUnit::Fahrenheit),
         "50°F"
@@ -168,7 +168,10 @@ fn night_light_round_trip_preserves_explicit_usable() {
 
 #[test]
 fn ai_reset_countdown_handles_epoch_seconds() {
-    assert_eq!(countdown_from_unix(0, 100), Some(loc::t("Expired")));
+    assert_eq!(
+        countdown_from_unix(0, 100),
+        Some(loc::t(loc::Key::Expired).to_owned())
+    );
     assert_eq!(countdown_from_unix(3700, 100).as_deref(), Some("1h 0m"));
 }
 
@@ -218,7 +221,7 @@ fn prayer_countdown_switches_between_minutes_and_hours() {
     let mut settings = DockSettings::default();
     assert_eq!(
         prayer_remaining_text(&settings, 251),
-        loc::t_fmt("PrayerRemaining", &["251"])
+        loc::t(loc::Key::PrayerRemaining.args(&["251"]))
     );
     settings.extra.insert(
         PRAYER_COUNTDOWN_HOURS_SETTING.to_owned(),
@@ -226,15 +229,15 @@ fn prayer_countdown_switches_between_minutes_and_hours() {
     );
     assert_eq!(
         prayer_remaining_text(&settings, 251),
-        loc::t_fmt("PrayerRemainingHoursLeft", &["4", "11"])
+        loc::t(loc::Key::PrayerRemainingHoursLeft.args(&["4", "11"]))
     );
     assert_eq!(
         prayer_remaining_text(&settings, 60),
-        loc::t_fmt("PrayerRemainingHoursLeft", &["1", "0"])
+        loc::t(loc::Key::PrayerRemainingHoursLeft.args(&["1", "0"]))
     );
     assert_eq!(
         prayer_remaining_text(&settings, 59),
-        loc::t_fmt("PrayerRemainingMinutesLeft", &["59"])
+        loc::t(loc::Key::PrayerRemainingMinutesLeft.args(&["59"]))
     );
 }
 

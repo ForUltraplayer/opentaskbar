@@ -93,7 +93,6 @@ pub fn is_dev_analytics_widget(widget_id: &str) -> bool {
 /// Pinned header and content viewport from the constrained Notch reference.
 pub const NOTCH_STATS_HEADER_DIPS: f32 = 44.0;
 pub const NOTCH_STATS_EXPANDED_HEIGHT_DIPS: f32 = 226.0;
-pub const NOTCH_STATS_WHEEL_STEP_DIPS: f32 = 48.0;
 /// Compact top control bar height (pin + collapse chevron) while a unified card is expanded.
 pub const MEDIA_EXPANDED_HEADER_DIPS: f32 = 34.0;
 /// Bottom inset for the expanded detail card when page dots sit at the capsule bottom.
@@ -134,11 +133,30 @@ pub const WM_APP_ISLAND_WHEEL_ROUTE: u32 =
     windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x20;
 
 pub const TIMER_VISIBILITY: usize = 1;
-/// `TIMER_VISIBILITY` cadence of an island that only rests on screen.
+/// `TIMER_VISIBILITY` cadence while the island is on screen and resting: the
+/// foreground / fullscreen / services fallbacks have to be noticed promptly,
+/// because the HUD, notification toasts and privacy dots are only observed from
+/// this tick. A slower idle tier delayed those detections by up to a second.
 pub const VISIBILITY_INTERVAL_MS: u32 = 400;
 /// `TIMER_VISIBILITY` cadence while the island has to notice the pointer (auto-hide,
-/// follow-mouse, resting hidden).
+/// follow-mouse, resting hidden, hover, drag), is animating or shows an overlay.
 pub const VISIBILITY_FAST_INTERVAL_MS: u32 = 120;
+
+/// Chooses the `TIMER_VISIBILITY` cadence from what the tick must still notice.
+///
+/// - `pointer_tracking`: auto-hide, follow-mouse or a resting hidden island, so the
+///   pointer can enter or leave without a message to the island (edge reveal).
+/// - `engaged`: pointer on the island, press/drag in flight, detail card expanded,
+///   overlay showing, or a flyout/modal owning the thread.
+/// - `animating`: the hide slide or a capsule animation is still running.
+#[must_use]
+pub fn visibility_tick_interval_ms(pointer_tracking: bool, engaged: bool, animating: bool) -> u32 {
+    if pointer_tracking || engaged || animating {
+        VISIBILITY_FAST_INTERVAL_MS
+    } else {
+        VISIBILITY_INTERVAL_MS
+    }
+}
 /// 1 s tick, armed only while the visible page is time-sensitive (seconds clock,
 /// running stopwatch/countdown/focus) or the detail card is expanded. Everything
 /// else follows the dock's own 2 s widget tick through `DynamicIslandManager::tick`.
@@ -151,15 +169,68 @@ pub const TIMER_OVERLAY: usize = 5;
 pub const TIMER_HOVER_EXPAND: usize = 6;
 /// One-shot: auto-collapse after the pointer left (`DynamicIslandAutoCloseSecs`).
 pub const TIMER_AUTO_CLOSE: usize = 7;
-/// 15 Hz waveform, armed only while a visible waveform slot has a playing session.
+/// 10 Hz waveform, armed only while a visible waveform slot has a playing session.
 pub const TIMER_WAVEFORM: usize = 8;
 /// Advances both the entrance fade and the expand/collapse morph.
 pub const TIMER_TRANSITION: usize = 10;
-/// ~30 Hz atmospheric particle/sky layer for Weather & Clock when visible and animated.
+/// ~15 Hz atmospheric particle/sky layer for Weather & Clock when visible and animated.
 pub const TIMER_ATMOSPHERE: usize = 11;
+/// Height multiplier for the functional Maximized host state relative to Expanded.
+pub const MAXIMIZED_HEIGHT_FACTOR: f32 = 1.45;
+/// Minimum DIP height of the functional Maximized host state when monitor space allows.
+pub const MAXIMIZED_HEIGHT_MIN_DIPS: f32 = 340.0;
+/// Bottom/top safety inset reserved when clamping Maximized height to a monitor.
+pub const MAXIMIZED_MARGIN_DIPS: f32 = 24.0;
 
-pub const WAVEFORM_INTERVAL_MS: u32 = 66;
-pub const ATMOSPHERE_INTERVAL_MS: u32 = 33;
+/// Returns the spring tuning for `Expanded <-> Maximized` transitions using the
+/// shared core `opentaskbar_ui::motion` engine.
+#[must_use]
+pub const fn maximize_spring_params() -> opentaskbar_ui::motion::ScalarSpringParams {
+    opentaskbar_ui::motion::MotionPreset::Fluid.spring(0.0, 1.05, 0.002, 0.01)
+}
+
+/// Computes the functional Maximized host height in DIPs, safely clamped to the
+/// monitor's logical height minus `MAXIMIZED_MARGIN_DIPS` across mixed DPIs.
+#[must_use]
+pub fn maximized_height_dips(base_expanded_h: f32, monitor_h_px: i32, dpi: f32) -> f32 {
+    let base = if base_expanded_h.is_finite() {
+        base_expanded_h.max(COMPACT_HEIGHT_DIPS)
+    } else {
+        island_geo::EXPANDED_HEIGHT_DIPS
+    };
+    let scale = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        1.0
+    };
+    let desired = (base * MAXIMIZED_HEIGHT_FACTOR).max(MAXIMIZED_HEIGHT_MIN_DIPS);
+    if monitor_h_px <= 0 {
+        return desired;
+    }
+    let available = ((monitor_h_px as f32) / scale - MAXIMIZED_MARGIN_DIPS * 2.0).max(base);
+    desired.min(available)
+}
+/// Timers paused on modal flyout entry / session suspend and killed on destroy.
+/// `TIMER_VISIBILITY` is managed separately because it stays armed while a modal
+/// flyout runs only to be killed explicitly on `suspend` and `destroy`.
+pub(crate) const PAUSABLE_TIMERS: [usize; 9] = [
+    TIMER_WIDGETS,
+    TIMER_ANIM,
+    TIMER_HIDE_ANIM,
+    TIMER_TRANSITION,
+    TIMER_WAVEFORM,
+    TIMER_ATMOSPHERE,
+    TIMER_HOVER_EXPAND,
+    TIMER_AUTO_CLOSE,
+    TIMER_OVERLAY,
+];
+
+/// 10 Hz waveform; the bars are smoothed toward their target, so a slower
+/// cadence changes smoothness, not the motion itself.
+pub const WAVEFORM_INTERVAL_MS: u32 = 100;
+/// ~15 Hz atmospheric particle/sky layer; it is a slow ambient drift, so half
+/// the frames are visually indistinguishable while halving the wakes.
+pub const ATMOSPHERE_INTERVAL_MS: u32 = 66;
 /// Minimal (slim resting) capsule geometry.
 pub const MINIMAL_HEIGHT_DIPS: f32 = 30.0;
 pub const MINIMAL_MIN_WIDTH_DIPS: f32 = 120.0;
@@ -235,7 +306,13 @@ pub const fn build_default_widget_order() -> [&'static str; catalog_widget_count
     let mut j = 0;
     while i < registry::BUILTINS.len() {
         if registry::BUILTINS[i].catalog {
-            order[j] = registry::BUILTINS[i].id;
+            assert!(matches!(
+                &registry::BUILTINS[i].id,
+                std::borrow::Cow::Borrowed(_)
+            ));
+            if let std::borrow::Cow::Borrowed(id) = &registry::BUILTINS[i].id {
+                order[j] = id;
+            }
             j += 1;
         }
         i += 1;
@@ -651,7 +728,7 @@ pub fn island_overlay_layout(
                     None,
                 )
             };
-            IslandOverlayLayout {
+            let layout = IslandOverlayLayout {
                 width,
                 height,
                 icon: (14.0, 9.0, 46.0, 41.0),
@@ -660,7 +737,8 @@ pub fn island_overlay_layout(
                 body: subtitle,
                 progress,
                 buttons: Vec::new(),
-            }
+            };
+            mirror_overlay_layout(layout)
         }
         IslandOverlayKind::Notification => {
             let (width, height) = (
@@ -670,7 +748,7 @@ pub fn island_overlay_layout(
             let text_l = 60.0;
             let text_r = (width - 44.0).max(text_l + 40.0);
             let dismiss = (width - 38.0, 10.0, width - 14.0, 34.0);
-            IslandOverlayLayout {
+            let layout = IslandOverlayLayout {
                 width,
                 height,
                 icon: (14.0, 15.0, 50.0, 51.0),
@@ -679,19 +757,44 @@ pub fn island_overlay_layout(
                 body: (text_l, 40.0, (width - 18.0).max(text_l + 40.0), 58.0),
                 progress: None,
                 buttons: vec![(IslandOverlayButton::Dismiss, dismiss)],
-            }
+            };
+            mirror_overlay_layout(layout)
         }
     }
 }
 
-/// N6: the album-art square at the leading edge of a Media chip (`dcomp` draws it at
-/// `x = 7 DIP`, `min(28, h - 8)` DIP wide). A click there cycles the SMTC session.
+/// Reflects an overlay layout horizontally in RTL so paint and hit-testing
+/// share one mirrored geometry snapshot.
+fn mirror_overlay_layout(mut layout: IslandOverlayLayout) -> IslandOverlayLayout {
+    let dir = opentaskbar_ui::direction::direction();
+    if dir.is_ltr() {
+        return layout;
+    }
+    let w = layout.width;
+    let flip = |r: (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
+        let (l, right) = opentaskbar_ui::direction::mirror_span(dir, 0.0, w, r.0, r.2);
+        (l, r.1, right, r.3)
+    };
+    layout.icon = flip(layout.icon);
+    layout.subtitle = flip(layout.subtitle);
+    layout.title = flip(layout.title);
+    layout.body = flip(layout.body);
+    layout.progress = layout.progress.map(flip);
+    for (_, rect) in &mut layout.buttons {
+        *rect = flip(*rect);
+    }
+    layout
+}
+
+/// N6: the album-art square at the leading edge of a Media chip. A click
+/// there cycles the SMTC session. Uses the same art span as the chip painter,
+/// with a small ergonomic margin.
 pub fn media_album_art_hit(widget_id: &str, rel_x: f32, chip_h: f32) -> bool {
     if registry::canonical_widget_id(widget_id) != "media" {
         return false;
     }
-    let art = 28.0_f32.min(chip_h - 8.0).max(20.0);
-    (3.0..=art + 10.0).contains(&rel_x)
+    let art = crate::widgets::media_chip_art_span(chip_h, true);
+    (art.0 - 4.0..=art.1 + 5.0).contains(&rel_x)
 }
 
 /// Cycles the active SMTC media session off the UI thread (`cycle_media_session` joins a
@@ -736,10 +839,11 @@ pub fn ctrl_digit_page(vk: u16) -> Option<usize> {
 
 pub fn truncate_line(text: &str, max_chars: usize) -> String {
     let text = text.trim();
-    if text.chars().count() <= max_chars {
+    if opentaskbar_core::text::grapheme_count(text) <= max_chars {
         return text.to_owned();
     }
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    let mut out =
+        opentaskbar_core::text::truncate_graphemes(text, max_chars.saturating_sub(1)).to_owned();
     out.push('\u{2026}');
     out
 }
@@ -1098,8 +1202,11 @@ pub fn island_quote_layout(
     let x = left + 16.0;
     let end = right - 16.0;
     let mid = (x + end) * 0.5;
-    layout.title = (x, top + 8.0, mid, top + 32.0);
-    layout.subtitle = (mid, top + 8.0, end, top + 32.0);
+    let dir = opentaskbar_ui::direction::direction();
+    let (tl, tr) = opentaskbar_ui::direction::mirror_span(dir, x, end, x, mid);
+    let (sl, sr) = opentaskbar_ui::direction::mirror_span(dir, x, end, mid, end);
+    layout.title = (tl, top + 8.0, tr, top + 32.0);
+    layout.subtitle = (sl, top + 8.0, sr, top + 32.0);
     let top = top + 40.0;
     let bottom = layout
         .buttons
@@ -1122,10 +1229,15 @@ pub fn island_quote_layout(
 /// Where the converted amount is drawn: right of the last button on the amount row,
 /// `None` when the row has no space left.
 pub(crate) fn converter_result_rect(layout: &IslandDetailLayout) -> Option<DipRect> {
-    let ((_, _, end, _), _) = layout.quote_viewport?;
+    let ((start, _, end, _), _) = layout.quote_viewport?;
     let unit = layout.buttons.get(1)?;
-    let left = unit.2 + 8.0;
-    (end - left >= 24.0).then_some((left, unit.1, end, unit.3))
+    if opentaskbar_ui::direction::direction().is_rtl() {
+        let right = unit.0 - 8.0;
+        (right - start >= 24.0).then_some((start, unit.1, right, unit.3))
+    } else {
+        let left = unit.2 + 8.0;
+        (end - left >= 24.0).then_some((left, unit.1, end, unit.3))
+    }
 }
 
 /// Expanded productivity card: a header (title + meta) above the widget body.
@@ -1155,6 +1267,8 @@ pub fn island_productivity_layout(
         let y = body_top + index as f32 * height;
         (left - 2.0, y, right + 2.0, y + height)
     };
+    let dir = opentaskbar_ui::direction::direction();
+    let m = |l: f32, r: f32| opentaskbar_ui::direction::mirror_span(dir, left, right, l, r);
     let (rows, buttons) = match detail {
         ProductivityDetail::WorldClock { cities, .. } => {
             let count = cities.len().max(1);
@@ -1163,7 +1277,8 @@ pub fn island_productivity_layout(
             let columns = (0..cities.len())
                 .map(|index| {
                     let x = left + index as f32 * (column + gap);
-                    (x, body_top, x + column, inner_bottom)
+                    let (ml, mr) = m(x, x + column);
+                    (ml, body_top, mr, inner_bottom)
                 })
                 .collect();
             (columns, Vec::new())
@@ -1187,33 +1302,40 @@ pub fn island_productivity_layout(
         }
         ProductivityDetail::Awake { presets, .. } => {
             // The status chip takes the header's meta slot.
-            let status = (mid, header.0, right, header.1);
+            let (stl, str_) = m(mid, right);
+            let status = (stl, header.0, str_, header.1);
             let mut stack = CardStack {
                 l: left,
                 r: right,
                 y: header.1,
             };
             let row = stack.gap(4.0).row(40.0);
-            let time = (row.0, row.1, right - 52.0, row.3);
+            let (tl, tr) = m(row.0, right - 52.0);
+            let time = (tl, row.1, tr, row.3);
             let track = stack.gap(10.0).row(32.0);
             let option = stack.gap(20.0).row(28.0);
             let switch_y = (time.1 + time.3) * 0.5;
-            let mut buttons = vec![(right - 40.0, switch_y - 12.0, right, switch_y + 12.0)];
+            let (swl, swr) = m(right - 40.0, right);
+            let mut buttons = vec![(swl, switch_y - 12.0, swr, switch_y + 12.0)];
             let count = presets.len().max(1) as f32;
             let pill_w = (track.2 - track.0 - 4.0 - 2.0 * (count - 1.0)) / count;
             for index in 0..presets.len() {
                 let x = track.0 + 2.0 + index as f32 * (pill_w + 2.0);
-                buttons.push((x, track.1 + 2.0, x + pill_w, track.3 - 2.0));
+                let (pl, pr) =
+                    opentaskbar_ui::direction::mirror_span(dir, track.0, track.2, x, x + pill_w);
+                buttons.push((pl, track.1 + 2.0, pr, track.3 - 2.0));
             }
             buttons.push(option);
             (vec![time, status, track, option], buttons)
         }
     };
+    let (title_l, title_r) = m(left, mid);
+    let (sub_l, sub_r) = m(mid, right);
     IslandDetailLayout {
         panel,
-        title: (left, header.0, mid, header.1),
+        title: (title_l, header.0, title_r, header.1),
         headline: (left, body_top, right, body_top + 44.0),
-        subtitle: (mid, header.0, right, header.1),
+        subtitle: (sub_l, header.0, sub_r, header.1),
         rows,
         buttons,
         media: None,
@@ -1264,9 +1386,14 @@ pub fn island_pack7_detail_layout(
 
     match detail {
         IslandPack7Detail::Email(email) => {
+            let dir = opentaskbar_ui::direction::direction();
+            let mi = |l: f32, r: f32| {
+                opentaskbar_ui::direction::mirror_span(dir, inner_l, inner_r, l, r)
+            };
             if email.signed_out {
-                // Setup card: 38x38 icon box at left + text + primary button aligned under text.
-                let icon_rect = (inner_l, body_t + 4.0, inner_l + 38.0, body_t + 42.0);
+                // Setup card: 38x38 icon box at inline-start + text + primary button aligned under text.
+                let (il, ir) = mi(inner_l, inner_l + 38.0);
+                let icon_rect = (il, body_t + 4.0, ir, body_t + 42.0);
                 let text_l = (inner_l + 50.0).min(inner_r - 20.0);
                 let btn_t = (body_t + 54.0).min(inner_b - 30.0).max(body_t + 26.0);
                 // Too narrow for a button aligned under the text: span the whole card.
@@ -1278,12 +1405,8 @@ pub fn island_pack7_detail_layout(
                     let natural = email.setup_button.chars().count() as f32 * 7.2 + 28.0;
                     (text_l, natural.clamp(MIN_SETUP_BTN_W, beside_icon))
                 };
-                let btn = (
-                    btn_l,
-                    btn_t,
-                    (btn_l + btn_w).min(inner_r),
-                    (btn_t + 30.0).min(inner_b),
-                );
+                let (bl, br) = mi(btn_l, (btn_l + btn_w).min(inner_r));
+                let btn = (bl, btn_t, br, (btn_t + 30.0).min(inner_b));
                 extra.push(icon_rect);
                 buttons.push(btn);
             } else {
@@ -1305,13 +1428,10 @@ pub fn island_pack7_detail_layout(
                 let inbox_w = 84.0_f32;
                 let refresh_l = (inner_r - refresh_w).max(inner_l + 80.0);
                 let inbox_l = (refresh_l - 6.0 - inbox_w).max(inner_l + 40.0);
-                buttons.push((
-                    inbox_l,
-                    btn_y,
-                    (inbox_l + inbox_w).min(refresh_l - 4.0),
-                    btn_y + btn_h,
-                ));
-                buttons.push((refresh_l, btn_y, inner_r, btn_y + btn_h));
+                let (inl, inr) = mi(inbox_l, (inbox_l + inbox_w).min(refresh_l - 4.0));
+                let (rfl, rfr) = mi(refresh_l, inner_r);
+                buttons.push((inl, btn_y, inr, btn_y + btn_h));
+                buttons.push((rfl, btn_y, rfr, btn_y + btn_h));
             }
         }
         IslandPack7Detail::Todo(todo) => {
@@ -1333,14 +1453,16 @@ pub fn island_pack7_detail_layout(
             buttons.push(compose_rect);
         }
         IslandPack7Detail::FileDrop(fd) => {
-            // Header clear button on right of header
+            // Header clear button at inline-end of header
             let clear_w = 62.0_f32;
-            buttons.push((
-                (inner_r - clear_w).max(inner_l + 60.0),
-                header.1,
+            let (cl, cr) = opentaskbar_ui::direction::mirror_span(
+                opentaskbar_ui::direction::direction(),
+                inner_l,
                 inner_r,
-                header.3,
-            ));
+                (inner_r - clear_w).max(inner_l + 60.0),
+                inner_r,
+            );
+            buttons.push((cl, header.1, cr, header.3));
             // Dashed drop zone at top of body
             let drop_h = 42.0_f32;
             let drop_rect = (
@@ -1562,11 +1684,14 @@ pub fn island_github_columns_geometry(
     let body_t = inner_t + 20.0 + 8.0;
     let body_b = (footer_top - 10.0).max(body_t + 40.0);
     let col_count = columns.len().clamp(1, 3);
-    let col_boxes = crate::dock::dynamic_island::card_kit::split(
+    let mut col_boxes = crate::dock::dynamic_island::card_kit::split(
         (inner_l, body_t, inner_r, body_b),
         col_count,
         GITHUB_COLUMNS_GAP_DIPS,
     );
+    if opentaskbar_ui::direction::direction().is_rtl() {
+        col_boxes.reverse();
+    }
     let mut out = Vec::with_capacity(col_count);
     for (col, &box_rect) in columns.iter().take(col_count).zip(&col_boxes) {
         let pad_x = 8.0;
@@ -2569,26 +2694,6 @@ pub fn island_weather_detail_layout(
     }
 }
 
-/// Horizontal spans of the Previous, Play/Pause and Next buttons the Island draws in its
-/// media chip (the bare branch of the chip painter). The Dock chip uses other offsets.
-pub(crate) fn island_media_button_spans(width: f32, chip_h: f32) -> [(f32, f32); 3] {
-    const GAP: f32 = 5.0;
-    let band_h = chip_h.max(16.0);
-    let art = 26.0_f32.min(band_h - 4.0).max(18.0);
-    let info_l = 7.0 + art + 8.0;
-    let side = 26.0_f32.min(band_h - 2.0).max(18.0);
-    let play = 28.0_f32.min(band_h - 1.0).max(20.0);
-    let total = side + GAP + play + GAP + side;
-    let prev = (width - total - 4.0).max(info_l + 24.0);
-    let play_l = prev + side + GAP;
-    let next = play_l + play + GAP;
-    [
-        (prev, prev + side),
-        (play_l, play_l + play),
-        (next, next + side),
-    ]
-}
-
 /// Media key the Island sends for a click at `rel_x`, `None` for the chip body.
 pub(crate) fn island_media_chip_command(
     rel_x: f32,
@@ -2612,7 +2717,8 @@ pub(crate) fn island_media_chip_command(
 pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Option<u8> {
     match registry::canonical_widget_id(widget_id) {
         "media" => {
-            let [prev, play, next] = island_media_button_spans(width, chip_h);
+            let [prev, play, next] =
+                crate::widgets::media_chip_controls(width, chip_h, true).buttons;
             // The gaps belong to the nearest button, so no click between two icons is lost.
             if rel_x < prev.0 {
                 None
@@ -2798,7 +2904,12 @@ pub(crate) fn island_slider_ratio(track: DipRect, x: f32) -> f32 {
     if !x.is_finite() || width <= 0.0 {
         return 0.0;
     }
-    ((x - track.0) / width).clamp(0.0, 1.0)
+    let raw = ((x - track.0) / width).clamp(0.0, 1.0);
+    if opentaskbar_ui::direction::direction().is_rtl() {
+        1.0 - raw
+    } else {
+        raw
+    }
 }
 
 /// Expanded layout of a System & Controls card, sized by
@@ -3035,16 +3146,26 @@ pub fn quick_pill_layout(width: f32, height: f32) -> QuickPillLayout {
         (opacity_value.0 - 6.0).max(x + 24.0),
         cy + 12.0,
     );
+    let dir = opentaskbar_ui::direction::direction();
+    let mirror = |rect: DipRect| -> DipRect {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(dir, 0.0, width, rect.0, rect.2);
+        (l, rect.1, r, rect.3)
+    };
+    let separator_x = if dir.is_rtl() {
+        width - separator_x
+    } else {
+        separator_x
+    };
     QuickPillLayout {
-        wifi,
-        wifi_more,
-        bluetooth,
-        bluetooth_more,
-        night_light,
-        do_not_disturb,
+        wifi: mirror(wifi),
+        wifi_more: mirror(wifi_more),
+        bluetooth: mirror(bluetooth),
+        bluetooth_more: mirror(bluetooth_more),
+        night_light: mirror(night_light),
+        do_not_disturb: mirror(do_not_disturb),
         separator_x,
-        opacity_icon,
-        opacity_track,
-        opacity_value,
+        opacity_icon: mirror(opacity_icon),
+        opacity_track: mirror(opacity_track),
+        opacity_value: mirror(opacity_value),
     }
 }

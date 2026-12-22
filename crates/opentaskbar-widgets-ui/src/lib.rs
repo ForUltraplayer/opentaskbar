@@ -156,17 +156,21 @@ pub use media_ext::{
     format_time as format_media_time, get_details as get_media_details, playing_glyph, seek_ratio,
     volume_from_wheel, volume_from_wheel_step,
 };
-pub use opentaskbar_widgets::{MediaTimelineRowLayout, media_timeline_row_layout};
+pub use opentaskbar_widgets::{
+    MediaChipControls, MediaTimelineRowLayout, media_chip_art_span, media_chip_controls,
+    media_timeline_row_layout,
+};
 pub use registry::{
     BLUETOOTH_MAX_TILES, SOCIAL_CHIP_CHROME_DIPS, STATS_MIN_COLUMN_DIPS, StatsColumnLayout,
-    StatsRowLayout, WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDescriptor, active_widgets,
-    bluetooth_tile_at, bluetooth_tile_span, bluetooth_width_dips, brightness_width_dips,
-    canonical_widget_id, catalog_widgets, category_i18n_key, clock_width_dips, descriptor_for,
-    netspeed_compact, netspeed_width_dips, period_progress_width_dips, prayer_width_dips,
-    prayer_width_dips_for, social_chip_width_dips, stats_column_layout, stats_row_layout,
-    stats_width_dips, storage_width_dips, storage_width_dips_for, weather_icon_only,
-    weather_show_range, weather_width_dips, weather_width_dips_for, widget_descriptor,
-    widget_has_flyout, widget_has_hover_flyout, widget_name,
+    StatsRowLayout, WIDGET_ALIASES, WIDGET_CATEGORIES, WidgetDescriptor, WidgetDescriptorHandle,
+    active_widgets, bluetooth_tile_at, bluetooth_tile_span, bluetooth_width_dips,
+    brightness_width_dips, builtin_widget_id, canonical_widget_id, catalog_widgets,
+    category_i18n_key, clock_width_dips, descriptor_for, netspeed_compact, netspeed_width_dips,
+    period_progress_width_dips, prayer_width_dips, prayer_width_dips_for, social_chip_width_dips,
+    stats_column_layout, stats_row_layout, stats_width_dips, storage_width_dips,
+    storage_width_dips_for, weather_icon_only, weather_show_range, weather_width_dips,
+    weather_width_dips_for, widget_descriptor, widget_has_flyout, widget_has_hover_flyout,
+    widget_name,
 };
 pub use telemetry::{
     WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,
@@ -174,7 +178,7 @@ pub use telemetry::{
     sample_battery, sample_drives, set_audio_volume, set_audio_volume_preserving_mute,
     toggle_audio_mute, weekday_short_name,
 };
-pub use widget_snapshot::{POLL_TTL, WidgetPollSnapshot};
+pub use widget_snapshot::{POLL_TTL, SNAPSHOT_TTL, WidgetPollSnapshot};
 
 mod chips;
 pub use chips::clock_chip_spec;
@@ -193,6 +197,7 @@ pub mod island_system;
 mod live_card;
 mod model;
 mod net_monitor_client;
+mod poll_deadlines;
 mod runtime;
 pub use runtime::ChipSpecSource;
 mod stock_market;

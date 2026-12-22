@@ -1,7 +1,8 @@
 use crate::telemetry::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const OUTLOOK_CREDENTIALS_SECRET: &str = "email:outlook-accounts";
@@ -183,7 +184,7 @@ struct EmailAccountCredential {
 }
 
 /// Gmail credentials live in their own DPAPI secret. Only the refresh token is
-/// stored; access tokens are minted per poll via `google_auth::refresh`, so no
+/// stored; access tokens are held in a process-wide memory cache, so no
 /// short-lived token idles in the vault. `address` may be empty until the first
 /// successful profile fetch backfills it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -197,6 +198,89 @@ struct GmailAccountCredential {
     address: String,
     refresh_token: String,
     client_id: String,
+}
+
+/// Process-wide cache of minted Gmail access tokens, keyed by client id and refresh
+/// token. The vault deliberately stores only the refresh token; keeping the
+/// short-lived access token in memory avoids one token POST per poll without putting
+/// it on disk. Entries within a minute of expiry are re-minted, like the Outlook path.
+#[derive(Default)]
+struct GmailTokenCache {
+    entries: Mutex<HashMap<(String, String), CachedGmailToken>>,
+}
+
+struct CachedGmailToken {
+    access_token: String,
+    expires_at_unix: u64,
+}
+
+impl GmailTokenCache {
+    fn access_token(
+        &self,
+        client_id: &str,
+        refresh_token: &str,
+        now_unix: u64,
+        refresh: impl FnOnce(
+            &str,
+            &str,
+        ) -> Result<
+            opentaskbar_platform::google_auth::GoogleTokens,
+            opentaskbar_platform::google_auth::GoogleAuthError,
+        >,
+    ) -> Result<
+        opentaskbar_platform::google_auth::GoogleTokens,
+        opentaskbar_platform::google_auth::GoogleAuthError,
+    > {
+        let key = (client_id.to_owned(), refresh_token.to_owned());
+        if let Some(token) = self.cached(&key, now_unix) {
+            return Ok(token);
+        }
+        let tokens = refresh(client_id, refresh_token)?;
+        if tokens.expires_at_unix > now_unix.saturating_add(60)
+            && let Ok(mut entries) = self.entries.lock()
+        {
+            entries.retain(|_, entry| entry.expires_at_unix > now_unix);
+            entries.insert(
+                (client_id.to_owned(), tokens.refresh_token.clone()),
+                CachedGmailToken {
+                    access_token: tokens.access_token.clone(),
+                    expires_at_unix: tokens.expires_at_unix,
+                },
+            );
+        }
+        Ok(tokens)
+    }
+
+    fn cached(
+        &self,
+        key: &(String, String),
+        now_unix: u64,
+    ) -> Option<opentaskbar_platform::google_auth::GoogleTokens> {
+        let entries = self.entries.lock().ok()?;
+        let entry = entries.get(key)?;
+        if entry.expires_at_unix <= now_unix.saturating_add(60) {
+            return None;
+        }
+        let access_token = entry.access_token.clone();
+        let expires_at_unix = entry.expires_at_unix;
+        drop(entries);
+        Some(opentaskbar_platform::google_auth::GoogleTokens {
+            access_token,
+            refresh_token: key.1.clone(),
+            expires_at_unix,
+        })
+    }
+
+    fn invalidate(&self, client_id: &str, refresh_token: &str) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.remove(&(client_id.to_owned(), refresh_token.to_owned()));
+        }
+    }
+}
+
+fn gmail_token_cache() -> &'static GmailTokenCache {
+    static CACHE: OnceLock<GmailTokenCache> = OnceLock::new();
+    CACHE.get_or_init(GmailTokenCache::default)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -829,32 +913,54 @@ fn previous_count_for(previous: Option<&EmailActivitySnapshot>, address: &str) -
 fn fetch_gmail_account_unread(
     credential: &mut GmailAccountCredential,
 ) -> Result<(u32, bool), EmailAccountState> {
+    let now_unix = unix_now_secs();
     let mut changed = false;
-    let tokens = opentaskbar_platform::google_auth::refresh(
-        &credential.client_id,
-        &credential.refresh_token,
-    )
-    .map_err(|error| match error {
-        opentaskbar_platform::google_auth::GoogleAuthError::ProviderRejected
-        | opentaskbar_platform::google_auth::GoogleAuthError::InvalidClientId => {
-            EmailAccountState::AuthenticationRequired
+    let mut access_token = gmail_access_token(credential, now_unix, &mut changed)?;
+    let value = match request_gmail_json("/gmail/v1/users/me/labels/INBOX", &access_token) {
+        Ok(value) => value,
+        // A cached token can be revoked or expire early; drop it and mint once more.
+        Err(EmailAccountState::AuthenticationRequired) => {
+            gmail_token_cache().invalidate(&credential.client_id, &credential.refresh_token);
+            access_token = gmail_access_token(credential, now_unix, &mut changed)?;
+            request_gmail_json("/gmail/v1/users/me/labels/INBOX", &access_token)?
         }
-        _ => EmailAccountState::Failed,
-    })?;
-    if tokens.refresh_token != credential.refresh_token {
-        credential.refresh_token.clone_from(&tokens.refresh_token);
-        changed = true;
-    }
-    let value = request_gmail_json("/gmail/v1/users/me/labels/INBOX", &tokens.access_token)?;
+        Err(error) => return Err(error),
+    };
     let count = parse_gmail_unread_count(&value).ok_or(EmailAccountState::Failed)?;
     if credential.address.is_empty()
-        && let Ok(profile) = request_gmail_json("/gmail/v1/users/me/profile", &tokens.access_token)
+        && let Ok(profile) = request_gmail_json("/gmail/v1/users/me/profile", &access_token)
         && let Some(address) = parse_gmail_profile(&profile)
     {
         credential.address = address;
         changed = true;
     }
     Ok((count, changed))
+}
+
+fn gmail_access_token(
+    credential: &mut GmailAccountCredential,
+    now_unix: u64,
+    changed: &mut bool,
+) -> Result<String, EmailAccountState> {
+    let tokens = gmail_token_cache()
+        .access_token(
+            &credential.client_id,
+            &credential.refresh_token,
+            now_unix,
+            opentaskbar_platform::google_auth::refresh,
+        )
+        .map_err(|error| match error {
+            opentaskbar_platform::google_auth::GoogleAuthError::ProviderRejected
+            | opentaskbar_platform::google_auth::GoogleAuthError::InvalidClientId => {
+                EmailAccountState::AuthenticationRequired
+            }
+            _ => EmailAccountState::Failed,
+        })?;
+    if tokens.refresh_token != credential.refresh_token {
+        credential.refresh_token.clone_from(&tokens.refresh_token);
+        *changed = true;
+    }
+    Ok(tokens.access_token)
 }
 
 fn fetch_account_unread(
@@ -1309,5 +1415,79 @@ mod tests {
             retrieved_at_unix: 0,
         };
         assert_eq!(mixed.total_unread(), Some(2));
+    }
+
+    #[test]
+    fn gmail_access_tokens_are_reused_until_shortly_before_expiry() {
+        let cache = GmailTokenCache::default();
+        let mints = std::cell::Cell::new(0);
+        let token_at = |now: u64, expires: u64| {
+            cache
+                .access_token("client", "refresh", now, |_, _| {
+                    mints.set(mints.get() + 1);
+                    let minted = mints.get();
+                    Ok(opentaskbar_platform::google_auth::GoogleTokens {
+                        access_token: format!("token-{minted}"),
+                        refresh_token: "refresh".to_owned(),
+                        expires_at_unix: expires,
+                    })
+                })
+                .expect("token")
+        };
+        assert_eq!(token_at(1_000, 4_600).access_token, "token-1");
+        // Still fresh: no second token POST.
+        assert_eq!(token_at(4_000, 9_999).access_token, "token-1");
+        assert_eq!(mints.get(), 1);
+        // Within the 60 s expiry margin: mint again.
+        assert_eq!(token_at(4_541, 8_000).access_token, "token-2");
+        assert_eq!(mints.get(), 2);
+        // Invalidate drops the cached token.
+        cache.invalidate("client", "refresh");
+        assert_eq!(token_at(5_000, 8_000).access_token, "token-3");
+        assert_eq!(mints.get(), 3);
+    }
+
+    #[test]
+    fn gmail_token_cache_follows_a_rotated_refresh_token() {
+        let cache = GmailTokenCache::default();
+        let tokens = cache
+            .access_token("client", "old-refresh", 1_000, |_, _| {
+                Ok(opentaskbar_platform::google_auth::GoogleTokens {
+                    access_token: "access".to_owned(),
+                    refresh_token: "new-refresh".to_owned(),
+                    expires_at_unix: 4_600,
+                })
+            })
+            .expect("mint");
+        assert_eq!(tokens.refresh_token, "new-refresh");
+        assert!(
+            cache
+                .cached(&("client".to_owned(), "new-refresh".to_owned()), 1_100)
+                .is_some()
+        );
+        assert!(
+            cache
+                .cached(&("client".to_owned(), "old-refresh".to_owned()), 1_100)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn failed_gmail_refresh_is_not_cached() {
+        let cache = GmailTokenCache::default();
+        let error = cache
+            .access_token("client", "refresh", 1_000, |_, _| {
+                Err(opentaskbar_platform::google_auth::GoogleAuthError::ProviderRejected)
+            })
+            .err();
+        assert_eq!(
+            error,
+            Some(opentaskbar_platform::google_auth::GoogleAuthError::ProviderRejected)
+        );
+        assert!(
+            cache
+                .cached(&("client".to_owned(), "refresh".to_owned()), 1_000)
+                .is_none()
+        );
     }
 }

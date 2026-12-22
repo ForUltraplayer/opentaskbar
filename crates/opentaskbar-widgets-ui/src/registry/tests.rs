@@ -9,14 +9,14 @@ fn builtin_registry_metadata_is_well_formed() {
     let categories: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|w| w.catalog)
-        .map(|w| w.category)
+        .map(|w| w.category.as_ref())
         .collect();
     assert_eq!(WIDGET_CATEGORIES.len(), categories.len());
     let mut seen = std::collections::HashSet::new();
     for w in BUILTINS {
-        assert!(seen.insert(w.id), "duplicate widget id {}", w.id);
+        assert!(seen.insert(w.id.as_ref()), "duplicate widget id {}", w.id);
         assert!(w.width_dips >= 48.0);
-        assert_ne!(loc::t(w.name_key), "");
+        assert_ne!(loc::t(w.name_key.as_ref()), "");
     }
     assert!(seen.contains("showdesktop"));
 }
@@ -26,12 +26,12 @@ fn builtins_distinguish_catalog_cards_dock_helpers_and_shell_actions() {
     let dock_helpers: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|widget| !widget.catalog && widget.dock_descriptor)
-        .map(|widget| widget.id)
+        .map(|widget| widget.id.as_ref())
         .collect();
     let shell_actions: std::collections::HashSet<_> = BUILTINS
         .iter()
         .filter(|widget| !widget.catalog && !widget.dock_descriptor)
-        .map(|widget| widget.id)
+        .map(|widget| widget.id.as_ref())
         .collect();
 
     assert_eq!(dock_helpers, ["groups", "stacks"].into_iter().collect());
@@ -51,6 +51,35 @@ fn aliases_and_canonical_ids_resolve() {
     assert_eq!(canonical_widget_id("CLAUDE"), "aiusage_claude");
     assert_eq!(canonical_widget_id("btbattery"), "bluetoothbattery");
     assert_eq!(canonical_widget_id("unknown"), "unknown");
+    assert_eq!(canonical_widget_id("email:0"), "email");
+    assert_eq!(canonical_widget_id("currency:EUR-TRY"), "currency");
+    assert_eq!(canonical_widget_id("crypto:SOL"), "crypto");
+    assert_eq!(canonical_widget_id("stockmarket:NVDA"), "stockmarket");
+    assert_eq!(builtin_widget_id("CLOCK"), Some("clock"));
+    assert_eq!(builtin_widget_id("date"), None);
+    assert_eq!(builtin_widget_id("custom:external"), None);
+    assert!(crate::format::clock_weekday_is_redundant(
+        "Fri, Nov 27",
+        "fri"
+    ));
+    assert!(!crate::format::clock_weekday_is_redundant("Nov 27", "Fri"));
+}
+
+#[test]
+fn built_in_descriptor_lookups_remain_static_handles() {
+    for id in ["clock", "screenshot", "showdesktop", "stacks"] {
+        assert!(matches!(
+            descriptor_for(id),
+            Some(WidgetDescriptorHandle::Builtin(_))
+        ));
+    }
+    for id in ["clock", "screenshot", "stacks"] {
+        assert!(matches!(
+            widget_descriptor(id),
+            Some(WidgetDescriptorHandle::Builtin(_))
+        ));
+    }
+    assert!(widget_descriptor("showdesktop").is_none());
 }
 
 #[test]
@@ -139,6 +168,74 @@ fn social_youtube_descriptor_lives_under_productivity_with_flyout() {
     assert_eq!(canonical_widget_id(alias), id);
     assert_eq!(canonical_widget_id(pascal), id);
     assert_eq!(WIDGET_CATEGORIES.len(), 7);
+}
+
+#[test]
+fn instance_cache_reclaims_removed_descriptor_owners() {
+    let mut cache = WidgetInstanceCache::default();
+    let snapshot_descriptor = cache
+        .instance_descriptor("currency", "currency:EUR-TRY")
+        .expect("currency instance descriptor");
+    let owner = match &snapshot_descriptor {
+        WidgetDescriptorHandle::Owned(owner) => std::sync::Arc::downgrade(owner),
+        WidgetDescriptorHandle::Builtin(_) => panic!("instance descriptors must be owned"),
+    };
+    let snapshot = vec![snapshot_descriptor.clone()];
+
+    // Pruning drops the cache's owner, but an in-flight render snapshot may
+    // keep its descriptor alive until that snapshot is released.
+    cache.prune_to(&[]);
+    assert!(owner.upgrade().is_some());
+    drop(snapshot);
+    drop(snapshot_descriptor);
+    assert!(owner.upgrade().is_none());
+}
+
+#[test]
+fn instance_cache_reuses_active_ids_and_bounds_churn() {
+    let mut cache = WidgetInstanceCache::default();
+    let first = cache
+        .instance_descriptor("currency", "currency:EUR-TRY")
+        .expect("currency instance descriptor");
+    let second = cache
+        .instance_descriptor("currency", "currency:EUR-TRY")
+        .expect("cached currency instance descriptor");
+    match (&first, &second) {
+        (WidgetDescriptorHandle::Owned(first), WidgetDescriptorHandle::Owned(second)) => {
+            assert!(std::sync::Arc::ptr_eq(first, second));
+        }
+        _ => panic!("dynamic instances must be owned handles"),
+    }
+
+    for index in 0..(MAX_INSTANCE_DESCRIPTORS + 32) {
+        let id = format!("currency:PAIR-{index}");
+        cache.instance_descriptor("currency", &id);
+    }
+    assert!(cache.descriptors.len() <= MAX_INSTANCE_DESCRIPTORS);
+}
+
+#[test]
+fn email_instance_cache_survives_the_combined_expansion_pipeline() {
+    let email = descriptor_for("email").expect("email descriptor");
+    let settings = DockSettings::default();
+    let mut cache = WidgetInstanceCache::default();
+
+    let first = expand_widget_instances_with_cache(vec![email.clone()], &settings, &mut cache);
+    let first = expand_email_dock_instances_with_cache(first, 3, &mut cache);
+    let first_owner = match &first[0] {
+        WidgetDescriptorHandle::Owned(owner) => owner,
+        WidgetDescriptorHandle::Builtin(_) => panic!("email pages must be owned"),
+    };
+
+    // The widget-instance stage leaves email pages live until the final email
+    // stage prunes the combined snapshot, so the next refresh reuses the owner.
+    let second = expand_widget_instances_with_cache(vec![email], &settings, &mut cache);
+    let second = expand_email_dock_instances_with_cache(second, 3, &mut cache);
+    let second_owner = match &second[0] {
+        WidgetDescriptorHandle::Owned(owner) => owner,
+        WidgetDescriptorHandle::Builtin(_) => panic!("email pages must be owned"),
+    };
+    assert!(std::sync::Arc::ptr_eq(first_owner, second_owner));
 }
 
 #[test]

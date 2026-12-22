@@ -42,7 +42,7 @@ pub fn is_dynamic_island_active_on_monitor(
     let show_focus_widgets = settings.dynamic_island_show_focus_widgets();
     let selected: Vec<String> = widgets::active_widgets(settings)
         .into_iter()
-        .map(|w| w.id.to_owned())
+        .map(|w| w.id.to_string())
         .filter(|id| !focus_filter || (show_focus_widgets && is_focus_mode_widget(id)))
         .collect();
     resolve_effective_dynamic_island_displays(monitors, settings, &selected)
@@ -87,7 +87,7 @@ impl DynamicIslandManager {
         let show_focus_widgets = settings.dynamic_island_show_focus_widgets();
         let selected: Vec<String> = widgets::active_widgets(settings)
             .into_iter()
-            .map(|w| w.id.to_owned())
+            .map(|w| w.id.to_string())
             .filter(|id| !focus_filter || (show_focus_widgets && is_focus_mode_widget(id)))
             .collect();
 
@@ -288,9 +288,9 @@ impl DynamicIslandManager {
                 let title = if ev.lead_minutes == 0 {
                     name
                 } else {
-                    loc::t_fmt(
-                        "PrayerReminderTitleLead",
-                        &[&name, &ev.lead_minutes.to_string()],
+                    loc::t(
+                        loc::Key::PrayerReminderTitleLead
+                            .args(&[&name, &ev.lead_minutes.to_string()]),
                     )
                 };
                 let time = crate::widgets::telemetry::format_prayer_time(
@@ -302,7 +302,7 @@ impl DynamicIslandManager {
                 self.push_notification(IslandNotification {
                     prayer_reminder: true,
                     id: (1u64 << 63) | ev.event_utc_sec.unsigned_abs(),
-                    app_name: loc::t("WidgetPrayer"),
+                    app_name: loc::t(loc::Key::WidgetPrayer).to_owned(),
                     title,
                     body,
                     timestamp_unix: start.unsigned_abs(),
@@ -354,6 +354,45 @@ pub enum Presentation {
     Overlay,
 }
 
+/// Mutually exclusive view mode of the unified Dynamic Island widget host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandViewMode {
+    Minimized,
+    Compact,
+    Expanded,
+    Maximized,
+}
+
+/// Derives the single mutually exclusive [`IslandViewMode`] from the window's
+/// presentation and expansion flags. `maximized` can never take effect unless
+/// the host is in `Presentation::Full` and expanded.
+#[must_use]
+pub const fn derive_view_mode(
+    presentation: Presentation,
+    expanded: bool,
+    maximized: bool,
+) -> IslandViewMode {
+    match presentation {
+        Presentation::Minimal => IslandViewMode::Minimized,
+        Presentation::Overlay => {
+            if expanded {
+                IslandViewMode::Expanded
+            } else {
+                IslandViewMode::Compact
+            }
+        }
+        Presentation::Full => {
+            if !expanded {
+                IslandViewMode::Compact
+            } else if maximized {
+                IslandViewMode::Maximized
+            } else {
+                IslandViewMode::Expanded
+            }
+        }
+    }
+}
+
 impl Drop for DynamicIslandManager {
     fn drop(&mut self) {
         self.destroy_all();
@@ -364,6 +403,25 @@ pub struct SlideAnim {
     pub(crate) from_px: f32,
     pub(crate) to_px: f32,
     pub(crate) start: Instant,
+}
+
+/// Reusable buffers for the island render pass.
+///
+/// `render_all` runs at pointer-move and 120/400 ms timer frequency, so the
+/// page rects and the candidate surface keys are derived into these buffers and
+/// only their contents are compared: a steady-state render allocates nothing.
+#[derive(Default)]
+pub struct IslandRenderScratch {
+    /// Chip rects of one page while pages are grouped.
+    pub(crate) page_rects: Vec<(usize, DipRect)>,
+    /// Divider midpoints of the strip chrome.
+    pub(crate) dividers: Vec<f32>,
+    /// Candidate chrome surface key.
+    pub(crate) chrome_key: String,
+    /// Candidate page surface key.
+    pub(crate) page_key: String,
+    /// Candidate detail surface key.
+    pub(crate) detail_key: String,
 }
 
 pub struct DynamicIslandWindow {
@@ -389,7 +447,8 @@ pub struct DynamicIslandWindow {
     pub(crate) modal_paused: bool,
     /// Session locked or display off: no island timer runs until the dock resumes it.
     pub(crate) suspended: bool,
-    /// Cadence of `TIMER_VISIBILITY` for the applied settings.
+    /// Current cadence of `TIMER_VISIBILITY`; re-armed by `retune_visibility_timer`
+    /// whenever the island's pointer/activity state changes what the tick must notice.
     pub(crate) visibility_interval_ms: u32,
     pub(crate) overlay_deadline: Option<Instant>,
     pub(crate) paused_overlay_ms: Option<u32>,
@@ -496,8 +555,12 @@ pub struct DynamicIslandWindow {
     /// Surface cache keys: an unchanged key skips the redraw, and a render pass that
     /// changed nothing skips `IDCompositionDevice::Commit`.
     pub(crate) page_keys: Vec<String>,
+    /// Persistent chip surfaces reused in place whenever pixel dimensions match.
+    pub(crate) page_surfaces: Vec<Option<crate::dock::dcomp::OwnedSurface>>,
     pub(crate) page_pos: Vec<(f32, f32)>,
     pub(crate) page_base: Vec<(f32, f32)>,
+    /// Buffers reused by every render pass (page rects, dividers, surface keys).
+    pub(crate) render_scratch: IslandRenderScratch,
     pub(crate) window_bounds: Option<(i32, i32, i32, i32)>,
     pub(crate) chrome_key: String,
     pub(crate) detail_key: String,
@@ -530,8 +593,14 @@ pub struct DynamicIslandWindow {
     pub(crate) waveform_timer: bool,
     pub(crate) minimal_text: Option<String>,
     pub(crate) minimal_is_lyric: bool,
-    /// Active expand/collapse (maximize/minimize) morph animation `(start, expanding)`.
+    /// Active expand/collapse morph animation `(start, expanding)`.
     pub(crate) morph_anim: Option<(Instant, bool)>,
+    /// Functional maximized state inside the single Dynamic Island host.
+    pub(crate) maximized: bool,
+    /// Spring progress (`0.0` = Expanded, `1.0` = Maximized) driven by the
+    /// shared `opentaskbar_ui::motion` core engine.
+    pub(crate) maximize_motion: opentaskbar_ui::motion::MotionChannel,
+    pub(crate) maximize_last_tick: Option<Instant>,
     /// Active expanded page/slot transition `(start, direction)`: the detail
     /// card slides in from the navigation direction while fading in.
     pub(crate) detail_transition: Option<(Instant, i32)>,

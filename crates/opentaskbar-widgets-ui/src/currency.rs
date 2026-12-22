@@ -142,7 +142,7 @@ fn build_currency_display(
     let pair = if valid_pair(base, quote) {
         format!("{base}/{quote}")
     } else {
-        loc::t("CurrencyPairInvalid")
+        loc::t(loc::Key::CurrencyPairInvalid).to_owned()
     };
     let status_key = status_key(cache.status);
     let mut display = CurrencyDisplay {
@@ -223,7 +223,7 @@ fn format_rate(value: f64) -> String {
 
 fn format_percent(value: f64) -> String {
     let sign = if value >= 0.0 { "+" } else { "−" };
-    let percent = loc::t_fmt("Percent", &[&format_decimal(value.abs(), 2, 2)]);
+    let percent = loc::t(loc::Key::Percent.arg(&format_decimal(value.abs(), 2, 2)));
     format!("{sign}{percent}")
 }
 

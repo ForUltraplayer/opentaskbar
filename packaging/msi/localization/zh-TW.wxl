@@ -4,4 +4,5 @@
   <String Id="DowngradeError" Value="已安裝較新版本的 OpenTaskbar。" />
   <String Id="PerUserOnlyError" Value="OpenTaskbar 僅供目前使用者安裝。請移除 ALLUSERS 選項後，再執行安裝程式。" />
   <String Id="LaunchAfterInstall" Value="安裝完成後啟動 OpenTaskbar" />
+  <String Id="ShortcutDescription" Value="適用於 Windows 的可自訂 Dock 與工作列。" />
 </WixLocalization>

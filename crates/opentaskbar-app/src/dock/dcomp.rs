@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Bitmap, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
     ID2D1GradientStopCollection1, ID2D1LinearGradientBrush, ID2D1PathGeometry,
     ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
@@ -45,7 +45,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -70,6 +70,11 @@ const CLIP_CACHE_MAX: usize = 256;
 
 /// Validated BGRA32 upload pitch: rejects `width * 4` overflow and buffer
 /// sizes that do not match the declared dimensions before calling D2D.
+/// Physical pixel size of a DIP length on a `dpi` surface: rounds up and never
+/// returns zero, so an empty surface is still a valid one-pixel target.
+pub(crate) fn surface_px(dips: f32, dpi: f32) -> u32 {
+    (dips * dpi).ceil().max(1.0) as u32
+}
 pub(crate) fn bgra_upload_pitch(width: u32, height: u32, buffer_len: usize) -> Option<u32> {
     let pitch = width.checked_mul(4)?;
     let needed = (pitch as usize).checked_mul(height as usize)?;
@@ -124,18 +129,18 @@ impl Drop for DrawingLayer<'_> {
 
 use crate::design::d2d::d2d_rect as rect;
 
-mod card_motion;
 mod card_paint;
 mod chips;
+pub(crate) mod counters;
 mod glass;
 mod ink;
 mod live_card;
 mod model;
+pub(crate) mod recovery;
 mod surfaces;
 mod system_paint;
 mod text;
 
-pub(crate) use self::card_motion::*;
 pub use self::chips::*;
 pub use self::glass::*;
 pub use self::model::*;

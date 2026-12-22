@@ -213,7 +213,7 @@ unsafe fn session_from_control(
         let stem = session_stem(control, &ctl2, pid, exe_path.as_deref())
             .unwrap_or_else(|| format!("pid-{pid}"));
         let label = if stem == "SystemSounds" {
-            loc::t("SystemSounds")
+            loc::t(loc::Key::SystemSounds).to_owned()
         } else {
             stem.clone()
         };

@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="sr-Cyrl-RS">
+  <String Id="ProductLanguage" Value="10266" />
+  <String Id="DowngradeError" Value="Новија верзија програма OpenTaskbar је већ инсталирана." />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar се инсталира само за тренутног корисника. Уклоните опцију ALLUSERS и поново покрените инсталатер." />
+  <String Id="LaunchAfterInstall" Value="Покрени OpenTaskbar" />
+  <String Id="ShortcutDescription" Value="Прилагодљиви док и трака задатака за Windows." />
+  <!-- WixUI wizard strings. The WiX UI extension ships no localization for this
+       culture, so these mirror its en-US variables for the dialogs used by
+       WixUI_InstallDir (install, repair, modify and remove). [ProductName] is
+       expanded by Windows Installer; keep the placeholders and font prefixes. -->
+  <String Id="BrowseDlgComboLabel" Value="&amp;Погледај у:" />
+  <String Id="BrowseDlgDescription" Value="Потражите одредишну фасциклу" />
+  <String Id="BrowseDlgNewFolderTooltip" Value="Креирајте нову фасциклу" />
+  <String Id="BrowseDlgPathLabel" Value="Име &amp;фасцикле:" />
+  <String Id="BrowseDlgTitle" Value="{\WixUI_Font_Title}Промена одредишне фасцикле" />
+  <String Id="BrowseDlgWixUI_Bmp_UpTooltip" Value="Нагоре за један ниво" />
+  <String Id="BrowseDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="CancelDlgIconTooltip" Value="Икона информација" />
+  <String Id="CancelDlgText" Value="Желите ли заиста да откажете инсталацију производа [ProductName]?" />
+  <String Id="CancelDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="DiskCostDlgDescription" Value="Простор на диску који је потребан за инсталацију изабраних функција." />
+  <String Id="DiskCostDlgText" Value="На маркираним волуменима нема довољно доступног простора за изабране функције. Можете уклонити неке датотеке из маркираних волумена, инсталирати мање функција или изабрати друге одредишне диск јединице." />
+  <String Id="DiskCostDlgTitle" Value="{\WixUI_Font_Title}Захтеви за простор на диску" />
+  <String Id="DiskCostDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="ErrorDlgErrorIconTooltip" Value="Икона информација" />
+  <String Id="ErrorDlgErrorText" Value="Текст информација" />
+  <String Id="ErrorDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="ExitDialogDescription" Value="Кликните на дугме „Заврши“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="ExitDialogTitle" Value="{\WixUI_Font_Bigger}Довршен је чаробњак за инсталацију производа [ProductName]" />
+  <String Id="ExitDialog_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="FatalErrorDescription1" Value="Чаробњак за инсталацију производа [ProductName] је пре времена завршио са радом због грешке. Систем није измењен. Да бисте касније инсталирали овај програм, поново покрените чаробњак за инсталацију." />
+  <String Id="FatalErrorDescription2" Value="Кликните на дугме „Заврши“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="FatalErrorTitle" Value="{\WixUI_Font_Bigger}Чаробњак за инсталацију производа [ProductName] је пре времена завршио са радом" />
+  <String Id="FatalError_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="FilesInUseDescription" Value="Неке датотеке које треба ажурирати тренутно се користе." />
+  <String Id="FilesInUseExit" Value="И&amp;зађи" />
+  <String Id="FilesInUseText" Value="Следеће апликације користе датотеке које ова инсталација треба да ажурира. Затворите ове апликације, а затим кликните на дугме „&amp;Покушај опет“ да бисте наставили са инсталацијом или на дугме „Изађи“ да бисте изашли из ње." />
+  <String Id="FilesInUseTitle" Value="{\WixUI_Font_Title}Датотеке у употреби" />
+  <String Id="FilesInUse_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="InstallDirDlgChange" Value="&amp;Промени..." />
+  <String Id="InstallDirDlgDescription" Value="Кликните на дугме „Даље“ да бисте инсталацију извршили у подразумеваној фасцикли или на дугме „Промени“ да бисте одабрали другу фасциклу." />
+  <String Id="InstallDirDlgFolderLabel" Value="Инсталирај [ProductName] у:" />
+  <String Id="InstallDirDlgTitle" Value="{\WixUI_Font_Title}Одредишна фасцикла" />
+  <String Id="InstallDirDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="InvalidDirDlgIconTooltip" Value="Икона информација" />
+  <String Id="InvalidDirDlgText" Value="Инсталациони директоријум мора да се налази на локалном чврстом диску." />
+  <String Id="InvalidDirDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="LicenseAgreementDlgDescription" Value="Пажљиво прочитајте следећи уговор о лиценцирању" />
+  <String Id="LicenseAgreementDlgLicenseAcceptedCheckBox" Value="Прихв&amp;атам услове наведене у уговору о лиценцирању" />
+  <String Id="LicenseAgreementDlgTitle" Value="{\WixUI_Font_Title}Уговор о лиценцирању са крајњим корисником" />
+  <String Id="LicenseAgreementDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="MaintenanceTypeDlgChangeButton" Value="Про&amp;мени" />
+  <String Id="MaintenanceTypeDlgChangeButtonTooltip" Value="Промените инсталацију" />
+  <String Id="MaintenanceTypeDlgChangeDisabledText" Value="[ProductName] не садржи функције које је могуће независно изабрати." />
+  <String Id="MaintenanceTypeDlgChangeText" Value="Омогућава вам да промените начин инсталације функција." />
+  <String Id="MaintenanceTypeDlgDescription" Value="Изаберите операцију коју желите да извршите." />
+  <String Id="MaintenanceTypeDlgRemoveButton" Value="&amp;Уклони" />
+  <String Id="MaintenanceTypeDlgRemoveButtonTooltip" Value="Уклоните инсталацију" />
+  <String Id="MaintenanceTypeDlgRemoveDisabledText" Value="[ProductName] није могуће уклонити." />
+  <String Id="MaintenanceTypeDlgRemoveText" Value="Уклања [ProductName] са рачунара." />
+  <String Id="MaintenanceTypeDlgRepairButton" Value="По&amp;прави" />
+  <String Id="MaintenanceTypeDlgRepairButtonTooltip" Value="Поправите инсталацију" />
+  <String Id="MaintenanceTypeDlgRepairDisabledText" Value="[ProductName] није могуће поправити." />
+  <String Id="MaintenanceTypeDlgRepairText" Value="Поправља грешке у најновијој инсталацији тако што поправља датотеке, пречице и ставке регистратора које недостају и које су оштећене." />
+  <String Id="MaintenanceTypeDlgTitle" Value="{\WixUI_Font_Title}Промена, поправка или уклањање инсталације" />
+  <String Id="MaintenanceTypeDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="MaintenanceWelcomeDlgDescription" Value="Чаробњак за инсталацију вам омогућава да промените начин на који ће функције производа [ProductName] бити инсталиране на рачунар или да их уклоните са рачунара. Кликните на дугме „Даље“ да бисте наставили или на дугме „Откажи“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="MaintenanceWelcomeDlgTitle" Value="{\WixUI_Font_Bigger}Добро дошли у чаробњак за инсталацију производа [ProductName]" />
+  <String Id="MaintenanceWelcomeDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="MsiRMFilesInUseDescription" Value="Неке датотеке које треба ажурирати тренутно се користе." />
+  <String Id="MsiRMFilesInUseText" Value="Следеће апликације користе датотеке које ова инсталација треба да ажурира. Можете дозволити чаробњаку за инсталацију да их затвори и покуша поново да их покрене или касније поново покренути рачунар." />
+  <String Id="MsiRMFilesInUseTitle" Value="{\WixUI_Font_Title}Датотеке у употреби" />
+  <String Id="MsiRMFilesInUse_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="OutOfDiskDlgDescription" Value="Простор на диску потребан за инсталацију премашује доступни простор на диску." />
+  <String Id="OutOfDiskDlgText" Value="На маркираним волуменима нема довољно доступног простора за тренутно изабране функције. Можете уклонити неке датотеке из маркираних волумена, инсталирати мање функција или изабрати другу одредишну диск јединицу." />
+  <String Id="OutOfDiskDlgTitle" Value="{\WixUI_Font_Title}Нема простора на диску" />
+  <String Id="OutOfDiskDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="OutOfRbDiskDlgDescription" Value="Простор на диску потребан за инсталацију премашује доступни простор на диску." />
+  <String Id="OutOfRbDiskDlgText" Value="На маркираним волуменима нема довољно доступног простора за тренутно изабране функције. Можете уклонити неке датотеке из маркираних волумена, инсталирати мање функција или изабрати другу одредишну диск јединицу." />
+  <String Id="OutOfRbDiskDlgText2" Value="Друга могућност је да одаберете да онемогућите функционалност враћања инсталационог програма. Ако онемогућите враћање, спречићете да инсталациони програм врати првобитно стање рачунара уколико инсталација буде прекинута на било који начин. Кликните на дугме „Да“ ако желите да преузмете ризик онемогућавања враћања." />
+  <String Id="OutOfRbDiskDlgTitle" Value="{\WixUI_Font_Title}Нема простора на диску" />
+  <String Id="OutOfRbDiskDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="PrepareDlgDescription" Value="Сачекајте док се чаробњак за инсталацију припреми да вас води кроз инсталацију." />
+  <String Id="PrepareDlgTitle" Value="{\WixUI_Font_Bigger}Добро дошли у чаробњак за инсталацију производа [ProductName]" />
+  <String Id="PrepareDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="ProgressDlgProgressBar" Value="Ток је завршен" />
+  <String Id="ProgressDlgStatusLabel" Value="Статус:" />
+  <String Id="ProgressDlgTextChanging" Value="Сачекајте док чаробњак за инсталацију промени [ProductName]." />
+  <String Id="ProgressDlgTextInstalling" Value="Сачекајте док чаробњак за инсталацију инсталира [ProductName]." />
+  <String Id="ProgressDlgTextRemoving" Value="Сачекајте док чаробњак за инсталацију уклони [ProductName]." />
+  <String Id="ProgressDlgTextRepairing" Value="Сачекајте док чаробњак за инсталацију поправи [ProductName]." />
+  <String Id="ProgressDlgTextUpdating" Value="Сачекајте док чаробњак за инсталацију ажурира [ProductName]." />
+  <String Id="ProgressDlgTitleChanging" Value="{\WixUI_Font_Title}Промена производа [ProductName]" />
+  <String Id="ProgressDlgTitleInstalling" Value="{\WixUI_Font_Title}Инсталација производа [ProductName]" />
+  <String Id="ProgressDlgTitleRemoving" Value="{\WixUI_Font_Title}Уклањање производа [ProductName]" />
+  <String Id="ProgressDlgTitleRepairing" Value="{\WixUI_Font_Title}Поправка производа [ProductName]" />
+  <String Id="ProgressDlgTitleUpdating" Value="{\WixUI_Font_Title}Ажурирање производа [ProductName]" />
+  <String Id="ProgressDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="ResumeDlgDescription" Value="Чаробњак за инсталацију ће довршити инсталацију производа [ProductName] на рачунару. Кликните на дугме „Инсталирај“ да бисте наставили или на дугме „Откажи“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="ResumeDlgInstall" Value="&amp;Инсталирај" />
+  <String Id="ResumeDlgTitle" Value="{\WixUI_Font_Bigger}Наставак рада чаробњака за инсталацију производа [ProductName]" />
+  <String Id="ResumeDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="UserExitDescription1" Value="Инсталација производа [ProductName] је прекинута. Систем није измењен. Да бисте овај програм инсталирали касније, поново покрените инсталацију." />
+  <String Id="UserExitDescription2" Value="Кликните на дугме „Заврши“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="UserExitTitle" Value="{\WixUI_Font_Bigger}Чаробњак за инсталацију производа [ProductName] је прекинут" />
+  <String Id="UserExit_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="VerifyReadyDlgChange" Value="Про&amp;мени" />
+  <String Id="VerifyReadyDlgChangeText" Value="Кликните на дугме „Промени“ да бисте започели инсталацију. Кликните на дугме „Назад“ да бисте прегледали или променили било коју поставку инсталације. Кликните на дугме „Откажи“ да бисте изашли из чаробњака." />
+  <String Id="VerifyReadyDlgChangeTitle" Value="{\WixUI_Font_Title}Спремно за промену производа [ProductName]" />
+  <String Id="VerifyReadyDlgInstall" Value="&amp;Инсталирај" />
+  <String Id="VerifyReadyDlgInstallText" Value="Кликните на дугме „Инсталирај“ да бисте започели инсталацију. Кликните на дугме „Назад“ да бисте прегледали или променили било коју поставку инсталације. Кликните на дугме „Откажи“ да бисте изашли из чаробњака." />
+  <String Id="VerifyReadyDlgInstallTitle" Value="{\WixUI_Font_Title}Спремно за инсталацију производа [ProductName]" />
+  <String Id="VerifyReadyDlgRemove" Value="&amp;Уклони" />
+  <String Id="VerifyReadyDlgRemoveText" Value="Кликните на дугме „Уклони“ да бисте уклонили [ProductName] са рачунара. Кликните на дугме „Назад“ да бисте прегледали или променили било коју поставку инсталације. Кликните на дугме „Откажи“ да бисте изашли из чаробњака." />
+  <String Id="VerifyReadyDlgRemoveTitle" Value="{\WixUI_Font_Title}Спремно за уклањање производа [ProductName]" />
+  <String Id="VerifyReadyDlgRepair" Value="По&amp;прави" />
+  <String Id="VerifyReadyDlgRepairText" Value="Кликните на дугме „Поправи“ да бисте поправили инсталацију производа [ProductName]. Кликните на дугме „Назад“ да бисте прегледали или променили било коју поставку инсталације. Кликните на дугме „Откажи“ да бисте изашли из чаробњака." />
+  <String Id="VerifyReadyDlgRepairTitle" Value="{\WixUI_Font_Title}Спремно за поправку производа [ProductName]" />
+  <String Id="VerifyReadyDlgUpdate" Value="Ажур&amp;ирај" />
+  <String Id="VerifyReadyDlgUpdateText" Value="Кликните на дугме „Ажурирај“ да бисте ажурирали [ProductName] на рачунару. Кликните на дугме „Назад“ да бисте прегледали или променили било коју поставку инсталације. Кликните на дугме „Откажи“ да бисте изашли из чаробњака." />
+  <String Id="VerifyReadyDlgUpdateTitle" Value="{\WixUI_Font_Title}Спремно за ажурирање производа [ProductName]" />
+  <String Id="VerifyReadyDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="WaitForCostingDlgIconTooltip" Value="Икона са знаком узвика" />
+  <String Id="WaitForCostingDlgReturn" Value="В&amp;рати" />
+  <String Id="WaitForCostingDlgText" Value="Сачекајте да инсталациони програм одреди потребан простор на диску." />
+  <String Id="WaitForCostingDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="WelcomeDlgDescription" Value="Чаробњак за инсталацију ће инсталирати [ProductName] на рачунар. Кликните на дугме „Даље“ да бисте наставили или на дугме „Откажи“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="WelcomeDlgTitle" Value="{\WixUI_Font_Bigger}Добро дошли у чаробњак за инсталацију производа [ProductName]" />
+  <String Id="WelcomeDlg_Title" Value="Инсталација програма [ProductName]" />
+  <String Id="WelcomeUpdateDlgDescriptionUpdate" Value="Чаробњак за инсталацију ће ажурирати [ProductName] на рачунару. Кликните на дугме „Даље“ да бисте наставили или на дугме „Откажи“ да бисте изашли из чаробњака за инсталацију." />
+  <String Id="WixUIBack" Value="&amp;Назад" />
+  <String Id="WixUICancel" Value="Откажи" />
+  <String Id="WixUIFinish" Value="&amp;Заврши" />
+  <String Id="WixUIIgnore" Value="Занемар&amp;и" />
+  <String Id="WixUINext" Value="&amp;Даље" />
+  <String Id="WixUINo" Value="&amp;Не" />
+  <String Id="WixUIOK" Value="У реду" />
+  <String Id="WixUIPrint" Value="Одштам&amp;пај" />
+  <String Id="WixUIRetry" Value="&amp;Покушај опет" />
+  <String Id="WixUIYes" Value="&amp;Да" />
+</WixLocalization>

@@ -12,14 +12,14 @@ pub fn review_icons(count: usize) -> impl Iterator<Item = FlyoutIcon> {
         };
         if icons
             .iter()
-            .any(|icon: &FlyoutIcon| icon.bgra.as_slice() == raw.pixels.as_ref())
+            .any(|icon: &FlyoutIcon| icon.bgra.as_ref() == raw.pixels.as_ref())
         {
             continue;
         }
         icons.push(FlyoutIcon {
             width: raw.width,
             height: raw.height,
-            bgra: raw.pixels.to_vec(),
+            bgra: raw.pixels.clone(),
         });
         if icons.len() == count {
             break;

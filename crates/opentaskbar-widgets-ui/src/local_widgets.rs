@@ -1,10 +1,12 @@
+use std::borrow::Cow;
 use std::io;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use opentaskbar_core::i18n as loc;
+use opentaskbar_core::i18n::{self as loc, StrTranslationExt as _};
 use opentaskbar_core::local_widget_data::{
-    ClipboardEntryContent, ClipboardHistoryEntry, LocalWidgetData, QuickNote, QuickNoteDraft,
-    TodoTask, load_from, update_from,
+    ClipboardEntryContent, ClipboardHistoryEntry, DataFileStamp, LocalWidgetData, QuickNote,
+    QuickNoteDraft, TodoTask, load_with_stamp, update_from,
 };
 
 use opentaskbar_ui::flyout::{BarTone, ClipboardItemKind, FlyoutBlock, FlyoutButton, FlyoutSpec};
@@ -61,7 +63,12 @@ pub const CLIPBOARD_ACTION_STRIDE: u32 = 1_000;
 enum StoreState {
     #[default]
     NotLoaded,
-    Ready(LocalWidgetData),
+    // Boxed so the enum stays small next to the unit variants (clippy::large_enum_variant);
+    // the store holds exactly one of these for the process lifetime.
+    Ready {
+        data: Box<LocalWidgetData>,
+        stamp: Option<DataFileStamp>,
+    },
     Failed,
 }
 
@@ -90,11 +97,48 @@ impl LocalWidgetStore {
     }
 
     pub fn ensure_loaded(&mut self) {
+        if let Some(outcome) = self.prepare_load() {
+            self.publish_load(outcome);
+        }
+    }
+
+    /// Whether [`Self::ensure_loaded`] would read the file, so a caller
+    /// holding the mutex can decide and then drop it before the read.
+    pub fn needs_load(&self) -> bool {
+        matches!(self.state, StoreState::NotLoaded)
+    }
+
+    /// The file this store loads from; pair with [`Self::needs_load`] and
+    /// [`Self::publish_load`] to read outside the mutex.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Reads the store from disk when it has not been loaded yet.
+    ///
+    /// The dock keeps this store behind one mutex; returning the parsed
+    /// outcome lets the caller publish it under that mutex
+    /// ([`Self::publish_load`]) instead of holding it across the file read.
+    pub fn prepare_load(&self) -> Option<io::Result<(LocalWidgetData, Option<DataFileStamp>)>> {
+        if !matches!(self.state, StoreState::NotLoaded) {
+            return None;
+        }
+        Some(load_with_stamp(&self.path))
+    }
+
+    /// Publishes a [`Self::prepare_load`] outcome if no writer loaded the
+    /// store while the read ran: a newer state always wins.
+    pub fn publish_load(&mut self, outcome: io::Result<(LocalWidgetData, Option<DataFileStamp>)>) {
         if !matches!(self.state, StoreState::NotLoaded) {
             return;
         }
-        match load_from(&self.path) {
-            Ok(data) => self.state = StoreState::Ready(data),
+        match outcome {
+            Ok((data, stamp)) => {
+                self.state = StoreState::Ready {
+                    data: Box::new(data),
+                    stamp,
+                };
+            }
             Err(error) => {
                 log_store_failure("load", &error);
                 self.state = StoreState::Failed;
@@ -113,7 +157,7 @@ impl LocalWidgetStore {
 
     pub fn data(&self) -> Option<&LocalWidgetData> {
         match &self.state {
-            StoreState::Ready(data) => Some(data),
+            StoreState::Ready { data, .. } => Some(data.as_ref()),
             StoreState::NotLoaded | StoreState::Failed => None,
         }
     }
@@ -126,33 +170,39 @@ impl LocalWidgetStore {
         &mut self,
         update: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
     ) -> io::Result<T> {
-        if matches!(self.state, StoreState::Failed) {
-            return Err(io::Error::other("local widget data is unavailable"));
-        }
+        let Self { path, state } = self;
         // Load-modify-save under the core cross-process write lock
         // (`update_from`): a snapshot held in memory must never overwrite a
-        // record another window persisted after it was loaded. The closure
-        // hands back the persisted copy so the in-memory state is published
-        // only after the write succeeds.
+        // record another window persisted after it was loaded. The edit is
+        // applied to the cached snapshot, which is only published as-is after
+        // the write succeeded; a failed edit or save restores it from disk.
         let edit_failed = std::cell::Cell::new(false);
-        let outcome = update_from(&self.path, |data| match update(data) {
-            Ok(result) => Ok((result, data.clone())),
-            Err(error) => {
-                edit_failed.set(true);
-                Err(error)
-            }
-        });
-        let (result, persisted) = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                if !edit_failed.get() {
-                    log_store_failure("save", &error);
+        let outcome = match state {
+            StoreState::Failed => return Err(io::Error::other("local widget data is unavailable")),
+            StoreState::Ready { data, stamp } => update_from(path, data.as_mut(), stamp, |data| {
+                update(data).inspect_err(|_| edit_failed.set(true))
+            }),
+            StoreState::NotLoaded => {
+                let mut data = LocalWidgetData::default();
+                let mut stamp = None;
+                let outcome = update_from(path, &mut data, &mut stamp, |data| {
+                    update(data).inspect_err(|_| edit_failed.set(true))
+                });
+                if outcome.is_ok() {
+                    *state = StoreState::Ready {
+                        data: Box::new(data),
+                        stamp,
+                    };
                 }
-                return Err(error);
+                outcome
             }
         };
-        self.state = StoreState::Ready(persisted);
-        Ok(result)
+        if let Err(error) = &outcome
+            && !edit_failed.get()
+        {
+            log_store_failure("save", error);
+        }
+        outcome
     }
 }
 
@@ -207,6 +257,52 @@ impl QuickNotesView {
             self.editor_text != saved
         });
         self.message_key = None;
+    }
+}
+
+/// Debounces persistence of the Quick Note draft while the user types.
+///
+/// The live flyout ticks once a second; persisting on every tick rewrites the
+/// whole widget data file (read-modify-write plus fsync) even when the text has
+/// not changed since the previous tick. A tick now saves only when the text has
+/// been idle for [`Self::IDLE`], and at least every [`Self::MAX_DELAY`] during
+/// continuous typing. Closing the flyout or committing the editor forces a save,
+/// so the worst-case loss stays bounded by one tick (a crash while typing).
+#[derive(Debug, Default)]
+pub struct NoteDraftSave {
+    dirty_since: Option<Instant>,
+    last_change: Option<Instant>,
+}
+
+impl NoteDraftSave {
+    pub const IDLE: Duration = Duration::from_millis(500);
+    /// Upper bound between saves while typing never pauses. Kept small: a
+    /// crash can lose at most this much text (the old per-tick save lost 1 s),
+    /// while a normal close flushes the draft and loses nothing.
+    pub const MAX_DELAY: Duration = Duration::from_secs(2);
+
+    /// Records an editor change that has not been persisted yet.
+    pub fn mark_dirty(&mut self, now: Instant) {
+        self.dirty_since.get_or_insert(now);
+        self.last_change = Some(now);
+    }
+
+    /// Whether a tick at `now` should persist the pending draft.
+    #[must_use]
+    pub fn due(&self, now: Instant) -> bool {
+        let Some(since) = self.dirty_since else {
+            return false;
+        };
+        now.duration_since(since) >= Self::MAX_DELAY
+            || self
+                .last_change
+                .is_some_and(|change| now.duration_since(change) >= Self::IDLE)
+    }
+
+    /// Marks the pending draft as persisted (or confirmed already saved).
+    pub fn saved(&mut self) {
+        self.dirty_since = None;
+        self.last_change = None;
     }
 }
 
@@ -290,18 +386,17 @@ pub fn quick_notes_spec(
     let save_disabled =
         editor_val.trim().is_empty() || saved_text.as_deref() == Some(editor_val.as_str());
     let index_label = match selected_idx {
-        Some(idx) => loc::t_fmt(
-            "QuickNotesIndex",
-            &[&(idx + 1).to_string(), &notes.len().to_string()],
+        Some(idx) => loc::t(
+            loc::Key::QuickNotesIndex.args(&[&(idx + 1).to_string(), &notes.len().to_string()]),
         ),
-        None => loc::t("QuickNotesNew"),
+        None => loc::t(loc::Key::QuickNotesNew).to_owned(),
     };
 
     let mut blocks = vec![
         FlyoutBlock::HeaderBar {
             glyph: 0xE70B,
             glyph_color: amber,
-            title: loc::t("WidgetQuickNotes"),
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetQuickNotes)),
             right_text: None,
             right_text_color: None,
             action_id: Some(NOTE_NEW_ID),
@@ -310,42 +405,53 @@ pub fn quick_notes_spec(
         FlyoutBlock::NotePaperEditor {
             id: NOTE_BODY_ID,
             value: editor_val,
-            placeholder: loc::t("QuickNotesBody"),
+            placeholder: loc::t(loc::Key::QuickNotesBody).to_owned(),
             max_chars: opentaskbar_core::local_widget_data::MAX_NOTE_BODY_CHARS,
             index_label,
             save_id: NOTE_SAVE_ID,
-            save_label: loc::t("AiUsageApiKeySave"),
+            save_label: loc::t(loc::Key::AiUsageApiKeySave).to_owned(),
             save_disabled,
             accent: amber,
         },
     ];
 
     if view.confirm_discard {
-        blocks.push(FlyoutBlock::Note(loc::t("QuickNotesDiscardConfirm")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::QuickNotesDiscardConfirm,
+        ))));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(NOTE_CONFIRM_DISCARD_ID, loc::t("QuickNotesDiscard"), true)
-                .with_accent(amber),
-            FlyoutButton::new(NOTE_CANCEL_DISCARD_ID, loc::t("Cancel"), false),
+            FlyoutButton::new(
+                NOTE_CONFIRM_DISCARD_ID,
+                loc::t(loc::Key::QuickNotesDiscard),
+                true,
+            )
+            .with_accent(amber),
+            FlyoutButton::new(NOTE_CANCEL_DISCARD_ID, loc::t(loc::Key::Cancel), false),
         ]));
     } else if let Some(delete_id) = view.confirm_delete_id
         && let Some(note) = notes.iter().find(|note| note.id == delete_id)
     {
-        blocks.push(FlyoutBlock::Note(loc::t_fmt(
-            "QuickNotesDeleteConfirm",
-            &[&note.title],
-        )));
+        blocks.push(FlyoutBlock::Note(Cow::Owned(loc::t(
+            loc::Key::QuickNotesDeleteConfirm.arg(&note.title),
+        ))));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(NOTE_CONFIRM_DELETE_ID, loc::t("ThemePackDelete"), true)
-                .with_accent(amber),
-            FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t("Cancel"), false),
+            FlyoutButton::new(
+                NOTE_CONFIRM_DELETE_ID,
+                loc::t(loc::Key::ThemePackDelete),
+                true,
+            )
+            .with_accent(amber),
+            FlyoutButton::new(NOTE_CANCEL_DELETE_ID, loc::t(loc::Key::Cancel), false),
         ]));
     }
     if let Some(key) = view.message_key {
-        blocks.push(FlyoutBlock::Note(loc::t(key)));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(key))));
     }
 
     if notes.is_empty() {
-        blocks.push(FlyoutBlock::Note(loc::t("QuickNotesEmpty")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::QuickNotesEmpty,
+        ))));
     } else {
         for (index, note) in notes.iter().enumerate() {
             blocks.push(FlyoutBlock::NoteListRow {
@@ -360,7 +466,7 @@ pub fn quick_notes_spec(
 
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 360.0,
         blocks,
@@ -385,7 +491,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
         FlyoutBlock::HeaderBar {
             glyph: 0xE9D5,
             glyph_color: mint,
-            title: loc::t("WidgetTodo"),
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetTodo)),
             right_text: Some(format!("{completed} / {total}")),
             right_text_color: Some(mint),
             action_id: None,
@@ -400,7 +506,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
         FlyoutBlock::Spacer(8.0),
         FlyoutBlock::InlineAddRow {
             input_id: TASK_ADD_ID,
-            placeholder: loc::t("TodoAddPlaceholder"),
+            placeholder: loc::t(loc::Key::TodoAddPlaceholder).to_owned(),
             value: view.draft_text.clone(),
             button_id: TASK_ADD_BTN_ID,
             button_label: String::new(),
@@ -410,7 +516,9 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
     ];
 
     if tasks.is_empty() {
-        blocks.push(FlyoutBlock::Note(loc::t("TodoEmpty")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::TodoEmpty,
+        ))));
     } else {
         for (index, task) in tasks.iter().enumerate() {
             if !task.completed {
@@ -426,7 +534,7 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
             blocks.push(FlyoutBlock::Spacer(14.0));
             blocks.push(FlyoutBlock::DisclosureHeader {
                 id: TASK_TOGGLE_COMPLETED_ID,
-                label: loc::t_fmt("TodoCompletedCount", &[&completed.to_string()]),
+                label: loc::t(loc::Key::TodoCompletedCount.arg(&completed.to_string())),
                 expanded: view.show_completed,
             });
             if view.show_completed {
@@ -444,11 +552,11 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
         }
     }
     if let Some(key) = view.message_key {
-        blocks.push(FlyoutBlock::Note(loc::t(key)));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(key))));
     }
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 360.0,
         blocks,
@@ -466,7 +574,7 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
         FlyoutBlock::PanelHeader {
             glyph: 0xE8B7,
             glyph_color: blue,
-            title: loc::t("WidgetFileDrop"),
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetFileDrop)),
             subtitle: None,
             action_id: None,
             action_glyph: None,
@@ -474,12 +582,12 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
         },
         FlyoutBlock::DropZone {
             id: FILE_DROP_ZONE_ID,
-            label: loc::t("FileDropDropOrChoose"),
+            label: loc::t(loc::Key::FileDropDropOrChoose).to_owned(),
         },
     ];
     if !entries.is_empty() {
         blocks.push(FlyoutBlock::Spacer(16.0));
-        let remove_label = loc::t("FileDropRemove");
+        let remove_label = loc::t(loc::Key::FileDropRemove);
         for (index, entry) in entries.iter().enumerate() {
             blocks.push(FlyoutBlock::FileReferenceRow {
                 entry: (**entry).clone(),
@@ -487,16 +595,16 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
                 remove_id: FILE_DROP_REMOVE_BASE + index as u32,
                 title: file_drop_display_name(&entry.path),
                 size_label: None,
-                remove_label: Some(remove_label.clone()),
+                remove_label: Some(remove_label.to_owned()),
             });
         }
     }
     if let Some(message) = &view.message {
-        blocks.push(FlyoutBlock::Note(message.clone()));
+        blocks.push(FlyoutBlock::Note(Cow::Owned(message.clone())));
     }
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 380.0,
         blocks,
@@ -752,7 +860,7 @@ pub fn classify_clipboard_text(text: &str) -> ClipboardItemKind {
 
 fn clean_source_app_label(source_app: Option<&str>) -> String {
     let Some(raw) = source_app.map(str::trim).filter(|s| !s.is_empty()) else {
-        return loc::t("ClipboardUnknownSource");
+        return loc::t(loc::Key::ClipboardUnknownSource).to_owned();
     };
     let name = raw.rsplit(['\\', '/']).next().unwrap_or(raw);
     name.strip_suffix(".exe")
@@ -781,18 +889,30 @@ pub fn clipboard_history_spec(
     let mut blocks = Vec::new();
     if !collection_enabled {
         view.clear_cache();
-        blocks.push(FlyoutBlock::Paragraph(loc::t("ClipboardConsentQuestion")));
-        blocks.push(FlyoutBlock::Paragraph(loc::t("ClipboardConsentBody")));
-        blocks.push(FlyoutBlock::Paragraph(loc::t(
+        blocks.push(FlyoutBlock::Paragraph(Cow::Borrowed(loc::t(
+            loc::Key::ClipboardConsentQuestion,
+        ))));
+        blocks.push(FlyoutBlock::Paragraph(Cow::Borrowed(loc::t(
+            loc::Key::ClipboardConsentBody,
+        ))));
+        blocks.push(FlyoutBlock::Paragraph(Cow::Borrowed(loc::t(
             "ClipboardProtectedFormatsNotice",
-        )));
+        ))));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(CLIPBOARD_CANCEL_CLEAR_ID, loc::t("ClipboardKeepOff"), false),
-            FlyoutButton::new(CLIPBOARD_ENABLE_ID, loc::t("ClipboardEnableHistory"), true),
+            FlyoutButton::new(
+                CLIPBOARD_CANCEL_CLEAR_ID,
+                loc::t(loc::Key::ClipboardKeepOff),
+                false,
+            ),
+            FlyoutButton::new(
+                CLIPBOARD_ENABLE_ID,
+                loc::t(loc::Key::ClipboardEnableHistory),
+                true,
+            ),
         ]));
         return FlyoutSpec {
             atmosphere: None,
-            title: loc::t("WidgetClipboard"),
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetClipboard)),
             subtitle: Some(count_label),
             width_dips: 308.0,
             blocks,
@@ -801,24 +921,33 @@ pub fn clipboard_history_spec(
     blocks.push(FlyoutBlock::PanelHeader {
         glyph: 0xE77F,
         glyph_color: blue,
-        title: loc::t("WidgetClipboard"),
+        title: Cow::Borrowed(loc::t(loc::Key::WidgetClipboard)),
         subtitle: None,
         action_id: None,
         action_glyph: None,
         action_active: false,
     });
     if view.confirm_clear {
-        blocks.push(FlyoutBlock::Note(loc::t("ClipboardClearConfirm")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::ClipboardClearConfirm,
+        ))));
         blocks.push(FlyoutBlock::ButtonBar(vec![
-            FlyoutButton::new(CLIPBOARD_CONFIRM_CLEAR_ID, loc::t("ClipboardClear"), true)
-                .with_glyph(0xE74D),
-            FlyoutButton::new(CLIPBOARD_CANCEL_CLEAR_ID, loc::t("Cancel"), false)
+            FlyoutButton::new(
+                CLIPBOARD_CONFIRM_CLEAR_ID,
+                loc::t(loc::Key::ClipboardClear),
+                true,
+            )
+            .with_glyph(0xE74D),
+            FlyoutButton::new(CLIPBOARD_CANCEL_CLEAR_ID, loc::t(loc::Key::Cancel), false)
                 .with_glyph(0xE711),
         ]));
     } else {
         blocks.push(FlyoutBlock::TextInput {
             id: CLIPBOARD_SEARCH_ID,
-            label: format!("\u{E721}{}", loc::t("DropdownSearchPlaceholder")),
+            label: Cow::Owned(format!(
+                "\u{E721}{}",
+                loc::t(loc::Key::DropdownSearchPlaceholder)
+            )),
             value: view.search.clone(),
             numeric: false,
             password: false,
@@ -845,12 +974,14 @@ pub fn clipboard_history_spec(
 
         if image_entries.is_empty() && text_entries.is_empty() {
             if has_entries && !view.search.trim().is_empty() {
-                blocks.push(FlyoutBlock::Note(loc::t("ClipboardNoMatches")));
+                blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                    loc::Key::ClipboardNoMatches,
+                ))));
             } else {
                 blocks.push(FlyoutBlock::EmptyState {
                     glyph: 0xE77F,
-                    label: loc::t("DetailClipboardNoHistory"),
-                    detail: Some(loc::t("DetailClipboardCopyHint")),
+                    label: Cow::Borrowed(loc::t(loc::Key::DetailClipboardNoHistory)),
+                    detail: Some(loc::t(loc::Key::DetailClipboardCopyHint).to_owned()),
                 });
             }
         } else {
@@ -873,7 +1004,10 @@ pub fn clipboard_history_spec(
                                     Some(thumb.icon),
                                 )
                             }
-                            None => (format!("{source} · {}", loc::t("ClipboardImage")), None),
+                            None => (
+                                format!("{source} · {}", loc::t(loc::Key::ClipboardImage)),
+                                None,
+                            ),
                         };
                         opentaskbar_ui::flyout::ImageStripItem {
                             id: CLIPBOARD_IMAGE_COPY_BASE + index as u32,
@@ -884,11 +1018,11 @@ pub fn clipboard_history_spec(
                     })
                     .collect();
                 drop(cache);
-                blocks.push(FlyoutBlock::Note(format!(
+                blocks.push(FlyoutBlock::Note(Cow::Owned(format!(
                     "{} ({})",
-                    loc::t("ClipboardImage"),
+                    loc::t(loc::Key::ClipboardImage),
                     image_entries.len()
-                )));
+                ))));
                 blocks.push(FlyoutBlock::Spacer(6.0));
                 blocks.push(FlyoutBlock::ImageStrip(strip_items));
                 if let Some(pixels) = enlarged_pixels {
@@ -900,11 +1034,11 @@ pub fn clipboard_history_spec(
                 if !image_entries.is_empty() {
                     blocks.push(FlyoutBlock::Spacer(15.0));
                 }
-                blocks.push(FlyoutBlock::Note(format!(
+                blocks.push(FlyoutBlock::Note(Cow::Owned(format!(
                     "{} ({})",
-                    loc::t("ClipboardText"),
+                    loc::t(loc::Key::ClipboardText),
                     text_entries.len()
-                )));
+                ))));
             }
             for (index, entry) in text_entries.iter().enumerate() {
                 let raw_text = match &entry.content {
@@ -925,8 +1059,8 @@ pub fn clipboard_history_spec(
                     open_id,
                     kind,
                     text: match feedback {
-                        Some((_, true)) => loc::t("ClipboardCopied"),
-                        Some((_, false)) => loc::t("ClipboardCopyFailed"),
+                        Some((_, true)) => loc::t(loc::Key::ClipboardCopied).to_owned(),
+                        Some((_, false)) => loc::t(loc::Key::ClipboardCopyFailed).to_owned(),
                         None => clipboard_entry_preview(entry),
                     },
                     meta: None,
@@ -937,11 +1071,11 @@ pub fn clipboard_history_spec(
         }
     }
     if let Some(message) = view.message_key {
-        blocks.push(FlyoutBlock::Note(loc::t(message)));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(message))));
     }
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 380.0,
         blocks,
@@ -1045,22 +1179,34 @@ pub fn clipboard_history_chip_text(
     collection_enabled: bool,
 ) -> (String, String, bool) {
     if store.failed() {
-        return ("!".to_owned(), loc::t("LocalWidgetDataError"), true);
+        return (
+            "!".to_owned(),
+            loc::t(loc::Key::LocalWidgetDataError).to_owned(),
+            true,
+        );
     }
     if !collection_enabled {
-        return ("—".to_owned(), loc::t("DetailClipboardPaused"), false);
+        return (
+            "—".to_owned(),
+            loc::t(loc::Key::DetailClipboardPaused).to_owned(),
+            false,
+        );
     }
     let Some(data) = store.data() else {
-        return ("—".to_owned(), loc::t("WidgetDetailStatus"), false);
+        return (
+            "—".to_owned(),
+            loc::t(loc::Key::WidgetDetailStatus).to_owned(),
+            false,
+        );
     };
     let entries = ordered_clipboard_entries(data);
     let count = localized_clipboard_count(entries.len());
     let subtitle = entries.first().map_or_else(
-        || loc::t("DetailClipboardNoHistory"),
+        || loc::t(loc::Key::DetailClipboardNoHistory).to_owned(),
         |entry| {
             format!(
                 "{} · {}",
-                loc::t("ClipboardLastCopied"),
+                loc::t(loc::Key::ClipboardLastCopied),
                 clipboard_entry_kind_label(&entry.content)
             )
         },
@@ -1082,7 +1228,7 @@ fn clipboard_entry_matches(entry: &ClipboardHistoryEntry, search: &str) -> bool 
         || match &entry.content {
             ClipboardEntryContent::Text(text) => fold_search_text(text).contains(&search),
             ClipboardEntryContent::PngBase64(_) => {
-                fold_search_text(&loc::t("ClipboardImage")).contains(&search)
+                fold_search_text(loc::t(loc::Key::ClipboardImage)).contains(&search)
             }
         }
 }
@@ -1097,7 +1243,7 @@ fn clipboard_entry_preview(entry: &ClipboardHistoryEntry) -> String {
             }
             preview
         }
-        ClipboardEntryContent::PngBase64(_) => loc::t("ClipboardImage"),
+        ClipboardEntryContent::PngBase64(_) => loc::t(loc::Key::ClipboardImage).to_owned(),
     }
 }
 
@@ -1106,20 +1252,15 @@ fn clipboard_entry_kind_label(content: &ClipboardEntryContent) -> String {
         ClipboardEntryContent::Text(text)
             if text.starts_with("https://") || text.starts_with("http://") =>
         {
-            loc::t("ClipboardLink")
+            loc::t(loc::Key::ClipboardLink).to_owned()
         }
-        ClipboardEntryContent::Text(_) => loc::t("ClipboardText"),
-        ClipboardEntryContent::PngBase64(_) => loc::t("ClipboardImage"),
+        ClipboardEntryContent::Text(_) => loc::t(loc::Key::ClipboardText).to_owned(),
+        ClipboardEntryContent::PngBase64(_) => loc::t(loc::Key::ClipboardImage).to_owned(),
     }
 }
 
 fn localized_clipboard_count(count: usize) -> String {
-    let key = if count == 1 {
-        "ClipboardClipCountOne"
-    } else {
-        "ClipboardClipCountMany"
-    };
-    loc::t_fmt(key, &[&count.to_string()])
+    loc::t("ClipboardClipCount".count(count as i64))
 }
 
 pub fn add_file_drop_references(
@@ -1218,10 +1359,18 @@ pub fn local_widget_chip_text(
     show_note_title: bool,
 ) -> (String, String, bool) {
     if store.failed() {
-        return ("!".to_owned(), loc::t("LocalWidgetDataError"), true);
+        return (
+            "!".to_owned(),
+            loc::t(loc::Key::LocalWidgetDataError).to_owned(),
+            true,
+        );
     }
     let Some(data) = store.data() else {
-        return ("—".to_owned(), loc::t("WidgetDetailStatus"), false);
+        return (
+            "—".to_owned(),
+            loc::t(loc::Key::WidgetDetailStatus).to_owned(),
+            false,
+        );
     };
     match widget_id {
         "quicknotes" => {
@@ -1229,15 +1378,19 @@ pub fn local_widget_chip_text(
             if show_note_title && let Some(pinned) = notes.iter().find(|note| note.pinned) {
                 (
                     short_label(&pinned.title, 18),
-                    localized_count(notes.len(), "QuickNotesCountOne", "QuickNotesCountMany"),
+                    loc::t("QuickNotesCount".count(notes.len() as i64)),
                     false,
                 )
             } else if notes.is_empty() {
-                ("—".to_owned(), loc::t("QuickNotesEmpty"), false)
+                (
+                    "—".to_owned(),
+                    loc::t(loc::Key::QuickNotesEmpty).to_owned(),
+                    false,
+                )
             } else {
                 (
                     notes.len().to_string(),
-                    localized_count(notes.len(), "QuickNotesCountOne", "QuickNotesCountMany"),
+                    loc::t("QuickNotesCount".count(notes.len() as i64)),
                     false,
                 )
             }
@@ -1245,12 +1398,16 @@ pub fn local_widget_chip_text(
         "todo" => {
             let tasks = data.tasks();
             if tasks.is_empty() {
-                ("—".to_owned(), loc::t("TodoEmpty"), false)
+                (
+                    "—".to_owned(),
+                    loc::t(loc::Key::TodoEmpty).to_owned(),
+                    false,
+                )
             } else {
                 let completed = tasks.iter().filter(|task| task.completed).count();
                 (
                     format!("{completed}/{}", tasks.len()),
-                    loc::t("WidgetTodo"),
+                    loc::t(loc::Key::WidgetTodo).to_owned(),
                     false,
                 )
             }
@@ -1258,11 +1415,15 @@ pub fn local_widget_chip_text(
         "filedrop" => {
             let count = data.file_drop_entries().len();
             if count == 0 {
-                ("—".to_owned(), loc::t("FileDropEmpty"), false)
+                (
+                    "—".to_owned(),
+                    loc::t(loc::Key::FileDropEmpty).to_owned(),
+                    false,
+                )
             } else {
                 (
                     count.to_string(),
-                    localized_count(count, "FileDropCountOne", "FileDropCountMany"),
+                    loc::t("FileDropCount".count(count as i64)),
                     false,
                 )
             }
@@ -1353,31 +1514,25 @@ pub fn error_key(error: &io::Error) -> &'static str {
 fn failed_store_spec(title_key: &str, retry_id: u32) -> FlyoutSpec {
     FlyoutSpec {
         atmosphere: None,
-        title: loc::t(title_key),
+        title: loc::t(title_key.cow()),
         subtitle: None,
         width_dips: 320.0,
         blocks: vec![
-            FlyoutBlock::Note(loc::t("LocalWidgetDataError")),
+            FlyoutBlock::Note(Cow::Borrowed(loc::t(loc::Key::LocalWidgetDataError))),
             FlyoutBlock::ButtonBar(vec![
-                FlyoutButton::new(retry_id, loc::t("LocalWidgetRetry"), true).with_glyph(0xE72C),
+                FlyoutButton::new(retry_id, loc::t(loc::Key::LocalWidgetRetry), true)
+                    .with_glyph(0xE72C),
             ]),
         ],
     }
 }
 
-fn localized_count(count: usize, one_key: &str, many_key: &str) -> String {
-    if count == 1 {
-        loc::t(one_key)
-    } else {
-        loc::t_fmt(many_key, &[&count.to_string()])
-    }
-}
-
 fn short_label(text: &str, max_chars: usize) -> String {
-    let mut value: String = text.chars().take(max_chars).collect();
-    if text.chars().count() > max_chars {
-        value.push('…');
+    if opentaskbar_core::text::grapheme_count(text) <= max_chars {
+        return text.to_owned();
     }
+    let mut value = opentaskbar_core::text::truncate_graphemes(text, max_chars).to_owned();
+    value.push('…');
     value
 }
 
@@ -1386,7 +1541,7 @@ fn file_drop_display_name(path: &str) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| loc::t("FileDropFolderName"))
+        .unwrap_or_else(|| loc::t(loc::Key::FileDropFolderName).to_owned())
 }
 
 fn log_store_failure(operation: &str, error: &io::Error) {

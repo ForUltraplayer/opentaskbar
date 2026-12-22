@@ -284,10 +284,10 @@ impl SettingsView {
         let alpha_pct = ((f32::from(self.brush_alpha) / 255.0) * 100.0).round() as i32;
 
         let modal_title = match self.brush_picker_target {
-            BrushPickerTarget::ThemeToken => loc::t("ThemeBrushPicker"),
-            BrushPickerTarget::BorderSurface(_) => loc::t("BorderColorLabel"),
+            BrushPickerTarget::ThemeToken => loc::t(loc::Key::ThemeBrushPicker),
+            BrushPickerTarget::BorderSurface(_) => loc::t(loc::Key::BorderColorLabel),
             BrushPickerTarget::ShellButton(kind) => loc::t(shell_color_key(kind)),
-            BrushPickerTarget::DynamicIslandBackground => loc::t("DynamicIslandBackground"),
+            BrushPickerTarget::DynamicIslandBackground => loc::t(loc::Key::DynamicIslandBackground),
         };
 
         // 2D Saturation / Value field (Figma-style crisp interactive square).
@@ -312,7 +312,7 @@ impl SettingsView {
             .track_focus(&sv_focus)
             .tab_index(0)
             .role(gpui::Role::Slider)
-            .aria_label(modal_title.clone())
+            .aria_label(modal_title)
             .aria_value(active_color.hex())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 // The SV field is the keyboard path for saturation/value now
@@ -437,7 +437,7 @@ impl SettingsView {
                 RAMP_STEPS,
                 move |f| ramp_between(alpha_start, alpha_end, f),
                 BrushComponent::Alpha,
-                Some(loc::t("SurfaceOpacityLabel").into()),
+                Some(loc::t(loc::Key::SurfaceOpacityLabel).into()),
                 self.switch_focus_handle(&gpui::ElementId::from("figma-alpha-slider"), cx),
                 cx.entity().downgrade(),
             ));
@@ -590,12 +590,12 @@ impl SettingsView {
             modal = modal.child(segmented_item(
                 t,
                 is_dark,
-                loc::t("Gradient"),
+                loc::t(loc::Key::Gradient),
                 mode_focus,
                 usize::from(is_gradient),
                 [
-                    ("figma-mode-solid", loc::t("SurfaceSolid")),
-                    ("figma-mode-gradient", loc::t("Gradient")),
+                    ("figma-mode-solid", loc::t(loc::Key::SurfaceSolid)),
+                    ("figma-mode-gradient", loc::t(loc::Key::Gradient)),
                 ],
                 move |index, window, app| select_mode(&index, window, app),
             ));
@@ -678,7 +678,7 @@ impl SettingsView {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .role(gpui::Role::Slider)
-                .aria_label(loc::t("Gradient"))
+                .aria_label(loc::t(loc::Key::Gradient))
                 .aria_value(selected_color.hex())
                 .aria_numeric_value(self.brush_selected_stop as f64)
                 .aria_min_numeric_value(0.0)
@@ -739,7 +739,7 @@ impl SettingsView {
                                 .child(button_with_state(
                                     "figma-stop-add",
                                     t,
-                                    loc::t("ColorAddStop"),
+                                    loc::t(loc::Key::ColorAddStop),
                                     ButtonVariant::Secondary,
                                     self.brush_stops.len() < MAX_GRADIENT_STOPS,
                                     cx.listener(|this, _, _, cx| this.add_brush_stop(cx)),
@@ -747,7 +747,7 @@ impl SettingsView {
                                 .child(button_with_state(
                                     "figma-stop-remove",
                                     t,
-                                    loc::t("ColorRemove"),
+                                    loc::t(loc::Key::ColorRemove),
                                     ButtonVariant::DangerSubtle,
                                     self.brush_stops.len() > 2,
                                     cx.listener(|this, _, _, cx| this.remove_brush_stop(cx)),
@@ -774,7 +774,7 @@ impl SettingsView {
                             div()
                                 .text_size(px(fonts::scaled_size(12.0)))
                                 .text_color(rgba(t.text_secondary))
-                                .child(loc::t("ColorAngle")),
+                                .child(loc::t(loc::Key::ColorAngle)),
                         )
                         .child(self.setting_slider(
                             "figma-brush-angle",
@@ -881,7 +881,7 @@ impl SettingsView {
                         div()
                             .text_size(px(11.0))
                             .text_color(rgba(t.text_secondary))
-                            .child(loc::t("ColorHEX")),
+                            .child(loc::t(loc::Key::ColorHEX)),
                     )
                     .child(hex_line),
                 )
@@ -898,7 +898,7 @@ impl SettingsView {
                         .justify_center()
                         .text_size(px(12.0))
                         .text_color(rgba(t.text_secondary))
-                        .child(loc::t_fmt("Percent", &[&alpha_pct.to_string()])),
+                        .child(loc::t(loc::Key::Percent.arg(&alpha_pct.to_string()))),
                 ),
         );
 
@@ -979,7 +979,7 @@ impl SettingsView {
                 footer = footer.child(button(
                     "figma-brush-reset",
                     t,
-                    loc::t("Reset"),
+                    loc::t(loc::Key::Reset),
                     ButtonVariant::Secondary,
                     cx.listener(move |this, _, window, cx| {
                         this.reset_border_picker_color(index, window, cx)
@@ -990,7 +990,7 @@ impl SettingsView {
                 footer = footer.child(button(
                     "figma-brush-reset",
                     t,
-                    loc::t("Reset"),
+                    loc::t(loc::Key::Reset),
                     ButtonVariant::Secondary,
                     cx.listener(move |this, _, window, cx| {
                         this.reset_shell_button_color(kind, window, cx);
@@ -1001,7 +1001,7 @@ impl SettingsView {
                 footer = footer.child(button(
                     "figma-brush-reset",
                     t,
-                    loc::t("Reset"),
+                    loc::t(loc::Key::Reset),
                     ButtonVariant::Secondary,
                     cx.listener(|this, _, window, cx| {
                         this.settings.dynamic_island_background_color = None;
@@ -1021,7 +1021,7 @@ impl SettingsView {
                 .child(button(
                     "figma-brush-cancel",
                     t,
-                    loc::t("Close"),
+                    loc::t(loc::Key::Close),
                     ButtonVariant::Secondary,
                     cx.listener(|this, _, window, cx| {
                         this.close_brush_picker(window, cx);
@@ -1030,7 +1030,7 @@ impl SettingsView {
                 .child(button(
                     "figma-brush-apply",
                     t,
-                    loc::t("Apply"),
+                    loc::t(loc::Key::Apply),
                     ButtonVariant::Primary,
                     cx.listener(|this, _, window, cx| {
                         this.apply_brush_picker_selection(window, cx)

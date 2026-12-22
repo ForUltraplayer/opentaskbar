@@ -9,6 +9,11 @@
 
 use super::tokens::{CornerRadius, TokenMap, TokenValue};
 
+/// Reference dock radius used when no theme pack supplies one.
+pub const REFERENCE_DOCK_RADIUS: i32 = 20;
+/// Reference sheen radius (top corners only) at [`REFERENCE_DOCK_RADIUS`].
+pub const REFERENCE_SHEEN_RADIUS: i32 = 19;
+
 /// The nine radii `RadiusManager.Keys` derives from the dock radius.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NineKeys {
@@ -39,7 +44,7 @@ impl NineKeys {
     /// Design-time radii at the reference dock radius (`Radii.xaml` defaults).
     pub const REFERENCES: [(&'static str, i32); 9] = [
         ("DockInnerRadius", 19),
-        ("DockRadius", 20),
+        ("DockRadius", REFERENCE_DOCK_RADIUS),
         ("ControlRadius", 12),
         ("PopupRadius", 12),
         ("WidgetRadius", 12),
@@ -94,6 +99,9 @@ pub struct RadiusManager {
     base: i32,
     references: RadiusReferences,
     reference_dock_radius: i32,
+    /// Radii for [`Self::base`], resolved once on construction. Reads of a
+    /// single key no longer allocate a fresh map per call.
+    derived: std::collections::BTreeMap<String, CornerRadius>,
 }
 
 impl Default for RadiusManager {
@@ -103,15 +111,11 @@ impl Default for RadiusManager {
 }
 
 impl RadiusManager {
-    pub const DEFAULT_REFERENCE_DOCK_RADIUS: i32 = 20;
-    pub const SHEEN_REFERENCE: i32 = 19;
+    pub const DEFAULT_REFERENCE_DOCK_RADIUS: i32 = REFERENCE_DOCK_RADIUS;
+    pub const SHEEN_REFERENCE: i32 = REFERENCE_SHEEN_RADIUS;
 
     pub fn new() -> Self {
-        Self {
-            base: Self::DEFAULT_REFERENCE_DOCK_RADIUS,
-            references: RadiusReferences::new(),
-            reference_dock_radius: Self::DEFAULT_REFERENCE_DOCK_RADIUS,
-        }
+        Self::with_references(RadiusReferences::new())
     }
 
     /// Pure concentric derivation: `max(0, dock - (reference_dock - value))`.
@@ -148,7 +152,7 @@ impl RadiusManager {
 
     /// Single resolved radius by reference key, including `DockSheenRadius`.
     pub fn value(&self, key: &str) -> Option<i32> {
-        self.rebuild().get(key).map(|radius| radius.top_left)
+        self.derived.get(key).map(|radius| radius.top_left)
     }
 
     /// Uses theme-pack reference values (e.g. a pack whose `DockRadius` is 18).
@@ -157,11 +161,14 @@ impl RadiusManager {
             .get("DockRadius")
             .copied()
             .unwrap_or(Self::DEFAULT_REFERENCE_DOCK_RADIUS);
-        Self {
+        let mut manager = Self {
             base: reference_dock_radius,
             references,
             reference_dock_radius,
-        }
+            derived: std::collections::BTreeMap::new(),
+        };
+        manager.derived = manager.compute_rebuild();
+        manager
     }
 
     pub fn base(&self) -> i32 {
@@ -212,8 +219,12 @@ impl RadiusManager {
         }
     }
 
-    /// Rebuilds all keys, including `DockSheenRadius`.
+    /// All keys for the current base, including `DockSheenRadius`.
     pub fn rebuild(&self) -> std::collections::BTreeMap<String, CornerRadius> {
+        self.derived.clone()
+    }
+
+    fn compute_rebuild(&self) -> std::collections::BTreeMap<String, CornerRadius> {
         let keys = self.derive_for(self.base);
         let mut out: std::collections::BTreeMap<String, CornerRadius> = keys
             .map()

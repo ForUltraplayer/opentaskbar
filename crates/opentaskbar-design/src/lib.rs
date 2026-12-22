@@ -87,6 +87,11 @@ pub struct Palette {
     pub switch_off: Rgb,
 }
 
+/// One authored RGB for the selected foreground and the widget blue: the
+/// reference design uses the same blue for both, so they cannot drift apart.
+const DARK_WIDGET_BLUE: Rgb = (0xa2, 0xc0, 0xff);
+const LIGHT_WIDGET_BLUE: Rgb = (0x1d, 0x66, 0xd7);
+
 /// Unified neutral Carbon/Zinc + Aurora dark palette across Dock, Flyouts, Menus, and Settings.
 pub const DARK: Palette = Palette {
     canvas: (0x11, 0x11, 0x14),          // Neutral Zinc canvas #111114
@@ -102,10 +107,10 @@ pub const DARK: Palette = Palette {
     text_secondary: (0xa1, 0xa1, 0xaa),  // Zinc-400 #A1A1AA
     accent: (0x38, 0xbd, 0xf8),          // Aurora Sky #38BDF8
     widget_accent: (0x2d, 0xd4, 0xbf),   // Aurora Teal #2DD4BF
-    widget_blue: (0xa2, 0xc0, 0xff),     // WidgetBlue #A2C0FF
+    widget_blue: DARK_WIDGET_BLUE,       // WidgetBlue #A2C0FF
     selected_fill: (0x23, 0x33, 0x4d),   // Selected pill fill
     selected_stroke: (0x52, 0x6f, 0x9e), // Selected pill border
-    selected_fg: (0xa2, 0xc0, 0xff),     // Selected pill foreground
+    selected_fg: DARK_WIDGET_BLUE,       // Selected pill foreground
     success: (0x58, 0xd8, 0xb2),         // WidgetGreen #58D8B2
     warning: (0xfb, 0xbf, 0x24),         // WidgetWarning #FBBF24
     danger: (0xef, 0x44, 0x44),          // Danger #EF4444
@@ -129,10 +134,10 @@ pub const LIGHT: Palette = Palette {
     text_secondary: (0x52, 0x52, 0x5b),  // Zinc-600 #52525B (WCAG AA >= 7:1 on #FFFFFF/#FAFAFA)
     accent: (0x03, 0x69, 0xa1),          // Accent #0369A1
     widget_accent: (0x0d, 0x94, 0x88),   // Aurora Teal #0D9488
-    widget_blue: (0x1d, 0x66, 0xd7),     // WidgetBlue #1D66D7
+    widget_blue: LIGHT_WIDGET_BLUE,      // WidgetBlue #1D66D7
     selected_fill: (0xde, 0xea, 0xfc),   // Selected fill
     selected_stroke: (0x92, 0xb7, 0xf4), // Selected stroke
-    selected_fg: (0x1d, 0x66, 0xd7),     // Selected fg
+    selected_fg: LIGHT_WIDGET_BLUE,      // Selected fg
     success: (0x0d, 0x9e, 0x78),         // Green #0D9E78
     warning: (0xd9, 0x77, 0x06),         // Warning #D97706
     danger: (0xdc, 0x26, 0x26),          // Danger #DC2626
@@ -175,12 +180,15 @@ fn blend_over(fg: tokens::Rgba, bg: Rgb) -> Rgb {
 /// earlier one. `surface` is the general popup fallback; renderers with a
 /// specific role should resolve it instead of assuming every surface is equal.
 pub fn active_palette(is_dark: bool) -> Palette {
+    theme::read(|reader| active_palette_in(reader, is_dark))
+}
+
+/// Palette projection from one already-locked theme snapshot.
+fn active_palette_in(reader: &theme::ThemeReader<'_>, is_dark: bool) -> Palette {
     let mut p = palette(is_dark);
 
     let windows_visible = |key: &str| -> Option<tokens::Rgba> {
-        theme::resolve_windows_token(key)
-            .as_ref()
-            .and_then(theme::visible_rgba)
+        reader.windows(key).as_ref().and_then(theme::visible_rgba)
     };
     if let Some(accent) = windows_visible("AccentBrush") {
         p.accent = (accent.r, accent.g, accent.b);
@@ -189,14 +197,16 @@ pub fn active_palette(is_dark: bool) -> Palette {
         p.widget_accent = (widget_accent.r, widget_accent.g, widget_accent.b);
     }
 
-    if !theme::has_active_theme_customization() {
+    if !reader.has_customization() {
         return p;
     }
 
     // Authored layers only: the stock base/Windows values must not shadow an
     // explicit role token, and layer precedence beats alias order.
     let custom = |keys: &[&str]| -> Option<tokens::Rgba> {
-        theme::resolve_custom_token_alias(keys).and_then(|value| theme::token_rgba(&value))
+        reader
+            .custom(keys)
+            .and_then(|value| theme::token_rgba(&value))
     };
     // Ink, accent and border roles cannot render an explicit transparent
     // value, so alpha 0 is treated as unset there.
@@ -218,9 +228,8 @@ pub fn active_palette(is_dark: bool) -> Palette {
     }
     // General popup surface. Settings control and menu fills have their own
     // roles and must not bleed into every popup.
-    if let Some(c) = theme::resolve_custom_surface(theme::SurfaceRole::Popup)
-        .and_then(|value| theme::token_rgba(&value))
-        .map(|color| blend_over(color, p.canvas))
+    if let Some(c) =
+        custom(theme::SurfaceRole::Popup.surface_keys()).map(|color| blend_over(color, p.canvas))
     {
         p.surface = c;
     }
@@ -293,14 +302,17 @@ pub fn active_palette(is_dark: bool) -> Palette {
 /// if present and non-transparent. Callers should validate its contrast via
 /// [`tokens::Rgba::best_foreground`].
 pub fn active_accent_text() -> Option<tokens::Rgba> {
-    let resolve =
-        |val: Option<tokens::TokenValue>| -> Option<tokens::Rgba> { theme::visible_rgba(&val?) };
-    if theme::has_active_theme_customization()
-        && let Some(c) = resolve(theme::resolve_custom_token("AccentText"))
-    {
-        return Some(c);
-    }
-    resolve(theme::resolve_windows_token("AccentText"))
+    theme::read(|reader| {
+        let resolve = |val: Option<tokens::TokenValue>| -> Option<tokens::Rgba> {
+            theme::visible_rgba(&val?)
+        };
+        if reader.has_customization()
+            && let Some(c) = resolve(reader.custom(&["AccentText"]))
+        {
+            return Some(c);
+        }
+        resolve(reader.windows("AccentText"))
+    })
 }
 
 /// Resolves the live palette for `is_dark` and applies an optional explicit border override.

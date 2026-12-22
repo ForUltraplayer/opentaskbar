@@ -352,7 +352,7 @@ impl Drop for ShowDesktopCorner {
 /// assistive technology. Returns null on failure; the corner keeps working.
 fn create_accessible_child(parent: HWND, w: i32, h: i32) -> HWND {
     let class = wide("BUTTON");
-    let name = wide(&loc::t("ShowDesktop"));
+    let name = wide(loc::t(loc::Key::ShowDesktop));
     // SAFETY: standard child-window creation under the corner's own window;
     // both strings are NUL-terminated and outlive the calls.
     unsafe {

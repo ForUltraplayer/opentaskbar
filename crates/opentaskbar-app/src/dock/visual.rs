@@ -94,7 +94,7 @@ impl DockState {
     /// animation timer resumes, instead of waiting for the 2 s widget tick.
     pub(crate) fn resume_widgets_if_unparked(&mut self) {
         if self.widgets_timer_slow && self.widget_anim_gate_open() {
-            self.arm_widgets_timer();
+            self.arm_widgets_timer(false);
             self.sync_clock_second_timer();
         }
         if !self.widget_anim_parked
@@ -111,120 +111,68 @@ impl DockState {
 
     /// (Re-)arms `TIMER_WIDGETS` for the current visibility. Visible deadlines are absolute,
     /// so re-arming on a posted data-ready tick does not move them.
-    pub(crate) fn arm_widgets_timer(&mut self) {
+    ///
+    /// `deadlines_fresh` is true only when the widget runtime was ticked in this pass; its
+    /// per-source deadlines may then pull the timer earlier than the base cadence. The base
+    /// cadence stays a cap because housekeeping (snapshot eviction, quota resets, display
+    /// care, seconds-clock sync) rides on this timer, and a hidden dock never consults poll
+    /// deadlines: its telemetry cadence is the hidden period.
+    pub(crate) fn arm_widgets_timer(&mut self, deadlines_fresh: bool) {
         let on_screen = self.widget_anim_gate_open();
         let mut now = windows_sys::Win32::Foundation::SYSTEMTIME::default();
         // SAFETY: GetLocalTime fills the SYSTEMTIME on the stack.
         unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
-        let delay = widgets_timer_delay_ms(
+        let poll_deadline_ms = if deadlines_fresh && on_screen && self.polls_widget_telemetry() {
+            self.widget_runtime
+                .next_poll_delay(Instant::now())
+                .map(|delay| u32::try_from(delay.as_millis()).unwrap_or(u32::MAX))
+        } else {
+            None
+        };
+        let delay = widgets_timer_next_delay_ms(
             on_screen,
             u32::from(now.wSecond),
             u32::from(now.wMilliseconds),
+            poll_deadline_ms,
         );
-        // SAFETY: re-arming (replacing) a timer of this window.
-        unsafe { SetTimer(self.hwnd as HWND, TIMER_WIDGETS, delay, None) };
+        self.wakes.set_at(
+            super::wake_scheduler::WakeSource::Widgets,
+            Instant::now() + Duration::from_millis(u64::from(delay)),
+        );
+        self.arm_wake_timer();
         self.widgets_timer_slow = !on_screen;
     }
 
-    pub(crate) fn spawn_vsync_thread(&self) {
-        let hwnd_val = self.hwnd;
-        let signal = self.anim_signal.clone();
-        let tick_pending = self.tick_pending.clone();
-        let shutdown = self.shutdown.clone();
-        let target_fps = self.target_fps.clone();
-        std::thread::Builder::new()
-            .name("dock-vsync".to_owned())
-            // The parked worker only sleeps, parks on the condvar and posts ticks:
-            // a compact 256 KiB stack keeps its reserved address space (and peak
-            // commit) a fraction of the 2 MiB default.
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let (lock, cvar) = &*signal;
-                // Last time a VSync tick was actually posted. If `tick_pending`
-                // stays set without the window processing it (a modal message
-                // loop removed it, or the post was lost), the producer would
-                // otherwise stall forever and freeze every animation.
-                let mut last_post = Instant::now();
-                loop {
-                    {
-                        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        while !*active && !shutdown.load(Ordering::Relaxed) {
-                            active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
-                        }
-                        drop(active);
-                    }
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let fps = target_fps.load(Ordering::Relaxed);
-                    if fps == 0 {
-                        let flush_start = Instant::now();
-                        let hr = unsafe { DwmFlush() };
-                        // If DwmFlush fails (e.g. DWM composition unavailable, RDP/VM,
-                        // secure desktop) or returns immediately without waiting for VBlank,
-                        // sleep one frame interval so this thread never spins at 100% of a core.
-                        if hr != 0 || flush_start.elapsed() < Duration::from_millis(2) {
-                            std::thread::sleep(Duration::from_millis(16));
-                        }
-                    } else {
-                        std::thread::sleep(Duration::from_nanos(
-                            1_000_000_000u64 / u64::from(fps.max(15)),
-                        ));
-                    }
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    // Animation may have been paused while we slept; do not post
-                    // a VSYNC tick into a window that no longer needs frames.
-                    {
-                        let (lock, _) = &*signal;
-                        if !*lock
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        {
-                            continue;
-                        }
-                    }
-                    if !tick_pending.swap(true, Ordering::AcqRel) {
-                        let posted = unsafe { PostMessageW(hwnd_val as HWND, WM_APP_VSYNC, 0, 0) };
-                        if posted == 0 {
-                            tick_pending.store(false, Ordering::Release);
-                        } else {
-                            last_post = Instant::now();
-                        }
-                    } else if last_post.elapsed() > Duration::from_millis(120) {
-                        // The pending tick never reached the window. Force a new
-                        // one so a lost message cannot freeze the animation loop.
-                        tick_pending.store(false, Ordering::Release);
-                        if !tick_pending.swap(true, Ordering::AcqRel) {
-                            let posted =
-                                unsafe { PostMessageW(hwnd_val as HWND, WM_APP_VSYNC, 0, 0) };
-                            if posted == 0 {
-                                tick_pending.store(false, Ordering::Release);
-                            } else {
-                                last_post = Instant::now();
-                            }
-                        }
-                    }
-                }
-            })
-            .ok();
+    /// Arms the single coalesced UI timer at the earliest scheduled deadline.
+    pub(crate) fn arm_wake_timer(&mut self) {
+        if self.is_suspended() {
+            return;
+        }
+        self.wakes.arm(self.hwnd as HWND, TIMER_SCHEDULER);
+    }
+
+    /// Registers this dock with the process-wide VSync producer, which serves
+    /// every dock window from one frame clock and one 256 KiB thread.
+    pub(crate) fn register_vsync_target(&mut self) {
+        self.vsync_registration = Some(super::vsync::register(
+            self.hwnd,
+            Arc::clone(&self.anim_signal),
+            Arc::clone(&self.tick_pending),
+            Arc::clone(&self.target_fps),
+            Arc::clone(&self.shutdown),
+        ));
     }
 
     pub(crate) fn is_animating(&self) -> bool {
-        let (lock, _) = &*self.anim_signal;
-        *lock.lock().unwrap_or_else(|e| e.into_inner())
+        self.anim_signal.active()
     }
 
     pub(crate) fn set_animating(&self, active: bool) {
-        let (lock, cvar) = &*self.anim_signal;
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if *guard != active {
-            *guard = active;
-            drop(guard);
-            if active {
-                cvar.notify_one();
-            }
+        self.anim_signal.set_active(active);
+        if active && let Some(registration) = &self.vsync_registration {
+            // The shared producer parks on its own condvar when no dock is
+            // animating; the per-dock signal cannot unpark it.
+            registration.wake();
         }
     }
 
@@ -233,8 +181,8 @@ impl DockState {
         self.session_locked || self.display_off
     }
 
-    /// Arms `TIMER_WINDOW_CLOSE` at 50 ms while a close animation or rapid window
-    /// transition is active, backs off to 250 ms (4 Hz) in steady state, and kills it
+    /// Arms the close watcher at 50 ms while a close animation or rapid window
+    /// transition is active, backs off to 1 s in steady state, and kills it
     /// when suspended or when no slot tracks live windows.
     pub(crate) fn sync_window_close_timer(&mut self) {
         let now = Instant::now();
@@ -257,19 +205,24 @@ impl DockState {
             self.window_close_fast_until,
             now,
         );
-        if want == self.window_close_timer_ms {
+        if want == self.window_close_timer_ms
+            && want.is_none_or(|_| {
+                self.wakes
+                    .contains(super::wake_scheduler::WakeSource::WindowClose)
+            })
+        {
             return;
         }
-        unsafe {
-            match want {
-                Some(interval_ms) => {
-                    SetTimer(self.hwnd as HWND, TIMER_WINDOW_CLOSE, interval_ms, None);
-                }
-                None => {
-                    let _ = KillTimer(self.hwnd as HWND, TIMER_WINDOW_CLOSE);
-                }
-            }
+        match want {
+            Some(interval_ms) => self.wakes.set_at(
+                super::wake_scheduler::WakeSource::WindowClose,
+                now + Duration::from_millis(u64::from(interval_ms)),
+            ),
+            None => self
+                .wakes
+                .cancel(super::wake_scheduler::WakeSource::WindowClose),
         }
+        self.arm_wake_timer();
         self.window_close_timer_ms = want;
     }
 
@@ -277,12 +230,20 @@ impl DockState {
         let was_suspended = self.is_suspended();
         self.session_locked = session_locked;
         self.display_off = display_off;
+        // Keep the state across rebuilds: a dock recreated while the session is
+        // locked must start suspended instead of drawing on a lost device.
+        super::state::set_session_suspension(session_locked, display_off);
         if !self.is_secondary {
             // Locked or display-off time is never counted; the tracker also flushes here.
             self.widget_runtime
                 .on_screen_time_suspension(session_locked, display_off);
         }
         let now_suspended = self.is_suspended();
+        // Process-wide signal for background workers (radio monitor, update watcher);
+        // the watchdog heartbeat ignores it by design.
+        if opentaskbar_platform::session_state::set_suspended(now_suspended) {
+            opentaskbar_platform::radio::wake_state_monitor();
+        }
         if was_suspended == now_suspended {
             return;
         }
@@ -315,19 +276,17 @@ impl DockState {
                 live.mesh.hide_and_pause();
             }
         }
-        self.dcomp.commit();
+        self.dcomp.commit_if_dirty();
         unsafe {
             let hwnd = self.hwnd as HWND;
-            let _ = KillTimer(hwnd, TIMER_POLL);
-            let _ = KillTimer(hwnd, TIMER_WINDOW_CLOSE);
-            let _ = KillTimer(hwnd, TIMER_WIDGETS);
             let _ = KillTimer(hwnd, TIMER_WIDGET_ANIM);
-            let _ = KillTimer(hwnd, TIMER_CLOCK_SECOND);
             let _ = KillTimer(hwnd, TIMER_REVEALED_GUARD);
             let _ = KillTimer(hwnd, TIMER_DRAG_MERGE);
             let _ = KillTimer(hwnd, TIMER_HIDE_DELAY);
             let _ = KillTimer(hwnd, TIMER_WINDOW_CREATION);
         }
+        self.wakes.cancel_all();
+        self.wakes.disarm(self.hwnd as HWND, TIMER_SCHEDULER);
         self.window_close_timer_ms = None;
         self.window_close_fast_until = None;
         self.stop_window_creation_follow_up();
@@ -340,15 +299,21 @@ impl DockState {
         // A display-off transition can invalidate the D3D device silently;
         // rebuild the Genie renderer so it does not stay half-dead.
         super::genie::reset_renderer(&self.settings);
-        unsafe {
-            SetTimer(self.hwnd as HWND, TIMER_POLL, 800, None);
-        }
-        self.arm_widgets_timer();
+        self.wakes.set_at(
+            super::wake_scheduler::WakeSource::Poll,
+            Instant::now() + super::poll_interval(self.target_hidden),
+        );
+        self.arm_widgets_timer(false);
         if let Some(island) = &mut self.dynamic_island {
             island.set_suspended(false);
         }
         self.overlap_dirty = true;
         self.invalidate_native_visibility();
+        // A GPU fault parked while suspended resumes its bounded retry now.
+        if crate::dock::dcomp::recovery::suppressed() {
+            // SAFETY: arming this dock's own one-shot timer on its UI thread.
+            unsafe { SetTimer(self.hwnd as HWND, TIMER_GRAPHICS_RECOVERY, 1, None) };
+        }
         self.sync_slots(false);
         self.sync_window_close_timer();
         let _ = self.refresh_widgets();
@@ -433,6 +398,14 @@ impl DockState {
         self.has_cheap_motion(now) || self.has_fisheye_motion(now)
     }
 
+    /// Theme status for the current VSync frame, or a fresh single locked
+    /// read outside a frame. Theme mutations only happen on this thread, so a
+    /// frame-wide sample answers every query the frame makes identically.
+    pub(crate) fn theme_status(&self) -> design::theme::ThemeStatus {
+        self.frame_theme_status
+            .unwrap_or_else(design::theme::ThemeManager::status)
+    }
+
     /// Paints the final theme snapshot once the dock is visible again.
     ///
     /// A theme change while the dock was hidden defers its final repaint (see
@@ -445,9 +418,7 @@ impl DockState {
         if !self.widget_anim_gate_open() {
             return;
         }
-        if design::theme::ThemeManager::theme_transition_active()
-            || self.theme_painted_generation != Some(design::theme::ThemeManager::generation())
-        {
+        if theme_frame_wanted(true, self.theme_status(), self.theme_painted_generation) {
             self.ensure_animation();
         }
     }
@@ -458,10 +429,11 @@ impl DockState {
         // A running theme transition needs frames only while this dock can show
         // them; an expired one needs exactly one final repaint (deferred while
         // the dock is hidden).
-        if self.widget_anim_gate_open()
-            && (design::theme::ThemeManager::theme_transition_active()
-                || self.theme_painted_generation != Some(design::theme::ThemeManager::generation()))
-        {
+        if theme_frame_wanted(
+            self.widget_anim_gate_open(),
+            self.theme_status(),
+            self.theme_painted_generation,
+        ) {
             return true;
         }
         if self.edit.moving() || self.edit.tray_slide != 0.0 || self.edit.tray_velocity != 0.0 {
@@ -746,6 +718,7 @@ impl DockState {
             self.ensure_animation();
             return;
         }
+        crate::dock::dcomp::counters::record(crate::dock::dcomp::counters::Counter::FrameRequested);
         self.dock_frame_due = true;
         if self.last_frame.is_none() {
             self.last_frame = Some(Instant::now());
@@ -754,29 +727,13 @@ impl DockState {
     }
 
     pub(crate) fn rebuild_visual_tree(&mut self) {
-        self.bump_layout_revision();
-        self.dcomp.remove_all_children(&self.dcomp.root);
-        self.dcomp.add_child(&self.dcomp.root, &self.pill.left);
-        self.dcomp.add_child(&self.dcomp.root, &self.pill.center);
-        self.dcomp.add_child(&self.dcomp.root, &self.pill.right);
-        if let Some(pill) = &self.pill_tray {
-            for node in [&pill.left, &pill.center, &pill.right] {
-                self.dcomp.add_child(&self.dcomp.root, node);
-            }
-        }
-        self.dcomp.add_child(&self.dcomp.root, &self.edit_under);
-        self.pill_scroll_container.remove_all_children();
-        self.dcomp
-            .add_child(&self.dcomp.root, &self.pill_scroll_container);
-        self.scroll_container.remove_all_children();
-        self.dcomp
-            .add_child(&self.dcomp.root, &self.scroll_container);
-
-        for i in 0..3 {
-            self.pill_scroll_container.add_child(&self.shell_bgs[i]);
-            self.pill_scroll_container.add_child(&self.shell_icons[i]);
-        }
-        self.pill_scroll_container.add_child(&self.divider);
+        self.invalidate_structure();
+        crate::dock::dcomp::counters::record(
+            crate::dock::dcomp::counters::Counter::VisualTreeRebuild,
+        );
+        // Reconcile the folder stacks first: the desired child lists below
+        // read the post-sync set.
+        self.sync_stack_visuals();
 
         while self.slot_visuals.len() < self.slots.len() {
             if let (
@@ -890,54 +847,12 @@ impl DockState {
                     }
                     if let Some(node) = node {
                         node.set_content(Some(surface));
-                        self.scroll_container.add_child(node);
                     }
                 } else {
                     *node = None;
                 }
             }
-            // Secondary group-member icon sits behind the primary icon in z-order.
-            if let Some(sec) = &sv.secondary_icon {
-                self.scroll_container.add_child(sec);
-            }
-            for cell in &sv.mosaic_cells {
-                if let Some(node) = &cell.icon {
-                    self.scroll_container.add_child(node);
-                }
-            }
-            self.scroll_container.add_child(&sv.icon);
-            self.scroll_container.add_child(&sv.dot);
-            if let Some(badge) = &sv.badge {
-                self.scroll_container.add_child(badge);
-            }
         }
-        // Reattach after rebuilding the child collection and keep the count above
-        // every mosaic icon in DirectComposition's z-order.
-        for sv in &self.slot_visuals {
-            if let Some(badge) = &sv.group_overflow_badge {
-                self.scroll_container.add_child(badge);
-            }
-        }
-        for wv in &self.widget_visuals {
-            self.pill_scroll_container.add_child(&wv.bg);
-            if let Some(ambient) = &wv.media_ambient {
-                self.pill_scroll_container.add_child(&ambient.clip_node);
-            }
-            if let Some(live) = &wv.live_ambient {
-                self.pill_scroll_container.add_child(&live.anchor);
-            }
-            self.pill_scroll_container.add_child(&wv.node);
-        }
-
-        self.sync_stack_visuals();
-        for sv in &self.stack_visuals {
-            // Backdrop stays inside the rounded pill clip; the folder icon lives in
-            // the headroom-capable container so magnification can lift it.
-            self.pill_scroll_container.add_child(&sv.bg);
-            self.scroll_container.add_child(&sv.icon);
-        }
-
-        self.pill_scroll_container.add_child(&self.widget_divider);
         let count = visible_tray_pin_count_with(
             &self.settings,
             self.slots.len(),
@@ -968,6 +883,7 @@ impl DockState {
                 glyph,
                 backdrop,
                 source: String::new(),
+                live_key: String::new(),
                 has_icon: false,
                 bound_surface_gen: 0,
                 label: String::new(),
@@ -977,28 +893,100 @@ impl DockState {
                 press_vel: 0.0,
             });
         }
-        for pin in &self.tray_pin_visuals {
-            self.pill_scroll_container.add_child(&pin.bg);
-            self.pill_scroll_container.add_child(&pin.icon);
+        // Desired child lists, bottom to top. Identical to the old attach order,
+        // but reconciled: unchanged entries are never detached or re-added.
+        let mut root: Vec<&VisualNode> = Vec::with_capacity(15);
+        root.push(&self.pill.left);
+        root.push(&self.pill.center);
+        root.push(&self.pill.right);
+        if let Some(pill) = &self.pill_tray {
+            root.push(&pill.left);
+            root.push(&pill.center);
+            root.push(&pill.right);
         }
-        self.pill_scroll_container.add_child(&self.tray_bg);
-        self.pill_scroll_container.add_child(&self.tray_node);
-        self.pill_scroll_container
-            .add_child(&self.keyboard_focus_pill_node);
-        // With the app icons, so magnification can rise above the pill.
-        self.scroll_container.add_child(&self.bin_bg);
-        self.scroll_container.add_child(&self.bin_node);
-        self.scroll_container
-            .add_child(&self.keyboard_focus_scroll_node);
+        root.push(&self.edit_under);
+        root.push(&self.pill_scroll_container);
+        root.push(&self.scroll_container);
+        root.push(&self.scroll_prev_node);
+        root.push(&self.scroll_next_node);
+        root.push(&self.edit_shadow);
+        root.push(&self.drag_ghost);
+        root.push(&self.tooltip_node);
+        root.push(&self.edit_root);
 
-        self.dcomp
-            .add_child(&self.dcomp.root, &self.scroll_prev_node);
-        self.dcomp
-            .add_child(&self.dcomp.root, &self.scroll_next_node);
-        self.dcomp.add_child(&self.dcomp.root, &self.edit_shadow);
-        self.dcomp.add_child(&self.dcomp.root, &self.drag_ghost);
-        self.dcomp.add_child(&self.dcomp.root, &self.tooltip_node);
-        self.dcomp.add_child(&self.dcomp.root, &self.edit_root);
+        let mut pill: Vec<&VisualNode> = Vec::with_capacity(24);
+        for i in 0..3 {
+            pill.push(&self.shell_bgs[i]);
+            pill.push(&self.shell_icons[i]);
+        }
+        pill.push(&self.divider);
+        for wv in &self.widget_visuals {
+            pill.push(&wv.bg);
+            if let Some(ambient) = &wv.media_ambient {
+                pill.push(&ambient.clip_node);
+            }
+            if let Some(live) = &wv.live_ambient {
+                pill.push(&live.anchor);
+            }
+            pill.push(&wv.node);
+        }
+        for sv in &self.stack_visuals {
+            // Backdrop stays inside the rounded pill clip; the folder icon lives in
+            // the headroom-capable container so magnification can lift it.
+            pill.push(&sv.bg);
+        }
+        pill.push(&self.widget_divider);
+        for pin in &self.tray_pin_visuals {
+            pill.push(&pin.bg);
+            pill.push(&pin.icon);
+        }
+        pill.push(&self.tray_bg);
+        pill.push(&self.tray_node);
+        pill.push(&self.keyboard_focus_pill_node);
+
+        let mut scroll: Vec<&VisualNode> = Vec::with_capacity(self.slot_visuals.len() * 8 + 8);
+        for sv in &self.slot_visuals {
+            for node in [&sv.bg, &sv.active_tile, &sv.attention_tile]
+                .into_iter()
+                .flatten()
+            {
+                scroll.push(node);
+            }
+            // Secondary group-member icon sits behind the primary icon in z-order.
+            if let Some(sec) = &sv.secondary_icon {
+                scroll.push(sec);
+            }
+            for cell in &sv.mosaic_cells {
+                if let Some(node) = &cell.icon {
+                    scroll.push(node);
+                }
+            }
+            scroll.push(&sv.icon);
+            scroll.push(&sv.dot);
+            if let Some(badge) = &sv.badge {
+                scroll.push(badge);
+            }
+        }
+        // After the slots and above every mosaic icon in z-order.
+        for sv in &self.slot_visuals {
+            if let Some(badge) = &sv.group_overflow_badge {
+                scroll.push(badge);
+            }
+        }
+        for sv in &self.stack_visuals {
+            scroll.push(&sv.icon);
+        }
+        // With the app icons, so magnification can rise above the pill.
+        scroll.push(&self.bin_bg);
+        scroll.push(&self.bin_node);
+        scroll.push(&self.keyboard_focus_scroll_node);
+
+        self.root_children
+            .reconcile(&self.dcomp, &self.dcomp.root, &root);
+        self.pill_scroll_children
+            .reconcile(&self.dcomp, &self.pill_scroll_container.visual, &pill);
+        self.scroll_children
+            .reconcile(&self.dcomp, &self.scroll_container.visual, &scroll);
         // Any structural rebuild invalidates the frozen resting layout.
         self.hover_rest_sm = None;
     }
@@ -1075,14 +1063,13 @@ impl DockState {
 
     /// Visible dock widgets in `settings.widget_order` (canonical, case-insensitive),
     /// unlisted widgets keeping their catalog order.
-    pub(crate) fn configured_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
-        let active: Vec<&'static widgets::WidgetDescriptor> = self
+    pub(crate) fn configured_dock_widgets(&self) -> Vec<widgets::WidgetDescriptorHandle> {
+        let active: Vec<widgets::WidgetDescriptorHandle> = self
             .effective
             .active_widgets
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .copied()
             .filter(|wd| {
                 // A secondary light strip reserves shelf space but carries no
                 // widget cards; `secondary_widgets = false` suppresses them on
@@ -1092,7 +1079,7 @@ impl DockState {
                 (!self.light_strip
                     || dynamic_island::is_widget_explicitly_placed_on_dock(
                         &self.settings,
-                        wd.id,
+                        wd.id.as_ref(),
                         &self.all_monitors,
                         &self.monitor.device_name,
                     ))
@@ -1100,7 +1087,7 @@ impl DockState {
                         || self.settings.secondary_widgets
                         || dynamic_island::is_widget_explicitly_placed_on_dock(
                             &self.settings,
-                            wd.id,
+                            wd.id.as_ref(),
                             &self.all_monitors,
                             &self.monitor.device_name,
                         ))
@@ -1109,28 +1096,35 @@ impl DockState {
                         || self.widget_runtime.media_recently_present())
                     && dynamic_island::is_widget_visible_on_dock(
                         &self.settings,
-                        wd.id,
+                        wd.id.as_ref(),
                         &self.all_monitors,
                         &self.monitor.device_name,
                     )
             })
+            .cloned()
             .collect();
-        let ids: Vec<&'static str> = active.iter().map(|wd| wd.id).collect();
+        let ids: Vec<&str> = active.iter().map(|wd| wd.id.as_ref()).collect();
         let ordered = layout::apply_widget_order(&ids, &self.settings.widget_order)
             .into_iter()
-            .filter_map(|id| active.iter().find(|wd| wd.id == id).copied())
+            .filter_map(|id| active.iter().find(|wd| wd.id == id).cloned())
             .collect();
         // One chip per configured instance (currency pair, World Clock city, …),
         // right after the primary chip.
-        let expanded = widgets::registry::expand_widget_instances(ordered, &self.settings);
+        let mut instance_cache = self.widget_instance_cache.borrow_mut();
+        let expanded = widgets::registry::expand_widget_instances_with_cache(
+            ordered,
+            &self.settings,
+            &mut instance_cache,
+        );
         // One chip per connected email account when more than one is connected.
-        widgets::registry::expand_email_dock_instances(
+        widgets::registry::expand_email_dock_instances_with_cache(
             expanded,
             widgets::email_display_account_count(&self.widget_runtime.email_activity),
+            &mut instance_cache,
         )
     }
 
-    pub(crate) fn ordered_dock_widgets(&self) -> Vec<&'static widgets::WidgetDescriptor> {
+    pub(crate) fn ordered_dock_widgets(&self) -> Vec<widgets::WidgetDescriptorHandle> {
         let configured = self.configured_dock_widgets();
         super::widget_overflow::route_widgets(self, configured)
     }
@@ -1154,8 +1148,11 @@ impl DockState {
             return;
         }
         for index in 0..self.widget_visuals.len() {
-            let id = Some(self.widget_visuals[index].id);
-            if id == previous || id == self.hovered_widget || id == pressed {
+            let id = self.widget_visuals[index].id.as_str();
+            if Some(id) == previous
+                || self.hovered_widget.as_deref() == Some(id)
+                || Some(id) == pressed
+            {
                 self.paint_dock_widget_chip(index);
             }
         }
@@ -1164,6 +1161,22 @@ impl DockState {
     /// Draws widget `index` if its content, size or interaction changed since
     /// its last surface. Returns `true` when it was redrawn.
     pub(crate) fn paint_dock_widget_chip(&mut self, index: usize) -> bool {
+        let Some(spec) = self.widget_visuals.get(index).map(|wv| {
+            self.widget_runtime
+                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark)
+        }) else {
+            return false;
+        };
+        self.paint_dock_widget_chip_with_spec(index, &spec)
+    }
+
+    /// [`Self::paint_dock_widget_chip`] with the chip spec already built by the
+    /// refresh pass, so measurement and painting share one spec per widget.
+    fn paint_dock_widget_chip_with_spec(
+        &mut self,
+        index: usize,
+        spec: &dcomp::WidgetChipSpec,
+    ) -> bool {
         let widget_h = self.size_profile().cell;
         let vertical = layout::is_vertical(effective_edge(&self.settings));
         let fit = self.widget_fit_scale();
@@ -1171,17 +1184,14 @@ impl DockState {
         let Some(wv) = self.widget_visuals.get(index) else {
             return false;
         };
-        let id = wv.id;
-        let interaction = if self.pressed_widget == Some(id) {
+        let id = wv.id.as_str();
+        let interaction = if self.pressed_widget.as_deref() == Some(id) {
             WidgetInteraction::Pressed(self.hovered_widget_sub)
-        } else if self.hovered_widget == Some(id) {
+        } else if self.hovered_widget.as_deref() == Some(id) {
             WidgetInteraction::Hovered(self.hovered_widget_sub)
         } else {
             WidgetInteraction::Idle
         };
-        let spec = self
-            .widget_runtime
-            .chip_spec(id, &self.settings, self.is_dark);
         let mut mesh_changed = false;
         let width_dips = wv.width_dips;
         let visible = self.widget_anim_gate_open();
@@ -1222,13 +1232,13 @@ impl DockState {
         let redrawn = paint.repaint(
             &self.dcomp,
             &mut self.widget_visuals[index],
-            &spec,
+            spec,
             interaction,
             &mut self.widget_key_scratch,
         );
         if redrawn
             && self.animations_effective()
-            && crate::widgets::registry::canonical_widget_id(self.widget_visuals[index].id)
+            && crate::widgets::registry::canonical_widget_id(self.widget_visuals[index].id.as_str())
                 == "worldclock"
             && dcomp::flip_clock_anim_active(Instant::now())
         {
@@ -1257,13 +1267,22 @@ impl DockState {
         let dock_scale =
             (self.settings.display_dock_scale(self.monitor.settings_id()) as f32).max(0.1);
         let grab = self.widget_drag.map_or(0.0, |drag| drag.grab_offset_x);
+        let grab_offset_dips = if vertical {
+            (0.0, grab)
+        } else if layout::rtl_horizontal(layout::DockAxis::Horizontal) {
+            (-grab, 0.0)
+        } else {
+            (grab, 0.0)
+        };
         Some(WidgetGhostFrame {
-            grab_offset_dips: if vertical { (0.0, grab) } else { (grab, 0.0) },
-            widget_id: crate::widgets::registry::canonical_widget_id(widget.id).to_owned(),
+            grab_offset_dips,
+            widget_id: crate::widgets::registry::canonical_widget_id(widget.id.as_str()).to_owned(),
             content: WidgetGhostContent::Chip {
-                spec: self
-                    .widget_runtime
-                    .chip_spec(widget.id, &self.settings, self.is_dark),
+                spec: self.widget_runtime.chip_spec(
+                    widget.id.as_str(),
+                    &self.settings,
+                    self.is_dark,
+                ),
                 vertical,
             },
             size_dips: if vertical {
@@ -1309,6 +1328,8 @@ impl DockState {
             raw_dpi: (self.monitor.dpi_scale / dock_scale).max(0.1),
             grab_offset_dips: if vertical {
                 (0.0, grab_offset_x)
+            } else if layout::rtl_horizontal(layout::DockAxis::Horizontal) {
+                (-grab_offset_x, 0.0)
             } else {
                 (grab_offset_x, 0.0)
             },
@@ -1318,51 +1339,58 @@ impl DockState {
 
     /// Live chip width before any ShrinkPriority overflow compaction.
     pub(crate) fn widget_full_width_for(&self, id: &str) -> f32 {
+        self.widget_full_width_for_spec(id, None)
+    }
+
+    /// [`Self::widget_full_width_for`] reusing an already-built chip spec. The
+    /// refresh pass measures and paints from one spec per widget; callers
+    /// without a spec (overflow routing, a widget-set rebuild) fall back to
+    /// building it here, only for the widgets whose width actually reads it.
+    fn widget_full_width_for_spec(&self, id: &str, spec: Option<&dcomp::WidgetChipSpec>) -> f32 {
         let width = self.widget_runtime.widget_width_dips_for_density(
             id,
             &self.settings,
             self.effective.widget_density(id),
         );
+        let measured_with_spec = |measure: &dyn Fn(&dcomp::WidgetChipSpec) -> f32| -> f32 {
+            match spec {
+                Some(spec) => measure(spec),
+                None => measure(
+                    &self
+                        .widget_runtime
+                        .chip_spec(id, &self.settings, self.is_dark),
+                ),
+            }
+        };
         let width = if widgets::LivePlatform::from_widget_id(id).is_some() {
-            let spec = self
-                .widget_runtime
-                .chip_spec(id, &self.settings, self.is_dark);
-            self.dcomp
-                .live_pill_width(&spec)
-                .map(|measured| (measured * self.effective.widget_density(id)).max(160.0))
-                .or_else(|| self.dcomp.dock_count_chip_width(&spec))
-                .unwrap_or(width)
+            measured_with_spec(&|spec| {
+                self.dcomp
+                    .live_pill_width(spec)
+                    .map(|measured| (measured * self.effective.widget_density(id)).max(160.0))
+                    .or_else(|| self.dcomp.dock_count_chip_width(spec))
+                    .unwrap_or(width)
+            })
         } else if id == "clock" {
-            self.clock_min_width_dips().unwrap_or(width)
+            measured_with_spec(&|spec| self.dcomp.dock_clock_min_width(spec).unwrap_or(width))
         } else if id == "weather" {
-            let spec = self
-                .widget_runtime
-                .chip_spec(id, &self.settings, self.is_dark);
-            self.dcomp.dock_weather_width(&spec, width)
+            measured_with_spec(&|spec| self.dcomp.dock_weather_width(spec, width))
         } else if matches!(
             widgets::registry::canonical_widget_id(id),
             "currency" | "crypto" | "stockmarket"
         ) {
-            let spec = self
-                .widget_runtime
-                .chip_spec(id, &self.settings, self.is_dark);
-            self.dcomp.dock_finance_width(&spec, width)
+            measured_with_spec(&|spec| self.dcomp.dock_finance_width(spec, width))
         } else if widgets::registry::canonical_widget_id(id) == "awake" {
             // Size the chip to its measured label so the switch trails the
             // text at the standard gap instead of the descriptor width,
             // which reserved room for the longest translation.
-            let spec = self
-                .widget_runtime
-                .chip_spec(id, &self.settings, self.is_dark);
-            self.dcomp
-                .dock_awake_width(&spec, width, self.size_profile().cell)
+            measured_with_spec(&|spec| {
+                self.dcomp
+                    .dock_awake_width(spec, width, self.size_profile().cell)
+            })
         } else if opentaskbar_ui::chip_spec::is_content_sized_count_widget(
             widgets::registry::canonical_widget_id(id),
         ) {
-            let spec = self
-                .widget_runtime
-                .chip_spec(id, &self.settings, self.is_dark);
-            self.dcomp.dock_count_chip_width(&spec).unwrap_or(width)
+            measured_with_spec(&|spec| self.dcomp.dock_count_chip_width(spec).unwrap_or(width))
         } else {
             width
         };
@@ -1376,14 +1404,14 @@ impl DockState {
         self.dcomp.dock_clock_min_width(&spec)
     }
 
+    fn clock_min_width_from(&self, specs: &[dcomp::WidgetChipSpec]) -> Option<f32> {
+        let index = self.widget_visuals.iter().position(|wv| wv.id == "clock")?;
+        self.dcomp.dock_clock_min_width(specs.get(index)?)
+    }
+
     /// Visible pill thickness for this monitor.
     pub(crate) fn effective_pill_height(&self) -> f32 {
-        if layout::is_vertical(effective_edge(&self.settings)) {
-            return self.size_profile().shelf;
-        }
-        self.effective
-            .height_dips
-            .unwrap_or_else(|| pill_height_dips(&self.settings))
+        effective_pill_height_for(&self.settings, &self.effective)
     }
 
     /// See [`design::widget_fit_scale`].
@@ -1398,20 +1426,37 @@ impl DockState {
     /// not fit the available pill width compact lowest-priority first (`ShrinkPriority`
     /// bias), before the dock falls back to scroll chevrons. Reuse the same
     /// text measurements to size the surfaces and detect reflow.
-    pub(crate) fn measured_widget_widths(&mut self) -> Vec<(&'static str, f32)> {
+    pub(crate) fn measured_widget_widths(&mut self) -> Vec<f32> {
+        self.measured_widget_widths_with(None)
+    }
+
+    /// One chip spec per widget for the current refresh pass. The width, paint
+    /// and awake passes all read from this instead of rebuilding the same spec
+    /// from unchanged runtime state.
+    fn chip_spec_pass(&self) -> Vec<dcomp::WidgetChipSpec> {
+        chip_specs_for_pass(self.widget_visuals.iter().map(|wv| wv.id.as_str()), |id| {
+            self.widget_runtime
+                .chip_spec(id, &self.settings, self.is_dark)
+        })
+    }
+
+    fn measured_widget_widths_with(&mut self, specs: Option<&[dcomp::WidgetChipSpec]>) -> Vec<f32> {
         let vertical = layout::is_vertical(effective_edge(&self.settings));
+        // Keep the hot-path measurement vector indexed by the existing visual
+        // tree. IDs are only borrowed when shrink priorities must be resolved,
+        // so an animation refresh does not clone every dynamic widget ID.
         let mut full: Vec<_> = self
             .widget_visuals
             .iter()
-            .map(|wv| {
-                (
-                    wv.id,
-                    if vertical {
-                        60.0
-                    } else {
-                        self.widget_full_width_for(wv.id)
-                    },
-                )
+            .enumerate()
+            .map(|(index, wv)| {
+                if vertical {
+                    60.0
+                } else if let Some(spec) = specs.and_then(|specs| specs.get(index)) {
+                    self.widget_full_width_for_spec(wv.id.as_str(), Some(spec))
+                } else {
+                    self.widget_full_width_for(wv.id.as_str())
+                }
             })
             .collect();
         let next = if vertical
@@ -1423,7 +1468,7 @@ impl DockState {
             // padded strip exceeds the viewport, scroll the strip instead.
             HashMap::new()
         } else {
-            let full_sum: f32 = full.iter().map(|(_, w)| *w).sum();
+            let full_sum: f32 = full.iter().sum();
             let current_sum: f32 = self.widget_visuals.iter().map(|wv| wv.width_dips).sum();
             let fit = self.widget_fit_scale();
             let natural = self.rest_content_width_at(Instant::now()) - current_sum + full_sum;
@@ -1438,9 +1483,18 @@ impl DockState {
                 self.widget_shrink.clear();
                 return full;
             }
-            let shrinkable = widget_shrink_candidates(&self.settings, &full);
+            let indexed_widths: Vec<_> = self
+                .widget_visuals
+                .iter()
+                .map(|wv| wv.id.as_str())
+                .zip(full.iter().copied())
+                .collect();
+            let shrinkable = widget_shrink_candidates(&self.settings, &indexed_widths);
             let clock_min_width = if shrinkable.iter().any(|(id, _)| *id == "clock") {
-                self.clock_min_width_dips().unwrap_or(0.0)
+                match specs {
+                    Some(specs) => self.clock_min_width_from(specs).unwrap_or(0.0),
+                    None => self.clock_min_width_dips().unwrap_or(0.0),
+                }
             } else {
                 0.0
             };
@@ -1452,9 +1506,23 @@ impl DockState {
                 clock_min_width,
             )
         };
-        self.widget_shrink = next;
-        for (id, width) in &mut full {
-            *width *= self.widget_shrink.get(*id).copied().unwrap_or(1.0);
+        // Preserve owned keys across refreshes. The calculation borrows visual IDs
+        // and only a newly compacted widget needs an owned key.
+        self.widget_shrink
+            .retain(|id, _| next.contains_key(id.as_str()));
+        for (id, factor) in next {
+            if let Some(current) = self.widget_shrink.get_mut(id) {
+                *current = factor;
+            } else {
+                self.widget_shrink.insert(id.to_owned(), factor);
+            }
+        }
+        for (widget, width) in self.widget_visuals.iter().zip(&mut full) {
+            *width *= self
+                .widget_shrink
+                .get(widget.id.as_str())
+                .copied()
+                .unwrap_or(1.0);
         }
         full
     }
@@ -1468,7 +1536,7 @@ impl DockState {
                 .widget_visuals
                 .iter()
                 .zip(active.iter())
-                .all(|(v, d)| v.id == d.id);
+                .all(|(v, d)| v.id == d.id.as_ref());
         if same {
             return false;
         }
@@ -1478,44 +1546,51 @@ impl DockState {
         for wd in active {
             if let (Ok(bg), Ok(node)) = (self.dcomp.create_node(), self.dcomp.create_node()) {
                 bg.hide();
-                let open = self.widget_open_width_for(wd.id);
+                let open = self.widget_open_width_for(wd.id.as_ref());
                 let width_dips = open;
                 let media_ambient = if wd.id == "media" {
                     MediaAmbientVisuals::new(&self.dcomp).map(Box::new)
                 } else {
                     None
                 };
-                let awake_state = if widgets::registry::canonical_widget_id(wd.id) == "awake" {
-                    let spec = self
-                        .widget_runtime
-                        .chip_spec(wd.id, &self.settings, self.is_dark);
+                let awake_state = if widgets::registry::canonical_widget_id(wd.id.as_ref())
+                    == "awake"
+                {
+                    let spec =
+                        self.widget_runtime
+                            .chip_spec(wd.id.as_ref(), &self.settings, self.is_dark);
                     opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec)
                 } else {
                     None
                 };
-                let power_mode_state =
-                    if widgets::registry::canonical_widget_id(wd.id) == "powermode" {
-                        let spec =
-                            self.widget_runtime
-                                .chip_spec(wd.id, &self.settings, self.is_dark);
-                        opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(&spec)
-                    } else {
-                        None
-                    };
-                let wireless_state =
-                    if widgets::registry::canonical_widget_id(wd.id) == "bluetoothbattery" {
-                        let spec =
-                            self.widget_runtime
-                                .chip_spec(wd.id, &self.settings, self.is_dark);
-                        WirelessChipSnapshot::from_spec(&spec)
-                    } else {
-                        None
-                    };
+                let power_mode_state = if widgets::registry::canonical_widget_id(wd.id.as_ref())
+                    == "powermode"
+                {
+                    let spec =
+                        self.widget_runtime
+                            .chip_spec(wd.id.as_ref(), &self.settings, self.is_dark);
+                    opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(&spec)
+                } else {
+                    None
+                };
+                let wireless_state = if widgets::registry::canonical_widget_id(wd.id.as_ref())
+                    == "bluetoothbattery"
+                {
+                    let spec =
+                        self.widget_runtime
+                            .chip_spec(wd.id.as_ref(), &self.settings, self.is_dark);
+                    WirelessChipSnapshot::from_spec(&spec)
+                } else {
+                    None
+                };
                 self.widget_visuals.push(WidgetVisual {
-                    order_token: format!("widget:{}", settings::canonical_widget_order_id(wd.id)),
+                    order_token: format!(
+                        "widget:{}",
+                        settings::canonical_widget_order_id(wd.id.as_ref())
+                    ),
                     slide_x: 0.0,
                     slide_vel_x: 0.0,
-                    id: wd.id,
+                    id: wd.id.to_string(),
                     width_dips,
                     awake_state,
                     awake_anim: None,
@@ -1525,9 +1600,10 @@ impl DockState {
                     wireless_anim: None,
                     bg,
                     media_ambient,
-                    live_ambient: widgets::LivePlatform::from_widget_id(wd.id)
+                    live_ambient: widgets::LivePlatform::from_widget_id(wd.id.as_ref())
                         .and_then(|_| DockLiveAmbient::new(&self.dcomp, &node)),
                     node,
+                    surface: None,
                     last_key: String::new(),
                     glass_hover: None,
                     pulsing: false,
@@ -1583,18 +1659,18 @@ impl DockState {
         self.widget_visuals.iter().position(|wv| wv.id == "clock")
     }
 
-    /// Arms `TIMER_CLOCK_SECOND` for just after the next wall-clock second, so
+    /// Arms the seconds clock for just after the next wall-clock second, so
     /// a seconds clock ticks in step with the system clock; disarms it when no
     /// seconds clock is shown or the dock is not visible.
-    pub(crate) fn sync_clock_second_timer(&self) {
-        let hwnd = self.hwnd as HWND;
+    pub(crate) fn sync_clock_second_timer(&mut self) {
+        let source = super::wake_scheduler::WakeSource::ClockSecond;
         if self.is_suspended()
             || self.target_hidden
             || self.fullscreen_on_own_monitor
             || self.seconds_clock_index().is_none()
         {
-            // SAFETY: killing a timer of this window; a missing timer is a no-op.
-            let _ = unsafe { KillTimer(hwnd, TIMER_CLOCK_SECOND) };
+            self.wakes.cancel(source);
+            self.arm_wake_timer();
             return;
         }
         // Measured on the clock the chip reads (`GetLocalTime`, which only moves
@@ -1606,8 +1682,11 @@ impl DockState {
         // SAFETY: GetLocalTime fills the SYSTEMTIME on the stack.
         unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut now) };
         let delay = clock_second_delay_ms(u32::from(now.wMilliseconds));
-        // SAFETY: re-arming (replacing) a timer of this window.
-        unsafe { SetTimer(hwnd, TIMER_CLOCK_SECOND, delay, None) };
+        self.wakes.set_at(
+            source,
+            Instant::now() + Duration::from_millis(u64::from(delay)),
+        );
+        self.arm_wake_timer();
     }
 
     /// Fires the opted-in toast and chip blink once when a watched 5-hour AI
@@ -1663,9 +1742,8 @@ impl DockState {
             }
             if notify {
                 let name = ai_provider_meta(provider).map_or(provider, |meta| meta.name);
-                let _ = crate::platform::toast::show_info_toast(&loc::t_fmt(
-                    "AiUsageResetToast",
-                    &[name],
+                let _ = crate::platform::toast::show_info_toast(&loc::t(
+                    loc::Key::AiUsageResetToast.args(&[name]),
                 ));
             }
             if blink && !self.ai_reset_alerts.contains(&provider) {
@@ -1696,6 +1774,12 @@ impl DockState {
         )
     }
 
+    /// Whether this dock drives widget telemetry: it renders widgets, or an overflow
+    /// flyout handed it runtime settings. Mirrors the condition in `refresh_widgets`.
+    pub(crate) fn polls_widget_telemetry(&self) -> bool {
+        !self.renders_no_widgets() || self.overflow_runtime_settings.is_some()
+    }
+
     /// Whether the Keep Awake chip may animate its width and content.
     /// Respects in-app animation toggle, Focus Mode, and OS reduced-motion settings.
     pub(crate) fn awake_motion_enabled(&self) -> bool {
@@ -1722,7 +1806,7 @@ impl DockState {
         let on_dock = self
             .widget_visuals
             .iter()
-            .any(|wv| widgets::registry::canonical_widget_id(wv.id) == "powermode");
+            .any(|wv| widgets::registry::canonical_widget_id(wv.id.as_str()) == "powermode");
         let on_island = !self.is_secondary
             && self.dynamic_island.is_some()
             && self.settings.is_widget_enabled("powermode");
@@ -1766,12 +1850,12 @@ impl DockState {
 
     /// Synchronises the Power Mode pill's smooth needle spring + label crossfade transition.
     pub(crate) fn sync_power_mode_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
-        let Some(id) = self.widget_visuals.get(index).map(|wv| wv.id) else {
+        let Some(spec) = self.widget_visuals.get(index).map(|wv| {
+            self.widget_runtime
+                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark)
+        }) else {
             return (false, false);
         };
-        let spec = self
-            .widget_runtime
-            .chip_spec(id, &self.settings, self.is_dark);
         let Some(next_state) = opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(&spec)
         else {
             return (false, false);
@@ -1824,13 +1908,23 @@ impl DockState {
     /// Synchronises the Keep Awake chip's smooth width + content transition against
     /// its latest live target width. Returns `(animating, needs_window_bounds)`.
     pub(crate) fn sync_awake_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
-        let Some(id) = self.widget_visuals.get(index).map(|wv| wv.id) else {
+        let Some(spec) = self.widget_visuals.get(index).map(|wv| {
+            self.widget_runtime
+                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark)
+        }) else {
             return (false, false);
         };
-        let spec = self
-            .widget_runtime
-            .chip_spec(id, &self.settings, self.is_dark);
-        let Some(next_state) = opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec) else {
+        self.sync_awake_transition_with_spec(index, live_w, &spec)
+    }
+
+    /// [`Self::sync_awake_transition`] with the chip spec already built.
+    fn sync_awake_transition_with_spec(
+        &mut self,
+        index: usize,
+        live_w: f32,
+        spec: &dcomp::WidgetChipSpec,
+    ) -> (bool, bool) {
+        let Some(next_state) = opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(spec) else {
             return (false, false);
         };
         let animate = self.awake_motion_enabled();
@@ -1873,6 +1967,27 @@ impl DockState {
         (false, false)
     }
 
+    /// The fully hidden dock's widget refresh: keeps the runtime's timers,
+    /// reminders and provider schedules alive and lets the islands advance, but
+    /// rebuilds no dock chip and commits no frame - nothing of the dock is on
+    /// screen. Remote fetches are left to the reveal refresh.
+    pub(crate) fn refresh_widgets_while_hidden(&mut self) {
+        if dynamic_island::is_modal_flyout_active() {
+            return;
+        }
+        // A dock without widgets leaves telemetry polling to the main dock.
+        if !self.renders_no_widgets() || self.overflow_runtime_settings.is_some() {
+            let settings = self
+                .overflow_runtime_settings
+                .as_ref()
+                .map_or(&self.settings, |(_, settings)| settings);
+            self.widget_runtime.tick_while_hidden(settings);
+        }
+        if let Some(island) = &mut self.dynamic_island {
+            island.tick();
+        }
+    }
+
     /// Synchronizes bounded motion for the Wireless & Bluetooth Batteries dock
     /// chip (level springs, appearance switch crossfade, and single-pass plug-in
     /// charging sheen). Returns `true` while an animation frame is needed.
@@ -1883,7 +1998,7 @@ impl DockState {
     ) -> bool {
         let animate = self.animations_effective() && self.widget_anim_gate_open();
         let spec = self.widget_runtime.chip_spec(
-            self.widget_visuals[index].id,
+            self.widget_visuals[index].id.as_str(),
             &self.settings,
             self.is_dark,
         );
@@ -1930,7 +2045,7 @@ impl DockState {
         }
         let mut started = false;
         for idx in 0..self.widget_visuals.len() {
-            if widgets::registry::canonical_widget_id(self.widget_visuals[idx].id)
+            if widgets::registry::canonical_widget_id(self.widget_visuals[idx].id.as_str())
                 == "bluetoothbattery"
             {
                 started |= self.sync_wireless_chip_transition(idx, true);
@@ -1942,6 +2057,25 @@ impl DockState {
     }
 
     pub(crate) fn refresh_widgets(&mut self) -> bool {
+        self.refresh_widgets_inner(true)
+    }
+
+    /// Hover/click repaint: rebuilds chips and strip geometry but leaves
+    /// telemetry polling to the `TIMER_WIDGETS` timer. Interaction paths run at
+    /// the 120 ms throttle, so repeating the whole poll there multiplied its
+    /// cost; nothing a hover or click changes needs a fresh poll.
+    pub(crate) fn refresh_widgets_interaction(&mut self) -> bool {
+        self.refresh_widgets_inner(false)
+    }
+
+    /// Animation-timer variant: repaints chips from the current state but leaves the
+    /// heavy telemetry poll to the widget timer, so a 4 Hz media-progress tick cannot
+    /// double the poll rate.
+    pub(crate) fn refresh_widgets_animation(&mut self) -> bool {
+        self.refresh_widgets_inner(false)
+    }
+
+    fn refresh_widgets_inner(&mut self, poll: bool) -> bool {
         if dynamic_island::is_modal_flyout_active() {
             return false;
         }
@@ -1953,13 +2087,26 @@ impl DockState {
             self.update_widget_overflow();
         }
         let structure_changed = !ordering && self.sync_widget_visuals();
-        // A dock without widgets leaves telemetry polling to the main dock.
-        if !self.renders_no_widgets() || self.overflow_runtime_settings.is_some() {
+        // A dock without widgets leaves telemetry polling to the main dock, and an
+        // interaction repaint leaves it to the `TIMER_WIDGETS` timer.
+        if poll && self.polls_widget_telemetry() {
             let settings = self
                 .overflow_runtime_settings
                 .as_ref()
                 .map_or(&self.settings, |(_, settings)| settings);
-            self.widget_runtime.tick(settings);
+            // While nothing of the dock is on screen, decorative network polls wait; the
+            // reveal path refreshes widgets immediately, so nothing stale is ever shown.
+            let fully_hidden = self.target_hidden && self.hide_motion.value >= 0.98;
+            self.widget_runtime.set_remote_fetch_paused(fully_hidden);
+            if poll {
+                if fully_hidden {
+                    self.widget_runtime.tick_hidden(settings);
+                } else {
+                    self.widget_runtime.tick(settings);
+                }
+            } else {
+                self.widget_runtime.tick_animation(settings);
+            }
         }
         // The islands share this runtime: they only re-render what changed.
         if let Some(island) = &mut self.dynamic_island {
@@ -1972,7 +2119,10 @@ impl DockState {
             }
             return changed;
         }
-        let live_widths = self.measured_widget_widths();
+        // One spec per widget serves the measured-width, awake and paint passes
+        // below; each pass used to rebuild the same spec from unchanged state.
+        let specs = self.chip_spec_pass();
+        let live_widths = self.measured_widget_widths_with(Some(&specs));
         let mut changed = false;
         let mut width_changed = false;
         let mut awake_animating = false;
@@ -1984,8 +2134,8 @@ impl DockState {
         let reflow = if live_widths
             .iter()
             .zip(&self.widget_visuals)
-            .any(|((_, live_w), wv)| {
-                let cid = widgets::registry::canonical_widget_id(wv.id);
+            .any(|(live_w, wv)| {
+                let cid = widgets::registry::canonical_widget_id(wv.id.as_str());
                 let self_animated = (awake_anim_allowed && cid == "awake")
                     || (power_mode_anim_allowed && cid == "powermode");
                 !self_animated && (live_w - wv.width_dips).abs() > 0.5
@@ -1994,13 +2144,24 @@ impl DockState {
         } else {
             None
         };
-        for (index, (id, live_w)) in live_widths.into_iter().enumerate() {
-            let cid = widgets::registry::canonical_widget_id(id);
-            if cid == "awake" {
-                let (animating, needs_bounds) = self.sync_awake_transition(index, live_w);
+        for (index, live_w) in live_widths.into_iter().enumerate() {
+            let spec = specs.get(index);
+            let id = self.widget_visuals[index].id.as_str();
+            let (is_awake, is_power_mode, is_wireless) =
+                match widgets::registry::canonical_widget_id(id) {
+                    "awake" => (true, false, false),
+                    "powermode" => (false, true, false),
+                    "bluetoothbattery" => (false, false, true),
+                    _ => (false, false, false),
+                };
+            if is_awake {
+                let (animating, needs_bounds) = match spec {
+                    Some(spec) => self.sync_awake_transition_with_spec(index, live_w, spec),
+                    None => self.sync_awake_transition(index, live_w),
+                };
                 awake_animating |= animating;
                 width_changed |= needs_bounds;
-            } else if cid == "powermode" {
+            } else if is_power_mode {
                 let (animating, needs_bounds) = self.sync_power_mode_transition(index, live_w);
                 awake_animating |= animating;
                 width_changed |= needs_bounds;
@@ -2011,11 +2172,14 @@ impl DockState {
                     wv.last_key.clear();
                     width_changed = true;
                 }
-                if cid == "bluetoothbattery" && self.sync_wireless_chip_transition(index, false) {
+                if is_wireless && self.sync_wireless_chip_transition(index, false) {
                     awake_animating = true;
                 }
             }
-            changed |= self.paint_dock_widget_chip(index);
+            changed |= match spec {
+                Some(spec) => self.paint_dock_widget_chip_with_spec(index, spec),
+                None => self.paint_dock_widget_chip(index),
+            };
         }
         if width_changed || structure_changed {
             self.sync_window_bounds();
@@ -2039,8 +2203,18 @@ impl DockState {
             return false;
         }
         self.last_widget_refresh = Some(now);
-        self.refresh_widgets()
+        self.refresh_widgets_interaction()
     }
+}
+
+/// Materializes every widget's chip spec once, in widget order, for one
+/// refresh pass. Width measurement, Keep Awake transitions and painting then
+/// consume the stored specs instead of rebuilding them from unchanged state.
+pub(super) fn chip_specs_for_pass<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    spec_for: impl FnMut(&'a str) -> dcomp::WidgetChipSpec,
+) -> Vec<dcomp::WidgetChipSpec> {
+    ids.into_iter().map(spec_for).collect()
 }
 
 /// Cadence of `TIMER_WIDGET_ANIM` for media and live pills.
@@ -2085,7 +2259,7 @@ pub(super) fn dock_renders_no_widgets_for_monitor(
         && widgets::active_widgets(settings).into_iter().any(|widget| {
             dynamic_island::is_widget_explicitly_placed_on_dock(
                 settings,
-                widget.id,
+                widget.id.as_ref(),
                 monitors,
                 dock_device,
             )
@@ -2333,24 +2507,173 @@ impl DockRenderSnapshot {
     }
 }
 
+/// How one theme sync presents the shared design snapshot.
+///
+/// A running transition only interpolates material colours, so its frames
+/// repaint the surfaces whose paint inputs interpolate and leave everything
+/// else in place. The settled snapshot takes the full path once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThemeSyncMode {
+    /// One frame of a running transition: paint existing surfaces only.
+    TransitionFrame,
+    /// Final snapshot: rebuild every theme-dependent surface and the tree.
+    FullRebuild,
+}
+
+impl ThemeSyncMode {
+    pub(crate) fn for_frame(paint_only: bool) -> Self {
+        if paint_only {
+            Self::TransitionFrame
+        } else {
+            Self::FullRebuild
+        }
+    }
+
+    /// Artwork keyed off settled settings and sizes (tray chevron, attention
+    /// and badge tiles) cannot change while a transition runs: a theme change
+    /// reaches this path through a settings reload that already repainted it.
+    pub(crate) fn repaints_static_artwork(self) -> bool {
+        self == Self::FullRebuild
+    }
+
+    /// Edit chrome holds its own nodes; a transition frame must not detach
+    /// them. The final full sync recreates them with the new palette.
+    pub(crate) fn detaches_edit_chrome(self) -> bool {
+        self == Self::FullRebuild
+    }
+
+    /// Cached slot/stack surface bindings stay valid across a transition frame;
+    /// a full sync rebinds them after reattaching the tree.
+    pub(crate) fn resets_bindings(self) -> bool {
+        self == Self::FullRebuild
+    }
+
+    /// Only the settled snapshot reconciles the visual tree.
+    pub(crate) fn rebuilds_tree(self) -> bool {
+        self == Self::FullRebuild
+    }
+}
+
+/// Final Clear Crystal configuration for a resolved dock background.
+///
+/// The constructor and the live rebuild share it so the theme tint is applied
+/// exactly once with the same OLED-aware background: a `TrueBlack` dock keeps
+/// the plain material (no tint), every other background gets the theme/preset
+/// tint.
+pub(crate) fn glass_config(
+    settings: &DockSettings,
+    dock_background: SurfaceBackground,
+    is_dark: bool,
+) -> design::spatial_glass::SpatialGlassConfig {
+    let mut config = design::spatial_glass::SpatialGlassConfig::from_settings(
+        settings,
+        dock_background,
+        settings.dock_opacity,
+        is_dark,
+        false,
+    );
+    if dock_background != SurfaceBackground::TrueBlack {
+        let (tint, rim) = design::theme::theme_surface_tint("DockMaterial", "DockBorderMaterial");
+        let frosty = settings.active_shell_preset.as_deref() == Some("frosty_glass");
+        let icy_tint = if is_dark {
+            (65, 93, 124)
+        } else {
+            (222, 240, 255)
+        };
+        config = config.with_theme_tint(
+            tint.or(frosty.then_some(icy_tint)),
+            rim.or(frosty.then_some((230, 246, 255))),
+        );
+    }
+    config
+}
+
+/// What the frame loop must do for the theme this tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThemeFrameAction {
+    /// The painted surfaces already show the current generation.
+    None,
+    /// A transition is running: refresh surface content without topology.
+    Repaint,
+    /// The transition settled and this dock has not painted that generation.
+    Rebuild,
+}
+
+/// Pure generation guard for the theme repaint/rebuild decision: an unchanged
+/// generation never rebuilds, a running transition only repaints while the
+/// dock can show frames, and a settled transition rebuilds exactly once.
+pub(crate) fn theme_frame_action(
+    transition_active: bool,
+    gate_open: bool,
+    painted_generation: Option<u64>,
+    current_generation: u64,
+) -> ThemeFrameAction {
+    if !gate_open {
+        return ThemeFrameAction::None;
+    }
+    if transition_active {
+        ThemeFrameAction::Repaint
+    } else if painted_generation != Some(current_generation) {
+        ThemeFrameAction::Rebuild
+    } else {
+        ThemeFrameAction::None
+    }
+}
+
+/// Low-battery OLED trigger: disabled by the setting or a zero threshold, and
+/// only fires on battery power at or below the threshold.
+pub(crate) fn oled_low_battery_trigger(
+    enabled: bool,
+    threshold: u32,
+    has_battery: bool,
+    on_ac: bool,
+    percent: u32,
+) -> bool {
+    enabled && threshold > 0 && has_battery && !on_ac && percent <= threshold
+}
+
+/// Night-light OLED trigger: an unknown Night Light state never fires it.
+pub(crate) fn oled_night_light_trigger(enabled: bool, night_light: Option<bool>) -> bool {
+    enabled && night_light.unwrap_or(false)
+}
+
+/// Samples the OLED auto-trigger inputs once. Shared by the constructor, which
+/// must resolve them before the first surface is created, and the periodic
+/// display-care tick. Only enabled triggers touch the system (one
+/// `GetSystemPowerStatus` / one registry read).
+pub(crate) fn sample_oled_state(settings: &DockSettings) -> (bool, bool) {
+    let low_battery = if settings.oled_auto_trigger_enabled {
+        let threshold = u32::try_from(settings.oled_low_battery_threshold).unwrap_or(0);
+        let battery = widgets::telemetry::sample_battery();
+        oled_low_battery_trigger(
+            true,
+            threshold,
+            battery.has_battery,
+            battery.on_ac,
+            battery.percent,
+        )
+    } else {
+        false
+    };
+    let night_light = if settings.oled_auto_on_night_light {
+        oled_night_light_trigger(true, widgets::telemetry::read_night_light())
+    } else {
+        false
+    };
+    (low_battery, night_light)
+}
+
 impl DockState {
     /// Dock background after OLED care triggers (see `effective_dock_background`).
     pub(crate) fn effective_background(&self) -> SurfaceBackground {
         effective_dock_background(&self.settings, self.oled_low_battery, self.oled_night_light)
     }
 
-    /// Samples the OLED auto-trigger inputs. Only the enabled triggers touch the
-    /// system (one `GetSystemPowerStatus` / one registry read). Returns `true` when the
+    /// Re-samples the OLED auto-trigger inputs. Returns `true` when the
     /// effective dock background changed.
     pub(crate) fn sample_oled_inputs(&mut self) -> bool {
         let before = self.effective_background();
-        self.oled_low_battery = self.settings.oled_auto_trigger_enabled && {
-            let threshold = u32::try_from(self.settings.oled_low_battery_threshold).unwrap_or(0);
-            let battery = widgets::telemetry::sample_battery();
-            threshold > 0 && battery.has_battery && !battery.on_ac && battery.percent <= threshold
-        };
-        self.oled_night_light = self.settings.oled_auto_on_night_light
-            && widgets::telemetry::read_night_light().unwrap_or(false);
+        (self.oled_low_battery, self.oled_night_light) = sample_oled_state(&self.settings);
         self.effective_background() != before
     }
 
@@ -2397,7 +2720,28 @@ impl DockState {
     }
 
     pub(crate) fn rebuild_theme_surfaces(&mut self) {
-        self.clear_edit_visuals();
+        self.sync_theme_surfaces(false);
+    }
+
+    /// Repaint-only variant for a running theme transition: the topology and
+    /// bindings are unchanged, so only surface content is refreshed.
+    pub(crate) fn repaint_theme_surfaces(&mut self) {
+        self.sync_theme_surfaces(true);
+    }
+
+    fn sync_theme_surfaces(&mut self, paint_only: bool) {
+        let mode = ThemeSyncMode::for_frame(paint_only);
+        crate::dock::dcomp::counters::record(if paint_only {
+            crate::dock::dcomp::counters::Counter::ThemeSurfacePaint
+        } else {
+            crate::dock::dcomp::counters::Counter::ThemeSurfaceRebuild
+        });
+        if mode.detaches_edit_chrome() {
+            // Edit chrome holds its own nodes; repainting a theme frame must
+            // not detach them. The final full sync recreates them with the new
+            // palette if edit mode is still active.
+            self.clear_edit_visuals();
+        }
         let dpi = self.dpi;
         let is_dark = self.is_dark;
         let base = self.size_profile().cell;
@@ -2434,27 +2778,7 @@ impl DockState {
         );
         let accent = snapshot.accent;
 
-        let mut glass_cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
-            &self.settings,
-            dock_background,
-            self.settings.dock_opacity,
-            is_dark,
-            false,
-        );
-        if dock_background != SurfaceBackground::TrueBlack {
-            let (tint, rim) =
-                design::theme::theme_surface_tint("DockMaterial", "DockBorderMaterial");
-            let frosty = self.settings.active_shell_preset.as_deref() == Some("frosty_glass");
-            let icy_tint = if is_dark {
-                (65, 93, 124)
-            } else {
-                (222, 240, 255)
-            };
-            glass_cfg = glass_cfg.with_theme_tint(
-                tint.or(frosty.then_some(icy_tint)),
-                rim.or(frosty.then_some((230, 246, 255))),
-            );
-        }
+        let glass_cfg = glass_config(&self.settings, dock_background, is_dark);
         if glass_cfg.enabled {
             if let Some(ref mut glass) = self.spatial_glass {
                 glass.apply_config(glass_cfg);
@@ -2481,254 +2805,394 @@ impl DockState {
         let bd_alpha = paint.bd_alpha;
         let user_bd = paint.user_bd;
         let pill_bg = paint.pill_bg;
+        let pill_bg = (pill_bg.0, pill_bg.1, pill_bg.2, bg_alpha);
+        let pill_border = (user_bd.0, user_bd.1, user_bd.2, bd_alpha);
+        let pill_flat = true_black
+            || snapshot.effective_background == SurfaceBackground::Solid
+            || self.settings.glass_rim_style == GlassRimStyle::None;
+        let pill_radius_px = radius * dpi;
+        let pill_h_px = pill_h * dpi;
+        let pill_bw = self.settings.dock_border_thickness.clamp(0.0, 8.0) as f32;
+        let split = self.settings.dock_shell_style == DockShellStyle::SplitIslands;
         let create_pill = || {
             self.dcomp.create_pill_nodes(
-                radius * dpi,
-                pill_h * dpi,
-                (pill_bg.0, pill_bg.1, pill_bg.2, bg_alpha),
-                (user_bd.0, user_bd.1, user_bd.2, bd_alpha),
+                pill_radius_px,
+                pill_h_px,
+                pill_bg,
+                pill_border,
                 dpi,
-                self.settings.dock_border_thickness.clamp(0.0, 8.0) as f32,
-                true_black
-                    || snapshot.effective_background == SurfaceBackground::Solid
-                    || self.settings.glass_rim_style == GlassRimStyle::None,
+                pill_bw,
+                pill_flat,
             )
         };
-        if let Ok(pill) = create_pill() {
-            self.pill = pill;
+        // Reuse the attached pill nodes in both modes: the topology never
+        // changes here, and a same-size repaint keeps the GPU surfaces. Sizes
+        // only change when the interpolated radius crosses a device pixel; that
+        // repaint is local to the pill.
+        self.dcomp.repaint_pill_nodes(
+            &mut self.pill,
+            pill_radius_px,
+            pill_h_px,
+            pill_bg,
+            pill_border,
+            dpi,
+            pill_bw,
+            pill_flat,
+        );
+        let mut tray = self.pill_tray.take();
+        match (tray.as_mut(), split) {
+            (Some(pill), true) => {
+                self.dcomp.repaint_pill_nodes(
+                    pill,
+                    pill_radius_px,
+                    pill_h_px,
+                    pill_bg,
+                    pill_border,
+                    dpi,
+                    pill_bw,
+                    pill_flat,
+                );
+            }
+            (None, true) if !paint_only => tray = create_pill().ok(),
+            (Some(_), false) if !paint_only => tray = None,
+            (None, false) => {}
+            // A transition cannot invent or drop the split-island topology:
+            // fall back to the full path once instead of leaving stale nodes.
+            _ => {
+                self.pill_tray = tray;
+                self.sync_theme_surfaces(false);
+                return;
+            }
         }
-        self.pill_tray = if self.settings.dock_shell_style == DockShellStyle::SplitIslands {
-            create_pill().ok()
-        } else {
-            None
-        };
+        self.pill_tray = tray;
         let bubble_px = (icon_container_size_dips_with(self.size_profile()) * dpi).ceil() as u32;
-        let bubble_radius = match self.settings.dock_corner_style {
-            DockCornerStyle::Capsule
-                if self.settings.active_shell_preset.as_deref() == Some("os26_liquid_glass") =>
-            {
-                15.0 * dpi
-            }
-            DockCornerStyle::Capsule => bubble_px as f32 * 0.5,
-            DockCornerStyle::Squircle => 15.0 * dpi,
-            DockCornerStyle::Subtle => 7.0 * dpi,
-            DockCornerStyle::Theme | DockCornerStyle::Unknown => 10.0 * dpi,
-        };
-        self.icon_bubble = match self.settings.icon_container_style {
-            IconContainerStyle::None => None,
-            style => self
-                .dcomp
-                .create_icon_bubble_surface(
-                    bubble_px,
-                    bubble_radius,
-                    pill_rgb,
-                    self.settings.icon_container_opacity as f32,
-                    style == IconContainerStyle::FrostedBubble,
-                )
-                .ok(),
-        };
-        for sv in &mut self.slot_visuals {
-            sv.bound_secondary_source = String::new();
-            for cell in &mut sv.mosaic_cells {
-                cell.bound_source = String::new();
+        let bubble_radius = icon_bubble_radius(&self.settings, bubble_px, dpi);
+        match self.settings.icon_container_style {
+            IconContainerStyle::None => self.icon_bubble = None,
+            style => {
+                let opacity = self.settings.icon_container_opacity as f32;
+                let frosted = style == IconContainerStyle::FrostedBubble;
+                match &mut self.icon_bubble {
+                    Some(bubble) => {
+                        bubble.update(&self.dcomp, bubble_px, bubble_px, |dc, w, h| {
+                            self.dcomp.paint_icon_bubble(
+                                dc,
+                                w,
+                                h,
+                                bubble_radius,
+                                pill_rgb,
+                                opacity,
+                                frosted,
+                            )
+                        });
+                    }
+                    None => {
+                        if let Ok(surface) = self.dcomp.create_icon_bubble_surface(
+                            bubble_px,
+                            bubble_radius,
+                            pill_rgb,
+                            opacity,
+                            frosted,
+                        ) {
+                            self.icon_bubble =
+                                Some(OwnedSurface::new(surface, bubble_px, bubble_px));
+                        }
+                    }
+                }
             }
         }
-        self.active_tile = (self.settings.active_indicator_style == ActiveIndicatorStyle::Tile)
-            .then(|| {
-                self.dcomp.create_rounded_rect_surface(
-                    bubble_px,
-                    bubble_px,
-                    bubble_radius,
-                    rgba(accent, 0.25),
-                )
-            })
-            .and_then(Result::ok);
-        self.attention_tile = self
-            .dcomp
-            .create_rounded_rect_surface(
-                bubble_px,
-                bubble_px,
-                bubble_radius,
-                rgba(ATTENTION_AMBER, ATTENTION_TILE_ALPHA),
-            )
-            .ok();
+        if mode.resets_bindings() {
+            for sv in &mut self.slot_visuals {
+                sv.bound_secondary_source = String::new();
+                for cell in &mut sv.mosaic_cells {
+                    cell.bound_source = String::new();
+                }
+            }
+        }
+        if self.settings.active_indicator_style == ActiveIndicatorStyle::Tile {
+            match &mut self.active_tile {
+                Some(tile) => {
+                    tile.update(&self.dcomp, bubble_px, bubble_px, |dc, w, h| {
+                        self.dcomp
+                            .paint_rounded_rect(dc, w, h, bubble_radius, rgba(accent, 0.25))
+                    });
+                }
+                None => {
+                    if let Ok(surface) = self.dcomp.create_rounded_rect_surface(
+                        bubble_px,
+                        bubble_px,
+                        bubble_radius,
+                        rgba(accent, 0.25),
+                    ) {
+                        self.active_tile = Some(OwnedSurface::new(surface, bubble_px, bubble_px));
+                    }
+                }
+            }
+        } else {
+            self.active_tile = None;
+        }
+        if let Some(tile) = &mut self.attention_tile {
+            if mode.repaints_static_artwork() {
+                tile.update(&self.dcomp, bubble_px, bubble_px, |dc, w, h| {
+                    self.dcomp.paint_rounded_rect(
+                        dc,
+                        w,
+                        h,
+                        bubble_radius,
+                        rgba(ATTENTION_AMBER, ATTENTION_TILE_ALPHA),
+                    )
+                });
+            }
+        } else if let Ok(surface) = self.dcomp.create_rounded_rect_surface(
+            bubble_px,
+            bubble_px,
+            bubble_radius,
+            rgba(ATTENTION_AMBER, ATTENTION_TILE_ALPHA),
+        ) {
+            self.attention_tile = Some(OwnedSurface::new(surface, bubble_px, bubble_px));
+        }
         let shell_px = (base * dpi).ceil() as u32;
         let shell_accent = design::active_palette(is_dark).accent;
-        if let Ok(s) = self.dcomp.create_shell_pill_surface(
-            shell_px,
-            10.0 * layout::small_dock_factor(pill_h) * dpi,
-            hover_rgb,
-            is_dark,
-            false,
-            shell_accent,
-        ) {
-            self.shell_bg_hover = s;
-        }
-        if let Ok(s) = self.dcomp.create_shell_pill_surface(
-            shell_px,
-            10.0 * layout::small_dock_factor(pill_h) * dpi,
-            press_rgb,
-            is_dark,
-            true,
-            shell_accent,
-        ) {
-            self.shell_bg_press = s;
-        }
+        let shell_radius = 10.0 * layout::small_dock_factor(pill_h) * dpi;
+        self.shell_bg_hover
+            .update(&self.dcomp, shell_px, shell_px, |dc, w, h| {
+                self.dcomp.paint_shell_pill(
+                    dc,
+                    w,
+                    h,
+                    shell_radius,
+                    hover_rgb,
+                    is_dark,
+                    false,
+                    shell_accent,
+                )
+            });
+        self.shell_bg_press
+            .update(&self.dcomp, shell_px, shell_px, |dc, w, h| {
+                self.dcomp.paint_shell_pill(
+                    dc,
+                    w,
+                    h,
+                    shell_radius,
+                    press_rgb,
+                    is_dark,
+                    true,
+                    shell_accent,
+                )
+            });
         let glyph_px = shell_glyph_surface_px(base, pill_h, dpi, self.icon_bubble.is_some());
         self.shell_glyph_surf_px = glyph_px;
-        for (idx, glyph) in [ShellGlyph::Start, ShellGlyph::Search, ShellGlyph::TaskView]
-            .into_iter()
-            .enumerate()
         {
-            let tint = shell_button_color(&self.settings, ShellButton::ALL[idx]);
-            if let Ok(s) = self
-                .dcomp
-                .create_tinted_shell_glyph_surface(glyph, glyph_px, is_dark, tint)
+            // Repaint the long-lived glyph/divider surfaces in place: a theme
+            // fade changes only colours, so no GPU surface needs reallocating.
+            let dcomp = &self.dcomp;
+            for (idx, glyph) in [ShellGlyph::Start, ShellGlyph::Search, ShellGlyph::TaskView]
+                .into_iter()
+                .enumerate()
             {
-                self.shell_icons[idx].set_content(Some(&s));
+                let tint = shell_button_color(&self.settings, ShellButton::ALL[idx]);
+                self.shell_icon_surfs[idx].update(dcomp, glyph_px, glyph_px, |dc, w, h| {
+                    dcomp.paint_shell_glyph(dc, w, h, glyph, is_dark, tint)
+                });
+                self.shell_icons[idx].set_content(Some(&self.shell_icon_surfs[idx]));
             }
-        }
-        if let Ok(s) = self.dcomp.create_rounded_rect_surface(
-            (1.5 * dpi).ceil() as u32,
-            (layout::divider_height_dips(pill_h) * dpi).ceil() as u32,
-            0.75 * dpi,
-            div_rgb,
-        ) {
-            self.divider.set_content(Some(&s));
-            self.widget_divider.set_content(Some(&s));
+            self.divider_surf.update(
+                dcomp,
+                (1.5 * dpi).ceil() as u32,
+                (layout::divider_height_dips(pill_h) * dpi).ceil() as u32,
+                |dc, w, h| dcomp.paint_rounded_rect(dc, w, h, 0.75 * dpi, div_rgb),
+            );
+            self.divider.set_content(Some(&self.divider_surf));
+            self.widget_divider.set_content(Some(&self.divider_surf));
         }
         let se_w_px = (SCROLL_EDGE_W_DIPS * dpi).ceil() as u32;
         let se_h_px = (pill_h * dpi).ceil() as u32;
-        if let Ok(s) = self.dcomp.create_scroll_edge_surface(
-            true,
-            se_w_px,
-            se_h_px,
-            radius * dpi,
-            pill_rgb,
-            dock_background != SurfaceBackground::None,
-            is_dark,
-            false,
-            dpi,
-        ) {
-            self.scroll_prev_surf = s;
-        }
-        if let Ok(s) = self.dcomp.create_scroll_edge_surface(
-            true,
-            se_w_px,
-            se_h_px,
-            radius * dpi,
-            pill_rgb,
-            dock_background != SurfaceBackground::None,
-            is_dark,
-            true,
-            dpi,
-        ) {
-            self.scroll_prev_hover_surf = s;
-        }
-        if let Ok(s) = self.dcomp.create_scroll_edge_surface(
-            false,
-            se_w_px,
-            se_h_px,
-            radius * dpi,
-            pill_rgb,
-            dock_background != SurfaceBackground::None,
-            is_dark,
-            false,
-            dpi,
-        ) {
-            self.scroll_next_surf = s;
-        }
-        if let Ok(s) = self.dcomp.create_scroll_edge_surface(
-            false,
-            se_w_px,
-            se_h_px,
-            radius * dpi,
-            pill_rgb,
-            dock_background != SurfaceBackground::None,
-            is_dark,
-            true,
-            dpi,
-        ) {
-            self.scroll_next_hover_surf = s;
-        }
-        if let Ok(s) =
-            self.dcomp
-                .create_shell_glyph_surface(ShellGlyph::TrayChevron, glyph_px, is_dark)
+        let scroll_scrim = dock_background != SurfaceBackground::None;
+        self.scroll_prev_surf
+            .update(&self.dcomp, se_w_px, se_h_px, |dc, w, h| {
+                self.dcomp.paint_scroll_edge(
+                    dc,
+                    w,
+                    h,
+                    true,
+                    radius * dpi,
+                    pill_rgb,
+                    scroll_scrim,
+                    is_dark,
+                    false,
+                    dpi,
+                )
+            });
+        self.scroll_prev_hover_surf
+            .update(&self.dcomp, se_w_px, se_h_px, |dc, w, h| {
+                self.dcomp.paint_scroll_edge(
+                    dc,
+                    w,
+                    h,
+                    true,
+                    radius * dpi,
+                    pill_rgb,
+                    scroll_scrim,
+                    is_dark,
+                    true,
+                    dpi,
+                )
+            });
+        self.scroll_next_surf
+            .update(&self.dcomp, se_w_px, se_h_px, |dc, w, h| {
+                self.dcomp.paint_scroll_edge(
+                    dc,
+                    w,
+                    h,
+                    false,
+                    radius * dpi,
+                    pill_rgb,
+                    scroll_scrim,
+                    is_dark,
+                    false,
+                    dpi,
+                )
+            });
+        self.scroll_next_hover_surf
+            .update(&self.dcomp, se_w_px, se_h_px, |dc, w, h| {
+                self.dcomp.paint_scroll_edge(
+                    dc,
+                    w,
+                    h,
+                    false,
+                    radius * dpi,
+                    pill_rgb,
+                    scroll_scrim,
+                    is_dark,
+                    true,
+                    dpi,
+                )
+            });
         {
-            self.tray_node.set_content(Some(&s));
+            let dcomp = &self.dcomp;
+            if mode.repaints_static_artwork() {
+                self.tray_surf
+                    .update(dcomp, glyph_px, glyph_px, |dc, w, h| {
+                        dcomp.paint_shell_glyph(dc, w, h, ShellGlyph::TrayChevron, is_dark, None)
+                    });
+                self.tray_node.set_content(Some(&self.tray_surf));
+            }
         }
         let bin_target_px = super::state::recycle_bin_surface_px(self.size_profile().icon, dpi);
-        if let Ok((empty, empty_px)) = super::state::create_recycle_bin_surface(
-            &self.dcomp,
-            false,
-            bin_target_px,
-            glyph_px,
-            is_dark,
-        ) {
-            self.bin_empty_surf = empty;
-            self.bin_empty_surf_px = empty_px;
+        let bin_key = (bin_target_px, glyph_px, is_dark);
+        if self.settings.show_recycle_bin && self.bin_paint_key != Some(bin_key) {
+            // Extraction + downscale + paint are skipped entirely while the
+            // inputs match; a theme fade only changes colours when the pill
+            // tone flips, which is part of the key. A hidden Recycle Bin
+            // creates no surfaces at all; enabling it invalidates the key.
+            if let Ok((empty, empty_px)) = super::state::create_recycle_bin_surface(
+                &self.dcomp,
+                false,
+                bin_target_px,
+                glyph_px,
+                is_dark,
+            ) {
+                self.bin_empty_surf = Some(empty);
+                self.bin_empty_surf_px = empty_px;
+                if let Ok((full, full_px)) = super::state::create_recycle_bin_surface(
+                    &self.dcomp,
+                    true,
+                    bin_target_px,
+                    glyph_px,
+                    is_dark,
+                ) {
+                    self.bin_full_surf = Some(full);
+                    self.bin_full_surf_px = full_px;
+                    self.bin_paint_key = Some(bin_key);
+                }
+            }
         }
-        if let Ok((full, full_px)) = super::state::create_recycle_bin_surface(
-            &self.dcomp,
-            true,
-            bin_target_px,
-            glyph_px,
-            is_dark,
-        ) {
-            self.bin_full_surf = full;
-            self.bin_full_surf_px = full_px;
-        }
-        self.bin_node.set_content(Some(if self.bin_is_full {
-            &self.bin_full_surf
+        if let Some(surface) = if self.bin_is_full {
+            self.bin_full_surf.as_ref()
         } else {
-            &self.bin_empty_surf
-        }));
+            self.bin_empty_surf.as_ref()
+        } {
+            self.bin_node.set_content(Some(surface));
+        }
         let (_, dot_max, dot_height, dot_radius) =
             indicator_dimensions(self.settings.active_indicator_style);
         let dot_h_px = (dot_height * dpi).ceil() as u32;
-        if let Ok(s) = self.dcomp.create_rounded_rect_surface(
-            (dot_max * dpi).ceil() as u32,
-            dot_h_px,
-            dot_radius * dpi,
-            dot_act_rgb,
-        ) {
-            self.dot_active = s;
-        }
-        if let Ok(s) = self.dcomp.create_rounded_rect_surface(
-            (dot_max * dpi).ceil() as u32,
-            dot_h_px,
-            dot_radius * dpi,
-            rgba(ATTENTION_AMBER, 1.0),
-        ) {
-            self.dot_attention = s;
+        let dot_w_px = (dot_max * dpi).ceil() as u32;
+        self.dot_active
+            .update(&self.dcomp, dot_w_px, dot_h_px, |dc, w, h| {
+                self.dcomp
+                    .paint_rounded_rect(dc, w, h, dot_radius * dpi, dot_act_rgb)
+            });
+        if mode.repaints_static_artwork() {
+            self.dot_attention
+                .update(&self.dcomp, dot_w_px, dot_h_px, |dc, w, h| {
+                    self.dcomp.paint_rounded_rect(
+                        dc,
+                        w,
+                        h,
+                        dot_radius * dpi,
+                        rgba(ATTENTION_AMBER, 1.0),
+                    )
+                });
         }
         let badge_dot_px = (10.0 * dpi).ceil().max(6.0) as u32;
-        if let Ok(s) = self.dcomp.create_rounded_rect_surface(
-            badge_dot_px,
-            badge_dot_px,
-            badge_dot_px as f32 * 0.5,
-            (0xe8, 0x11, 0x23, 1.0),
-        ) {
-            self.badge_dot_surf = s;
+        if mode.repaints_static_artwork() {
+            self.badge_dot_surf
+                .update(&self.dcomp, badge_dot_px, badge_dot_px, |dc, w, h| {
+                    self.dcomp.paint_rounded_rect(
+                        dc,
+                        w,
+                        h,
+                        badge_dot_px as f32 * 0.5,
+                        (0xe8, 0x11, 0x23, 1.0),
+                    )
+                });
         }
-        for sv in &mut self.slot_visuals {
-            sv.bound_dot_state = 255;
-            sv.badge_count = 0;
+        if mode.resets_bindings() {
+            // A full sync reattaches the slot visuals, so their bound badge and
+            // dot state is stale. A paint-only theme frame keeps the same nodes;
+            // resetting there would rebuild every badge surface on every frame.
+            for sv in &mut self.slot_visuals {
+                sv.bound_dot_state = 255;
+                sv.badge_count = 0;
+            }
         }
-        if let Some(surf) = icon_cache::extract_default_folder_icon()
-            .and_then(|raw| self.dcomp.create_app_icon_surface(&raw).ok())
-        {
-            self.folder_fallback_surf = Some(surf);
+        if paint_only {
+            // These nodes are not reattached here, so rebind the recreated
+            // surfaces directly instead of running the whole tree sync.
+            let bubble = self.icon_bubble.clone();
+            let active = self.active_tile.clone();
+            let attention = self.attention_tile.clone();
+            for sv in &mut self.slot_visuals {
+                if let (Some(node), Some(surface)) = (&sv.bg, &bubble) {
+                    node.set_content(Some(surface));
+                }
+                if let (Some(node), Some(surface)) = (&sv.active_tile, &active) {
+                    node.set_content(Some(surface));
+                }
+                if let (Some(node), Some(surface)) = (&sv.attention_tile, &attention) {
+                    node.set_content(Some(surface));
+                }
+            }
         }
-        for sv in &mut self.stack_visuals {
-            sv.bound_source.clear();
-            sv.bound_has_icon = false;
-            sv.bound_surface_gen = 0;
+        // The fallback folder icon is only needed once a stack is visible; the
+        // first real use extracts and caches it (`folder_fallback_surface`).
+        if !self.stack_visuals.is_empty() {
+            let _ = self.folder_fallback_surface();
+        }
+        if mode.resets_bindings() {
+            for sv in &mut self.stack_visuals {
+                sv.bound_source.clear();
+                sv.bound_has_icon = false;
+                sv.bound_surface_gen = 0;
+            }
         }
         // Glyph halos follow the (possibly just-changed) pill tone; entries
         // whose halo flips get a fresh generation so visuals rebind above.
         self.refresh_icon_backdrops();
-        self.rebuild_visual_tree();
+        if mode.rebuilds_tree() {
+            self.rebuild_visual_tree();
+        }
     }
 
     /// Requests the disk save + full DComp rebuild on the idle `WM_APP_SETTINGS_RELOAD`
@@ -2746,10 +3210,11 @@ impl DockState {
     }
 
     /// Idle half of the deferred reload. The flyout already mutated `self.settings`
-    /// in memory, so persist that change before re-reading it from disk.
-    pub(crate) fn flush_deferred_settings_reload(&mut self) {
+    /// in memory, so persist that change before re-reading it from disk. Returns
+    /// whether a full reload ran, so a coalesced broadcast can reuse it.
+    pub(crate) fn flush_deferred_settings_reload(&mut self) -> bool {
         if !layout::take_deferred_reload(&mut self.settings_reload_pending) {
-            return;
+            return false;
         }
         let commit = self.commit_widget_removal();
         if commit == edit_mode::RemovalCommit::AlreadySaved {
@@ -2759,7 +3224,7 @@ impl DockState {
                     PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
                 }
             }
-            return;
+            return false;
         }
         let removed = commit == edit_mode::RemovalCommit::SettingsMutated;
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -2771,6 +3236,7 @@ impl DockState {
             }
         }
         self.reload_settings_live();
+        true
     }
 
     pub(crate) fn sync_keyboard_focus_visual(&mut self, cells: &[layout::PlacedCell], dpi: f32) {
@@ -2906,6 +3372,38 @@ pub(crate) const fn widgets_timer_delay_ms(on_screen: bool, second: u32, ms: u32
         to_next_second + 1000
     } else {
         to_next_second
+    }
+}
+
+/// A deadline must beat the base cadence by this much before it moves the timer: the
+/// few-millisecond lead of a freshly polled source must not break the even-second phase
+/// shared with the seconds clock.
+const POLL_DEADLINE_SLACK_MS: u32 = 100;
+
+/// Delay until the next `TIMER_WIDGETS` tick, pulled earlier by the earliest widget poll
+/// deadline when there is one. The base cadence stays a cap (housekeeping rides this
+/// timer) and a hidden dock ignores poll deadlines so its telemetry cadence stays the
+/// hidden period.
+#[must_use]
+pub(crate) const fn widgets_timer_next_delay_ms(
+    on_screen: bool,
+    second: u32,
+    ms: u32,
+    poll_deadline_ms: Option<u32>,
+) -> u32 {
+    let base = widgets_timer_delay_ms(on_screen, second, ms);
+    match poll_deadline_ms {
+        Some(deadline) if on_screen => {
+            // A deadline in the current millisecond still gets one millisecond: a zero
+            // delay would make the re-armed timer spin.
+            let deadline = if deadline == 0 { 1 } else { deadline };
+            if deadline < base.saturating_sub(POLL_DEADLINE_SLACK_MS) {
+                deadline
+            } else {
+                base
+            }
+        }
+        _ => base,
     }
 }
 

@@ -9,7 +9,9 @@ use opentaskbar_core::settings::{self, AppGroupEditorArgs, DockAppGroup, DockSet
 use opentaskbar_platform::installed_apps::{AppIdentityKeys, InstalledApp};
 
 use super::super::catalog::{self, EditTarget};
-use super::super::layout::{self, Palette};
+#[cfg(debug_assertions)]
+use super::super::layout;
+use super::super::layout::Palette;
 use super::{DismissEditor, EditorConfig, EditorView, FocusNextControl, FocusPreviousControl};
 
 fn app(name: &str, exe: &str) -> InstalledApp {
@@ -141,6 +143,8 @@ fn selected_names(cx: &mut VisualTestContext, view: &Entity<EditorView>) -> Vec<
     })
 }
 
+// Debug selectors (`debug_bounds`) are compiled out of release test builds.
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn renders_the_prototype_layout_and_adapts_to_short_areas(cx: &mut TestAppContext) {
     let settings = settings_with_media();
@@ -174,6 +178,33 @@ fn renders_the_prototype_layout_and_adapts_to_short_areas(cx: &mut TestAppContex
     assert!(f32::from(dialog.size.height) <= 520.0 - layout::DIALOG_EDGE_GAP + 0.5);
     let grid = cx.debug_bounds("app-group-grid").unwrap();
     assert!(f32::from(grid.size.height) < layout::GRID_MAX_HEIGHT);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn sort_button_supports_keyboard_and_empty_form_skips_submit(cx: &mut TestAppContext) {
+    let settings = settings_with_media();
+    let path = temp_settings("sort-keyboard", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+
+    cx.simulate_keystrokes("tab tab space");
+    assert!(read(cx, &view, |view| view
+        .model
+        .as_ref()
+        .unwrap()
+        .sort_descending()));
+    cx.simulate_keystrokes("enter");
+    assert!(!read(cx, &view, |view| view
+        .model
+        .as_ref()
+        .unwrap()
+        .sort_descending()));
+
+    cx.simulate_keystrokes("tab tab");
+    let primary_focused =
+        cx.update(|window, app| view.read(app).handles.primary.is_focused(window));
+    assert!(!primary_focused);
+    assert!(!read(cx, &view, |view| view.closed));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -355,6 +386,8 @@ fn edit_mode_removes_a_member_and_saves(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+// Debug selectors (`debug_bounds`) are compiled out of release test builds.
+#[cfg(debug_assertions)]
 #[gpui::test]
 fn group_members_stay_visible_above_the_installed_app_catalog(cx: &mut TestAppContext) {
     let settings = settings_with_media();

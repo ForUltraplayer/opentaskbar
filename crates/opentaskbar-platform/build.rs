@@ -38,6 +38,7 @@ mod updater {
     }
 
     pub fn build_native_updater() {
+        println!("cargo:rerun-if-changed=../../tools/build-support/native_exe.rs");
         let target = env::var("TARGET").expect("TARGET");
         let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
         let expected_machine = match target_arch.as_str() {
@@ -59,6 +60,7 @@ mod updater {
             source: &source,
             out_dir: &out_dir,
             target: &target,
+            cargo_metadata: true,
             libs: &["user32", "shell32", "bcrypt", "advapi32", "userenv"],
         })
         .unwrap_or_else(|err| panic!("{err}"));

@@ -61,9 +61,61 @@ pub fn is_shell_overlay_for_class(class: &str, start_host: bool) -> bool {
 
 fn window_class(hwnd: HWND) -> Option<String> {
     let mut buffer = [0u16; 64];
+    let units = window_class_utf16(hwnd, &mut buffer);
+    (!units.is_empty()).then(|| String::from_utf16_lossy(units))
+}
+
+/// Window class name in a stack buffer, without allocating. Callers compare it
+/// in place: the auto-hide overlap scan runs this for every running window.
+fn window_class_utf16(hwnd: HWND, buffer: &mut [u16; 64]) -> &[u16] {
     // SAFETY: bounded UTF-16 buffer on a live window handle.
     let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
-    (length > 0).then(|| String::from_utf16_lossy(&buffer[..(length as usize).min(buffer.len())]))
+    if length <= 0 {
+        return &[];
+    }
+    &buffer[..(length as usize).min(buffer.len())]
+}
+
+/// `str::trim` parity for UTF-16: every Unicode whitespace scalar is BMP, so a
+/// single unit decides each end.
+fn trim_utf16(mut units: &[u16]) -> &[u16] {
+    fn is_whitespace(unit: u16) -> bool {
+        char::from_u32(u32::from(unit)).is_some_and(char::is_whitespace)
+    }
+    while let [first, rest @ ..] = units {
+        if !is_whitespace(*first) {
+            break;
+        }
+        units = rest;
+    }
+    while let [rest @ .., last] = units {
+        if !is_whitespace(*last) {
+            break;
+        }
+        units = rest;
+    }
+    units
+}
+
+/// `str::eq_ignore_ascii_case` parity when `known` is ASCII: only ASCII units can
+/// match, and only ASCII letters fold.
+fn class_eq_ignore_ascii_case(units: &[u16], known: &str) -> bool {
+    units.len() == known.len()
+        && units
+            .iter()
+            .zip(known.bytes())
+            .all(|(&unit, byte)| unit < 0x80 && (unit as u8).eq_ignore_ascii_case(&byte))
+}
+
+fn class_is_shell_overlay_utf16(units: &[u16]) -> bool {
+    let units = trim_utf16(units);
+    SHELL_OVERLAY_CLASSES
+        .iter()
+        .any(|known| class_eq_ignore_ascii_case(units, known))
+}
+
+fn class_is_core_window_utf16(units: &[u16]) -> bool {
+    class_eq_ignore_ascii_case(trim_utf16(units), CORE_WINDOW_CLASS)
 }
 
 /// Recognises transient shell overlays (Alt+Tab / Task View / Start) that take
@@ -90,18 +142,18 @@ pub fn is_shell_overlay(hwnd: usize) -> bool {
 }
 
 /// Overlay check for callers that already hold the window's executable path
-/// (e.g. the dock's running-window snapshot). Avoids a second process query.
+/// (e.g. the dock's running-window snapshot). Avoids a second process query,
+/// and compares the class name in a stack buffer: it runs per window on the
+/// auto-hide overlap scan.
 pub fn is_shell_overlay_for(hwnd: usize, exe_path: &str) -> bool {
     if hwnd == 0 {
         return false;
     }
-    let Some(class) = window_class(hwnd as HWND) else {
-        return false;
-    };
-    is_shell_overlay_for_class(
-        &class,
-        crate::start_menu_state::is_shell_overlay_host_exe(exe_path),
-    )
+    let mut buffer = [0u16; 64];
+    let class = window_class_utf16(hwnd as HWND, &mut buffer);
+    class_is_shell_overlay_utf16(class)
+        && (!class_is_core_window_utf16(class)
+            || crate::start_menu_state::is_shell_overlay_host_exe(exe_path))
 }
 
 /// A display in device-independent pixels with stable 1-based index.

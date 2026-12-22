@@ -38,10 +38,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opentaskbar_core::settings::DockSettings;
+use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
-use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::UI::Notifications::{
+    KnownNotificationBindings, NotificationKinds, UserNotification,
+    UserNotificationChangedEventArgs,
+};
 
 /// Ring-buffer size of mirrored notifications.
 pub const MAX_NOTIFICATIONS: usize = 12;
@@ -62,6 +66,9 @@ const MSIX_POLL_INTERVAL: Duration = Duration::from_millis(2000);
 /// Idle/collapsed backoff: with nothing to present, the island only needs a slow
 /// liveness poll, cutting idle WinRT traffic from 30/min to 4/min.
 const MSIX_POLL_IDLE_INTERVAL: Duration = Duration::from_secs(15);
+/// Idle backoff once `NotificationChanged` drives detection: the event wakes a poll
+/// immediately, so the timer is only a safety net for a missed event.
+const MSIX_POLL_EVENT_FALLBACK: Duration = Duration::from_secs(60);
 /// How old a toast may be on resume and still be shown as a pill.
 const RESUME_PILL_WINDOW_SECS: u64 = 5;
 /// Identical `(app, title, body)` alerts inside this window are dropped.
@@ -110,28 +117,45 @@ struct Candidate {
 struct MsixWorkerShared {
     in_flight: AtomicBool,
     fallback_to_shell: AtomicBool,
+    /// `NotificationChanged` is registered, so polls are driven by the event.
+    event_driven: AtomicBool,
     pending: Mutex<VecDeque<IslandNotification>>,
 }
 
 struct MsixWorker {
-    tx: SyncSender<()>,
+    tx: Option<Arc<SyncSender<()>>>,
     shared: Arc<MsixWorkerShared>,
+    join: Option<std::thread::JoinHandle<()>>,
 }
+
+/// Upper bound for confirming the MSIX worker exited when the mirror drops.
+/// The worker leaves as soon as its request sender closes; the deadline only
+/// covers an in-flight WinRT call.
+const MSIX_WORKER_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl MsixWorker {
     fn spawn() -> Option<Self> {
         let (tx, rx) = sync_channel::<()>(1);
+        let tx = Arc::new(tx);
         let shared = Arc::new(MsixWorkerShared {
             in_flight: AtomicBool::new(false),
             fallback_to_shell: AtomicBool::new(false),
+            event_driven: AtomicBool::new(false),
             pending: Mutex::new(VecDeque::new()),
         });
         let worker_shared = Arc::clone(&shared);
-        std::thread::Builder::new()
+        // The event handler only holds a weak sender: dropping the mirror closes the
+        // channel and lets the worker exit instead of being kept alive by the handler.
+        let wake = Arc::downgrade(&tx);
+        let join = std::thread::Builder::new()
             .name("island-notif-msix".to_owned())
-            .spawn(move || msix_worker_loop(rx, worker_shared))
+            .spawn(move || msix_worker_loop(rx, worker_shared, wake))
             .ok()?;
-        Some(Self { tx, shared })
+        Some(Self {
+            tx: Some(tx),
+            shared,
+            join: Some(join),
+        })
     }
 
     /// Dispatches one non-blocking MSIX poll if none is already in flight.
@@ -144,8 +168,22 @@ impl MsixWorker {
         {
             return;
         }
-        if self.tx.try_send(()).is_err() {
+        if self.tx.as_ref().is_none_or(|tx| tx.try_send(()).is_err()) {
             self.shared.in_flight.store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for MsixWorker {
+    fn drop(&mut self) {
+        // Closing the request sender makes the worker leave its loop.
+        drop(self.tx.take());
+        if let Some(join) = self.join.take()
+            && !opentaskbar_core::threads::join_with_deadline(join, MSIX_WORKER_JOIN_TIMEOUT)
+        {
+            opentaskbar_core::log::warn(
+                "MSIX notification worker did not stop within the teardown deadline; detaching.",
+            );
         }
     }
 }
@@ -204,10 +242,13 @@ impl NotificationMirror {
     }
 
     /// Adaptive `GetNotificationsAsync` cadence: the fast 2 s interval while the
-    /// island is actively presenting a mirrored toast, the 15 s idle backoff otherwise.
-    pub fn msix_poll_interval(active: bool) -> Duration {
+    /// island is actively presenting a mirrored toast, the idle backoff otherwise
+    /// (event-driven polls only need the slower safety net).
+    pub fn msix_poll_interval(active: bool, event_driven: bool) -> Duration {
         if active {
             MSIX_POLL_INTERVAL
+        } else if event_driven {
+            MSIX_POLL_EVENT_FALLBACK
         } else {
             MSIX_POLL_IDLE_INTERVAL
         }
@@ -253,7 +294,11 @@ impl NotificationMirror {
         }
 
         // Fast cadence while the island is presenting a toast; idle backoff otherwise.
-        let interval = Self::msix_poll_interval(self.is_presenting(settings, now));
+        let event_driven = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.shared.event_driven.load(Ordering::Acquire));
+        let interval = Self::msix_poll_interval(self.is_presenting(settings, now), event_driven);
         let due = self
             .last_msix_poll
             .is_none_or(|last| now.saturating_duration_since(last) >= interval);
@@ -441,8 +486,14 @@ impl NotificationMirror {
 }
 
 /// Background worker that owns `UserNotificationListener` and runs WinRT `GetNotificationsAsync`
-/// strictly off the UI thread. Exits automatically when `NotificationMirror` drops its `SyncSender`.
-fn msix_worker_loop(rx: Receiver<()>, shared: Arc<MsixWorkerShared>) {
+/// strictly off the UI thread. `NotificationChanged` wakes it as toasts arrive; `wake` is weak so
+/// the registration can never keep the channel (and this loop) alive. Exits automatically when
+/// `NotificationMirror` drops its `SyncSender`.
+fn msix_worker_loop(
+    rx: Receiver<()>,
+    shared: Arc<MsixWorkerShared>,
+    wake: std::sync::Weak<SyncSender<()>>,
+) {
     struct InFlightReset<'a>(&'a AtomicBool);
     impl Drop for InFlightReset<'_> {
         fn drop(&mut self) {
@@ -496,6 +547,25 @@ fn msix_worker_loop(rx: Receiver<()>, shared: Arc<MsixWorkerShared>) {
                     shared.fallback_to_shell.store(true, Ordering::Release);
                     return;
                 }
+            }
+        }
+
+        // The listener reports new toasts; the handler only wakes this loop. One
+        // registration is kept for the listener's lifetime (the token is not needed).
+        if !shared.event_driven.load(Ordering::Acquire) {
+            let wake = wake.clone();
+            let handler = TypedEventHandler::<
+                UserNotificationListener,
+                UserNotificationChangedEventArgs,
+            >::new(move |_, _| {
+                if let Some(tx) = wake.upgrade() {
+                    // A full queue already has a poll waiting.
+                    let _ = tx.try_send(());
+                }
+                Ok(())
+            });
+            if active_listener.NotificationChanged(&handler).is_ok() {
+                shared.event_driven.store(true, Ordering::Release);
             }
         }
 
@@ -619,10 +689,11 @@ fn cooldown_key(app: &str, title: &str, body: &str) -> u64 {
 
 fn truncate_chars(text: &str, max: usize) -> String {
     let text = text.trim();
-    if text.chars().count() <= max {
+    if opentaskbar_core::text::grapheme_count(text) <= max {
         return text.to_owned();
     }
-    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    let mut out =
+        opentaskbar_core::text::truncate_graphemes(text, max.saturating_sub(1)).to_owned();
     out.push('\u{2026}');
     out
 }

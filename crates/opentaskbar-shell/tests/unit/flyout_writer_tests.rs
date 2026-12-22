@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn restore_moves_only_the_owned_test_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            // SAFETY: this test owns the hidden window on the current thread.
+            unsafe {
+                DestroyWindow(self.0);
+            }
+        }
+    }
+
+    let class = opentaskbar_core::wide("STATIC");
+    // SAFETY: create a hidden, unfocused window owned by this test.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            10,
+            20,
+            30,
+            40,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null());
+    let window = Window(hwnd);
+    let position = FlyoutPosition {
+        hwnd: hwnd as usize,
+        pid: std::process::id(),
+        left: 40,
+        top: 50,
+    };
+    assert!(!move_back(FlyoutPosition { pid: 0, ..position }));
+    assert!(move_back(position));
+    let mut rect = RECT::default();
+    // SAFETY: the test window is still alive.
+    assert_ne!(unsafe { GetWindowRect(window.0, &raw mut rect) }, 0);
+    assert_eq!((rect.left, rect.top), (40, 50));
+}
+
+#[test]
 fn generation_only_advances_on_restore() {
     set_enabled(Some(true));
     assert!(is_enabled());
@@ -148,6 +196,19 @@ fn executable_names_match_whole_file_name() {
     ));
     assert!(!exe_name_matches(
         r"C:\Temp\startmenuexperiencehost.exe.bak",
+        &names
+    ));
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    assert!(utf16_exe_name_matches(
+        &wide(r"C:\Windows\SystemApps\StartMenuExperienceHost.exe"),
+        &names
+    ));
+    assert!(!utf16_exe_name_matches(
+        &wide(r"C:\Temp\evil-startmenuexperiencehost.exe"),
+        &names
+    ));
+    assert!(!utf16_exe_name_matches(
+        &wide(r"C:\Temp\startmenuexperiencehost.exe.bak"),
         &names
     ));
 }

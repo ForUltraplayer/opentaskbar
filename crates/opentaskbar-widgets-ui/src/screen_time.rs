@@ -85,7 +85,7 @@ pub fn weekday_full_label(weekday: u8) -> String {
         5 => "WeekdayFriday",
         _ => "WeekdaySaturday",
     };
-    loc::t(key)
+    loc::t(key).to_owned()
 }
 
 /// Localized full month name (`"January"`..`"December"`) for `month` (`1..=12`).
@@ -105,7 +105,7 @@ pub fn month_full_label(month: u8) -> String {
         11 => "MonthNovember",
         _ => "MonthDecember",
     };
-    loc::t(key)
+    loc::t(key).to_owned()
 }
 
 /// Formats a calendar date like `"Thursday, November 26"` via the active locale.
@@ -114,7 +114,7 @@ pub fn format_day_date(date: CivilDate) -> String {
     let weekday = weekday_full_label(date.weekday());
     let month = month_full_label(date.month);
     let day = date.day.to_string();
-    loc::t_fmt("ScreenTimeDayDateFormat", &[&weekday, &month, &day])
+    loc::t(loc::Key::ScreenTimeDayDateFormat.args(&[&weekday, &month, &day]))
 }
 
 #[derive(Default)]
@@ -249,7 +249,7 @@ pub fn build_screen_time_flyout(
                 Arc::new(FlyoutIcon {
                     width: raw.width,
                     height: raw.height,
-                    bgra: raw.pixels.to_vec(),
+                    bgra: raw.pixels.clone(),
                 })
             });
 
@@ -267,41 +267,45 @@ pub fn build_screen_time_flyout(
         .collect();
 
     let avg_text = format_screen_time_duration(avg_secs);
-    let average = loc::t_fmt("ScreenTimeWeeklyAverage", &[&avg_text]);
+    let footer = loc::t(loc::Key::ScreenTimeWeeklyFooter.arg(&avg_text));
+    // Announce the seven-day average with the selected day, which has no
+    // visible period badge of its own.
     days[selected_idx].accessible_name.push_str(" · ");
-    days[selected_idx].accessible_name.push_str(&average);
+    days[selected_idx].accessible_name.push_str(&avg_text);
     let tracking_paused = !tracking_enabled;
     let header_badge = if tracking_paused {
-        loc::t("WidgetDetailPaused")
+        loc::t(loc::Key::WidgetDetailPaused)
     } else {
-        String::new()
+        loc::t(loc::Key::ScreenTimeSevenDays)
     };
     let empty_message = if tracking_paused {
-        loc::t("ScreenTimeTrackingPaused")
+        loc::t(loc::Key::ScreenTimeTrackingPaused)
     } else {
-        loc::t("ScreenTimeNoActivity")
+        loc::t(loc::Key::ScreenTimeNoActivity)
     };
 
     let panel = ScreenTimePanelSpec {
-        header_title: loc::t("WidgetScreenTime"),
-        header_badge,
+        header_title: loc::t(loc::Key::WidgetScreenTime).to_owned(),
+        header_badge: header_badge.to_owned(),
         today_total_secs,
         today_total_text: format_screen_time_duration(today_total_secs),
-        today_subtitle: loc::t("ScreenTimeAtPcToday"),
+        today_subtitle: loc::t(loc::Key::ScreenTimeAtPcToday).to_owned(),
         selected_day: selected_idx,
         selected_day_date: days[selected_idx].full_date.clone(),
         selected_day_total_secs,
         selected_day_total_text: days[selected_idx].duration_text.clone(),
+        today_tag: loc::t(loc::Key::Today).to_owned(),
         apps,
         days,
         average_ratio,
-        empty_message,
+        footer,
+        empty_message: empty_message.to_owned(),
         tracking_paused,
     };
 
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: SCREEN_TIME_FLYOUT_WIDTH_DIPS,
         blocks: vec![FlyoutBlock::ScreenTimePanel(Box::new(panel))],
@@ -527,7 +531,7 @@ mod tests {
                     opentaskbar_platform::icon_cache::ICON_PX,
                 );
                 assert_eq!(
-                    row.icon.as_ref().map(|icon| icon.bgra.as_slice()),
+                    row.icon.as_ref().map(|icon| &icon.bgra[..]),
                     expected.as_ref().map(|(_, _, pixels)| pixels.as_slice())
                 );
             }
@@ -549,14 +553,14 @@ mod tests {
     }
 
     #[test]
-    fn selected_day_announces_average_without_a_visible_period_badge() {
+    fn selected_day_announces_average_and_seven_day_badge() {
         let (store, today) = sample_store();
         let average = format_screen_time_duration(store.seven_day_average_secs(today));
         let spec = build_screen_time_flyout(&store, today, 4, true);
         let FlyoutBlock::ScreenTimePanel(panel) = &spec.blocks[0] else {
             panic!()
         };
-        assert_eq!(panel.header_badge, "");
+        assert_eq!(panel.header_badge, loc::t(loc::Key::ScreenTimeSevenDays));
         assert!(panel.days[4].accessible_name.contains(&average));
         assert_eq!(panel.apps.len(), 5);
     }

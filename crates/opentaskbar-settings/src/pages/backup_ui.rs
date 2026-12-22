@@ -15,25 +15,25 @@ impl SettingsView {
             .child(button(
                 "btn-backup-export",
                 t,
-                loc::t("ThemePackExport"),
+                loc::t(loc::Key::ThemePackExport),
                 ButtonVariant::Secondary,
                 cx.listener(|this, _, _, cx| {
                     let data = match try_build_backup(&this.settings_for_export()) {
                         Ok(data) => data,
                         Err(err) => {
-                            this.backup_status = format!("{}: {err}", loc::t("BackupExportFailed"));
+                            this.backup_status = format!("{}: {err}", loc::t(loc::Key::BackupExportFailed));
                             cx.notify();
                             return;
                         }
                     };
-                    let filter = loc::t("BackupArchiveName");
+                    let filter = loc::t(loc::Key::BackupArchiveName);
                     run_modal_then(
                         cx,
                         move || {
                             prompt::save_file(
-                                &loc::t("FullBackupExport"),
+                                loc::t(loc::Key::FullBackupExport),
                                 "opentaskbar-backup.otbackup",
-                                &filter,
+                                filter,
                                 "*.otbackup",
                             )
                         },
@@ -43,12 +43,9 @@ impl SettingsView {
                             };
                             this.backup_status = match std::fs::write(&path, data) {
                                 Ok(()) => {
-                                    loc::t_fmt("BackupExported", &[path.to_string_lossy().as_ref()])
+                                    loc::t(loc::Key::BackupExported.arg(path.to_string_lossy().as_ref()))
                                 }
-                                Err(err) => loc::t_fmt(
-                                    "BackupErrorWithPath",
-                                    &[path.to_string_lossy().as_ref(), &err.to_string()],
-                                ),
+                                Err(err) => loc::t(loc::Key::BackupErrorWithPath.args(&[path.to_string_lossy().as_ref(), &err.to_string()])),
                             };
                             cx.notify();
                         },
@@ -58,14 +55,14 @@ impl SettingsView {
             .child(button(
                 "btn-backup-inspect",
                 t,
-                loc::t("FullBackupInspect"),
+                loc::t(loc::Key::FullBackupInspect),
                 ButtonVariant::Secondary,
                 cx.listener(|_this, _, _, cx| {
-                    let filter = loc::t("BackupArchiveName");
+                    let filter = loc::t(loc::Key::BackupArchiveName);
                     run_modal_then(
                         cx,
                         move || {
-                            prompt::open_file(&loc::t("FullBackupInspect"), &filter, "*.otbackup")
+                            prompt::open_file(loc::t(loc::Key::FullBackupInspect), filter, "*.otbackup")
                         },
                         move |this, path, cx| {
                             let Some(path) = path else {
@@ -75,23 +72,17 @@ impl SettingsView {
                                 Ok(data) => {
                                     let preview = inspect_backup(&data);
                                     this.backup_status = if preview.valid {
-                                        loc::t_fmt(
-                                            "BackupValid",
-                                            &[path.to_string_lossy().as_ref()],
-                                        )
+                                        loc::t(loc::Key::BackupValid.arg(path.to_string_lossy().as_ref()))
                                     } else {
-                                        loc::t_fmt(
-                                            "BackupErrorWithPath",
-                                            &[
+                                        loc::t(loc::Key::BackupErrorWithPath.args(&[
                                                 path.to_string_lossy().as_ref(),
                                                 preview.error.as_deref().unwrap_or_default(),
-                                            ],
-                                        )
+                                            ]))
                                     };
                                     this.backup_preview = Some(preview);
                                 }
                                 Err(err) => {
-                                    this.backup_status = loc::t_fmt("BackupReadFailed", &[&err]);
+                                    this.backup_status = loc::t(loc::Key::BackupReadFailed.arg(&err));
                                 }
                             }
                             cx.notify();
@@ -102,14 +93,14 @@ impl SettingsView {
             .child(button(
                 "btn-backup-import",
                 t,
-                loc::t("ThemePackImport"),
+                loc::t(loc::Key::ThemePackImport),
                 ButtonVariant::Secondary,
                 cx.listener(|_this, _, _, cx| {
-                    let filter = loc::t("BackupArchiveName");
+                    let filter = loc::t(loc::Key::BackupArchiveName);
                     run_modal_then(
                         cx,
                         move || {
-                            prompt::open_file(&loc::t("FullBackupImport"), &filter, "*.otbackup")
+                            prompt::open_file(loc::t(loc::Key::FullBackupImport), filter, "*.otbackup")
                         },
                         move |this, path, cx| {
                             let Some(path) = path else {
@@ -120,7 +111,7 @@ impl SettingsView {
                             // are only staged here and committed after the
                             // settings write succeeds (see below).
                             let has_pending = this.settings != this.saved_settings;
-                            let title = loc::t("SettingImportConfirmTitle");
+                            let title = loc::t(loc::Key::SettingImportConfirmTitle);
                             let message = loc::t(if has_pending {
                                 "SettingImportConfirmPendingMessage"
                             } else {
@@ -128,7 +119,7 @@ impl SettingsView {
                             });
                             run_modal_then(
                                 cx,
-                                move || prompt::confirm_replace(&title, &message),
+                                move || prompt::confirm_replace(title, message),
                                 move |this, confirmed, cx| {
                                     if !confirmed {
                                         return;
@@ -146,10 +137,7 @@ impl SettingsView {
                                                 Ok(guard) => {
                                                     if this.replace_settings(settings, cx) {
                                                         guard.finalize();
-                                                        this.backup_status = loc::t_fmt(
-                                                            "BackupImported",
-                                                            &[path.to_string_lossy().as_ref()],
-                                                        );
+                                                        this.backup_status = loc::t(loc::Key::BackupImported.arg(path.to_string_lossy().as_ref()));
                                                     } else {
                                                         let save_error =
                                                             this.save_error.clone();
@@ -161,12 +149,10 @@ impl SettingsView {
                                                                             loc::t(
                                                                                 "BackupImportFailed",
                                                                             )
+                                                                            .to_owned()
                                                                         },
                                                                         |err| {
-                                                                            loc::t_fmt(
-                                                                                "BackupImportFailed",
-                                                                                &[&err],
-                                                                            )
+                                                                            loc::t(loc::Key::BackupImportFailed.arg(&err))
                                                                         },
                                                                     );
                                                             }
@@ -182,15 +168,12 @@ impl SettingsView {
                                                 }
                                                 Err(err) => {
                                                     this.backup_status =
-                                                        loc::t_fmt("BackupImportFailed", &[&err]);
+                                                        loc::t(loc::Key::BackupImportFailed.arg(&err));
                                                 }
                                             }
                                         }
                                         Err(err) => {
-                                            this.backup_status = loc::t_fmt(
-                                                "BackupImportFailed",
-                                                &[&err.to_string()],
-                                            );
+                                            this.backup_status = loc::t(loc::Key::BackupImportFailed.arg(&err.to_string()));
                                         }
                                     }
                                     cx.notify();
@@ -208,8 +191,8 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{EDE1}"),
-                loc::t("FullBackupArchive"),
-                Some(loc::t("SettingDescFullBackupArchive").into()),
+                loc::t(loc::Key::FullBackupArchive),
+                Some(loc::t(loc::Key::SettingDescFullBackupArchive).into()),
                 action_bar,
                 SettingRowLayout::Stack,
             )
@@ -225,9 +208,8 @@ impl SettingsView {
                     .pb(px(8.0))
                     .text_size(px(11.0))
                     .text_color(rgba(t.text_primary))
-                    .child(loc::t_fmt(
-                        "BackupSummary",
-                        &[
+                    .child(loc::t(
+                        loc::Key::BackupSummary.args(&[
                             &preview.pinned_apps.to_string(),
                             &preview.theme_files.to_string(),
                             preview
@@ -235,7 +217,7 @@ impl SettingsView {
                                 .as_ref()
                                 .map(|s| s.weather_city.as_str())
                                 .unwrap_or("—"),
-                        ],
+                        ]),
                     ))
                     .into_any_element(),
             );

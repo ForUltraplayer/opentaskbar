@@ -3,10 +3,12 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)] // best-effort filesystem/registration cleanup
 #![allow(clippy::undocumented_unsafe_blocks)] // legacy Win32 wrappers; new unsafe blocks must carry SAFETY comments
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::size_of;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND as WinHwnd, PROPERTYKEY, RPC_E_CHANGED_MODE};
@@ -25,11 +27,11 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
-    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-    SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -87,6 +89,87 @@ pub fn is_on_current_desktop(hwnd: usize) -> bool {
     current_desktop_membership(hwnd).unwrap_or(true)
 }
 
+/// One memoized [`is_on_current_desktop`] answer.
+struct DesktopMembership {
+    generation: u64,
+    /// Whether the window was part of the worker snapshot when the answer was
+    /// stored; a flip of that state may mean it moved between desktops.
+    present: bool,
+    at: Instant,
+    on_current: bool,
+}
+
+/// Lifetime of one membership answer. Desktop switches and snapshot changes
+/// invalidate explicitly; the TTL only bounds a failed or missed query.
+const DESKTOP_MEMBERSHIP_TTL: Duration = Duration::from_secs(10);
+/// Upper bound on cached HWNDs so a long session cannot grow the map forever.
+const DESKTOP_MEMBERSHIP_CAPACITY: usize = 512;
+
+/// Bumped when the active virtual desktop changes, so every thread-local
+/// membership cache re-queries on next use.
+static DESKTOP_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static DESKTOP_MEMBERSHIP: RefCell<HashMap<(usize, u32), DesktopMembership>> =
+        RefCell::new(HashMap::new());
+}
+
+/// The user switched virtual desktops (`EVENT_SYSTEM_DESKTOPSWITCH`): answers
+/// cached for the previous desktop no longer describe the window set.
+pub fn invalidate_virtual_desktop_membership() {
+    DESKTOP_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn desktop_membership_is_fresh(
+    entry: &DesktopMembership,
+    generation: u64,
+    present: bool,
+    now: Instant,
+) -> bool {
+    entry.generation == generation
+        && entry.present == present
+        && now.saturating_duration_since(entry.at) < DESKTOP_MEMBERSHIP_TTL
+}
+
+/// [`is_on_current_desktop`] memoized per HWND for the calling thread.
+///
+/// `in_snapshot` states whether the latest worker enumeration contains the
+/// window. The worker snapshot is the only signal that the window set changed,
+/// so a flip of that state (a window appearing or disappearing) drops the
+/// cached answer: the window may have been moved between virtual desktops,
+/// which is otherwise only announced by [`invalidate_virtual_desktop_membership`].
+pub fn is_on_current_desktop_cached(hwnd: usize, pid: u32, in_snapshot: bool) -> bool {
+    let generation = DESKTOP_GENERATION.load(Ordering::Relaxed);
+    let now = Instant::now();
+    let key = (hwnd, pid);
+    let cached = DESKTOP_MEMBERSHIP.with(|cell| {
+        let map = cell.borrow();
+        map.get(&key)
+            .filter(|entry| desktop_membership_is_fresh(entry, generation, in_snapshot, now))
+            .map(|entry| entry.on_current)
+    });
+    if let Some(on_current) = cached {
+        return on_current;
+    }
+    let on_current = is_on_current_desktop(hwnd);
+    DESKTOP_MEMBERSHIP.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if map.len() >= DESKTOP_MEMBERSHIP_CAPACITY {
+            map.clear();
+        }
+        map.insert(
+            key,
+            DesktopMembership {
+                generation,
+                present: in_snapshot,
+                at: now,
+                on_current,
+            },
+        );
+    });
+    on_current
+}
+
 /// Keep a failed desktop query distinct from a confirmed current desktop.
 fn current_desktop_membership(hwnd: usize) -> Option<bool> {
     // Clone the COM interface out of the `RefCell` before making the out-of-proc STA
@@ -118,17 +201,25 @@ fn current_desktop_membership(hwnd: usize) -> Option<bool> {
         .map(windows::core::BOOL::as_bool)
 }
 
+/// One enumerated top-level window. The identity strings are immutable
+/// [`Arc<str>`] handles: every projection, snapshot and stage shares the same
+/// text, and a clone only bumps a reference count instead of copying it.
 #[derive(Clone, Debug)]
 pub struct RunningWindow {
     pub hwnd: usize,
     pub pid: u32,
-    pub title: String,
+    pub title: Arc<str>,
     /// Image of the hosted app, or of the owner for an ordinary window.
-    pub exe_path: String,
+    pub exe_path: Arc<str>,
     /// Shell or process AppUserModelID, empty when neither provides an identity.
-    pub aumid: String,
+    pub aumid: Arc<str>,
     pub is_foreground: bool,
 }
+
+/// One immutable enumeration pass, shared by every dock and pipeline stage that
+/// consumes it. Cloning the handle never copies a window or its text; a stage
+/// that needs to mutate projects the list into its own buffer first.
+pub type WindowSnapshot = Arc<Vec<RunningWindow>>;
 
 /// Raw `DWMWA_CLOAKED` value (0 when the query failed). Kept separate from the
 /// boolean helper so the `CLOAKED_SHELL` virtual-desktop exception survives.
@@ -188,7 +279,7 @@ fn process_aumid(handle: HANDLE) -> String {
     String::from_utf16_lossy(chars)
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct ProcessInfo {
     exe_path: String,
     aumid: String,
@@ -265,12 +356,33 @@ struct SnapshotCache {
     entries: HashMap<u32, PidCacheEntry>,
     /// Last resolved window AUMIDs, so a failed property read keeps identity.
     window_ids: HashMap<usize, WindowIdEntry>,
+    /// Hosted-app facts per application frame, validated before reuse.
+    frames: HashMap<usize, FrameHostEntry>,
 }
+
+/// Passes a window's property-store AUMID is trusted before it is read again.
+/// A changed owner or title invalidates it immediately; this only bounds how
+/// long an identity upgrade that changes neither can go unnoticed.
+const AUMID_REREAD_PASSES: u64 = 8;
 
 struct WindowIdEntry {
     pid: u32,
     aumid: String,
+    /// Pass in which the property store was last read successfully (0 = never).
+    /// A fresh entry lets later passes skip the COM read entirely.
+    property_read: u64,
     pass: u64,
+    /// Title digest when the property store last answered successfully.
+    title_hash: u64,
+    /// Pass of the last successful property-store read; `None` keeps retrying.
+    read_pass: Option<u64>,
+}
+
+fn title_digest(title: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    title.hash(&mut hash);
+    hash.finish()
 }
 
 /// A fresh read wins; otherwise the remembered AUMID stands, as long as the
@@ -283,25 +395,64 @@ fn merge_aumid(fresh: Option<String>, memo: Option<(u32, &str)>, live_pid: u32) 
 }
 
 impl SnapshotCache {
+    /// Whether this window's property store need not be read again: the memo
+    /// was read successfully for the same owner and title recently.
+    fn window_aumid_is_fresh(&self, hwnd: usize, pid: u32, title_hash: u64) -> bool {
+        self.window_ids.get(&hwnd).is_some_and(|entry| {
+            entry.pid == pid
+                && !entry.aumid.is_empty()
+                && entry.title_hash == title_hash
+                && entry
+                    .read_pass
+                    .is_some_and(|read| self.pass.wrapping_sub(read) < AUMID_REREAD_PASSES)
+        })
+    }
+
     /// The AUMID of a window in this pass: its property store, else what an
     /// earlier pass resolved, else the hosting process's AUMID.
+    ///
+    /// `title_hash` and `property_resolved` (the property store actually
+    /// answered) keep the memo's freshness record current.
     fn resolve_window_aumid(
         &mut self,
         hwnd: usize,
         pid: u32,
         property: Option<String>,
         process: String,
+        title_hash: u64,
+        property_resolved: bool,
     ) -> String {
-        let memo = self
-            .window_ids
-            .get(&hwnd)
-            .map(|entry| (entry.pid, entry.aumid.as_str()));
+        let previous = self.window_ids.get(&hwnd);
+        let memo = previous.map(|entry| (entry.pid, entry.aumid.as_str()));
+        let property_read = if property.is_some() {
+            self.pass
+        } else {
+            previous.map_or(0, |entry| entry.property_read)
+        };
         let aumid = merge_aumid(property, memo, pid).unwrap_or(process);
         if !aumid.is_empty() {
+            let (title_hash, read_pass) = match self.window_ids.get(&hwnd) {
+                Some(entry) if entry.pid == pid => (
+                    if property_resolved {
+                        title_hash
+                    } else {
+                        entry.title_hash
+                    },
+                    if property_resolved {
+                        Some(self.pass)
+                    } else {
+                        entry.read_pass
+                    },
+                ),
+                _ => (title_hash, property_resolved.then_some(self.pass)),
+            };
             let entry = WindowIdEntry {
                 pid,
                 aumid: aumid.clone(),
+                property_read,
                 pass: self.pass,
+                title_hash,
+                read_pass,
             };
             self.window_ids.insert(hwnd, entry);
         }
@@ -319,6 +470,7 @@ impl SnapshotCache {
             tick: 0,
             entries: HashMap::new(),
             window_ids: HashMap::new(),
+            frames: HashMap::new(),
         }
     }
 
@@ -332,6 +484,7 @@ impl SnapshotCache {
         let pass = self.pass;
         self.entries.retain(|_, entry| entry.last_pass == pass);
         self.window_ids.retain(|_, entry| entry.pass == pass);
+        self.frames.retain(|_, entry| entry.pass == pass);
     }
 
     /// Cached facts for `pid`. `anchor_alive` must be `true` only when the
@@ -394,6 +547,49 @@ impl SnapshotCache {
     #[cfg(test)]
     fn pid_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// The hosted app remembered for `frame`, if the children it was derived
+    /// from still exist under the same owners.
+    fn reusable_frame_host(
+        &mut self,
+        frame: usize,
+        frame_pid: u32,
+        has_com: bool,
+        window_id: Option<&str>,
+    ) -> Option<ProcessInfo> {
+        let pass = self.pass;
+        let entry = self.frames.get_mut(&frame)?;
+        let reusable = frame_host_is_reusable(
+            entry,
+            frame_pid,
+            has_com,
+            window_id,
+            |child| window_pid(child as HWND),
+            || {
+                let class = opentaskbar_core::wide(CORE_WINDOW_CLASS);
+                // SAFETY: `frame` is a live top-level window from EnumWindows and
+                // `class` is a NUL-terminated buffer alive for the call.
+                unsafe {
+                    FindWindowExW(
+                        frame as HWND,
+                        std::ptr::null_mut(),
+                        class.as_ptr(),
+                        std::ptr::null(),
+                    ) as usize
+                }
+            },
+        );
+        if !reusable {
+            return None;
+        }
+        entry.pass = pass;
+        Some(entry.info.clone())
+    }
+
+    fn store_frame_host(&mut self, frame: usize, mut entry: FrameHostEntry) {
+        entry.pass = self.pass;
+        self.frames.insert(frame, entry);
     }
 }
 
@@ -467,6 +663,71 @@ fn window_has_class(hwnd: HWND, expected: &str) -> bool {
             .eq(expected.encode_utf16())
 }
 
+const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
+
+/// One descendant window observed under an application frame and the process
+/// that owned it when the frame's hosted app was resolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameChild {
+    is_core: bool,
+    pid: u32,
+    hwnd: usize,
+}
+
+/// A hosted app resolved for an application frame in an earlier pass.
+///
+/// A frame can start hosting another app without its own HWND changing, so the
+/// frame handle alone is not a key: the entry is reused only while every child
+/// it was derived from still exists with the same owner and the frame's first
+/// `CoreWindow` is unchanged.
+struct FrameHostEntry {
+    frame_pid: u32,
+    has_com: bool,
+    window_id: Option<String>,
+    children: Vec<FrameChild>,
+    info: ProcessInfo,
+    /// Enumeration pass that last observed this frame.
+    pass: u64,
+}
+
+/// Whether a resolved frame-hosting entry still describes the live children.
+///
+/// `child_owner` returns the current owner PID of a child handle (0 once it is
+/// destroyed) and `first_core_window` the frame's first direct `CoreWindow`
+/// child. Both are injected so the decision is testable without real windows.
+fn frame_host_is_reusable(
+    entry: &FrameHostEntry,
+    frame_pid: u32,
+    has_com: bool,
+    window_id: Option<&str>,
+    mut child_owner: impl FnMut(usize) -> u32,
+    mut first_core_window: impl FnMut() -> usize,
+) -> bool {
+    if entry.frame_pid != frame_pid
+        || entry.has_com != has_com
+        || entry.window_id.as_deref() != window_id
+    {
+        return false;
+    }
+    // Unresolved frames are never remembered, so every entry has children.
+    if !entry
+        .children
+        .iter()
+        .all(|child| child_owner(child.hwnd) == child.pid)
+    {
+        return false;
+    }
+    let core = first_core_window();
+    if core == 0 {
+        entry.children.iter().all(|child| !child.is_core)
+    } else {
+        entry
+            .children
+            .iter()
+            .any(|child| child.is_core && child.hwnd == core)
+    }
+}
+
 fn hosted_process_info(
     hwnd: HWND,
     frame_pid: u32,
@@ -474,9 +735,12 @@ fn hosted_process_info(
     window_id: Option<&str>,
     cache: &mut SnapshotCache,
 ) -> Option<ProcessInfo> {
+    if let Some(info) = cache.reusable_frame_host(hwnd as usize, frame_pid, has_com, window_id) {
+        return Some(info);
+    }
     struct Children {
         frame_pid: u32,
-        entries: Vec<(bool, u32, HWND)>,
+        entries: Vec<FrameChild>,
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -486,11 +750,11 @@ fn hosted_process_info(
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
             if pid != 0 && pid != children.frame_pid {
-                children.entries.push((
-                    window_has_class(hwnd, "Windows.UI.Core.CoreWindow"),
+                children.entries.push(FrameChild {
+                    is_core: window_has_class(hwnd, CORE_WINDOW_CLASS),
                     pid,
-                    hwnd,
-                ));
+                    hwnd: hwnd as usize,
+                });
             }
         }
         1
@@ -508,17 +772,18 @@ fn hosted_process_info(
             std::ptr::from_mut(&mut children) as LPARAM,
         );
     }
-    children.entries.sort_by_key(|&(is_core, _, _)| !is_core);
+    children.entries.sort_by_key(|child| !child.is_core);
     let mut seen = std::collections::HashSet::new();
     let mut best = None;
-    for (is_core, pid, child_hwnd) in children.entries {
-        if !seen.insert(pid) {
+    for child in &children.entries {
+        if !seen.insert(child.pid) {
             continue;
         }
-        let mut info = cached_process_info(cache, pid, child_hwnd).unwrap_or_default();
+        let mut info =
+            cached_process_info(cache, child.pid, child.hwnd as HWND).unwrap_or_default();
         if info.aumid.is_empty()
             && has_com
-            && let Some(child_id) = window_aumid(child_hwnd)
+            && let Some(child_id) = window_aumid(child.hwnd as HWND)
         {
             info.aumid = child_id;
         }
@@ -527,12 +792,26 @@ fn hosted_process_info(
             continue;
         }
         let matches_window = window_id.is_some_and(|id| id.eq_ignore_ascii_case(&info.aumid));
-        let rank = (matches_window, has_aumid, is_core);
+        let rank = (matches_window, has_aumid, child.is_core);
         if best.as_ref().is_none_or(|(previous, _)| rank > *previous) {
             best = Some((rank, info));
         }
     }
-    best.map(|(_, info)| info)
+    let info = best.map(|(_, info)| info);
+    if let Some(resolved) = &info {
+        cache.store_frame_host(
+            hwnd as usize,
+            FrameHostEntry {
+                frame_pid,
+                has_com,
+                window_id: window_id.map(str::to_owned),
+                children: children.entries,
+                info: resolved.clone(),
+                pass: 0,
+            },
+        );
+    }
+    info
 }
 
 /// Resolve a single foreground event without enumerating windows or reading
@@ -553,21 +832,30 @@ pub fn foreground_executable(window: usize) -> Option<String> {
 }
 
 fn is_application_frame(hwnd: HWND, path: &str) -> bool {
-    window_has_class(hwnd, "ApplicationFrameWindow")
-        || std::path::Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+    window_has_class(hwnd, "ApplicationFrameWindow") || is_frame_host_path(path)
 }
 
-fn window_title(hwnd: HWND) -> String {
+/// Frame check when the class was already read this pass (no second query).
+fn is_frame_class(class: &str, path: &str) -> bool {
+    class.eq_ignore_ascii_case("ApplicationFrameWindow") || is_frame_host_path(path)
+}
+
+fn is_frame_host_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+}
+
+fn window_title(hwnd: HWND, buf: &mut Vec<u16>) -> String {
     // SAFETY: reading window title into buffer.
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
         if len <= 0 {
             return String::new();
         }
-        let mut buf = vec![0u16; (len + 1) as usize];
+        buf.clear();
+        buf.resize((len + 1) as usize, 0);
         let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
         if copied <= 0 {
             String::new()
@@ -577,13 +865,29 @@ fn window_title(hwnd: HWND) -> String {
     }
 }
 
+/// ASCII case-insensitive suffix test without allocating.
+fn ends_with_ignore_ascii_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text.is_char_boundary(text.len() - suffix.len())
+        && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
 fn is_shell_noise(exe_path: &str) -> bool {
-    let lower = exe_path.to_lowercase();
-    lower.ends_with(r"\textinputhost.exe")
-        || lower.ends_with(r"\shellexperiencehost.exe")
-        || lower.ends_with(r"\searchhost.exe")
-        || lower.ends_with(r"\startmenuexperiencehost.exe")
-        || lower.ends_with(r"\lockapp.exe")
+    // Executable paths are ASCII in practice, so match the suffix in place.
+    // Non-ASCII paths keep the Unicode-aware lowercase comparison (the only
+    // case where it can differ from ASCII folding).
+    let matches = |suffix: &str| {
+        if exe_path.is_ascii() {
+            ends_with_ignore_ascii_case(exe_path, suffix)
+        } else {
+            exe_path.to_lowercase().ends_with(suffix)
+        }
+    };
+    matches(r"\textinputhost.exe")
+        || matches(r"\shellexperiencehost.exe")
+        || matches(r"\searchhost.exe")
+        || matches(r"\startmenuexperiencehost.exe")
+        || matches(r"\lockapp.exe")
 }
 
 const SETTINGS_AUMID: &str =
@@ -614,6 +918,8 @@ struct EnumCtx<'a> {
     foreground: HWND,
     cache: &'a mut SnapshotCache,
     out: &'a mut Vec<RunningWindow>,
+    /// Reused UTF-16 title buffer; one window title is read per callback.
+    title_buf: &'a mut Vec<u16>,
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -625,12 +931,14 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
         // One authoritative shell-eligibility check: WS_EX owner/tool/noactivate
         // rules, ITaskbarList_Deleted, hidden DWM cloak (with the shell-cloak
-        // exception) and hidden immersive frames.
+        // exception) and hidden immersive frames. The class is read once here
+        // and reused by the frame check below.
         let cloak = cloak_state(hwnd);
-        if !crate::window_rules::has_taskbar_button_for_hwnd(hwnd as usize, cloak) {
+        let class = crate::window_rules::window_class(hwnd as usize);
+        if !crate::window_rules::has_taskbar_button_for_class(hwnd as usize, cloak, &class) {
             return 1;
         }
-        let title = window_title(hwnd);
+        let title = window_title(hwnd, ctx.title_buf);
         if title.is_empty() {
             return 1;
         }
@@ -639,12 +947,28 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if pid == 0 || pid == ctx.self_pid {
             return 1;
         }
-        let property_id = ctx.has_com.then(|| window_aumid(hwnd)).flatten();
         let owner = cached_process_info(&mut *ctx.cache, pid, hwnd).unwrap_or_default();
         if is_shell_noise(&owner.exe_path) {
             return 1;
         }
-        let is_frame = is_application_frame(hwnd, &owner.exe_path);
+        let is_frame = is_frame_class(&class, &owner.exe_path);
+        // The property store is a cross-process COM read. A frame window's
+        // identity can be taken over by its hosted app at any moment, so it is
+        // read every pass; an ordinary window reuses the memo while its owner
+        // and title are unchanged. `resolve_window_aumid` falls back to the
+        // memo either way.
+        let title_hash = title_digest(&title);
+        let property_id = if ctx.has_com
+            && (is_frame
+                || !ctx
+                    .cache
+                    .window_aumid_is_fresh(hwnd as usize, pid, title_hash))
+        {
+            window_aumid(hwnd)
+        } else {
+            None
+        };
+        let property_resolved = property_id.is_some();
         let info = if is_frame {
             hosted_process_info(
                 hwnd,
@@ -660,9 +984,14 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if is_shell_noise(&info.exe_path) {
             return 1;
         }
-        let aumid = ctx
-            .cache
-            .resolve_window_aumid(hwnd as usize, pid, property_id, info.aumid);
+        let aumid = ctx.cache.resolve_window_aumid(
+            hwnd as usize,
+            pid,
+            property_id,
+            info.aumid,
+            title_hash,
+            property_resolved,
+        );
         if is_frame
             && ctx.has_com
             && is_background_settings_frame(
@@ -678,9 +1007,9 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         ctx.out.push(RunningWindow {
             hwnd: hwnd as usize,
             pid,
-            title,
-            exe_path: info.exe_path,
-            aumid,
+            title: title.into(),
+            exe_path: info.exe_path.into(),
+            aumid: aumid.into(),
             is_foreground: hwnd == ctx.foreground,
         });
         1
@@ -692,6 +1021,8 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
 struct EnumerationSession {
     has_com: bool,
     cache: SnapshotCache,
+    /// UTF-16 scratch for `GetWindowTextW`, reused across windows and passes.
+    title_buf: Vec<u16>,
 }
 
 fn run_enumeration_pass(session: &mut EnumerationSession) -> Vec<RunningWindow> {
@@ -705,6 +1036,7 @@ fn run_enumeration_pass(session: &mut EnumerationSession) -> Vec<RunningWindow> 
             foreground: unsafe { GetForegroundWindow() },
             cache: &mut session.cache,
             out: &mut out,
+            title_buf: &mut session.title_buf,
         };
         // SAFETY: `EnumWindows` invokes `enum_proc` synchronously on this thread
         // while `ctx` stays alive.
@@ -725,19 +1057,22 @@ pub fn enumerate_windows() -> Vec<RunningWindow> {
     let mut session = EnumerationSession {
         has_com: hr.is_ok() || hr == RPC_E_CHANGED_MODE,
         cache: SnapshotCache::new(),
+        title_buf: Vec::new(),
     };
     run_enumeration_pass(&mut session)
 }
 
 /// A snapshot request: the worker replies with the enumeration result and then
-/// parks again.
+/// parks again. `shutdown` is the teardown sentinel: the worker finishes the
+/// batch it belongs to and exits instead of parking.
 struct SnapshotRequest {
-    reply: mpsc::Sender<Vec<RunningWindow>>,
+    reply: mpsc::Sender<WindowSnapshot>,
     wake: Option<(usize, u32)>,
     /// Oldest enumeration pass this request accepts. `None` always forces a fresh
     /// pass (window creation/activation follow-ups); `Some` lets a periodic scan
     /// reuse a pass another monitor's dock just triggered.
     max_age: Option<Duration>,
+    shutdown: bool,
 }
 
 /// Takes every request already queued behind `first`, so docks on several
@@ -770,9 +1105,17 @@ const SNAPSHOT_QUEUE_DEPTH: usize = 8;
 /// Request channel of the single parked enumeration thread, created on the first
 /// snapshot and kept for the process lifetime.
 static SNAPSHOT_WORKER: OnceLock<SyncSender<SnapshotRequest>> = OnceLock::new();
+/// Join handle of the parked enumeration worker, taken by [`stop_snapshot_worker`].
+static SNAPSHOT_WORKER_JOIN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+/// Set once teardown stopped the worker; later requests fall back to the retry
+/// or synchronous path instead of parking a new thread.
+static SNAPSHOT_WORKER_STOPPED: AtomicBool = AtomicBool::new(false);
 static SNAPSHOT_QUEUE_FULL_LOGGED: OnceLock<()> = OnceLock::new();
 
 fn snapshot_worker() -> Option<&'static SyncSender<SnapshotRequest>> {
+    if SNAPSHOT_WORKER_STOPPED.load(Ordering::Acquire) {
+        return None;
+    }
     if let Some(worker) = SNAPSHOT_WORKER.get() {
         return Some(worker);
     }
@@ -788,12 +1131,68 @@ fn spawn_snapshot_worker() -> Option<SyncSender<SnapshotRequest>> {
         .name("opentaskbar-window-enum".into())
         .spawn(move || snapshot_worker_main(queue))
     {
-        Ok(_) => Some(requests),
+        Ok(handle) => {
+            if let Ok(mut slot) = SNAPSHOT_WORKER_JOIN.lock() {
+                *slot = Some(handle);
+            }
+            Some(requests)
+        }
         Err(err) => {
             opentaskbar_core::log::warn(format!("Window enumeration worker failed: {err}"));
             None
         }
     }
+}
+
+/// The pass a batch receives: the previous one when every request accepts its
+/// age, otherwise one fresh enumeration stored for later requests. Every
+/// request of the batch gets a clone of the same handle.
+fn pass_for_batch(
+    last_pass: &mut Option<(Instant, WindowSnapshot)>,
+    now: Instant,
+    max_ages: impl Iterator<Item = Option<Duration>>,
+    enumerate: impl FnOnce() -> Vec<RunningWindow>,
+) -> Option<WindowSnapshot> {
+    let reusable =
+        snapshot_pass_reusable(last_pass.as_ref().map(|(taken, _)| *taken), now, max_ages);
+    if !reusable {
+        let windows = enumerate();
+        *last_pass = Some((Instant::now(), Arc::new(windows)));
+    }
+    last_pass.as_ref().map(|(_, snapshot)| Arc::clone(snapshot))
+}
+
+/// Stops the parked enumeration worker and joins it within `timeout`.
+/// Idempotent; afterwards snapshot requests are dropped and callers use their
+/// retry or synchronous path. Returns whether the worker exited in time.
+pub fn stop_snapshot_worker(timeout: Duration) -> bool {
+    SNAPSHOT_WORKER_STOPPED.store(true, Ordering::Release);
+    let deadline = Instant::now() + timeout;
+    if let Some(worker) = SNAPSHOT_WORKER.get() {
+        // The reply receiver is dropped: the sentinel's only effect is to make
+        // the worker leave its park after the batch.
+        let (reply, _) = mpsc::channel();
+        let _queued = opentaskbar_core::threads::send_until_deadline(
+            worker,
+            SnapshotRequest {
+                reply,
+                wake: None,
+                max_age: None,
+                shutdown: true,
+            },
+            deadline,
+        );
+    }
+    let handle = SNAPSHOT_WORKER_JOIN
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    handle.is_none_or(|handle| {
+        opentaskbar_core::threads::join_with_deadline(
+            handle,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+    })
 }
 
 fn snapshot_worker_main(queue: mpsc::Receiver<SnapshotRequest>) {
@@ -806,33 +1205,38 @@ fn snapshot_worker_main(queue: mpsc::Receiver<SnapshotRequest>) {
     let mut session = EnumerationSession {
         has_com: hr.is_ok() || hr == RPC_E_CHANGED_MODE,
         cache: SnapshotCache::new(),
+        title_buf: Vec::new(),
     };
     // The most recent pass, kept so periodic scans from several monitors' docks
     // within `max_age` of each other share one `EnumWindows` + PropertyStore walk.
-    let mut last_pass: Option<(Instant, Vec<RunningWindow>)> = None;
+    let mut last_pass: Option<(Instant, WindowSnapshot)> = None;
     // Parked on `recv()` between requests: no CPU, no stack churn.
     while let Ok(first) = queue.recv() {
         let batch = drain_snapshot_batch(first, &queue);
-        let reusable = snapshot_pass_reusable(
-            last_pass.as_ref().map(|(taken, _)| *taken),
+        let shutdown = batch.iter().any(|request| request.shutdown);
+        let pass = pass_for_batch(
+            &mut last_pass,
             Instant::now(),
             batch.iter().map(|request| request.max_age),
+            || run_enumeration_pass(&mut session),
         );
-        if !reusable {
-            let snapshot = run_enumeration_pass(&mut session);
-            last_pass = Some((Instant::now(), snapshot));
-        }
-        let Some((_, snapshot)) = &last_pass else {
+        let Some(snapshot) = pass else {
+            if shutdown {
+                break;
+            }
             continue;
         };
         for request in batch {
-            if request.reply.send(snapshot.clone()).is_ok()
+            if request.reply.send(Arc::clone(&snapshot)).is_ok()
                 && let Some((hwnd, message)) = request.wake
             {
                 // SAFETY: the message carries no pointers or owned data. If the
                 // dock was destroyed, posting fails harmlessly; polling is the fallback.
                 let _ = unsafe { PostMessageW(hwnd as HWND, message, 0, 0) };
             }
+        }
+        if shutdown {
+            break;
         }
     }
 }
@@ -842,11 +1246,12 @@ fn snapshot_worker_main(queue: mpsc::Receiver<SnapshotRequest>) {
 /// refresh) must never block the UI thread on `OpenProcess`/DWM/COM calls.
 /// The synchronous [`enumerate_windows`] API is kept for callers that already
 /// run off the UI thread. Always answered by a fresh enumeration pass.
-pub fn enumerate_windows_async(tx: mpsc::Sender<Vec<RunningWindow>>) {
+pub fn enumerate_windows_async(tx: mpsc::Sender<WindowSnapshot>) {
     let _ = queue_snapshot(SnapshotRequest {
         reply: tx,
         wake: None,
         max_age: None,
+        shutdown: false,
     });
 }
 
@@ -856,7 +1261,7 @@ pub fn enumerate_windows_async(tx: mpsc::Sender<Vec<RunningWindow>>) {
 /// `max_age: None` forces a fresh pass; `Some(age)` accepts a pass taken at most
 /// `age` ago (for example by another monitor's dock on the same refresh tick).
 pub fn enumerate_windows_async_and_notify(
-    tx: mpsc::Sender<Vec<RunningWindow>>,
+    tx: mpsc::Sender<WindowSnapshot>,
     hwnd: usize,
     message: u32,
     max_age: Option<Duration>,
@@ -865,6 +1270,7 @@ pub fn enumerate_windows_async_and_notify(
         reply: tx,
         wake: Some((hwnd, message)),
         max_age,
+        shutdown: false,
     })
 }
 
@@ -887,9 +1293,26 @@ const STEAM_VGUI_HELPER_CLASS: &str = "vguiPopupWindow";
 
 /// Finds a visible or hidden application window for an already verified process.
 pub fn find_app_window(pid: u32) -> Option<usize> {
-    struct Search {
-        pid: u32,
-        hwnd: Option<usize>,
+    find_app_windows(std::slice::from_ref(&pid))
+        .first()
+        .copied()
+        .filter(|&hwnd| hwnd != 0)
+}
+
+/// Resolves several already verified processes in one enumeration pass instead
+/// of one full `EnumWindows` walk per process.
+///
+/// Each entry matches what [`find_app_window`] returns for that pid alone: the
+/// first visible eligible window, else the first hidden frame window with a
+/// system menu. Unknown pids resolve to `0`.
+pub fn find_app_windows(pids: &[u32]) -> Vec<usize> {
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    struct Search<'a> {
+        wanted: &'a [u32],
+        visible: HashMap<u32, usize>,
+        hidden: HashMap<u32, usize>,
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -898,7 +1321,7 @@ pub fn find_app_window(pid: u32) -> Option<usize> {
             let search = &mut *(lparam as *mut Search);
             let mut owner_pid = 0;
             GetWindowThreadProcessId(hwnd, &mut owner_pid);
-            if owner_pid != search.pid
+            if !search.wanted.contains(&owner_pid)
                 || GetWindowTextLengthW(hwnd) == 0
                 || !has_app_window_style(hwnd)
                 || is_cloaked(hwnd)
@@ -906,26 +1329,38 @@ pub fn find_app_window(pid: u32) -> Option<usize> {
                 return 1;
             }
             if IsWindowVisible(hwnd) != 0 {
-                search.hwnd = Some(hwnd as usize);
-                return 0;
-            }
-            // Hidden fallback: only real frame windows. Framework helper windows
-            // (Qt's `QTrayIconMessageWindow`, GDI+ hook windows, Steam's VGUI
-            // popups) are titled and ownerless too, but showing one surfaces a
-            // blank frame.
-            if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_SYSMENU != 0
+                // Keep the first visible window: `find_app_window` stops there.
+                search.visible.entry(owner_pid).or_insert(hwnd as usize);
+            } else if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_SYSMENU != 0
                 && !window_has_class(hwnd, STEAM_VGUI_HELPER_CLASS)
             {
-                search.hwnd.get_or_insert(hwnd as usize);
+                // Hidden fallback: only real frame windows. Framework helper
+                // windows (Qt's `QTrayIconMessageWindow`, GDI+ hook windows,
+                // Steam's VGUI popups) are titled and ownerless too, but
+                // showing one surfaces a blank frame.
+                search.hidden.entry(owner_pid).or_insert(hwnd as usize);
             }
             1
         }
     }
 
-    let mut search = Search { pid, hwnd: None };
+    let mut search = Search {
+        wanted: pids,
+        visible: HashMap::new(),
+        hidden: HashMap::new(),
+    };
     // SAFETY: The local Search outlives every synchronous callback.
     unsafe { EnumWindows(Some(visit), std::ptr::from_mut(&mut search) as LPARAM) };
-    search.hwnd
+    pids.iter()
+        .map(|pid| {
+            search
+                .visible
+                .get(pid)
+                .or_else(|| search.hidden.get(pid))
+                .copied()
+                .unwrap_or(0)
+        })
+        .collect()
 }
 
 const SHELL_FLYOUT_EXES: [&str; 5] = [

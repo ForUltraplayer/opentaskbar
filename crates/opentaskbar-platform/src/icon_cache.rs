@@ -33,7 +33,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, Weak, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::com::ComApartment;
@@ -338,25 +338,18 @@ fn lookup_memory_cached_raw(spec: &str, size: u32) -> Option<RawIcon> {
     if spec.trim().is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
+    let key = memory_cache_key(spec, size);
     let guard = memory_cache()
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    memory_hit(&guard, spec, size)
-}
-
-fn memory_hit(guard: &MemoryIconCache, spec: &str, size: u32) -> Option<RawIcon> {
-    let key = memory_cache_key(spec, size);
     let entry = guard.entries.get(&key)?;
     entry.last_used.store(
         MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed),
         Ordering::Relaxed,
     );
-    Some(entry.icon.clone())
-}
-
-pub(crate) fn try_dock_icon(spec: &str) -> Option<RawIcon> {
-    let guard = memory_cache().try_read().ok()?;
-    memory_hit(&guard, spec, ICON_PX)
+    let icon = entry.icon.clone();
+    drop(guard);
+    Some(icon)
 }
 
 fn insert_memory_cache(spec: &str, size: u32, icon: &RawIcon) {
@@ -392,6 +385,32 @@ pub fn lookup_memory_cached(spec: &str, size: u32) -> Option<(u32, u32, Vec<u8>)
 /// Pure in-memory LRU lookup returning the shared [`RawIcon`] without copying pixels.
 pub(crate) fn lookup_memory_cached_raw_sized(spec: &str, size: u32) -> Option<RawIcon> {
     lookup_memory_cached_raw(spec, size)
+}
+
+/// Non-blocking memory-cache lookup for a dock icon at [`ICON_PX`]: returns
+/// nothing instead of waiting while a writer holds the cache lock.
+pub(crate) fn try_dock_icon(spec: &str) -> Option<RawIcon> {
+    if spec.trim().is_empty() {
+        return None;
+    }
+    let key = memory_cache_key(spec, ICON_PX);
+    let guard = memory_cache().try_read().ok()?;
+    let entry = guard.entries.get(&key)?;
+    entry.last_used.store(
+        MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    let icon = entry.icon.clone();
+    drop(guard);
+    Some(icon)
+}
+
+/// Pre-extracts the executable's icon into the memory cache so a Screen Time
+/// preview row can paint it without a synchronous shell extraction.
+pub fn warm_preview_executable(path: &str) {
+    if let Some(icon) = extract_best_sized(path, ICON_PX) {
+        insert_memory_cache(path, ICON_PX, &icon);
+    }
 }
 
 /// Inserts a validated icon into the bounded in-memory LRU cache at `size`.
@@ -790,7 +809,7 @@ fn is_shell_spec(spec: &str) -> bool {
 
 fn fingerprint(spec: &str) -> Option<u64> {
     if is_shell_spec(spec) {
-        return Some(0);
+        return Some(shell_spec_fingerprint(spec));
     }
     let (path, idx) = split_icon_location(spec);
     let meta = fs::metadata(path).ok()?;
@@ -806,6 +825,56 @@ fn fingerprint(spec: &str) -> Option<u64> {
         (meta.len(), modified_nanos(&meta))
     };
     Some(combine_fingerprint(len, modified, idx))
+}
+
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Identity fingerprint for specs with no file to stat. A packaged AUMID
+/// resolves to its registered package entries, whose versioned full name and
+/// install root change on every install/update; the manifest mtime also covers
+/// in-place updates. Specs with no resolvable package identity keep `0`, the
+/// pre-existing last resort of accepting any cached entry.
+fn shell_spec_fingerprint(spec: &str) -> u64 {
+    let Some(family) = apps_folder_id(spec)
+        .and_then(|aumid| aumid.split_once('!'))
+        .map(|(family, _)| family)
+    else {
+        return 0;
+    };
+    let entries: Vec<(String, PathBuf, u64)> = registered_package_entries(family)
+        .into_iter()
+        .map(|(full_name, root)| {
+            let manifest_mtime = fs::metadata(root.join("AppxManifest.xml"))
+                .ok()
+                .map_or(0, |meta| modified_nanos(&meta));
+            (full_name, root, manifest_mtime)
+        })
+        .collect();
+    package_identity_fingerprint(entries.iter().map(|(full_name, root, manifest_mtime)| {
+        (full_name.as_str(), root.as_path(), *manifest_mtime)
+    }))
+}
+
+/// Folds versioned package identities into one fingerprint; an empty identity
+/// set keeps the permissive `0`.
+fn package_identity_fingerprint<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a Path, u64)>,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let mut any = false;
+    for (full_name, root, manifest_mtime) in entries {
+        any = true;
+        hash = hash_bytes(hash, full_name.as_bytes());
+        hash = hash_bytes(hash, root.as_os_str().to_string_lossy().as_bytes());
+        hash ^= combine_fingerprint(0, manifest_mtime, 0);
+    }
+    if any { hash } else { 0 }
 }
 
 #[cfg(test)]
@@ -890,11 +959,32 @@ fn read_cached_sized(spec: &str, size: u32) -> Option<RawIcon> {
     decode_cache_bytes(bytes, expected_fp, Some(size))
 }
 
-/// Serializes the shared temp-file write/rename pair in [`write_cached_sized`]:
-/// concurrent resolvers (UI thread and background batches) writing the same
-/// entry share one `<hash>.tmp` path, and an interleaved truncate/write/rename
-/// would leave a torn or mixed OTICON07 payload in the persistent cache.
-static WRITE_TMP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+/// Per-destination write locks for [`write_cached_sized`].
+///
+/// Concurrent resolvers (UI thread and background batches) can write the same
+/// entry: they share one `<hash>.tmp` path, and an interleaved
+/// truncate/write/rename would leave a torn or mixed OTICON07 payload in the
+/// persistent cache. Locks are keyed by destination path, so writers of
+/// different icons run in parallel while writers of one icon stay serialized
+/// and ordered. Weak values let the registry shrink back to empty once the
+/// last writer of a key finishes.
+static WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
+
+fn write_lock_for(dst: &Path) -> Arc<Mutex<()>> {
+    let locks = WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lock) = locks.get(dst).and_then(Weak::upgrade) {
+        return lock;
+    }
+    // Reclaim slots whose writers are gone before adding a new key, keeping the
+    // registry bounded by the writers actually in flight.
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(dst.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
 
 fn write_cached_sized(spec: &str, size: u32, icon: &RawIcon) {
     if !has_visible_pixels(&icon.pixels, icon.width, icon.height) {
@@ -912,8 +1002,8 @@ fn write_cached_sized(spec: &str, size: u32, icon: &RawIcon) {
     }
     let dst = cache_path_for_size(spec, size);
     let tmp = dst.with_extension("tmp");
-    let _guard = WRITE_TMP_LOCK
-        .get_or_init(|| Mutex::new(()))
+    let write_lock = write_lock_for(&dst);
+    let _guard = write_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if fs::write(&tmp, &out).is_ok() {
@@ -1013,11 +1103,17 @@ fn prune_disk_cache_dir(
 }
 
 static LAST_DISK_PRUNE: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+/// At most one background prune runs at a time; the interval stamp alone would
+/// allow overlapping scans if a prune outlives it.
+static PRUNE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Runs the disk-cache prune at most once per [`DISK_CACHE_PRUNE_INTERVAL`]
 /// per process, from the cache-write path (after the write lock is released,
-/// so a concurrent writer's temp file is never a victim). The first write
-/// in a process prunes immediately, which covers startup growth as well.
+/// so a concurrent writer's temp file is never a victim).
+///
+/// The scan is best-effort maintenance, so it runs on its own small-stack
+/// thread: the first icon write of a process otherwise scanned the whole cache
+/// directory on the UI thread.
 fn maybe_prune_disk_cache() {
     let last = LAST_DISK_PRUNE.get_or_init(|| Mutex::new(None));
     {
@@ -1031,13 +1127,35 @@ fn maybe_prune_disk_cache() {
         }
         *guard = Some(std::time::Instant::now());
     }
-    let _ = prune_disk_cache_dir(
-        &cache_dir(),
-        DISK_CACHE_MAX_FILES,
-        DISK_CACHE_MAX_BYTES,
-        DISK_CACHE_MAX_AGE,
-        SystemTime::now(),
-    );
+    if PRUNE_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("otb-icon-prune".to_owned())
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            /// Clears the running flag even if the scan panics, so a failed
+            /// prune never disables pruning for the rest of the process.
+            struct PruneGuard;
+            impl Drop for PruneGuard {
+                fn drop(&mut self) {
+                    PRUNE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _running = PruneGuard;
+            let _ = prune_disk_cache_dir(
+                &cache_dir(),
+                DISK_CACHE_MAX_FILES,
+                DISK_CACHE_MAX_BYTES,
+                DISK_CACHE_MAX_AGE,
+                SystemTime::now(),
+            );
+        });
+    if spawned.is_err() {
+        // Best-effort: a process that cannot spawn threads retries at the
+        // next interval instead of blocking the caller.
+        PRUNE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 // ============================================================================================
@@ -1488,9 +1606,41 @@ pub fn extract_recycle_bin_icon(full: bool) -> Option<RawIcon> {
 /// BGRA32 image. Synchronous and cheap (no Shell/COM), so folder stacks can show it on
 /// the first frame while their real, possibly customised, icon resolves in the worker.
 pub fn extract_default_folder_icon() -> Option<RawIcon> {
-    extract_private_icon(&imageres_spec(-3), ICON_PX)
-        .filter(|raw| raw.width == ICON_PX && raw.height == ICON_PX)
+    let spec = imageres_spec(-3);
+    let key = MemoryCacheKey {
+        spec_lower: spec.to_ascii_lowercase(),
+        size: ICON_PX,
+    };
+    if let Ok(cache) = memory_cache().read()
+        && let Some(entry) = cache.entries.get(&key)
+    {
+        entry.last_used.store(
+            MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        return Some(entry.icon.clone());
+    }
+    #[cfg(test)]
+    FOLDER_ICON_EXTRACTIONS.fetch_add(1, Ordering::Relaxed);
+    let extracted = extract_private_icon(&spec, ICON_PX)
+        .filter(|raw| raw.width == ICON_PX && raw.height == ICON_PX)?;
+    if let Ok(mut cache) = memory_cache().write() {
+        let tick = MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed);
+        cache.insert(
+            key,
+            &extracted,
+            tick,
+            MEMORY_CACHE_CAPACITY,
+            MEMORY_CACHE_MAX_BYTES,
+        );
+    }
+    Some(extracted)
 }
+
+/// Counts real folder-icon extractions in tests (cache hits do not count).
+#[cfg(test)]
+pub(crate) static FOLDER_ICON_EXTRACTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Nonblocking lookup for the mixer paint path. Only workers should extract artwork.
 #[must_use]
@@ -2641,8 +2791,9 @@ fn get_class_long_ptr(hwnd: HWND, index: GET_CLASS_LONG_INDEX) -> usize {
 
 /// Extracts an application icon directly from a live top-level HWND via bounded
 /// `SendMessageTimeoutW(WM_GETICON)` and `GetClassLongPtrW(GCLP_HICON / GCLP_HICONSM)`.
-/// Rejects 0-alpha blank icons and normalizes to `size x size`.
-pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<(u32, u32, Vec<u8>)> {
+/// Rejects 0-alpha blank icons and normalizes to `size x size`. The returned
+/// [`RawIcon`] shares its pixel buffer with the caller instead of copying it.
+pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<RawIcon> {
     if hwnd == 0 || size == 0 || size > MAX_DIM {
         return None;
     }
@@ -2665,7 +2816,7 @@ pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<(u32, u32, Vec<u
                 let hicon = result as HICON;
                 if let Some(icon) = hicon_to_bgra(hicon).and_then(|r| normalize_to_square(r, size))
                 {
-                    return Some(raw_to_tuple(icon));
+                    return Some(icon);
                 }
             }
         }
@@ -2675,7 +2826,7 @@ pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<(u32, u32, Vec<u
                 let hicon = result as HICON;
                 if let Some(icon) = hicon_to_bgra(hicon).and_then(|r| normalize_to_square(r, size))
                 {
-                    return Some(raw_to_tuple(icon));
+                    return Some(icon);
                 }
             }
         }
@@ -2722,8 +2873,9 @@ fn fetch_generic_shell_icon(dummy_name: &str, attributes: u32, size: u32) -> Opt
 }
 
 /// Returns an instant, extension-cached generic icon using `SHGFI_USEFILEATTRIBUTES`
-/// (zero disk reads, zero OneDrive hydration).
-pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<(u32, u32, Vec<u8>)> {
+/// (zero disk reads, zero OneDrive hydration). The cached buffer is shared with
+/// the caller through [`RawIcon`], not copied.
+pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<RawIcon> {
     let key = generic_extension_key(path, is_dir);
     let cached = generic_icon_cache()
         .read()
@@ -2731,7 +2883,7 @@ pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<(u32, 
         .get(&key)
         .cloned();
     if let Some(cached) = cached {
-        return Some(raw_to_tuple(cached));
+        return Some(cached);
     }
 
     let extracted = if is_dir {
@@ -2751,7 +2903,7 @@ pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<(u32, 
         let mut guard = lock_bounded_cache_write(generic_icon_cache());
         guard.insert(key, extracted.clone());
     }
-    Some(raw_to_tuple(extracted))
+    Some(extracted)
 }
 
 // ============================================================================================
@@ -2766,15 +2918,6 @@ fn parse_worker_request(line: &str) -> (u32, &str) {
         return (size.clamp(12, MAX_DIM), spec);
     }
     (ICON_PX, trimmed)
-}
-
-/// Offscreen tests run without the application worker entry point. Limit in-process
-/// extraction to built-in fixtures and populate the same cache as the dock worker.
-#[doc(hidden)]
-pub fn warm_preview_executable(path: &str) {
-    if let Some(icon) = extract_best_sized(path, ICON_PX) {
-        insert_memory_cache(path, ICON_PX, &icon);
-    }
 }
 
 /// Worker entry point (`OpenTaskBar.exe --extract-icons`).
@@ -2937,6 +3080,65 @@ impl Drop for Worker {
     }
 }
 
+/// Idle extractor processes kept for reuse. Resolving a batch of icons used to
+/// pay one process create + image-load + COM preamble per `resolve_first_valid`
+/// call; a worker is single-request-at-a-time, so at most this many idle ones
+/// are enough to cover the dock, flyout and editor threads without retaining an
+/// unbounded set of child processes.
+const WORKER_POOL_CAPACITY: usize = 2;
+
+#[derive(Default)]
+struct WorkerPool {
+    idle: Vec<Worker>,
+}
+
+static WORKER_POOL: Mutex<WorkerPool> = Mutex::new(WorkerPool { idle: Vec::new() });
+
+/// A worker borrowed from [`WORKER_POOL`] for the duration of one resolve call.
+/// The process is spawned lazily on the first cache miss and recycled on drop;
+/// a timed-out or disconnected worker is discarded (killed and reaped) so the
+/// next request always starts on a fresh request/response stream.
+struct WorkerLease {
+    worker: Option<Worker>,
+}
+
+impl WorkerLease {
+    fn new() -> Self {
+        Self { worker: None }
+    }
+
+    fn get_or_spawn(&mut self) -> Option<&mut Worker> {
+        if self.worker.is_none() {
+            let idle = WORKER_POOL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .idle
+                .pop();
+            self.worker = idle.or_else(Worker::spawn);
+        }
+        self.worker.as_mut()
+    }
+
+    /// Drops the current process; its `Drop` terminates and reaps the child.
+    fn discard(&mut self) {
+        self.worker = None;
+    }
+}
+
+impl Drop for WorkerLease {
+    fn drop(&mut self) {
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let mut pool = WORKER_POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pool.idle.len() < WORKER_POOL_CAPACITY {
+            pool.idle.push(worker);
+        }
+    }
+}
+
 /// Decodes an image file (PNG/ICO/JPG/BMP) into straight BGRA32, validates visible pixels,
 /// and normalizes it onto a square `size x size` canvas.
 fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
@@ -3006,30 +3208,33 @@ fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
     )
 }
 
-fn fetch_from_worker_sized(worker: &mut Option<Worker>, spec: &str, size: u32) -> Option<RawIcon> {
+/// The worker's extraction tiers already normalize to a square `size x size`
+/// canvas, so a frame honouring that contract is returned as-is instead of
+/// being normalized (alpha scan, premultiply, resample) a second time in the
+/// parent. A misbehaving worker frame is still rejected.
+fn accept_worker_icon(icon: Option<RawIcon>, size: u32) -> Option<RawIcon> {
+    icon.filter(|raw| raw.width == size && raw.height == size)
+}
+
+fn fetch_from_worker_sized(worker: &mut WorkerLease, spec: &str, size: u32) -> Option<RawIcon> {
     for _ in 0..2 {
-        if worker.is_none() {
-            *worker = Worker::spawn();
-        }
-        let active = worker.as_mut()?;
-        match active.request_sized(spec, size, WORKER_REQUEST_DEADLINE) {
-            Ok(icon) => return icon.and_then(|raw| normalize_to_square(raw, size)),
+        let outcome = worker
+            .get_or_spawn()?
+            .request_sized(spec, size, WORKER_REQUEST_DEADLINE);
+        match outcome {
+            Ok(icon) => return accept_worker_icon(icon, size),
             Err(WorkerError::Timeout) => {
                 // Kill the stalled worker and do not waste another deadline on the same item.
-                *worker = None;
+                worker.discard();
                 return None;
             }
-            Err(WorkerError::Disconnected) => *worker = None,
+            Err(WorkerError::Disconnected) => worker.discard(),
         }
     }
     None
 }
 
-fn resolve_single_with_worker(
-    worker: &mut Option<Worker>,
-    spec: &str,
-    size: u32,
-) -> Option<RawIcon> {
+fn resolve_single_with_worker(worker: &mut WorkerLease, spec: &str, size: u32) -> Option<RawIcon> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || size == 0 || size > MAX_DIM {
         return None;
@@ -3048,14 +3253,14 @@ fn resolve_single_with_worker(
 }
 
 /// Resolves the first candidate spec that yields a valid visible icon at `size x size`.
-pub fn resolve_first_valid(specs: &[String], size: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub fn resolve_first_valid(specs: &[String], size: u32) -> Option<RawIcon> {
     if specs.is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
-    let mut worker: Option<Worker> = None;
+    let mut worker = WorkerLease::new();
     for spec in specs {
         if let Some(icon) = resolve_single_with_worker(&mut worker, spec, size) {
-            return Some(raw_to_tuple(icon));
+            return Some(icon);
         }
     }
     None
@@ -3063,7 +3268,7 @@ pub fn resolve_first_valid(specs: &[String], size: u32) -> Option<(u32, u32, Vec
 
 pub fn resolve_batch_raw(specs: &[String]) -> HashMap<String, Option<RawIcon>> {
     let mut result = HashMap::with_capacity(specs.len());
-    let mut worker: Option<Worker> = None;
+    let mut worker = WorkerLease::new();
 
     for spec in specs {
         if result.contains_key(spec) {
@@ -3085,7 +3290,7 @@ pub fn resolve_batch_with_fallback(
     if size == 0 || size > MAX_DIM {
         return result;
     }
-    let mut worker: Option<Worker> = None;
+    let mut worker = WorkerLease::new();
 
     for spec in specs {
         if result.contains_key(spec) {
@@ -3102,15 +3307,8 @@ pub fn resolve_batch_with_fallback(
         let (path_str, _) = split_icon_location(trimmed);
         let path = Path::new(path_str);
         let is_dir = path.is_dir();
-        if let Some((w, h, pixels)) = instant_generic_icon_for_path(path, is_dir)
-            && let Some(normalized) = normalize_to_square(
-                RawIcon {
-                    width: w,
-                    height: h,
-                    pixels: Arc::from(pixels),
-                },
-                size,
-            )
+        if let Some(icon) = instant_generic_icon_for_path(path, is_dir)
+            && let Some(normalized) = normalize_to_square(icon, size)
         {
             result.insert(spec.clone(), raw_to_tuple(normalized));
         }

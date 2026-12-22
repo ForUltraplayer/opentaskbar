@@ -685,3 +685,34 @@ fn controller_respects_cooldown_and_debounces_display_change_bursts() {
 
     controller.shutdown();
 }
+
+#[test]
+fn cached_service_reconnects_only_after_a_failed_operation() {
+    let mut slot: Option<u32> = None;
+    let connects = std::cell::Cell::new(0);
+    let connect = || {
+        connects.set(connects.get() + 1);
+        Ok::<u32, &'static str>(connects.get())
+    };
+    // Consecutive successful operations reuse one connection.
+    assert_eq!(
+        with_cached(&mut slot, connect, |id| Ok::<_, &'static str>(*id * 2)),
+        Ok(2)
+    );
+    assert_eq!(
+        with_cached(&mut slot, connect, |id| Ok::<_, &'static str>(*id * 2)),
+        Ok(2)
+    );
+    assert_eq!(connects.get(), 1);
+    // A failed operation discards it, so the next one reconnects.
+    assert_eq!(
+        with_cached(&mut slot, connect, |_| Err::<(), &'static str>("broken")),
+        Err("broken")
+    );
+    assert!(slot.is_none());
+    assert_eq!(
+        with_cached(&mut slot, connect, |id| Ok::<_, &'static str>(*id)),
+        Ok(2)
+    );
+    assert_eq!(connects.get(), 2);
+}

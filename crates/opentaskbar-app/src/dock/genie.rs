@@ -1930,12 +1930,8 @@ fn capture_image(
     Ok(false)
 }
 
-/// Smoothstep time curve: soft acceleration out of the dock and a soft landing
-/// back into it. Monotonic, so restore (1 -> 0) reverses cleanly.
-fn ease_in_out(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
+/// Smoothstep time curve shared from `opentaskbar_design::tokens`.
+use opentaskbar_design::tokens::ease_in_out_f32 as ease_in_out;
 
 fn acquire_overlay(
     pool: &mut Option<PooledOverlay>,
@@ -2094,7 +2090,7 @@ impl DockState {
         // An empty worker result is still a valid fresh snapshot. Only use the
         // startup slot snapshot before the first worker reply; otherwise falling
         // back to `running_windows` would resurrect stale windows on a click.
-        let windows = if self.last_window_snapshot.is_some() {
+        let windows: &[tracker::RunningWindow] = if self.last_window_snapshot.is_some() {
             &self.window_snapshot_previous
         } else {
             &self.running_windows

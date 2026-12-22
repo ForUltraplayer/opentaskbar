@@ -1,4 +1,6 @@
 use crate::*;
+use opentaskbar_core::i18n::StrTranslationExt as _;
+use std::borrow::Cow;
 
 fn review_request_increased(previous: Option<u32>, current: u32) -> bool {
     previous.is_some_and(|previous| current > previous)
@@ -105,7 +107,7 @@ pub fn github_activity_chip_text(display: &GitHubActivityDisplay) -> (String, St
         .and_then(|repository| repository.rsplit('/').next())
         .unwrap_or_default();
     let top = if repository.is_empty() {
-        loc::t("WidgetGitHubActivity")
+        loc::t(loc::Key::WidgetGitHubActivity).to_owned()
     } else {
         repository.to_owned()
     };
@@ -115,14 +117,18 @@ pub fn github_activity_chip_text(display: &GitHubActivityDisplay) -> (String, St
         loc::t(workflow.status_key)
     } else {
         loc::t(display.state_key)
-    };
+    }
+    .to_owned();
     (top, bottom)
 }
 
 pub fn github_activity_tooltip(display: &GitHubActivityDisplay) -> String {
     let (top, bottom) = github_activity_chip_text(display);
     if display.open_pull_requests.is_some() && display.issue_count() == IssueCount::Unknown {
-        format!("{top} · {bottom} · {}", loc::t("GitHubIssuesUnknown"))
+        format!(
+            "{top} · {bottom} · {}",
+            loc::t(loc::Key::GitHubIssuesUnknown)
+        )
     } else {
         format!("{top} · {bottom}")
     }
@@ -257,9 +263,8 @@ impl WidgetRuntime {
             );
         self.github_activity_alert_review_count = Some(snapshot.reviews_requested);
         if should_notify {
-            let message = loc::t_fmt(
-                "GitHubActivityReviewAlert",
-                &[&snapshot.reviews_requested.to_string()],
+            let message = loc::t(
+                loc::Key::GitHubActivityReviewAlert.arg(&snapshot.reviews_requested.to_string()),
             );
             if !opentaskbar_platform::toast::show_info_toast(&message) {
                 opentaskbar_core::log::warn(
@@ -278,14 +283,14 @@ impl WidgetRuntime {
         let mut blocks = vec![FlyoutBlock::GalleryHeader {
             glyph: 0xe943,
             glyph_color: opentaskbar_design::active_palette(is_dark).widget_accent,
-            title: loc::t("WidgetGitHubActivity"),
+            title: loc::t(loc::Key::WidgetGitHubActivity).to_owned(),
             right_caption: display
                 .latest_workflow
                 .as_ref()
-                .map(|workflow| loc::t(workflow.status_key)),
+                .map(|workflow| loc::t(workflow.status_key).to_owned()),
         }];
         if let Some(repo) = &display.repository {
-            blocks.push(FlyoutBlock::Note(repo.clone()));
+            blocks.push(FlyoutBlock::Note(Cow::Owned(repo.clone())));
         }
         if let (Some(pull_requests), Some(issues), Some(reviews)) = (
             display.open_pull_requests,
@@ -294,13 +299,19 @@ impl WidgetRuntime {
         ) {
             blocks.push(FlyoutBlock::MetricColumns(vec![
                 (
-                    loc::t("GitHubActivityPullRequests"),
+                    loc::t(loc::Key::GitHubActivityPullRequests).to_owned(),
                     pull_requests.to_string(),
                 ),
-                (loc::t("GitHubActivityIssues"), issues.to_string()),
-                (loc::t("GitHubActivityReviews"), reviews.to_string()),
+                (
+                    loc::t(loc::Key::GitHubActivityIssues).to_owned(),
+                    issues.to_string(),
+                ),
+                (
+                    loc::t(loc::Key::GitHubActivityReviews).to_owned(),
+                    reviews.to_string(),
+                ),
             ]));
-            let open_badge = loc::t("GitHubActivityOpenItemTooltip");
+            let open_badge = loc::t(loc::Key::GitHubActivityOpenItemTooltip);
             let sections: [(usize, &str, &[telemetry::GitHubItemSummary]); 3] = [
                 (0, "GitHubActivityPullRequests", &display.pull_requests),
                 (1, "GitHubActivityIssues", &display.issues),
@@ -310,7 +321,7 @@ impl WidgetRuntime {
                 if items.is_empty() {
                     continue;
                 }
-                blocks.push(FlyoutBlock::Note(loc::t(title_key)));
+                blocks.push(FlyoutBlock::Note(loc::t(title_key.cow())));
                 for (idx, item) in items
                     .iter()
                     .take(telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
@@ -322,7 +333,7 @@ impl WidgetRuntime {
                         id,
                         title: format!("#{} {}", item.number, item.title),
                         subtitle: None,
-                        badge: Some(open_badge.clone()),
+                        badge: Some(open_badge.to_owned()),
                         icon: None,
                         destructive: false,
                     });
@@ -331,18 +342,20 @@ impl WidgetRuntime {
         }
         if let Some(workflow) = &display.latest_workflow {
             blocks.push(FlyoutBlock::StatRow {
-                label: workflow.title.clone(),
-                value: loc::t(workflow.status_key),
+                label: Cow::Owned(workflow.title.clone()),
+                value: loc::t(workflow.status_key).to_owned(),
             });
         } else if display.open_pull_requests.is_some() {
             if !display.stale {
-                blocks.push(FlyoutBlock::Note(loc::t(display.state_key)));
+                blocks.push(FlyoutBlock::Note(loc::t(display.state_key.cow())));
             }
-            blocks.push(FlyoutBlock::Note(loc::t("GitHubActivityNoWorkflow")));
+            blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+                loc::Key::GitHubActivityNoWorkflow,
+            ))));
         }
         if let Some(login) = &display.account_login {
             blocks.push(FlyoutBlock::StatRow {
-                label: loc::t("GitHubActivityAccount"),
+                label: Cow::Borrowed(loc::t(loc::Key::GitHubActivityAccount)),
                 value: format!("@{login}"),
             });
         }
@@ -354,25 +367,25 @@ impl WidgetRuntime {
             };
             blocks.push(FlyoutBlock::StateBanner {
                 kind,
-                title: loc::t(display.state_key),
+                title: loc::t(display.state_key.cow()),
                 detail: None,
                 action_id: (kind == flyout::FlyoutStateKind::Error).then_some(2),
                 action_label: (kind == flyout::FlyoutStateKind::Error)
-                    .then(|| loc::t("FlyoutRetry")),
+                    .then(|| loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         } else if display.stale {
             blocks.push(FlyoutBlock::StateBanner {
                 kind: flyout::FlyoutStateKind::Stale,
-                title: loc::t("FlyoutDelayedData"),
-                detail: Some(loc::t(display.state_key)),
+                title: Cow::Borrowed(loc::t(loc::Key::FlyoutDelayedData)),
+                detail: Some(loc::t(display.state_key).to_owned()),
                 action_id: Some(2),
-                action_label: Some(loc::t("FlyoutRetry")),
+                action_label: Some(loc::t(loc::Key::FlyoutRetry).to_owned()),
             });
         }
         let _ = settings;
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 364.0,
             blocks,
@@ -507,7 +520,8 @@ mod tests {
             } if primary == "4" && issues == "–"
         ));
         assert!(
-            github_activity_tooltip(&missing_issues).contains(&loc::t("GitHubIssuesUnknown")),
+            github_activity_tooltip(&missing_issues)
+                .contains(loc::t(loc::Key::GitHubIssuesUnknown)),
             "tooltip should explain when issue count is unavailable"
         );
 
@@ -535,7 +549,7 @@ mod tests {
             } if primary == "4" && issues == "0"
         ));
         assert!(
-            !github_activity_tooltip(&zero_issues).contains(&loc::t("GitHubIssuesUnknown")),
+            !github_activity_tooltip(&zero_issues).contains(loc::t(loc::Key::GitHubIssuesUnknown)),
             "tooltip must not flag zero known issues as unavailable"
         );
     }

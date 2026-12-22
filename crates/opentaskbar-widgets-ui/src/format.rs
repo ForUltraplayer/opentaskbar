@@ -1,4 +1,5 @@
 use crate::*;
+use opentaskbar_core::i18n::StrTranslationExt as _;
 
 /// Locale-aware percentage formatting (`"{0}%"` in English, `"%{0}"` in Turkish, etc.).
 /// Canonical definition lives in `opentaskbar-ui`'s chip specs (shared with
@@ -19,12 +20,9 @@ pub(super) fn compact_count(value: u64) -> String {
             let number = if digit == 0 {
                 whole.to_string()
             } else {
-                loc::t_fmt(
-                    "DeveloperDecimal",
-                    &[&whole.to_string(), &digit.to_string()],
-                )
+                loc::t(loc::Key::DeveloperDecimal.args(&[&whole.to_string(), &digit.to_string()]))
             };
-            return loc::t_fmt(key, &[&number]);
+            return loc::t(key.arg(&number));
         }
     }
     value.to_string()
@@ -36,6 +34,12 @@ pub fn clock_weekday_is_redundant(date: &str, weekday: &str) -> bool {
     let wd = weekday.trim();
     if wd.is_empty() {
         return true;
+    }
+    if wd.is_ascii() {
+        return date.split_whitespace().any(|word| {
+            let trimmed = word.trim_matches(|ch: char| !ch.is_alphanumeric());
+            trimmed.eq_ignore_ascii_case(wd)
+        });
     }
     let wd = wd.to_lowercase();
     date.split_whitespace().any(|word| {
@@ -51,14 +55,20 @@ pub fn day_progress_percent_text(ratio: f32) -> String {
 }
 
 pub fn network_speed_text(value: Option<u64>) -> String {
-    value.map_or_else(|| loc::t("SystemDataUnavailable"), telemetry::format_speed)
+    value.map_or_else(
+        || loc::t(loc::Key::SystemDataUnavailable).to_owned(),
+        telemetry::format_speed,
+    )
 }
 
 pub fn network_total_text(value: Option<u64>, current_sample: bool) -> String {
     if current_sample {
-        value.map_or_else(|| loc::t("SystemDataUnavailable"), telemetry::format_bytes)
+        value.map_or_else(
+            || loc::t(loc::Key::SystemDataUnavailable).to_owned(),
+            telemetry::format_bytes,
+        )
     } else {
-        loc::t("SystemDataUnavailable")
+        loc::t(loc::Key::SystemDataUnavailable).to_owned()
     }
 }
 
@@ -67,15 +77,18 @@ pub const BATTERY_WAVE_CYCLE_MS: u128 = 1600;
 /// The charging wave advances one discrete phase step every 67 ms (~15 FPS), so
 /// repainting more often than this never changes a pixel.
 pub const BATTERY_WAVE_STEP_MS: u128 = 67;
+/// Repaint cadence of the wave: every second phase step (7.5 Hz). The phase is
+/// time-based, so this only halves the frames; the wave moves at the same speed.
+pub const BATTERY_WAVE_WAKE_STEP_MS: u128 = BATTERY_WAVE_STEP_MS * 2;
 
-/// Delay until just past the next battery wave phase boundary (or the cycle wrap),
-/// so the animation timer wakes once per visible step instead of at monitor Hz.
+/// Delay until just past the next battery wave wake boundary (or the cycle wrap),
+/// so the animation timer wakes at most ~7.5 times/s instead of at monitor Hz.
 /// Same one-shot alignment idiom as the seconds clock timer: a couple of ms past
 /// the boundary so the repaint never reads the previous phase.
 pub fn battery_wave_next_tick_ms(elapsed: Duration) -> u32 {
     let in_cycle = elapsed.as_millis() % BATTERY_WAVE_CYCLE_MS;
-    let next_boundary =
-        ((in_cycle / BATTERY_WAVE_STEP_MS + 1) * BATTERY_WAVE_STEP_MS).min(BATTERY_WAVE_CYCLE_MS);
+    let next_boundary = ((in_cycle / BATTERY_WAVE_WAKE_STEP_MS + 1) * BATTERY_WAVE_WAKE_STEP_MS)
+        .min(BATTERY_WAVE_CYCLE_MS);
     u32::try_from(next_boundary - in_cycle + 2).unwrap_or(u32::MAX)
 }
 
@@ -218,9 +231,9 @@ pub fn time_of_day_text(minutes: u32, clock_24_hour: bool) -> String {
             h => h,
         };
         let period = if hour < 12 {
-            loc::t("ClockAm")
+            loc::t(loc::Key::ClockAm)
         } else {
-            loc::t("ClockPm")
+            loc::t(loc::Key::ClockPm)
         };
         format!("{h12}:{minute:02} {period}")
     }

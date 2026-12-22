@@ -111,7 +111,7 @@ impl Pen<'_, '_> {
             d2d_rect(rect.0, rect.1, rect.2, rect.3),
             14.0 * self.k,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             color,
         );
     }
@@ -202,7 +202,7 @@ impl Pen<'_, '_> {
             (left + 30.0 * k, top, title_right, bottom),
             15.82,
             SEMI,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         if let Some(select) = select {
@@ -226,7 +226,7 @@ impl Pen<'_, '_> {
             (left + 12.0 * k, top, right - 24.0 * k, bottom),
             14.0,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         let color = self.ctx.text_fg;
@@ -273,7 +273,7 @@ impl Pen<'_, '_> {
                 (menu_left + 12.0 * k, row_top, right - 10.0 * k, row_bottom),
                 14.0,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
         }
@@ -329,7 +329,7 @@ impl Pen<'_, '_> {
             (text_left, top, text_right, top + 22.0 * k),
             title_size,
             SEMI,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         self.text(
@@ -337,7 +337,7 @@ impl Pen<'_, '_> {
             (text_left, bottom - 19.0 * k, text_right, bottom),
             12.6,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Sub,
         );
     }
@@ -407,7 +407,7 @@ impl Pen<'_, '_> {
                 (left, line.0, name_right, line.1),
                 14.0,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
             let symbol_left = left + self.width(&quote.name, 14.0, REGULAR) + 3.0 * k;
@@ -416,7 +416,7 @@ impl Pen<'_, '_> {
                 (symbol_left, line.0 + k, name_right, line.1),
                 12.6,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Sub,
             );
             row_top += quote_row_height(index, rows.len()) * k;
@@ -446,7 +446,7 @@ impl Pen<'_, '_> {
             (left + 12.0 * k, top, input_right - 10.0 * k, bottom),
             14.0,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         if editing.is_some() {
@@ -475,7 +475,7 @@ impl Pen<'_, '_> {
             (input_right + 10.0 * k, top, out_left - 6.0 * k, bottom),
             14.0,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
     }
@@ -549,7 +549,7 @@ impl Pen<'_, '_> {
                 rect,
                 12.18,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Sub,
             );
             self.text(
@@ -573,7 +573,7 @@ impl Pen<'_, '_> {
                 (left, top, right, top + LINE_HEIGHT * k),
                 14.0,
                 SEMI,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
             row_top += SHARE_TITLE_HEIGHT * k;
@@ -604,7 +604,7 @@ impl Pen<'_, '_> {
                 (left + 9.0 * k, row_top, value_left - 10.0 * k, row_bottom),
                 14.0,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
             row_top = row_bottom;
@@ -669,7 +669,7 @@ impl Pen<'_, '_> {
             (left, line.0, from_right, line.1),
             14.0,
             SEMI,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         let subject_top = line.1 + 4.0 * k;
@@ -678,7 +678,7 @@ impl Pen<'_, '_> {
             (left, subject_top, right, subject_top + LINE_HEIGHT * k),
             14.0,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Sub,
         );
         if let Some(body) = body {
@@ -724,7 +724,7 @@ impl Pen<'_, '_> {
             (left + 30.0 * k, top, right, top + LINE_HEIGHT * k),
             14.0,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
     }
@@ -781,7 +781,7 @@ impl Pen<'_, '_> {
             (temp_left, top, temp_right + 2.0 * k, top + 59.5 * k),
             50.4,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         let text_left = temp_right + 12.0 * k;
@@ -790,7 +790,7 @@ impl Pen<'_, '_> {
             (text_left, top + 9.5 * k, right, top + 30.0 * k),
             14.0,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Text,
         );
         self.text(
@@ -798,7 +798,7 @@ impl Pen<'_, '_> {
             (text_left, top + 30.5 * k, right, top + 48.0 * k),
             12.6,
             REGULAR,
-            TextAlign::Left,
+            TextAlign::Start,
             GalleryInk::Sub,
         );
     }
@@ -816,7 +816,7 @@ impl Pen<'_, '_> {
                 (l, top + 16.0 * k, l + col_w, top + 33.0 * k),
                 12.6,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Sub,
             );
             self.text(
@@ -824,7 +824,7 @@ impl Pen<'_, '_> {
                 (l, top + 39.3 * k, l + col_w, top + 59.6 * k),
                 14.0,
                 SEMI,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
         }
@@ -846,7 +846,7 @@ impl Pen<'_, '_> {
                 (left + 32.0 * k, line.0, range_left - 10.0 * k, line.1),
                 14.0,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
         }
@@ -913,7 +913,7 @@ pub(crate) fn paint_gallery_item(
                 (left, top, run_right, top + height),
                 run.size,
                 weight(run.semibold),
-                TextAlign::Left,
+                TextAlign::Start,
                 run.ink,
             );
         }
@@ -939,7 +939,7 @@ pub(crate) fn paint_gallery_item(
             high,
         } => {
             for (label, value, align) in [
-                (low_label, low, TextAlign::Left),
+                (low_label, low, TextAlign::Start),
                 (high_label, high, TextAlign::Right),
             ] {
                 p.text(
@@ -986,7 +986,7 @@ pub(crate) fn paint_gallery_item(
                 (text_left, top + 2.0 * k, right, top + 22.6 * k),
                 14.0,
                 SEMI,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Tint(ctx.blue),
             );
             p.wrapped(subject, (text_left, top + 23.3 * k, right, top + height));
@@ -1018,7 +1018,7 @@ pub(crate) fn paint_gallery_item(
                 ),
                 14.0,
                 REGULAR,
-                TextAlign::Left,
+                TextAlign::Start,
                 GalleryInk::Text,
             );
             p.select(select, top);

@@ -4,4 +4,5 @@
   <String Id="DowngradeError" Value="OpenTaskbar'ın daha yeni bir sürümü zaten yüklü." />
   <String Id="PerUserOnlyError" Value="OpenTaskbar yalnızca geçerli kullanıcı için yüklenir. ALLUSERS seçeneğini kaldırıp yükleyiciyi yeniden çalıştırın." />
   <String Id="LaunchAfterInstall" Value="OpenTaskbar'ı başlat" />
+  <String Id="ShortcutDescription" Value="Windows için özelleştirilebilir dock ve görev çubuğu." />
 </WixLocalization>

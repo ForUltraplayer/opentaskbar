@@ -4,4 +4,5 @@
   <String Id="DowngradeError" Value="Une version plus récente d'OpenTaskbar est déjà installée." />
   <String Id="PerUserOnlyError" Value="OpenTaskbar s'installe uniquement pour l'utilisateur actuel. Supprimez l'option ALLUSERS, puis relancez le programme d'installation." />
   <String Id="LaunchAfterInstall" Value="Lancer OpenTaskbar" />
+  <String Id="ShortcutDescription" Value="Un dock et une barre des tâches personnalisables pour Windows." />
 </WixLocalization>

@@ -31,7 +31,7 @@ fn keyboard_actions_respect_target_type_and_live_slider_values() {
     let seek = HitTarget::slider(4, rect, true);
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 240.0,
         blocks: vec![
@@ -127,7 +127,7 @@ fn audio_slider_section_emits_draggable_slider_targets() {
     for (compact, slider_id) in [(true, 101u32), (false, 103u32)] {
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 320.0,
             blocks: vec![block(compact, slider_id)],
@@ -206,7 +206,7 @@ fn c2_blocks_have_the_agreed_field_signatures() {
         },
         FlyoutBlock::TextInput {
             id: 12,
-            label: "Minutes".to_owned(),
+            label: std::borrow::Cow::Borrowed("Minutes"),
             value: "5".to_owned(),
             numeric: true,
             password: false,
@@ -219,7 +219,7 @@ fn c2_blocks_have_the_agreed_field_signatures() {
             value: "First line\nSecond line".to_owned(),
             max_chars: 10_000,
         },
-        FlyoutBlock::Paragraph("A wrapped note preview.".to_owned()),
+        FlyoutBlock::Paragraph(std::borrow::Cow::Borrowed("A wrapped note preview.")),
         FlyoutBlock::Chart {
             label: "Network".to_owned(),
             series: vec![("Down".to_owned(), vec![0.2, 0.7, 0.4])],
@@ -239,7 +239,7 @@ fn c2_blocks_have_the_agreed_field_signatures() {
     ];
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: "C2".to_owned(),
+        title: std::borrow::Cow::Borrowed("C2"),
         subtitle: None,
         width_dips: 320.0,
         blocks,
@@ -277,9 +277,10 @@ fn c2_blocks_have_the_agreed_field_signatures() {
 
 #[test]
 fn multiline_blocks_reserve_wrapped_content_and_editor_targets() {
-    let short = FlyoutBlock::Paragraph("Short".to_owned());
-    let long =
-        FlyoutBlock::Paragraph("A longer note preview that wraps across several lines.".repeat(8));
+    let short = FlyoutBlock::Paragraph(std::borrow::Cow::Borrowed("Short"));
+    let long = FlyoutBlock::Paragraph(std::borrow::Cow::Owned(
+        "A longer note preview that wraps across several lines.".repeat(8),
+    ));
     assert!(
         block_height_px_for_width(&long, 1.0, 250) > block_height_px_for_width(&short, 1.0, 250)
     );
@@ -610,14 +611,14 @@ fn stack_flyout_allows_outside_dismiss_and_suppresses_immediate_reopen() {
 fn redesigned_flyout_blocks_layout_without_truncation() {
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: "Redesign".to_owned(),
+        title: std::borrow::Cow::Borrowed("Redesign"),
         subtitle: Some("Sub".to_owned()),
         width_dips: 332.0,
         blocks: vec![
             FlyoutBlock::HeroHeader {
                 glyph: 0xE706,
                 glyph_color: (0xfb, 0xbf, 0x24),
-                title: "Istanbul".to_owned(),
+                title: std::borrow::Cow::Borrowed("Istanbul"),
                 subtitle: Some("Clear".to_owned()),
                 right_value: Some("21°C".to_owned()),
             },
@@ -696,14 +697,14 @@ fn live_timer_is_separate_from_animation_and_dismiss() {
     // outcome produces a new spec, Close produces none.
     let base = FlyoutSpec {
         atmosphere: None,
-        title: "clock".to_owned(),
+        title: std::borrow::Cow::Borrowed("clock"),
         subtitle: None,
         width_dips: 300.0,
         blocks: Vec::new(),
     };
     let rebuilt = FlyoutSpec {
         atmosphere: None,
-        title: "clock".to_owned(),
+        title: std::borrow::Cow::Borrowed("clock"),
         subtitle: None,
         width_dips: 300.0,
         blocks: vec![FlyoutBlock::Hero {
@@ -729,7 +730,7 @@ fn live_timer_is_separate_from_animation_and_dismiss() {
 fn live_update_event_rebuilds_the_widget_spec() {
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: "clock".to_owned(),
+        title: std::borrow::Cow::Borrowed("clock"),
         subtitle: None,
         width_dips: 300.0,
         blocks: vec![FlyoutBlock::Hero {
@@ -777,14 +778,14 @@ fn live_tick_keeps_the_navigated_calendar_month() {
         };
     let current = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 316.0,
         blocks: vec![calendar(2025, 3, Some((2025, 3, 14)))],
     };
     let mut next = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 316.0,
         blocks: vec![calendar(2026, 11, None)],
@@ -905,7 +906,7 @@ fn viewport_culling_skips_offscreen_rows_and_keeps_visible_rows() {
         .collect();
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: "Downloads".to_owned(),
+        title: std::borrow::Cow::Borrowed("Downloads"),
         subtitle: Some(r"C:\Users\Me\Downloads".to_owned()),
         width_dips: 320.0,
         blocks,
@@ -1134,7 +1135,7 @@ fn brightness_slider_layout_keyboard_and_wheel_dispatch() {
 
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: "Display brightness".to_owned(),
+        title: std::borrow::Cow::Borrowed("Display brightness"),
         subtitle: None,
         width_dips: 320.0,
         blocks: vec![supported_block, unsupported_block],
@@ -1167,7 +1168,7 @@ fn brightness_slider_layout_keyboard_and_wheel_dispatch() {
 fn slider_release_sends_only_a_sample_the_slider_does_not_show_yet() {
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 320.0,
         blocks: vec![FlyoutBlock::BrightnessSlider {
@@ -1249,7 +1250,7 @@ fn check_rows_get_a_tick_target_and_a_draggable_row_target() {
     };
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 300.0,
         blocks: vec![row(0), row(1), row(2)],
@@ -1328,7 +1329,7 @@ fn image_strip_horizontal_scroll_and_hit_testing_uses_entire_tile() {
         .collect();
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: "Clipboard".to_owned(),
+        title: std::borrow::Cow::Borrowed("Clipboard"),
         subtitle: Some("6 items".to_owned()),
         width_dips: 360.0,
         blocks: vec![FlyoutBlock::ImageStrip(items)],
@@ -1389,6 +1390,71 @@ fn image_strip_horizontal_scroll_and_hit_testing_uses_entire_tile() {
 }
 
 #[test]
+fn process_table_caps_its_row_window_and_scrolls_internally() {
+    use super::{
+        PROCESS_TABLE_HEADER_HEIGHT_DIPS, PROCESS_TABLE_MAX_VISIBLE_ROWS,
+        PROCESS_TABLE_ROW_HEIGHT_DIPS, ProcessTableRow, ProcessTableSort, next_process_scroll_y,
+        process_table_bounds,
+    };
+
+    let rows: Vec<ProcessTableRow> = (0..20)
+        .map(|i| ProcessTableRow {
+            icon: None,
+            label: format!("process-{i}"),
+            cpu: None,
+            gpu: None,
+            memory: String::new(),
+            share: None,
+            fallback_glyph: None,
+            col1_color: None,
+            col2_color: None,
+        })
+        .collect();
+    let spec = FlyoutSpec {
+        atmosphere: None,
+        title: std::borrow::Cow::Borrowed(""),
+        subtitle: None,
+        width_dips: 420.0,
+        blocks: vec![FlyoutBlock::ProcessTable {
+            name_header_id: 1,
+            cpu_header_id: 2,
+            gpu_header_id: 3,
+            memory_header_id: 4,
+            name_header: "Process".to_owned(),
+            cpu_header: "CPU".to_owned(),
+            gpu_header: None,
+            memory_header: "Memory".to_owned(),
+            sorted: ProcessTableSort::Memory,
+            ascending: false,
+            accent: None,
+            rows,
+        }],
+    };
+    let dpi = 1.0_f32;
+    let width_px = 420;
+    let (_, content_h, _) = layout_flyout(&spec, width_px, dpi);
+    let visible = PROCESS_TABLE_MAX_VISIBLE_ROWS as i32;
+    let row_h = PROCESS_TABLE_ROW_HEIGHT_DIPS as i32;
+    // The flyout stays at seven rows even though the table holds twenty.
+    assert_eq!(
+        content_h,
+        (PROCESS_TABLE_HEADER_HEIGHT_DIPS as i32) + row_h * visible - 9
+    );
+
+    let bounds = process_table_bounds(&spec, width_px, dpi).expect("table bounds");
+    assert_eq!(bounds.visible_h_px, row_h * visible);
+    assert_eq!(bounds.content_h_px, row_h * 20);
+    let max_s = bounds.max_scroll_px();
+    assert_eq!(max_s, row_h * 13);
+    // Wheel down (negative delta) scrolls the rows, wheel up clamps at the top.
+    assert_eq!(next_process_scroll_y(0, max_s, -120, row_h), row_h);
+    assert_eq!(next_process_scroll_y(0, max_s, 120, row_h), 0);
+    assert_eq!(next_process_scroll_y(max_s, max_s, -120, row_h), max_s);
+    // A table that fits entirely never scrolls.
+    assert_eq!(next_process_scroll_y(0, 0, -120, row_h), 0);
+}
+
+#[test]
 fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
     use super::layout::{BUTTON_BAR_HEIGHT_DIPS, button_bar_button_width};
     use super::{FLYOUT_PAD_DIPS, FlyoutButton};
@@ -1396,7 +1462,7 @@ fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
 
     let single_spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 440.0,
         blocks: vec![FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
@@ -1423,7 +1489,7 @@ fn button_bar_uses_31_dip_height_and_proportional_single_button_width() {
 
     let pair_spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 440.0,
         blocks: vec![FlyoutBlock::ButtonBar(vec![
@@ -1460,7 +1526,7 @@ fn quote_row_targets_separate_body_and_pin_hit_rects() {
 
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 344.0,
         blocks: vec![FlyoutBlock::QuoteRow {
@@ -1617,13 +1683,13 @@ fn additive_flyout_blocks_report_consistent_heights_and_hit_targets() {
 
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 340.0,
         blocks: vec![
             FlyoutBlock::StateBanner {
                 kind: FlyoutStateKind::Error,
-                title: "Connection failed".to_owned(),
+                title: std::borrow::Cow::Borrowed("Connection failed"),
                 detail: Some("Could not reach endpoint".to_owned()),
                 action_id: Some(41),
                 action_label: Some("Retry".to_owned()),
@@ -1719,7 +1785,7 @@ fn clear_weather_atmosphere_never_arms_live_tick() {
             WeatherKind::Clear,
             SkyTime::from_minutes(720),
         )),
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 320.0,
         blocks: Vec::new(),
@@ -1731,14 +1797,14 @@ fn clear_weather_atmosphere_never_arms_live_tick() {
 fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 380.0,
         blocks: vec![
             FlyoutBlock::PanelHeader {
                 glyph: 0xE9D9,
                 glyph_color: (0x74, 0xe2, 0xc4),
-                title: "System meters".to_owned(),
+                title: std::borrow::Cow::Borrowed("System meters"),
                 subtitle: None,
                 action_id: Some(1),
                 action_glyph: Some(0xE769),
@@ -1824,7 +1890,7 @@ fn team_a_flyout_blocks_layout_hit_targets_and_headless_render() {
                 checked: true,
                 accent: (0x74, 0xe2, 0xc4),
             },
-            FlyoutBlock::SectionHeading("Free up 3.25 GB on drive C:?".to_owned()),
+            FlyoutBlock::SectionHeading(std::borrow::Cow::Borrowed("Free up 3.25 GB on drive C:?")),
             FlyoutBlock::ButtonBar(vec![
                 FlyoutButton::new(30, "Disabled".to_owned(), true)
                     .with_disabled(true)
@@ -1873,14 +1939,14 @@ fn quick_settings_grid_split_tiles_emit_distinct_toggle_and_more_targets() {
 
     let spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 360.0,
         blocks: vec![
             FlyoutBlock::PanelHeader {
                 glyph: 0xE713,
                 glyph_color: (0xa6, 0xcb, 0xff),
-                title: "Quick settings".to_owned(),
+                title: std::borrow::Cow::Borrowed("Quick settings"),
                 subtitle: None,
                 action_id: None,
                 action_glyph: None,
@@ -1891,21 +1957,21 @@ fn quick_settings_grid_split_tiles_emit_distinct_toggle_and_more_targets() {
                     id: 100,
                     more_id: Some(150),
                     glyph: 0xE701,
-                    label: "Wi-Fi".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Wi-Fi"),
                     active: true,
                 },
                 QuickTile {
                     id: 101,
                     more_id: Some(151),
                     glyph: 0xE702,
-                    label: "Bluetooth".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Bluetooth"),
                     active: false,
                 },
                 QuickTile {
                     id: 102,
                     more_id: None,
                     glyph: 0xE708,
-                    label: "Night light".to_owned(),
+                    label: std::borrow::Cow::Borrowed("Night light"),
                     active: false,
                 },
             ]),
@@ -1967,7 +2033,7 @@ fn quick_settings_grid_split_tiles_emit_distinct_toggle_and_more_targets() {
 fn clipboard_list_caps_only_the_text_rows_at_each_scale() {
     let mut spec = FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 380.0,
         blocks: vec![FlyoutBlock::Note("Text".into())],
@@ -2024,7 +2090,7 @@ mod tray_grid {
     fn grid(count: u32) -> FlyoutSpec {
         FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 336.0,
             blocks: vec![
@@ -2167,7 +2233,7 @@ mod tray_grid {
     fn header_action_is_clickable_above_the_scrolled_content() {
         let spec = FlyoutSpec {
             atmosphere: None,
-            title: "Background Apps".to_owned(),
+            title: std::borrow::Cow::Borrowed("Background Apps"),
             subtitle: Some("2 running".to_owned()),
             width_dips: 336.0,
             blocks: vec![
@@ -2176,7 +2242,7 @@ mod tray_grid {
                     glyph: 0xF0E2,
                     label: "Show icon grid".to_owned(),
                 },
-                FlyoutBlock::Note("row".to_owned()),
+                FlyoutBlock::Note(std::borrow::Cow::Borrowed("row")),
             ],
         };
         let (top, height, targets) = layout_flyout(&spec, 336, 1.0);
@@ -2280,7 +2346,7 @@ mod tray_grid {
     fn header_action_is_named_and_list_rows_are_left_alone() {
         let list = FlyoutSpec {
             atmosphere: None,
-            title: String::new(),
+            title: std::borrow::Cow::Borrowed(""),
             subtitle: None,
             width_dips: 336.0,
             blocks: vec![
@@ -2350,7 +2416,7 @@ mod tray_grid {
         }));
         FlyoutSpec {
             atmosphere: None,
-            title: "Background Apps".to_owned(),
+            title: std::borrow::Cow::Borrowed("Background Apps"),
             subtitle: None,
             width_dips: 336.0,
             blocks,

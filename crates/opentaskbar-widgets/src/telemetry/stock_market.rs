@@ -785,7 +785,7 @@ pub const BIST_CURATED_CATALOG: &[(&str, &str)] = &[
     ("KOZAL", "Koza Altın"),
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StockSymbolEntry {
     pub symbol: String,
     pub name: String,
@@ -872,6 +872,12 @@ struct StockSymbolCatalogState {
 static STOCK_SYMBOL_CATALOG: std::sync::OnceLock<Mutex<StockSymbolCatalogState>> =
     std::sync::OnceLock::new();
 
+const MAX_STOCK_CATALOG_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+fn stock_catalog_cache_path() -> std::path::PathBuf {
+    catalog_cache_path("stock-catalog.json")
+}
+
 /// Returns the live stock ticker catalog fetched from SEC EDGAR (zero hardcoded fallback).
 #[must_use]
 pub fn stock_symbol_catalog_snapshot() -> (SymbolCatalogStatus, Vec<StockSymbolEntry>) {
@@ -894,6 +900,16 @@ pub fn ensure_stock_symbol_catalog_loaded() {
             guard.status,
             SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
         ) {
+            return;
+        }
+        // A catalog persisted by an earlier process is used before touching the network.
+        if let Some(entries) = load_fresh_catalog::<Vec<StockSymbolEntry>>(
+            &stock_catalog_cache_path(),
+            MAX_STOCK_CATALOG_CACHE_BYTES,
+        ) && !entries.is_empty()
+        {
+            guard.entries = entries;
+            guard.status = SymbolCatalogStatus::Ready;
             return;
         }
         guard.status = SymbolCatalogStatus::Loading;
@@ -934,11 +950,14 @@ fn spawn_stock_catalog_worker(lock: &'static Mutex<StockSymbolCatalogState>) {
             if entries.is_empty() {
                 return false;
             }
-            let mut guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.entries = entries;
-            guard.status = SymbolCatalogStatus::Ready;
+            {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.entries.clone_from(&entries);
+                guard.status = SymbolCatalogStatus::Ready;
+            }
+            store_catalog(&stock_catalog_cache_path(), &entries);
             true
         },
     );

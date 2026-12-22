@@ -2025,23 +2025,17 @@ fn ai_account_identity_inner(
 pub fn countdown_from_unix(reset_secs: i64, now_secs: u64) -> Option<String> {
     let remaining = reset_secs.saturating_sub(now_secs as i64);
     if remaining <= 0 {
-        return Some(loc::t("Expired"));
+        return Some(loc::t(loc::Key::Expired).to_owned());
     }
     let (days, rem) = (remaining / 86_400, remaining % 86_400);
     let (hours, rem) = (rem / 3600, rem % 3600);
     let mins = rem / 60;
     Some(if days > 0 {
-        loc::t_fmt(
-            "WidgetDurationDayHour",
-            &[&days.to_string(), &hours.to_string()],
-        )
+        loc::t(loc::Key::WidgetDurationDayHour.args(&[&days.to_string(), &hours.to_string()]))
     } else if hours > 0 {
-        loc::t_fmt(
-            "StatsUptimeHoursFormat",
-            &[&hours.to_string(), &mins.to_string()],
-        )
+        loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&hours.to_string(), &mins.to_string()]))
     } else {
-        loc::t_fmt("StatsUptimeMinutesFormat", &[&mins.to_string()])
+        loc::t(loc::Key::StatsUptimeMinutesFormat.args(&[&mins.to_string()]))
     })
 }
 
@@ -2240,7 +2234,9 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             {
                 let rem = (total - usage).max(0.0);
                 snap.balance_text = Some(format!("${rem:.2}"));
-                snap.plan = Some(loc::t_fmt("AiUsageBalanceLeft", &[&format!("${rem:.2}")]));
+                snap.plan = Some(loc::t(
+                    loc::Key::AiUsageBalanceLeft.args(&[&format!("${rem:.2}")]),
+                ));
                 snap.credit_ratio = (total > 0.0).then(|| (rem / total).clamp(0.0, 1.0) as f32);
             }
         }
@@ -2371,7 +2367,7 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                 let used = ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32;
                 let reset = copilot_reset_text(&root);
                 snap.windows.push(AiWindowData {
-                    label: loc::t("AiUsageMonthly"),
+                    label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
                     used,
                     reset_text: reset,
                     reset_unix_ms: None,
@@ -2532,13 +2528,16 @@ fn append_ollama_usage(detail: &mut AiFullDetail, body: &str) {
         ("output_tokens", "AiUsageOutputTokens"),
     ] {
         if let Some(value) = totals[key].as_u64() {
-            detail.balance_rows.push((loc::t(label), value.to_string()));
+            detail
+                .balance_rows
+                .push((loc::t(label).to_owned(), value.to_string()));
         }
     }
     if let Some(usd) = totals["usage_usd"].as_f64() {
-        detail
-            .balance_rows
-            .push((loc::t("AiUsageDailySpend"), format!("${usd:.5}")));
+        detail.balance_rows.push((
+            loc::t(loc::Key::AiUsageDailySpend).to_owned(),
+            format!("${usd:.5}"),
+        ));
     }
 }
 
@@ -2741,7 +2740,7 @@ fn fetch_ai_detail_inner(id: &str, include_usage: bool) -> AiFullDetail {
 /// `(false, error_reason)` on failure.
 pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     let Some(canonical) = canonical_ai_provider_id(provider_id) else {
-        return (false, loc::t("AiUsageUnknownProvider"));
+        return (false, loc::t(loc::Key::AiUsageUnknownProvider).to_owned());
     };
     let meta = ai_provider_meta(canonical);
     let probe = ai_auth_probe(canonical);
@@ -2753,30 +2752,36 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
                     || (canonical == "aiusage_claude" && probe.source == AiAuthSource::CliFile)
                 {
                     let hint = meta.map_or(probe.env_var_hint, |m| m.signin_hint);
-                    format!("{} ({hint})", loc::t("AiUsageAccountSignInRequired"))
+                    format!(
+                        "{} ({hint})",
+                        loc::t(loc::Key::AiUsageAccountSignInRequired)
+                    )
                 } else {
-                    format!("{} (401/403)", loc::t("AiUsageAccountSignInRequired"))
+                    format!(
+                        "{} (401/403)",
+                        loc::t(loc::Key::AiUsageAccountSignInRequired)
+                    )
                 }
             }
             "rate_limited" => match detail.retry_after_secs {
                 Some(secs) => format!(
                     "{} ({})",
-                    loc::t("ErrorAiUsageRateLimited"),
-                    loc::t_fmt("AiUsageRetryAfter", &[&secs.to_string()])
+                    loc::t(loc::Key::ErrorAiUsageRateLimited),
+                    loc::t(loc::Key::AiUsageRetryAfter.args(&[&secs.to_string()]))
                 ),
-                None => loc::t("ErrorAiUsageRateLimited"),
+                None => loc::t(loc::Key::ErrorAiUsageRateLimited).to_owned(),
             },
-            "unknown_provider" => loc::t("AiUsageUnknownProvider"),
-            _ => loc::t("ErrorAiUsageLoad"),
+            "unknown_provider" => loc::t(loc::Key::AiUsageUnknownProvider).to_owned(),
+            _ => loc::t(loc::Key::ErrorAiUsageLoad).to_owned(),
         };
         return (false, reason);
     }
 
     let pct = (detail.used * 100.0).round() as u32;
-    let pct_str = loc::t_fmt("Percent", &[&pct.to_string()]);
-    let mut parts = vec![loc::t("AiUsageAccountConnected")];
+    let pct_str = loc::t(loc::Key::Percent.args(&[&pct.to_string()]));
+    let mut parts = vec![loc::t(loc::Key::AiUsageAccountConnected)];
     if let Some(plan) = detail.plan.as_deref().filter(|p| !p.is_empty()) {
-        parts.push(plan.to_owned());
+        parts.push(plan);
     }
     if matches!(
         canonical,
@@ -2785,12 +2790,18 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
         if detail.plan.is_none()
             && let Some(credits) = detail.credits
         {
-            parts.push(format!("${credits:.2}"));
+            return (
+                true,
+                [parts.join(" · "), format!("${credits:.2}")].join(" · "),
+            );
         }
     } else if !detail.label.is_empty() {
-        parts.push(format!("{} {pct_str}", detail.label));
+        return (
+            true,
+            format!("{} · {} {pct_str}", parts.join(" · "), detail.label),
+        );
     } else {
-        parts.push(pct_str);
+        parts.push(&pct_str);
     }
     (true, parts.join(" · "))
 }

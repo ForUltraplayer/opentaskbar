@@ -78,10 +78,10 @@ impl WidgetRuntime {
             }
             _ => FlyoutSpec {
                 atmosphere: None,
-                title: String::new(),
+                title: std::borrow::Cow::Borrowed(""),
                 subtitle: None,
                 width_dips: 280.0,
-                blocks: vec![FlyoutBlock::Note(String::new())],
+                blocks: vec![FlyoutBlock::Note(std::borrow::Cow::Borrowed(""))],
             },
         }
     }
@@ -152,6 +152,32 @@ impl WidgetRuntime {
         self.ai_full_retry_at
             .lock()
             .is_ok_and(|retry_at| retry_at.get(id).is_none_or(|at| Instant::now() >= *at))
+    }
+
+    /// How long after the AI detail card was last built its full payload still counts as
+    /// watched. The island rebuilds the card every tick while expanded, so an older
+    /// timestamp means the card is closed.
+    const AI_DETAIL_WATCH_WINDOW: Duration = Duration::from_secs(10);
+
+    /// Marks the AI detail card for `id` as shown, keeping its full payload warm.
+    pub(crate) fn note_ai_detail_seen(&mut self, id: &str) {
+        self.ai_detail_seen = Some((id.to_owned(), Instant::now()));
+    }
+
+    /// Whether the AI detail card for `id` was shown recently enough to justify
+    /// fetching or refreshing its full payload.
+    pub fn ai_full_detail_watched(&self, id: &str, now: Instant) -> bool {
+        self.ai_detail_seen.as_ref().is_some_and(|(seen_id, at)| {
+            seen_id == id && now.saturating_duration_since(*at) < Self::AI_DETAIL_WATCH_WINDOW
+        })
+    }
+
+    /// Whether the background tick should fetch full detail for `id`: only while its
+    /// detail card is watched, no valid payload is cached and no retry backoff is pending.
+    pub(crate) fn ai_full_refresh_wanted(&self, id: &str, now: Instant) -> bool {
+        self.ai_full_detail_watched(id, now)
+            && !self.has_ai_full_detail(id)
+            && self.ai_full_retry_due(id)
     }
 
     /// Fetches `ai_fetch_full` off the UI thread and writes the result into the shared cache.

@@ -8,8 +8,8 @@ use windows_sys::Win32::UI::Controls::{
     TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowRect, SendMessageW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetWindowRect, SendMessageW, WS_EX_LAYOUTRTL, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// A tracking tooltip owned by one island window.
@@ -34,8 +34,15 @@ impl ChipTooltip {
                 dwICC: ICC_WIN95_CLASSES,
             };
             InitCommonControlsEx(&raw const init);
+            let ex_style = WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | if opentaskbar_ui::direction::direction().is_rtl() {
+                    WS_EX_LAYOUTRTL
+                } else {
+                    0
+                };
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                ex_style,
                 TOOLTIPS_CLASSW,
                 std::ptr::null(),
                 WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,

@@ -26,6 +26,9 @@ const PRE_SHARED_LOG_FILE_NAME: &str = "opentaskbar.log";
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static ROTATE_LOCK: Mutex<()> = Mutex::new(());
+/// One append handle per process: log lines arrive in bursts, and the previous
+/// open/write/close per line paid a `CreateFile` + `CloseHandle` for each.
+static APPEND_HANDLE: Mutex<AppendHandle> = Mutex::new(AppendHandle { file: None });
 static WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -165,6 +168,53 @@ fn rotated_log_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Stable identity of an open file: device/volume plus file index/inode. The
+/// path's identity changes when another process rotates the log, while the
+/// already-open handle keeps pointing at the renamed file.
+type FileId = (u64, u64);
+
+#[cfg(windows)]
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    use std::os::windows::fs::MetadataExt;
+    // Creation time stays with the file across writes and renames, and a log
+    // recreated after rotation gets a new one. The file index would be more
+    // precise but is not stable std API on this toolchain.
+    (metadata.creation_time(), 0)
+}
+
+#[cfg(not(windows))]
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+/// The shared log's append handle, kept across lines and reopened whenever the
+/// path no longer names the file the handle was opened on (rotation by this or
+/// another process, truncation, deletion).
+#[derive(Default)]
+struct AppendHandle {
+    file: Option<(fs::File, FileId)>,
+}
+
+impl AppendHandle {
+    fn append(&mut self, path: &Path, line: &[u8]) -> std::io::Result<()> {
+        let path_id = fs::metadata(path).ok().map(|metadata| file_id(&metadata));
+        let reusable =
+            matches!((&self.file, path_id), (Some((_, id)), Some(path_id)) if *id == path_id);
+        if !reusable {
+            let file = OpenOptions::new().create(true).append(true).open(path)?;
+            let id = file
+                .metadata()
+                .map_or((0, 0), |metadata| file_id(&metadata));
+            self.file = Some((file, id));
+        }
+        let Some((file, _)) = self.file.as_mut() else {
+            return Ok(());
+        };
+        file.write_all(line)
+    }
+}
+
 fn write_line(level: &str, message: &str) {
     let Some(path) = LOG_PATH.get() else {
         return;
@@ -183,8 +233,8 @@ fn write_line(level: &str, message: &str) {
             .unwrap_or_default(),
     );
     let line = format!("[{ts}] [{level}] {message}\n");
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(line.as_bytes());
+    if let Ok(mut append) = APPEND_HANDLE.lock() {
+        let _ = append.append(path, line.as_bytes());
     }
 }
 
@@ -201,9 +251,16 @@ pub fn error(message: impl AsRef<str>) {
 }
 
 pub fn debug(message: impl AsRef<str>) {
-    if std::env::var_os("OT_VERBOSE_LOG").is_some_and(|v| v == "1") {
+    if debug_enabled() {
         write_line("DEBUG", message.as_ref());
     }
+}
+
+/// Whether verbose logging is enabled. Cached: the flag is read on hot paths
+/// and does not change while the process runs.
+pub fn debug_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OT_VERBOSE_LOG").is_some_and(|v| v == "1"))
 }
 
 // ---- Structured shell telemetry -------------------------------------------------

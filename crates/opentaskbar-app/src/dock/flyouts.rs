@@ -27,6 +27,14 @@ pub(super) fn mosaic_binding_changed(bound: (&str, bool, u64), current: (&str, b
     bound != current
 }
 
+/// Chips the once-a-second background tick repaints while a widget flyout's
+/// modal loop holds the dock timer: the clock's seconds, media progress and the
+/// widget the flyout belongs to. Other chips keep their data fresh through the
+/// runtime tick and are repainted by the next full dock tick.
+pub(super) fn background_chip_repaints(id: &str, open_id: Option<&str>) -> bool {
+    matches!(id, "clock" | "media") || open_id == Some(id)
+}
+
 fn position_shell_bubble(
     node: &VisualNode,
     surface: &IDCompositionSurface,
@@ -151,12 +159,17 @@ impl DockState {
     }
 
     pub(crate) fn update_visuals(&mut self) {
-        self.bump_layout_revision();
+        self.invalidate_layout();
         self.draw_frame(None);
     }
 
     /// Returns whether the window input region is current after the commit.
     pub(crate) fn draw_frame(&mut self, prepared: Option<sync::FrameGeometry>) -> bool {
+        if crate::dock::dcomp::recovery::suppressed() {
+            // A graphics fault is waiting for its backed-off retry: submitting
+            // more work would only hammer the lost device.
+            return false;
+        }
         crate::dock::widget_transfer::set_surface_bounds(
             self.hwnd,
             self.visible_pill_screen_rect(),
@@ -239,9 +252,12 @@ impl DockState {
 
         let pill_rect = frame.rect();
         let (main_start, main_end) = axis.main_span(pill_rect);
+        let pill_span = (main_start, main_end);
+        let rtl_horiz = layout::rtl_horizontal(axis);
         let (cross_start, cross_end) = axis.cross_span(pill_rect);
         let (apps_span, tray_span) = self.shell_island_spans(&sm, pill_rect, frame.apps_w, content);
         let to_pixels = |(start, end): (f32, f32)| {
+            let (start, end) = axis.phys_main_span(pill_span, start, end);
             let rect = axis.rect(start, cross_start, end, cross_end);
             let x_px = (rect.0 * dpi).round();
             let y_px = (rect.1 * dpi).round();
@@ -257,6 +273,8 @@ impl DockState {
         let tray_rect = tray_span.map(to_pixels);
         let glass_animating = self.is_animating() || self.resize_drag.is_some();
         if let Some(glass) = &mut self.spatial_glass {
+            #[cfg(nui_counters)]
+            let material_started = std::time::Instant::now();
             glass.sync_rects(
                 apps_rect,
                 tray_rect,
@@ -264,6 +282,8 @@ impl DockState {
                 (hide_x_px, hide_y_px),
                 glass_animating,
             );
+            #[cfg(nui_counters)]
+            crate::dock::dcomp::counters::record_material_update(material_started.elapsed());
             // The hover light only moves composition properties (offset +
             // intensity); the sheen surface itself is never re-rasterized.
             self.glass_light.apply(glass);
@@ -318,6 +338,7 @@ impl DockState {
             }
             // Single source of truth with hit testing and Start anchoring.
             let main_start = self.shell_center_in_cells(kind, &sm, content) - base * 0.5;
+            let main_start = axis.phys_x_from_width(pill_span, main_start, base);
             let (box_x, box_y, _, _) = axis.rect(
                 main_start,
                 shell_cross_start,
@@ -424,12 +445,9 @@ impl DockState {
                 );
             } else {
                 let cross = pill_top + (pill_h - layout::divider_height_dips(pill_thickness)) * 0.5;
-                self.divider.set_transform(
-                    1.0,
-                    1.0,
-                    (div_main * dpi).round(),
-                    (cross * dpi).round(),
-                );
+                let div_x = axis.phys_x_from_width(pill_span, div_main, 1.5);
+                self.divider
+                    .set_transform(1.0, 1.0, (div_x * dpi).round(), (cross * dpi).round());
             }
         }
 
@@ -448,10 +466,12 @@ impl DockState {
                 .max(clip_main_start);
         let clip_cross_start = cross_start + clip_inset_px / dpi;
         let clip_cross_end = (cross_end - clip_inset_px / dpi).max(clip_cross_start);
+        let (phys_clip_start, phys_clip_end) =
+            axis.phys_main_span(pill_span, clip_main_start, clip_main_end);
         let pill_clip = axis.rect(
-            clip_main_start,
+            phys_clip_start,
             clip_cross_start,
-            clip_main_end,
+            phys_clip_end,
             clip_cross_end,
         );
         let clip_left_px = (pill_clip.0 * dpi).round();
@@ -474,7 +494,7 @@ impl DockState {
         let scroll_clip_rect = if vertical {
             axis.rect(clip_main_start, 0.0, clip_main_end, win_w)
         } else {
-            axis.rect(clip_main_start, 0.0, clip_main_end, pill_top + pill_h)
+            axis.rect(phys_clip_start, 0.0, phys_clip_end, pill_top + pill_h)
         };
         DcompEngine::update_rounded_clip_rect(
             &self.scroll_clip,
@@ -488,9 +508,14 @@ impl DockState {
         // Horizontal clips square the inset side. Side docks already use the
         // pill's top and bottom capsule ends as their main-axis scroll bands.
         let inset_pair = (chevron_left_dips > 0.0, chevron_right_dips > 0.0);
-        if !vertical && (inset_pair.0 || inset_pair.1) {
-            square_inset_clip_corners(&self.pill_scroll_clip, inset_pair.0, inset_pair.1);
-            square_inset_clip_corners(&self.scroll_clip, inset_pair.0, inset_pair.1);
+        let phys_inset_pair = if rtl_horiz {
+            (inset_pair.1, inset_pair.0)
+        } else {
+            inset_pair
+        };
+        if !vertical && (phys_inset_pair.0 || phys_inset_pair.1) {
+            square_inset_clip_corners(&self.pill_scroll_clip, phys_inset_pair.0, phys_inset_pair.1);
+            square_inset_clip_corners(&self.scroll_clip, phys_inset_pair.0, phys_inset_pair.1);
         }
         if inset_pair != self.last_scroll_clip_inset {
             self.last_scroll_clip_inset = inset_pair;
@@ -536,20 +561,10 @@ impl DockState {
             let events = self.slot_event_pose(idx, &animations, now);
             let lift = self.slot_lift(self.slots[idx].scale, pill_top, pill_h);
             let slide_x = self.slots[idx].slide_x;
-            // `ApplicationIconProvider.UseHoverIcon`: only swap when a hover
-            // variant actually exists and the icon is magnified by the pointer.
-            let base_source = slot_icon_key(&self.slots[idx]).unwrap_or(Cow::Borrowed(""));
-            let source_key = if self.hovered_idx == Some(idx) && self.slots[idx].scale > 1.05 {
-                let hover_key = icon_cache::hover_variant_key(&base_source, true);
-                let has_hover_variant = self.icon_surfaces.contains_key(&hover_key);
-                if use_hover_icon(true, true, has_hover_variant) {
-                    Cow::Owned(hover_key)
-                } else {
-                    base_source
-                }
-            } else {
-                base_source
-            };
+            // No hover icon variant is ever loaded (`insert_loaded_icon_surface`
+            // has no `#hover` producer), so the frame path must not format and
+            // probe a hover key on every magnification frame.
+            let source_key = slot_icon_key(&self.slots[idx]).unwrap_or(Cow::Borrowed(""));
             let source_ref = source_key.as_ref();
             let close = close_progress(
                 self.slots[idx].close_started,
@@ -688,7 +703,11 @@ impl DockState {
                 let (base_cx, base_cy) = if vertical {
                     axis.point(icon_main_center, icon_cross_center)
                 } else {
-                    (slot_center + slide_x + bounce_dx, icon_cross_center)
+                    (
+                        axis.phys_main_x(pill_span, slot_center + slide_x)
+                            + if rtl_horiz { -bounce_dx } else { bounce_dx },
+                        icon_cross_center,
+                    )
                 };
                 let pri_cx = base_cx;
                 let pri_cy = base_cy;
@@ -726,6 +745,8 @@ impl DockState {
                             icon_main_center - height * 0.28,
                             icon_cross_center + bounce_direction(edge) * width * 0.28,
                         )
+                    } else if rtl_horiz {
+                        (ix + width * 0.22, iy + height * 0.22)
                     } else {
                         (ix + width * 0.78, iy + height * 0.22)
                     };
@@ -983,8 +1004,9 @@ impl DockState {
                             center_px,
                         );
                     } else {
-                        let dx_px = (slot_center + slide_x + indicator_shift) * dpi
-                            - dot_surf_w_px * 0.5 * dot_scale;
+                        let dot_x =
+                            axis.phys_main_x(pill_span, slot_center + slide_x + indicator_shift);
+                        let dx_px = dot_x * dpi - dot_surf_w_px * 0.5 * dot_scale;
                         let dy_px = (dot_top + indicator_height * 0.5 * small) * dpi
                             - dot_surf_h_px * 0.5 * dot_scale;
                         self.slot_visuals[idx].dot.set_rect_and_opacity(
@@ -1054,8 +1076,11 @@ impl DockState {
                                     (center.1 * dpi - badge_px * dpi * 0.5).round(),
                                 );
                             } else {
-                                let bx = slot_center + slide_x + bounce_dx + width * 0.5
-                                    - badge_px * 0.6;
+                                let bx = if rtl_horiz {
+                                    ix + badge_px * 0.6 - badge_px
+                                } else {
+                                    pri_cx + width * 0.5 - badge_px * 0.6
+                                };
                                 let by = iy - 4.0 * small;
                                 badge.set_transform(
                                     small,
@@ -1111,7 +1136,11 @@ impl DockState {
                                 (center.1 * dpi - badge_px * dpi * 0.5).round(),
                             );
                         } else {
-                            let bx = slot_center + slide_x + bounce_dx + width * 0.5 - 7.0 * small;
+                            let bx = if rtl_horiz {
+                                ix - 7.0 * small
+                            } else {
+                                pri_cx + width * 0.5 - 7.0 * small
+                            };
                             let by = iy - 2.0 * small;
                             badge.set_transform(
                                 small,
@@ -1138,8 +1167,11 @@ impl DockState {
                                 (center.1 * dpi - badge_px * dpi * 0.5).round(),
                             );
                         } else {
-                            let bx =
-                                slot_center + slide_x + bounce_dx + width * 0.5 - badge_px * 0.6;
+                            let bx = if rtl_horiz {
+                                ix + badge_px * 0.6 - badge_px
+                            } else {
+                                pri_cx + width * 0.5 - badge_px * 0.6
+                            };
                             let by = iy - 4.0 * small;
                             badge.set_transform(
                                 small,
@@ -1233,11 +1265,14 @@ impl DockState {
             let wv = &mut self.widget_visuals[orig_idx];
             let (main_start, main_end) = axis.main_span(rect);
             let (cross_start, cross_end) = axis.cross_span(rect);
-            let rect = axis.rect(
-                main_start + wv.slide_x,
-                cross_start,
-                main_end + wv.slide_x,
-                cross_end,
+            let rect = axis.phys_rect(
+                pill_span,
+                axis.rect(
+                    main_start + wv.slide_x,
+                    cross_start,
+                    main_end + wv.slide_x,
+                    cross_end,
+                ),
             );
             let (wx, widget_top, right, bottom) = rect;
             let widget_width = right - wx;
@@ -1250,7 +1285,7 @@ impl DockState {
             };
             let wx_px = snap_if_rest(wx * dpi, slide_vel_x);
             let widget_top_px = snap_if_rest(widget_top * dpi, slide_vel_y);
-            if let Some((scale, opacity)) = self.edit.removal_pose(wv.id) {
+            if let Some((scale, opacity)) = self.edit.removal_pose(wv.id.as_str()) {
                 wv.glass_hover = None;
                 wv.bg.hide();
                 if let Some(ambient) = wv.media_ambient.as_deref_mut() {
@@ -1287,7 +1322,7 @@ impl DockState {
                     axis,
                     effective_edge(&self.settings),
                     rect,
-                    pose.center,
+                    axis.phys_main_x(pill_span, pose.center),
                     pose.lift,
                     &sm,
                 );
@@ -1319,7 +1354,7 @@ impl DockState {
                 wv.node.set_transform(1.0, 1.0, drag_x_px, drag_y_px);
             } else {
                 if glass_chips {
-                    let hovered = self.hovered_widget == Some(wv.id);
+                    let hovered = self.hovered_widget.as_deref() == Some(wv.id.as_str());
                     wv.position_glass_hover(
                         &self.dcomp,
                         GlassRect {
@@ -1355,7 +1390,7 @@ impl DockState {
                 }
                 let pulse = self
                     .ai_reset_alerts
-                    .contains(&widgets::canonical_widget_id(wv.id));
+                    .contains(&widgets::canonical_widget_id(wv.id.as_str()));
                 if wv.pulsing != pulse {
                     wv.pulsing = pulse;
                     if pulse {
@@ -1389,7 +1424,8 @@ impl DockState {
 
             if let Some(tray_rect) = self.tray_button_rect_in(content, pill_rect) {
                 let (tray_main_start, tray_main_end) = axis.main_span(tray_rect);
-                let tray_main_center = (tray_main_start + tray_main_end) * 0.5;
+                let tray_main_center =
+                    axis.phys_main_x(pill_span, (tray_main_start + tray_main_end) * 0.5);
                 let tray_cross_center = if vertical {
                     pill_cross_center
                 } else {
@@ -1497,7 +1533,7 @@ impl DockState {
                     self.widget_divider.set_transform(
                         1.0,
                         1.0,
-                        (wdiv_x * dpi).round(),
+                        (axis.phys_x_from_width(pill_span, wdiv_x, 1.5) * dpi).round(),
                         (div_y * dpi).round(),
                     );
                 }
@@ -1533,7 +1569,7 @@ impl DockState {
                 self.widget_divider.set_transform(
                     1.0,
                     1.0,
-                    (main * dpi).round(),
+                    (axis.phys_x_from_width(pill_span, main, 1.5) * dpi).round(),
                     (y * dpi).round(),
                 );
             }
@@ -1545,7 +1581,13 @@ impl DockState {
         if sm.can_scroll_left {
             self.scroll_prev_node
                 .set_content(Some(if self.hovered_scroll == Some(false) {
-                    &self.scroll_prev_hover_surf
+                    if rtl_horiz {
+                        &self.scroll_next_hover_surf
+                    } else {
+                        &self.scroll_prev_hover_surf
+                    }
+                } else if rtl_horiz {
+                    &self.scroll_next_surf
                 } else {
                     &self.scroll_prev_surf
                 }));
@@ -1563,10 +1605,15 @@ impl DockState {
                     center,
                 );
             } else {
+                let x = if rtl_horiz {
+                    axis.phys_x_from_width(pill_span, sm.vp_left, SCROLL_EDGE_W_DIPS)
+                } else {
+                    sm.vp_left
+                };
                 self.scroll_prev_node.set_transform(
                     1.0,
                     1.0,
-                    (sm.vp_left * dpi).floor(),
+                    (x * dpi).floor(),
                     (pill_top * dpi).round(),
                 );
             }
@@ -1576,7 +1623,13 @@ impl DockState {
         if sm.can_scroll_right {
             self.scroll_next_node
                 .set_content(Some(if self.hovered_scroll == Some(true) {
-                    &self.scroll_next_hover_surf
+                    if rtl_horiz {
+                        &self.scroll_prev_hover_surf
+                    } else {
+                        &self.scroll_next_hover_surf
+                    }
+                } else if rtl_horiz {
+                    &self.scroll_prev_surf
                 } else {
                     &self.scroll_next_surf
                 }));
@@ -1594,10 +1647,19 @@ impl DockState {
                     center,
                 );
             } else {
+                let x = if rtl_horiz {
+                    axis.phys_x_from_width(
+                        pill_span,
+                        sm.vp_right - SCROLL_EDGE_W_DIPS,
+                        SCROLL_EDGE_W_DIPS,
+                    )
+                } else {
+                    sm.vp_right - SCROLL_EDGE_W_DIPS
+                };
                 self.scroll_next_node.set_transform(
                     1.0,
                     1.0,
-                    ((sm.vp_right - SCROLL_EDGE_W_DIPS) * dpi).round(),
+                    (x * dpi).round(),
                     (pill_top * dpi).round(),
                 );
             }
@@ -1609,6 +1671,11 @@ impl DockState {
         // lowers onto its slot's sliding cell after a drop or a cancel; the
         // lift spring grows it from the resting icon to the raised size.
         let mut ghost_rect = None;
+        // A dragged folder stack needs the native folder fallback; it is
+        // created on first need instead of at every startup.
+        if stack_ghost.is_some() {
+            self.ensure_folder_fallback_surface();
+        }
         let app_ghost = if let Some(drag) = active_drag {
             (!drag.ghost_external).then(|| {
                 (
@@ -1674,8 +1741,9 @@ impl DockState {
                     .clamp(sm.vp_left, (sm.vp_right - ghost_dim).max(sm.vp_left));
                 axis.point(main, pill_cross_center - ghost_dim * 0.5)
             } else {
+                let phys_center = axis.phys_main_x(pill_span, pose.center);
                 let x =
-                    (pose.center - ghost_dim * 0.5).clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
+                    (phys_center - ghost_dim * 0.5).clamp(4.0, (win_w - ghost_dim - 4.0).max(4.0));
                 let bottom = rest_bottom + (raised_bottom - rest_bottom) * ghost_lift;
                 (x, bottom - ghost_dim)
             };
@@ -1732,10 +1800,11 @@ impl DockState {
                 self.drag_ghost
                     .set_transform(s, s, ghost_x * dpi, ghost_y * dpi);
             } else {
+                let phys_cx = axis.phys_main_x(pill_span, drag_cx);
                 self.drag_ghost.set_transform(
                     s,
                     s,
-                    (drag_cx - dim * glyph_scale * 0.5) * dpi,
+                    (phys_cx - dim * glyph_scale * 0.5) * dpi,
                     (icon_base_bottom - dim - 4.0 * ghost_lift + dim * (1.0 - glyph_scale) * 0.5)
                         * dpi,
                 );
@@ -1780,14 +1849,24 @@ impl DockState {
         {
             None
         } else if let Some((text, center)) = self.edit.tooltip() {
-            Some((Cow::Owned(text), center, pill_top - 8.0))
+            // `edit.tooltip()` reads mirrored physical hit rects; invert back
+            // once so the shared `phys_main_x` below lands cleanly on it.
+            Some((
+                Cow::Owned(text),
+                axis.phys_main_x(pill_span, center),
+                pill_top - 8.0,
+            ))
         } else if let Some(is_next) = self.hovered_scroll {
             let cx = if is_next {
                 sm.vp_right - SCROLL_EDGE_W_DIPS * 0.5
             } else {
                 sm.vp_left + SCROLL_EDGE_W_DIPS * 0.5
             };
-            Some((Cow::Owned(loc::t("ScrollDockHelp")), cx, pill_top - 8.0))
+            Some((
+                Cow::Borrowed(loc::t(loc::Key::ScrollDockHelp)),
+                cx,
+                pill_top - 8.0,
+            ))
         } else if self.hovered_bin {
             let bin_rc = self.settings.show_recycle_bin.then(|| {
                 let inset = layout::cell_inset_dips(pill_cross_end - pill_cross_start);
@@ -1802,14 +1881,22 @@ impl DockState {
                 let (l, r) = axis.main_span(rc);
                 (l + r) * 0.5
             });
-            Some((Cow::Owned(loc::t("RecycleBin")), cx, pill_top - 8.0))
+            Some((
+                Cow::Borrowed(loc::t(loc::Key::RecycleBin)),
+                cx,
+                pill_top - 8.0,
+            ))
         } else if self.hovered_tray {
             let tray_rc = self.tray_button_rect_in(content, pill_rect);
             let cx = tray_rc.map_or(axis.main_span(pill_rect).1 - 110.0, |rc| {
                 let (l, r) = axis.main_span(rc);
                 (l + r) * 0.5
             });
-            Some((Cow::Owned(loc::t("TrayApps")), cx, pill_top - 8.0))
+            Some((
+                Cow::Borrowed(loc::t(loc::Key::TrayApps)),
+                cx,
+                pill_top - 8.0,
+            ))
         } else if let Some(index) = self.hovered_tray_pin
             && self.active_tray_pins.get(index).is_some()
             && let Some(tray) = self.tray_button_rect_in(content, pill_rect)
@@ -1852,13 +1939,13 @@ impl DockState {
                 .get(index)
                 .map_or(0.0, |sv| icon_size * (sv.scale - 1.0).max(0.0));
             Some((Cow::Owned(text), cx, (pill_top - lift).min(pill_top) - 8.0))
-        } else if let Some(wid) = self.hovered_widget
+        } else if let Some(wid) = self.hovered_widget.as_deref()
             && let Some((span_start, span_end)) = content.iter().find_map(|cell| {
                 let layout::ContentItem::Widget(index) = cell.item else {
                     return None;
                 };
                 let widget = &self.widget_visuals[index];
-                (widget.id == wid).then(|| {
+                (widget.id.as_str() == wid).then(|| {
                     let (main_start, main_end) = axis.main_span(cell.rect);
                     (main_start + widget.slide_x, main_end + widget.slide_x)
                 })
@@ -1896,6 +1983,7 @@ impl DockState {
         };
 
         if let Some((text, center_x, bottom_y)) = tooltip_info {
+            let center_x = axis.phys_main_x(pill_span, center_x);
             let anchor = if vertical {
                 // The main axis is vertical: `center_x` is the hovered item's Y center.
                 TooltipAnchor::Vertical {
@@ -2194,6 +2282,20 @@ impl DockState {
         self.show_preview_for_slot_with_policy(idx, false);
     }
 
+    /// Creates the preview popup on first real use. It owns a hidden HWND,
+    /// its own DirectComposition foreground target and an OLE drop-target
+    /// registration, so a session that never hovers a running app (or drags a
+    /// group) should not pay for it at startup.
+    fn ensure_preview_popup(&mut self) {
+        if self.preview.is_some() {
+            return;
+        }
+        let hwnd = self.hwnd;
+        self.preview = preview::PreviewPopup::new(hwnd, move || unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_PREVIEW_LEAVE, 0, 0);
+        });
+    }
+
     pub(crate) fn show_preview_for_slot_with_policy(&mut self, idx: usize, drag: bool) {
         if !drag && !self.settings.previews_enabled {
             return;
@@ -2210,6 +2312,7 @@ impl DockState {
             return;
         };
         let profile = self.size_profile();
+        self.ensure_preview_popup();
 
         if let Some(mut preview) = self
             .preview
@@ -2284,7 +2387,10 @@ impl DockState {
                 return None;
             }
         }
-        Some(axis.main_coordinate(pt.x as f32 / self.dpi, pt.y as f32 / self.dpi))
+        Some(axis.phys_main_x(
+            self.live_pill_main_span(),
+            axis.main_coordinate(pt.x as f32 / self.dpi, pt.y as f32 / self.dpi),
+        ))
     }
 
     pub(crate) fn hide_tooltip_for_flyout(&mut self) {
@@ -2294,9 +2400,8 @@ impl DockState {
         self.dcomp.commit_if_dirty();
     }
 
-    /// Resolves a crisp `FlyoutIcon` for a group member path from cached raw icons
-    /// (falling back to `icon_cache::resolve_first_valid`).
-    pub(crate) fn resolve_group_member_flyout_icon(&self, member_path: &str) -> Option<FlyoutIcon> {
+    /// Candidate icon specs for a group member path, in resolution order.
+    pub(crate) fn group_member_icon_candidates(&self, member_path: &str) -> Vec<String> {
         let mut candidates: Vec<String> = Vec::new();
         if let Some(slot) = self.slots.iter().find(|slot| {
             group_member_matches_slot(member_path, slot, &self.pins, &self.running_windows)
@@ -2329,17 +2434,23 @@ impl DockState {
                 candidates.push(trimmed.to_owned());
             }
         }
-        for cand in &candidates {
+        candidates
+    }
+
+    /// Resolves a crisp `FlyoutIcon` for a group member's candidate specs from
+    /// cached raw icons (falling back to `icon_cache::resolve_first_valid`).
+    /// Pure extraction/disk work; callers run it off the UI thread.
+    pub(crate) fn resolve_group_member_flyout_icon(candidates: &[String]) -> Option<FlyoutIcon> {
+        for cand in candidates {
             if let Some(raw) = icon_cache::read_cached_raw(cand) {
                 return Some(FlyoutIcon {
                     width: raw.width,
                     height: raw.height,
-                    bgra: raw.pixels.to_vec(),
+                    bgra: raw.pixels.clone(),
                 });
             }
         }
-        icon_cache::resolve_first_valid(&candidates, icon_cache::ICON_PX)
-            .map(flyout_icon_from_tuple)
+        icon_cache::resolve_first_valid(candidates, icon_cache::ICON_PX).map(flyout_icon_from_raw)
     }
 
     /// Group flyout: the group name and app count as the flyout header, a
@@ -2359,13 +2470,26 @@ impl DockState {
         // Per-member presentation data is resolved once up front; the live
         // closure only reshuffles path order (drag reorder), so a reorder
         // never re-resolves icons or touches settings mid-modal-loop.
+        // Icons already in the memory cache paint immediately; the rest are
+        // resolved on a worker thread and streamed into the open flyout, so
+        // opening a group never blocks the UI thread on disk reads or the
+        // 1.5 s extractor deadline per member.
         let mut icons: std::collections::HashMap<String, Option<crate::ui::flyout::FlyoutIcon>> =
             std::collections::HashMap::new();
+        let mut pending_icons: Vec<(String, Vec<String>)> = Vec::new();
         let mut titles: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut running: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
         for path in &group.executable_paths {
-            icons.insert(path.clone(), self.resolve_group_member_flyout_icon(path));
+            let candidates = self.group_member_icon_candidates(path);
+            let warm = candidates.iter().find_map(|cand| {
+                icon_cache::lookup_memory_cached(cand, icon_cache::ICON_PX)
+                    .map(flyout_icon_from_tuple)
+            });
+            if warm.is_none() {
+                pending_icons.push((path.clone(), candidates));
+            }
+            icons.insert(path.clone(), warm);
             titles.insert(path.clone(), group_member_title(path, &self.slots));
             running.insert(
                 path.clone(),
@@ -2374,17 +2498,48 @@ impl DockState {
                     .any(|window| group_member_matches_window(path, window)),
             );
         }
+        let (icon_tx, icon_rx) = mpsc::channel::<(String, Option<crate::ui::flyout::FlyoutIcon>)>();
+        let live_handle = LiveUpdateHandle::new();
+        crate::ui::flyout::set_next_live_update_handle(Some(live_handle.clone()));
+        if !pending_icons.is_empty() {
+            let worker_handle = live_handle.clone();
+            let spawn_result = std::thread::Builder::new()
+                .name("dock-group-icons".to_owned())
+                .spawn(move || {
+                    for (path, candidates) in pending_icons {
+                        if worker_handle.is_closed() {
+                            break;
+                        }
+                        let icon = DockState::resolve_group_member_flyout_icon(&candidates);
+                        if icon_tx.send((path, icon)).is_err() {
+                            break;
+                        }
+                        worker_handle.notify();
+                    }
+                });
+            if let Err(error) = spawn_result {
+                opentaskbar_core::log::warn(format!(
+                    "group flyout icon thread spawn failed: {error}"
+                ));
+            }
+        }
         let cols = group_flyout_columns(group.executable_paths.len());
         let width_dips = (2.0 * crate::ui::flyout::FLYOUT_PAD_DIPS
             + cols as f32 * crate::ui::flyout::APP_TILE_W_DIPS
             + (cols.saturating_sub(1)) as f32 * 8.0)
             .max(236.0);
         let accent = design::active_palette(self.is_dark).accent;
-        let build_spec = |order: &[String], title: &str, editing_title: bool| {
+        let build_spec = |order: &[String],
+                          title: &str,
+                          editing_title: bool,
+                          icons: &std::collections::HashMap<
+            String,
+            Option<crate::ui::flyout::FlyoutIcon>,
+        >| {
             let title_block = if editing_title {
                 FlyoutBlock::TextInput {
                     id: GROUP_FLYOUT_TITLE_ID,
-                    label: loc::t("AppGroupEditorNameLabel"),
+                    label: std::borrow::Cow::Borrowed(loc::t(loc::Key::AppGroupEditorNameLabel)),
                     value: title.to_owned(),
                     numeric: false,
                     password: false,
@@ -2401,7 +2556,7 @@ impl DockState {
             };
             FlyoutSpec {
                 atmosphere: None,
-                title: String::new(),
+                title: std::borrow::Cow::Borrowed(""),
                 subtitle: None,
                 width_dips,
                 blocks: vec![
@@ -2422,7 +2577,7 @@ impl DockState {
             }
         };
         let order = std::rc::Rc::new(std::cell::RefCell::new(group.executable_paths.clone()));
-        let spec = build_spec(&order.borrow(), &group.name, false);
+        let spec = build_spec(&order.borrow(), &group.name, false, &icons);
         let group_tag = group.id.clone();
         let (anchor_x, anchor_y) = self
             .slots
@@ -2485,12 +2640,12 @@ impl DockState {
                     }
                     LiveEvent::Click(GROUP_FLYOUT_TITLE_ID) => {
                         editing_title = true;
-                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, true))
+                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, true, &icons))
                     }
                     LiveEvent::TextCommit { id, text } if id == GROUP_FLYOUT_TITLE_ID => {
                         renamed_title = Some(text.clone());
                         editing_title = false;
-                        LiveOutcome::Update(build_spec(&order.borrow(), &text, false))
+                        LiveOutcome::Update(build_spec(&order.borrow(), &text, false, &icons))
                     }
                     LiveEvent::Click(id) if id >= GROUP_FLYOUT_ROW_ID_BASE => {
                         chosen = order
@@ -2502,11 +2657,39 @@ impl DockState {
                     LiveEvent::Reorder { from, to, .. } => {
                         let mut current = order.borrow_mut();
                         *current = layout::group_reorder(&current, from, to);
-                        LiveOutcome::Update(build_spec(&current, &group.name, editing_title))
+                        LiveOutcome::Update(build_spec(
+                            &current,
+                            &group.name,
+                            editing_title,
+                            &icons,
+                        ))
                     }
-                    _ => {
-                        LiveOutcome::Update(build_spec(&order.borrow(), &group.name, editing_title))
+                    LiveEvent::Update => {
+                        let mut changed = false;
+                        while let Ok((path, icon)) = icon_rx.try_recv() {
+                            icons.insert(path, icon);
+                            changed = true;
+                        }
+                        // Never rebuild the title editor from a background icon
+                        // arrival: the queued icons are picked up when the edit
+                        // commits and the spec is rebuilt with its text.
+                        if changed && !editing_title {
+                            LiveOutcome::Update(build_spec(
+                                &order.borrow(),
+                                &group.name,
+                                editing_title,
+                                &icons,
+                            ))
+                        } else {
+                            LiveOutcome::KeepOpen
+                        }
                     }
+                    _ => LiveOutcome::Update(build_spec(
+                        &order.borrow(),
+                        &group.name,
+                        editing_title,
+                        &icons,
+                    )),
                 }
             };
             let _ = crate::ui::flyout::show_flyout_interactive_live_with_options(
@@ -2522,6 +2705,7 @@ impl DockState {
                 &mut on_live,
             );
         }
+        live_handle.detach();
         self.hover_flyout_open = false;
         let order = order.borrow().clone();
         let mut renamed = false;
@@ -2565,7 +2749,7 @@ impl DockState {
         if reordered || removed || renamed {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                 opentaskbar_core::log::error(format!("Could not save app group change: {error}"));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveAppGroup"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveAppGroup));
             }
             self.reload_settings_live();
         }
@@ -2614,9 +2798,7 @@ impl DockState {
     }
 
     /// Opens a widget flyout anchored on the dock item `rc`, opening away from
-    /// the dock edge. Catalog widgets show their maximized Dynamic Island card
-    /// 1:1 (`ui::flyout::island_card`); the system families listed in
-    /// `keeps_dock_flyout` keep the dock flyout, and World Clock and Currency have none.
+    /// the dock edge. Widgets marked `widget_opens_no_dock_popup` open nothing.
     pub(crate) fn open_widget_flyout_at(&mut self, id: &str, rc: DipRect) -> bool {
         if self.hover_flyout_open || dynamic_island::is_modal_flyout_active() {
             return false;
@@ -2624,9 +2806,6 @@ impl DockState {
         if crate::widgets::registry::widget_opens_no_dock_popup(id) {
             crate::ui::flyout::set_next_hover_anchor(None);
             return false;
-        }
-        if crate::ui::flyout::opens_island_card(id) {
-            return self.open_island_card_at(id, rc);
         }
         self.open_dock_widget_flyout_at(id, rc)
     }
@@ -2664,17 +2843,17 @@ impl DockState {
         let (ax, ay) = self.flyout_anchor_px(rc);
         let edge = self.dock_flyout_edge();
         self.hover_flyout_open = true;
-        let open_id: Option<&'static str> = self
+        let open_id: Option<String> = self
             .widget_visuals
             .iter()
-            .map(|wv| wv.id)
-            .find(|chip_id| *chip_id == id);
+            .find(|wv| wv.id == id)
+            .map(|wv| wv.id.clone());
         let clock_settings = self.settings.clone();
         let paint = self.chip_paint(&clock_settings);
         let engine = &self.dcomp;
         let visuals = std::cell::RefCell::new(&mut self.widget_visuals);
         let scratch = std::cell::RefCell::new(String::new());
-        let repaint = |chip_id: &'static str, spec: &dcomp::WidgetChipSpec| -> bool {
+        let repaint = |chip_id: &str, spec: &dcomp::WidgetChipSpec| -> bool {
             let mut visuals = visuals.borrow_mut();
             visuals
                 .iter_mut()
@@ -2690,7 +2869,7 @@ impl DockState {
                 })
         };
         let mut refresh_chip = |spec: &dcomp::WidgetChipSpec| {
-            if let Some(chip_id) = open_id
+            if let Some(chip_id) = open_id.as_deref()
                 && repaint(chip_id, spec)
             {
                 engine.commit();
@@ -2699,7 +2878,10 @@ impl DockState {
         let mut refresh_all = |spec_for: &crate::widgets::ChipSpecSource<'_>| {
             let mut changed = false;
             for wv in visuals.borrow_mut().iter_mut() {
-                let spec = spec_for(wv.id);
+                if !background_chip_repaints(wv.id.as_str(), open_id.as_deref()) {
+                    continue;
+                }
+                let spec = spec_for(wv.id.as_str());
                 changed |= paint.repaint(
                     engine,
                     wv,
@@ -2738,34 +2920,6 @@ impl DockState {
         };
         self.hover_flyout_open = false;
         result
-    }
-
-    /// Shows the 1:1 maximized island card of `id` above its dock chip. A card
-    /// control that asks for the full flyout opens it once the card closed.
-    pub(crate) fn open_island_card_at(&mut self, id: &str, rc: DipRect) -> bool {
-        let result = self.with_dock_popup_session(
-            id,
-            rc,
-            |_refresh_chip, refresh_all, ax, ay, edge, runtime, settings, hwnd, is_dark| {
-                crate::ui::flyout::show_island_card_popup(crate::ui::flyout::IslandCardRequest {
-                    widget_id: id,
-                    owner_hwnd: hwnd,
-                    is_dark,
-                    anchor_x_px: ax,
-                    anchor_y_px: ay,
-                    edge,
-                    runtime,
-                    settings,
-                    refresh_chips: refresh_all,
-                })
-            },
-        );
-        let mut changed = result.settings_changed;
-        if let crate::ui::flyout::IslandCardExit::OpenFlyout(target) = result.exit {
-            crate::ui::flyout::set_next_hover_anchor(None);
-            changed |= self.open_dock_widget_flyout_at(&target, rc);
-        }
-        changed
     }
 
     /// Opens the dock's own widget flyout anchored on the dock item `rc`, opening
@@ -3117,7 +3271,7 @@ impl DockState {
 
     /// Native folder picker; appends a unique folder to `stack_folders`.
     pub(crate) fn add_custom_folder_stack(&mut self) {
-        let Some(folder) = crate::ui::prompt::open_folder(&loc::t("AddStack")) else {
+        let Some(folder) = crate::ui::prompt::open_folder(loc::t(loc::Key::AddStack)) else {
             return;
         };
         let folder = folder.to_string_lossy().into_owned();
@@ -3154,7 +3308,11 @@ impl DockState {
 
     pub(crate) fn widget_phys_rect(&self, id: &str) -> Option<RECT> {
         let (_, _, rects) = self.right_widget_rects_dips();
-        let (_, rc) = rects.into_iter().find(|(wid, _)| *wid == id)?;
+        let (_, rc) = rects.into_iter().find(|(index, _)| {
+            self.widget_visuals
+                .get(*index)
+                .is_some_and(|widget| widget.id == id)
+        })?;
         let mut win: RECT = unsafe { std::mem::zeroed() };
         unsafe {
             GetWindowRect(self.hwnd as HWND, &mut win);
@@ -3168,8 +3326,8 @@ impl DockState {
         })
     }
 
-    pub(crate) fn arm_hover_intent(&mut self, id: &'static str) {
-        if self.hover_intent_armed_for == Some(id) {
+    pub(crate) fn arm_hover_intent(&mut self, id: &str) {
+        if self.hover_intent_armed_for.as_deref() == Some(id) {
             return;
         }
         unsafe {
@@ -3180,7 +3338,7 @@ impl DockState {
                 None,
             );
         }
-        self.hover_intent_armed_for = Some(id);
+        self.hover_intent_armed_for = Some(id.to_owned());
     }
 
     pub(crate) fn disarm_hover_intent(&mut self) {
@@ -3206,15 +3364,15 @@ impl DockState {
         if self.hover_flyout_open {
             return;
         }
-        let Some(id) = self.hovered_widget else {
+        let Some(id) = self.hovered_widget.clone() else {
             self.cancel_widget_hover();
             return;
         };
-        if !widget_has_hover_flyout_ci(id) {
+        if !widget_has_hover_flyout_ci(&id) {
             self.cancel_widget_hover();
             return;
         }
-        if let Some(rect) = self.widget_phys_rect(id) {
+        if let Some(rect) = self.widget_phys_rect(&id) {
             self.widget_runtime.hover.set_expanded_rect(rect);
         }
         if let Some(previous) = self.widget_runtime.hover.expanded_id().map(str::to_owned)
@@ -3222,7 +3380,7 @@ impl DockState {
         {
             let _ = self.widget_runtime.hover.on_leave(&previous, now);
         }
-        self.widget_runtime.hover.on_enter(id, now);
+        self.widget_runtime.hover.on_enter(&id, now);
         if self.widget_runtime.hover.expanded_id().is_some()
             && !self.widget_runtime.hover.is_captured()
             && !self.widget_runtime.hover.verify_cursor_stored(cursor)
@@ -3230,7 +3388,7 @@ impl DockState {
             self.disarm_hover_intent();
         }
         if self.widget_runtime.hover.phase() == HoverPhase::Pending {
-            self.arm_hover_intent(id);
+            self.arm_hover_intent(&id);
         } else {
             self.disarm_hover_intent();
         }
@@ -3238,16 +3396,19 @@ impl DockState {
 
     /// Cancels pending intent and collapses any expanded inline widget (drag/scroll/leave paths).
     pub(crate) fn cancel_widget_hover(&mut self) {
-        let hovered = self.hovered_widget.or(self.hover_intent_armed_for);
+        let hovered = self
+            .hovered_widget
+            .clone()
+            .or_else(|| self.hover_intent_armed_for.clone());
         let expanded = self.widget_runtime.hover.expanded_id().map(str::to_owned);
         self.disarm_hover_intent();
         let now = Instant::now();
         let mut changed = false;
-        if let Some(id) = hovered {
+        if let Some(id) = hovered.as_deref() {
             changed |= self.widget_runtime.hover.on_leave(id, now) == HoverChange::Collapse;
         }
         if let Some(expanded) = expanded
-            && Some(expanded.as_str()) != hovered
+            && Some(expanded.as_str()) != hovered.as_deref()
         {
             changed |= self.widget_runtime.hover.on_leave(&expanded, now) == HoverChange::Collapse;
         }
@@ -3303,7 +3464,11 @@ impl DockState {
             return;
         }
         let (_, _, rects) = self.right_widget_rects_dips();
-        let Some((_, rc)) = rects.into_iter().find(|(wid, _)| wid == &id) else {
+        let Some((_, rc)) = rects.into_iter().find(|(index, _)| {
+            self.widget_visuals
+                .get(*index)
+                .is_some_and(|widget| widget.id == id.as_str())
+        }) else {
             return;
         };
         let anchor_rect = self
@@ -3358,7 +3523,7 @@ impl DockState {
         let has_running_timer = self.widget_visuals.iter().any(|wv| {
             matches!(
                 (
-                    wv.id,
+                    wv.id.as_str(),
                     self.widget_runtime.stopwatch_running,
                     self.widget_runtime.countdown_running,
                     self.widget_runtime.focus_running,
@@ -3369,7 +3534,7 @@ impl DockState {
         let has_live_chip = self
             .widget_visuals
             .iter()
-            .any(|wv| matches!(wv.id, "netspeed" | "stats"));
+            .any(|wv| matches!(wv.id.as_str(), "netspeed" | "stats"));
         if !has_running_timer && !has_live_chip {
             return false;
         }
@@ -3387,21 +3552,21 @@ impl DockState {
         let mut changed = false;
         for wv in &mut self.widget_visuals {
             if !matches!(
-                wv.id,
+                wv.id.as_str(),
                 "stopwatch" | "countdown" | "focus" | "netspeed" | "stats"
             ) {
                 continue;
             }
-            let interaction = if self.pressed_widget == Some(wv.id) {
+            let interaction = if self.pressed_widget.as_deref() == Some(wv.id.as_str()) {
                 WidgetInteraction::Pressed(self.hovered_widget_sub)
-            } else if self.hovered_widget == Some(wv.id) {
+            } else if self.hovered_widget.as_deref() == Some(wv.id.as_str()) {
                 WidgetInteraction::Hovered(self.hovered_widget_sub)
             } else {
                 WidgetInteraction::Idle
             };
             let spec = self
                 .widget_runtime
-                .chip_spec(wv.id, &self.settings, self.is_dark);
+                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark);
             changed |= paint.repaint(
                 &self.dcomp,
                 wv,
@@ -3540,12 +3705,14 @@ impl ChipPaint<'_> {
             key.push_str("|vertical");
         }
         if *key == wv.last_key {
+            dcomp::counters::record(dcomp::counters::Counter::SurfaceReused);
             return false;
         }
-        let surface = if let Some(settings) = self.vertical_settings {
-            engine.create_vertical_widget_chip_surface(
+        let slot = &mut wv.surface;
+        let result = if let Some(settings) = self.vertical_settings {
+            engine.paint_vertical_widget_chip_surface(
                 // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
-                widgets::canonical_widget_id(wv.id),
+                widgets::canonical_widget_id(wv.id.as_str()),
                 spec,
                 settings,
                 width,
@@ -3556,6 +3723,7 @@ impl ChipPaint<'_> {
                 self.border_rgb,
                 self.border_width,
                 self.chrome,
+                |engine, w, h, paint| dcomp::OwnedSurface::draw_into(slot, engine, w, h, paint),
             )
         } else {
             let paint_data = match (awake_crossfade, power_mode_transition, wireless_motion) {
@@ -3564,7 +3732,7 @@ impl ChipPaint<'_> {
                 (_, _, Some(wm)) => dcomp::ChipPaintData::WirelessMotion(wm),
                 (None, None, None) => dcomp::ChipPaintData::Live,
             };
-            engine.create_widget_chip_surface_with_data(
+            engine.paint_widget_chip_surface(
                 spec,
                 width / self.fit,
                 height / self.fit,
@@ -3575,12 +3743,15 @@ impl ChipPaint<'_> {
                 self.border_width,
                 self.chrome,
                 &paint_data,
+                |engine, w, h, paint| dcomp::OwnedSurface::draw_into(slot, engine, w, h, paint),
             )
         };
-        let Ok(surface) = surface else {
+        let Ok(replaced) = result else {
             return false;
         };
-        wv.node.set_content(Some(&surface));
+        if replaced && let Some(owned) = wv.surface.as_ref() {
+            wv.node.set_content(Some(owned.surface()));
+        }
         wv.last_key.clone_from(key);
         true
     }
@@ -3831,7 +4002,7 @@ impl TooltipPopup {
         let max_w_px = (dcomp::TOOLTIP_MAX_W_DIPS * dpi).ceil() as i32;
         // DirectWrite metrics from the dock's tooltip format keep the popup and
         // the in-window surface exactly the same height.
-        let h_px = (dcomp.tooltip_height_dips(req.text)? * dpi).ceil().max(1.0) as i32;
+        let h_px = dcomp::surface_px(dcomp.tooltip_height_dips(req.text)?, dpi) as i32;
         let pad = dcomp::TOOLTIP_TEXT_PAD_DIPS * dpi;
         let pal = design::active_palette_with_border(req.is_dark, Some(req.border_rgb));
         let bg = color_rgba(pal.surface.0, pal.surface.1, pal.surface.2, 0.96);
@@ -3862,7 +4033,7 @@ impl TooltipPopup {
                 design::d2d::d2d_rect(pad, 0.0, w - pad, h_px as f32),
                 12.0 * dpi,
                 DWRITE_FONT_WEIGHT_MEDIUM,
-                design::d2d::TextAlign::Center,
+                design::d2d::TextAlign::Start,
                 ink,
                 false,
             );

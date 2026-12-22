@@ -28,7 +28,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
@@ -38,11 +38,11 @@ use opentaskbar_core::settings::{
     StartButtonPlacement, SurfaceBackground,
 };
 use opentaskbar_shell::flyout_reposition::FlyoutKind;
-use opentaskbar_shell::tracker::{self, RunningWindow};
+use opentaskbar_shell::tracker::{self, RunningWindow, WindowSnapshot};
 // Tray-owner message ids/classifiers live with the flyout host in
 // `opentaskbar-ui`; re-exported so dock-internal `super::` paths keep working.
 pub(crate) use opentaskbar_ui::host::{
-    HSHELL_RUDEAPPACTIVATED_CODE, HSHELL_WINDOWACTIVATED_CODE, SHELLHOOK_MSG, TIMER_POLL,
+    HSHELL_RUDEAPPACTIVATED_CODE, HSHELL_WINDOWACTIVATED_CODE, SHELLHOOK_MSG, TIMER_SCHEDULER,
     TIMER_WINDOW_CREATION, WM_APP_ICONS, WM_APP_VSYNC, WM_APP_WINDOW_SNAPSHOT,
 };
 use windows::Win32::Graphics::DirectComposition::{
@@ -53,7 +53,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmFlush, DwmGetWindowAttribute,
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
@@ -99,7 +99,10 @@ pub mod preview;
 pub mod show_desktop;
 pub mod tray;
 
-use self::dcomp::{DcompEngine, PillNodes, ShellGlyph, VisualNode, WidgetInteraction};
+use self::dcomp::{
+    AttachedChildren, DcompEngine, OwnedSurface, PillNodes, ShellGlyph, VisualNode,
+    WidgetInteraction,
+};
 use self::dynamic_island::{InputDisposition, IslandInput, IslandState};
 use self::layout::{
     BufferedWinKey, CONTENT_EDGE_PAD_DIPS, MAX_FISHEYE_SCALE, SPRING_HIDE_REVEAL, SPRING_HIDE_TUCK,
@@ -113,9 +116,9 @@ use self::layout::{
     keyboard_next_index, launch_bounce_dips, magnification_expands_dock, restore_hop_dips,
     revealed_guard_should_hide, section_width, shell_gap, show_search_button,
     show_task_view_button, slot_gap, start_menu_hide_fallback, step_scalar_spring,
-    step_shell_spring, use_hover_icon, vsync_tick_allowed, wheel_scroll_step, wheel_to_axis_delta,
-    widget_gap, win_key_modifier_pressed, win_key_reveal_allowed, win_key_reveal_enabled,
-    win_tap_decide,
+    step_shell_spring, theme_frame_wanted, vsync_tick_allowed, wheel_scroll_step,
+    wheel_to_axis_delta, widget_gap, win_key_modifier_pressed, win_key_reveal_allowed,
+    win_key_reveal_enabled, win_tap_decide,
 };
 use self::preview::{PreviewItem, PreviewPopup};
 use self::show_desktop::ShowDesktopCorner;
@@ -163,6 +166,8 @@ mod slots;
 mod stacks;
 mod state;
 mod sync;
+mod vsync;
+mod wake_scheduler;
 pub(crate) mod widget_drag_ghost;
 mod widget_overflow;
 pub(crate) mod widget_transfer;
@@ -213,17 +218,18 @@ const TIMER_PREVIEW_SHOW: usize = 2;
 const TIMER_PREVIEW_HIDE: usize = 3;
 const TIMER_WIDGETS: usize = 4;
 const TIMER_PREVIEW_WATCH: usize = 5;
-const TIMER_WINDOW_CLOSE: usize = 6;
+const TASKBAR_START_RETRY_ATTEMPTS: u8 = 10;
 /// Fast close-watcher cadence while a close animation or recent window transition is active.
 const WINDOW_CLOSE_FAST_MS: u32 = 50;
-/// Steady-state fallback close-watcher cadence (4 Hz); `HSHELL_WINDOWDESTROYED` handles instant closes.
-const WINDOW_CLOSE_IDLE_MS: u32 = 250;
-/// Hold `TIMER_WINDOW_CLOSE` at `WINDOW_CLOSE_FAST_MS` briefly after a window transition settles.
+/// Steady-state fallback close-watcher cadence (1 Hz); `HSHELL_WINDOWDESTROYED`
+/// handles instant closes and transitions use the fast cadence.
+const WINDOW_CLOSE_IDLE_MS: u32 = 1000;
+/// Hold the close watcher at `WINDOW_CLOSE_FAST_MS` briefly after a window transition settles.
 const WINDOW_CLOSE_FAST_HOLD: Duration = Duration::from_millis(600);
-/// How long a living but hidden window keeps its slot. Equal to
-/// `layout::WINDOW_SNAPSHOT_MIN_INTERVAL` so a flicker between two periodic
-/// snapshots never reaches the dock.
-const WINDOW_HIDDEN_GRACE: Duration = Duration::from_millis(750);
+/// How long a living but hidden window keeps its slot: one periodic
+/// reconciliation gap, so a flicker between two snapshots never reaches the
+/// dock.
+const WINDOW_HIDDEN_GRACE: Duration = layout::PERIODIC_WINDOW_SNAPSHOT_RECONCILE;
 /// How long a pruned group may return without replaying the launch motion.
 const RECENTLY_CLOSED_TTL: Duration = Duration::from_secs(2);
 const RECENTLY_CLOSED_CAPACITY: usize = 32;
@@ -239,9 +245,6 @@ const TIMER_DRAG_MERGE: usize = 13;
 /// Runs the slow shell work once a live resize has stopped changing the size.
 const TIMER_SIZE_SETTLE: usize = 14;
 const SIZE_SETTLE_MS: u32 = 250;
-/// One-shot repaint of a seconds clock at the next wall-clock second; the
-/// general `TIMER_WIDGETS` refresh is too coarse (2 s) for a seconds display.
-const TIMER_CLOCK_SECOND: usize = 16;
 /// One-shot fullscreen recheck shortly after a fullscreen change notice: an exclusive
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
@@ -250,7 +253,26 @@ const FULLSCREEN_RECHECK_MS: u32 = 300;
 /// One-shot settle of a native auto-hide flight: finalizes the slide at its
 /// target, re-applies the native HWND state and leaves 0 timers behind.
 const TIMER_MOTION_SETTLE: usize = 19;
-const TIMER_DRAG_HOVER: usize = 20;
+/// One-shot retry after the graphics recovery backoff.
+const TIMER_GRAPHICS_RECOVERY: usize = 20;
+const TIMER_DRAG_HOVER: usize = 22;
+/// Cadence of the dock poll (shell state, slots, tray) driven by the coalesced
+/// scheduler.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(800);
+/// Poll cadence while the dock is fully hidden. Nothing on the dock is on
+/// screen, and shell changes arrive as events, so the periodic poll may lag;
+/// revealing reschedules an immediate poll (`set_target_hidden`). Kept short
+/// enough that the watchdog heartbeat gap stays well under its 4 s timeout.
+pub(crate) const POLL_INTERVAL_HIDDEN: Duration = Duration::from_secs(2);
+
+/// Poll cadence for the given visibility.
+pub(crate) fn poll_interval(hidden: bool) -> Duration {
+    if hidden {
+        POLL_INTERVAL_HIDDEN
+    } else {
+        POLL_INTERVAL
+    }
+}
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =
@@ -269,6 +291,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_APP_PREVIEW_LEAVE: u32 = WM_APP + 3;
+/// Posted once after the dock's first frame so optional startup windows
+/// (Dynamic Island, hidden preview popup) are built off the first-frame path.
+const WM_APP_STARTUP_DEFERRED: u32 = WM_APP + 0x3C;
 const WM_APP_WINKEY_REVEAL: u32 = WM_APP + 4;
 /// Idle-side settings reload: keeps disk I/O and the full DComp rebuild out of
 /// the hover/mouse/timer hot path.
@@ -307,6 +332,9 @@ const WM_APP_DOCK_ESCAPE: u32 = WM_APP + 0x26;
 /// snapshotted at keydown): the dock on that monitor toggles Start through
 /// the button path, so keyboard opens never take Explorer's centering path.
 const WM_APP_WINKEY_START_TOGGLE: u32 = WM_APP + 0x30;
+/// GPU fault reported by a failed graphics call: the dock classifies it and
+/// either rebuilds, backs off or shuts down safely.
+const WM_APP_GRAPHICS_FAULT: u32 = WM_APP + 0x3D;
 const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
 /// Rebuild theme-dependent surfaces outside the synchronous Windows broadcast.
 const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;
@@ -432,12 +460,12 @@ const WTS_SESSION_UNLOCK: u32 = 8;
 
 #[link(name = "wtsapi32")]
 unsafe extern "system" {
-    fn WTSRegisterSessionNotification(hWnd: HWND, dwFlags: u32) -> bool;
-    fn WTSUnRegisterSessionNotification(hWnd: HWND) -> bool;
+    fn WTSRegisterSessionNotification(hWnd: HWND, dwFlags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(hWnd: HWND) -> i32;
 }
 
-/// Chooses the `TIMER_WINDOW_CLOSE` cadence: off when suspended or no live windows,
-/// 50 ms during close/open transitions (and briefly afterwards), 250 ms in steady state.
+/// Chooses the close-watcher cadence: off when suspended or no live windows,
+/// 50 ms during close/open transitions (and briefly afterwards), 1 s in steady state.
 #[allow(clippy::fn_params_excessive_bools)] // independent facts about one dock
 pub(crate) fn desired_window_close_timer_ms(
     suspended: bool,
@@ -453,7 +481,7 @@ pub(crate) fn desired_window_close_timer_ms(
     if has_active_transition || fast_until.is_some_and(|deadline| now < deadline) {
         Some(WINDOW_CLOSE_FAST_MS)
     } else if fully_hidden {
-        // No close animation can be seen; `TIMER_POLL` still prunes closed windows.
+        // No close animation can be seen; the poll tick still prunes closed windows.
         None
     } else {
         Some(WINDOW_CLOSE_IDLE_MS)
@@ -579,17 +607,31 @@ mod escape_policy_tests {
 /// `reassert_taskbar_hidden_after_modal` (context-menu close) and the tail of
 /// `reload_settings_live` (rebuild settled).
 pub(crate) fn maybe_trim_working_set() {
-    // Hold the guard across the trim so concurrent dock UI threads cannot trim twice.
-    let mut last = LAST_WORKING_SET_TRIM
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = Instant::now();
-    if !working_set_trim_due(*last, now) {
-        return;
+    trim_working_set_throttled(
+        &LAST_WORKING_SET_TRIM,
+        Instant::now(),
+        win32::trim_working_set,
+    );
+}
+
+/// Stamps `last_trim` under its lock, then runs `trim` after unlocking. The
+/// interval, not the guard, prevents churn: a concurrent caller sees the stamp
+/// and coalesces, while the UI thread is never blocked behind another trim.
+fn trim_working_set_throttled(
+    last_trim: &Mutex<Option<Instant>>,
+    now: Instant,
+    trim: impl FnOnce(),
+) {
+    {
+        let mut last = last_trim
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !working_set_trim_due(*last, now) {
+            return;
+        }
+        *last = Some(now);
     }
-    *last = Some(now);
-    win32::trim_working_set();
-    drop(last);
+    trim();
 }
 
 /// `CF_HDROP` is placed on the clipboard by Explorer's OLE file drag. Used by

@@ -151,11 +151,128 @@ fn invalidate_drops_cached_resolutions() {
     ICON_CACHE.write().unwrap().insert(
         "probe".to_owned(),
         CachedIcon {
-            fingerprint: "stale".to_owned(),
+            theme_pack: "stale".to_owned(),
+            override_text: None,
+            pack_generation: 0,
+            pack_modified: None,
             icon: WidgetIcon::Glyph(1),
         },
     );
+    DECODE_CACHE
+        .write()
+        .unwrap()
+        .insert(PathBuf::from("probe.png"), Arc::new((2, 2, vec![0; 16])));
     assert!(ICON_CACHE.read().unwrap().contains_key("probe"));
+    assert_eq!(DECODE_CACHE.read().unwrap().entries.len(), 1);
     invalidate();
     assert!(ICON_CACHE.read().unwrap().is_empty());
+    assert!(DECODE_CACHE.read().unwrap().entries.is_empty());
+    assert_eq!(DECODE_CACHE.read().unwrap().bytes, 0);
+}
+
+#[test]
+fn cache_entry_matches_every_input_and_rejects_each_change() {
+    let entry = CachedIcon {
+        theme_pack: "prism".to_owned(),
+        override_text: Some("M0 0 L1 1".to_owned()),
+        pack_generation: 7,
+        pack_modified: Some(1234),
+        icon: WidgetIcon::Glyph(1),
+    };
+    assert!(cache_entry_matches(
+        &entry,
+        "prism",
+        Some("M0 0 L1 1"),
+        7,
+        Some(1234)
+    ));
+    assert!(!cache_entry_matches(
+        &entry,
+        "nord",
+        Some("M0 0 L1 1"),
+        7,
+        Some(1234)
+    ));
+    assert!(!cache_entry_matches(&entry, "prism", None, 7, Some(1234)));
+    assert!(!cache_entry_matches(
+        &entry,
+        "prism",
+        Some("M0 0 L1 1"),
+        8,
+        Some(1234)
+    ));
+    assert!(!cache_entry_matches(
+        &entry,
+        "prism",
+        Some("M0 0 L1 1"),
+        7,
+        Some(4321)
+    ));
+    assert!(!cache_entry_matches(
+        &entry,
+        "prism",
+        Some("M0 0 L1 1"),
+        7,
+        None
+    ));
+}
+
+#[test]
+fn decode_cache_enforces_byte_budget_and_lru_eviction() {
+    let mut cache = DecodeCache::default();
+    let chunk = 1024 * 1024;
+    for i in 0..6 {
+        cache.insert(
+            PathBuf::from(format!("icon_{i}.png")),
+            Arc::new((512, 512, vec![0u8; chunk])),
+        );
+        assert!(cache.bytes <= MAX_DECODE_CACHE_BYTES);
+    }
+    assert_eq!(cache.entries.len(), MAX_DECODE_CACHE_BYTES / chunk);
+    assert!(cache.get(Path::new("icon_0.png")).is_none());
+    assert!(cache.get(Path::new("icon_5.png")).is_some());
+    // Oversized single entry is not cached.
+    cache.insert(
+        PathBuf::from("huge.png"),
+        Arc::new((1024, 1024, vec![0u8; MAX_DECODE_CACHE_BYTES + 1])),
+    );
+    assert!(cache.get(Path::new("huge.png")).is_none());
+}
+
+#[test]
+fn decode_cache_hits_do_not_depend_on_a_fresh_stat() {
+    let mut cache = DecodeCache::default();
+    let pixels = Arc::new((2, 2, vec![7; 16]));
+    cache.insert(PathBuf::from("icon.png"), Arc::clone(&pixels));
+    // The paint path must get the same buffer back without touching the disk;
+    // only `invalidate()` (Reload / theme change) drops it.
+    let hit = cache.get(Path::new("icon.png")).expect("cached hit");
+    assert!(Arc::ptr_eq(&hit, &pixels));
+    cache.clear_and_shrink();
+    assert!(cache.get(Path::new("icon.png")).is_none());
+}
+
+#[test]
+fn decode_cache_holds_typical_theme_pack_with_zero_evictions() {
+    let mut cache = DecodeCache::default();
+    // 40 typical 128x128 BGRA icons = 2.5 MiB, well inside the 4 MiB budget.
+    let icon_bytes = 128 * 128 * 4;
+    for i in 0..40 {
+        cache.insert(
+            PathBuf::from(format!("theme_icon_{i}.png")),
+            Arc::new((128, 128, vec![0u8; icon_bytes])),
+        );
+    }
+    assert_eq!(cache.entries.len(), 40);
+    assert_eq!(cache.bytes, 40 * icon_bytes);
+    let mut hits = 0usize;
+    for i in 0..40 {
+        if cache
+            .get(Path::new(&format!("theme_icon_{i}.png")))
+            .is_some()
+        {
+            hits += 1;
+        }
+    }
+    assert_eq!(hits, 40);
 }

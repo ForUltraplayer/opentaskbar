@@ -83,6 +83,9 @@ fn setting_row_labels(
         .flex_col()
         .gap(px(spacing::XS))
         .overflow_hidden()
+        .when(opentaskbar_core::i18n::direction().is_rtl(), |labels| {
+            labels.text_align(gpui::TextAlign::Right)
+        })
         .child(
             div()
                 .w_full()
@@ -166,11 +169,13 @@ pub fn build_setting_row_with_icon(
     let control = crate::a11y::name_scope(title.clone(), control);
     let row: Div = match layout {
         SettingRowLayout::Inline => {
+            let rtl = opentaskbar_core::i18n::direction().is_rtl();
             let mut left = div()
                 .flex_1()
                 .min_w(px(150.0))
                 .flex()
                 .items_center()
+                .when(rtl, gpui::Styled::flex_row_reverse)
                 .gap(px(10.0))
                 .overflow_hidden();
             if let Some(slot) = setting_icon_slot(theme, icon, icon_tooltip, false) {
@@ -184,6 +189,7 @@ pub fn build_setting_row_with_icon(
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .when(rtl, gpui::Styled::flex_row_reverse)
                 .justify_between()
                 .gap(px(spacing::XL))
                 .px(px(ROW_INSET))
@@ -208,6 +214,7 @@ pub fn build_setting_row_with_icon(
                     .flex()
                     .items_center()
                     .justify_end()
+                    .when(rtl, gpui::Styled::justify_start)
                     .child(control),
             )
         }
@@ -216,7 +223,16 @@ pub fn build_setting_row_with_icon(
             // Save/Clear) exceed the inline second column; stacking gives the control
             // the whole card width so wrapping breaks inside it instead of spilling
             // over the row title and onto the next row.
-            let mut header = div().w_full().min_w_0().flex().items_center().gap(px(10.0));
+            let mut header = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .when(
+                    opentaskbar_core::i18n::direction().is_rtl(),
+                    gpui::Styled::flex_row_reverse,
+                )
+                .gap(px(10.0));
             if let Some(slot) = setting_icon_slot(theme, icon, icon_tooltip, true) {
                 header = header.child(slot);
             }
@@ -269,6 +285,12 @@ impl From<SharedString> for DisabledReasons {
 impl From<String> for DisabledReasons {
     fn from(reason: String) -> Self {
         Self::from(SharedString::from(reason))
+    }
+}
+
+impl From<&'static str> for DisabledReasons {
+    fn from(reason: &'static str) -> Self {
+        Self::from(SharedString::new_static(reason))
     }
 }
 
@@ -407,13 +429,21 @@ fn disabled_hint_shell(
             18.0,
         ));
     }
+    let rtl = opentaskbar_ui::direction::direction().is_rtl();
     div()
         .w_full()
         .min_w_0()
         .flex()
+        .when(rtl, gpui::Styled::flex_row_reverse)
         .items_center()
         .child(dimmed)
-        .child(div().flex_shrink_0().pr(px(ROW_INSET)).child(badge))
+        .child(
+            div()
+                .flex_shrink_0()
+                .when(!rtl, |d| d.pr(px(ROW_INSET)))
+                .when(rtl, |d| d.pl(px(ROW_INSET)))
+                .child(badge),
+        )
 }
 
 /// Compact badge pill. Accent badges keep the theme's `accent_soft` fill (not the
@@ -650,7 +680,7 @@ where
                     .child("\u{00D7}"),
                 size,
             )
-            .label(format!("{}: {label}", loc::t("ColorRemove")))
+            .label(format!("{}: {label}", loc::t(loc::Key::ColorRemove)))
             .disabled(!enabled)
             .style(
                 Style::new()

@@ -330,13 +330,7 @@ pub fn extract_app_icon_cached(exe_path: &str, icon_spec: Option<&str>) -> Optio
         .chain([exe_path])
         .map(str::to_owned)
         .collect();
-    icon_cache::resolve_first_valid(&specs, icon_cache::ICON_PX).map(|(width, height, pixels)| {
-        RawIcon {
-            width,
-            height,
-            pixels: pixels.into(),
-        }
-    })
+    icon_cache::resolve_first_valid(&specs, icon_cache::ICON_PX)
 }
 
 #[cfg(test)]

@@ -27,15 +27,15 @@ pub enum DirectClickOutcome {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IslandDetailRow {
-    pub label: String,
-    pub value: String,
+    pub label: std::borrow::Cow<'static, str>,
+    pub value: std::borrow::Cow<'static, str>,
     pub progress: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IslandDetailAction {
     pub id: String,
-    pub label: String,
+    pub label: std::borrow::Cow<'static, str>,
     pub primary: bool,
 }
 
@@ -217,7 +217,7 @@ pub struct KeyboardLayoutsCache {
 }
 
 pub struct TooltipTextCache {
-    pub id: &'static str,
+    pub id: String,
     pub sub: Option<u8>,
     /// Settings that change tooltip text (city/unit/device names) must invalidate the cache
     /// immediately, not after the 500 ms TTL.
@@ -243,15 +243,19 @@ pub fn tooltip_settings_key(settings: &DockSettings) -> String {
     )
 }
 
-/// Cached top-process row: display name, real executable icon, working-set bytes,
-/// and the process's share of total machine CPU (%) between the last two sweeps
-/// (`None` on the first sweep, for newly started processes, and near-zero shares).
-pub type TopProcessRow = (
-    String,
-    Option<opentaskbar_ui::flyout::FlyoutIcon>,
-    u64,
-    Option<f32>,
-);
+/// Cached top-process row for the System Indicators table.
+#[derive(Clone, Debug, Default)]
+pub struct TopProcessRow {
+    pub name: String,
+    pub icon: Option<opentaskbar_ui::flyout::FlyoutIcon>,
+    pub bytes: u64,
+    /// Share of total machine CPU (%) between the last two sweeps (`None` on
+    /// the first sweep, for newly started processes, and near-zero shares).
+    pub cpu_percent: Option<f32>,
+    /// GPU utilization (%) from the last GPU sweep; `None` when the machine
+    /// exposes no GPU Engine counter.
+    pub gpu_percent: Option<f32>,
+}
 
 /// Cached busiest-process row: display name, real executable icon, share of total CPU (%).
 pub type TopCpuRow = (String, Option<opentaskbar_ui::flyout::FlyoutIcon>, f32);
@@ -266,6 +270,7 @@ pub type CpuTimeBaseline = (Instant, HashMap<String, u64>);
 pub enum StatsProcessSort {
     Name,
     Cpu,
+    Gpu,
     #[default]
     Memory,
 }
@@ -280,6 +285,12 @@ pub type PostGenieCallback = Arc<dyn Fn(Option<usize>, GenieWindowAction) -> boo
 /// Host callback: wake dock windows after fresh telemetry lands.
 pub type NotifyDataReadyCallback = Arc<dyn Fn() + Send + Sync>;
 
+/// Clock chips render `HH:MM`, and the dock already polls telemetry at 1 Hz, so a
+/// one-second memo can never serve a visibly stale wall clock.
+const CLOCK_SAMPLE_TTL: Duration = Duration::from_secs(1);
+/// Battery percent / charging change slowly; the wave animation keeps its own clock.
+const BATTERY_SAMPLE_TTL: Duration = Duration::from_secs(1);
+
 pub struct WidgetRuntime {
     /// CPU/RAM sampler; clones of a shared runtime share one process-wide sampler.
     pub stats: telemetry::SystemStatsSampler,
@@ -288,7 +299,9 @@ pub struct WidgetRuntime {
     pub ram_pct: u32,
     pub stats_uptime: String,
     pub stats_top: Arc<Mutex<Vec<TopProcessRow>>>,
-    pub last_stats_top: Option<Instant>,
+    /// Last top-process sweep request, shared by every dock runtime so two docks
+    /// never run the same `EnumProcesses` sweep one after the other.
+    pub last_stats_top: Arc<Mutex<Option<Instant>>>,
     /// Live-update handle of the open Stats flyout (`is_closed()` once dismissed). The
     /// background top-process sweep runs at 5 s while it is open and backs off to 60 s
     /// otherwise, so the idle dock stops scanning ~1,024 processes every 5 seconds.
@@ -303,6 +316,10 @@ pub struct WidgetRuntime {
     pub stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
     /// Last time the expanded island Stats card was built; keeps the sweep at 5 s while shown.
     pub stats_island_seen: Option<Instant>,
+    /// Last time the expanded island AI detail card was built, keyed by provider id. The
+    /// full-detail payload is fetched only while one is shown (like `stats_island_seen`),
+    /// so nine enabled providers no longer fetch in the background with no card open.
+    pub ai_detail_seen: Option<(String, Instant)>,
     /// GPU utilization percent (`SystemStatsWidget` GPU meter).
     pub gpu_pct: u32,
     /// GPU die temperature in °C (reference GPU temperature meter).
@@ -505,7 +522,17 @@ pub struct WidgetRuntime {
     /// Monotonic epoch backing every `MediaTimeline` timestamp.
     pub timeline_epoch: Instant,
     /// 1 s TTL cache for disk / keyboard reads made by chip renderers on every VSync.
-    pub poll_snapshot: WidgetPollSnapshot,
+    pub poll_snapshot: Arc<Mutex<WidgetPollSnapshot>>,
+    /// True when `poll_snapshot` is the process-wide hub: this dock must not
+    /// release samples that another dock still reads.
+    pub(crate) poll_snapshot_shared: bool,
+    /// True when the top-process slots are the process-wide hub: disabling Stats
+    /// then clears them in place instead of detaching this dock from the sweep.
+    pub(crate) stats_shared: bool,
+    /// One wall-clock reading per refresh shared by every world-clock chip and tooltip.
+    pub clock_sample: telemetry::TtlMemo<telemetry::ClockSample>,
+    /// One battery reading per refresh shared by the battery chip, its tooltip and `tick`.
+    pub battery_sample: telemetry::TtlMemo<telemetry::BatteryInfo>,
     /// User-owned note and task records. Loading and writes happen outside render callbacks.
     pub local_widget_store: Mutex<super::local_widgets::LocalWidgetStore>,
     /// Calendar day reminders and the next one due.
@@ -539,16 +566,29 @@ pub struct WidgetRuntime {
     /// events, but the layout change must still go to the app the user was typing in.
     pub keyboard_target_hwnd: Option<usize>,
     pub last_tick: Instant,
+    /// Fixed instant of runtime construction: spreads the first automatic poll of each
+    /// network source over a few seconds instead of firing all of them at once.
+    pub(crate) startup_at: Instant,
     /// Fractional seconds carried between ticks: a 16 ms animation tick must not consume
     /// the 1 s delta that the 2 s widget timer is about to deliver.
     pub tick_debt_secs: f64,
-    /// Sensor polling is capped at 1 Hz; hover/click refreshes only rebuild chip specs.
-    pub last_poll: Option<Instant>,
+    /// Set for the hidden dock's refresh: provider schedules still advance, but no
+    /// remote fetch is started until the dock is visible again.
+    pub defer_remote_fetch: bool,
+    /// Per-source telemetry deadlines: which poll groups are due in a tick and when
+    /// the dock's widget timer should wake next.
+    pub(crate) poll_deadlines: crate::poll_deadlines::PollDeadlines,
+    /// One-shot: the next tick runs every poll group regardless of deadlines.
+    pub(crate) force_poll: bool,
+    /// Set while the dock is completely hidden: decorative remote sources pause, the
+    /// reveal path polls immediately.
+    pub(crate) remote_fetch_paused: bool,
     pub last_night_light_check: Option<Instant>,
     pub tooltip_text: Option<TooltipTextCache>,
     /// 5 s TTL cache for `ai_provider_detected` so Dynamic Island detail frames never
     /// repeat PATH scans or DPAPI/filesystem credential probes at VSync frequency.
-    pub ai_detected_cache: HashMap<&'static str, (Instant, bool)>,
+    /// Interior-mutable so `&self` consumers (hover tooltips) share the same memo.
+    pub ai_detected_cache: std::cell::RefCell<HashMap<&'static str, (Instant, bool)>>,
     /// 1 s TTL cache for `(default_output_device_name, mic_state)` so `island_detail_spec("audio")`
     /// never initializes COM + `MMDeviceEnumerator` on every frame.
     pub audio_detail_cache: Option<AudioDetailCache>,
@@ -556,7 +596,10 @@ pub struct WidgetRuntime {
     /// never repeats `GetLocaleInfoW` queries at VSync frequency.
     pub keyboard_layouts_cache: Option<KeyboardLayoutsCache>,
     /// Lazy N6 Synced Lyrics cache (`None` unless `media_lyrics_enabled` is true).
-    pub lyrics: Option<Box<lyrics::LyricsCache>>,
+    pub lyrics: Option<Arc<Mutex<lyrics::LyricsCache>>>,
+    /// Process-wide lyrics cache when this runtime belongs to a dock; private previews
+    /// and tests keep their own.
+    pub(crate) shared_lyrics: Option<Arc<Mutex<lyrics::LyricsCache>>>,
     /// Active pinned city ID for the offline World Clock chip/flyout.
     pub worldclock_active_id: Option<String>,
     /// Enable-bitmask of the release-managed widgets seen by the last release pass (`None`
@@ -904,6 +947,8 @@ struct SharedTelemetry {
     ai_full_retry_at: Arc<Mutex<HashMap<String, Instant>>>,
     analytics: Arc<Mutex<telemetry::AnalyticsCache>>,
     analytics_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
+    /// Synced-lyrics cache shared by every dock, so one track is fetched once per process.
+    lyrics: Arc<Mutex<lyrics::LyricsCache>>,
     prayer: std::sync::LazyLock<Arc<Mutex<telemetry::PrayerRuntime>>>,
     prayer_extra: std::sync::LazyLock<Arc<Mutex<PrayerExtraRuntimes>>>,
     markets: std::sync::LazyLock<Arc<Mutex<telemetry::MarketsCache>>>,
@@ -914,6 +959,14 @@ struct SharedTelemetry {
     system_info_loading: Arc<AtomicBool>,
     stats: telemetry::SystemStatsSampler,
     net: Arc<Mutex<telemetry::NetSpeedSampler>>,
+    /// One poll snapshot and one top-process state for the whole process: the
+    /// first dock samples drives, keyboard and processes, every other dock reuses it.
+    poll_snapshot: Arc<Mutex<WidgetPollSnapshot>>,
+    stats_top: Arc<Mutex<Vec<TopProcessRow>>>,
+    stats_top_cpu: Arc<Mutex<Vec<TopCpuRow>>>,
+    stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
+    stats_top_in_flight: Arc<AtomicBool>,
+    last_stats_top: Arc<Mutex<Option<Instant>>>,
     focus: SharedFocusSession,
     awake: Arc<Mutex<awake::AwakeSession>>,
     timers: Arc<Mutex<SharedTimers>>,
@@ -946,6 +999,7 @@ fn shared_telemetry() -> &'static SharedTelemetry {
         ai_full_retry_at: Arc::default(),
         analytics: Arc::default(),
         analytics_live_update: Arc::default(),
+        lyrics: Arc::default(),
         prayer: std::sync::LazyLock::new(|| {
             Arc::new(Mutex::new(telemetry::PrayerRuntime::default()))
         }),
@@ -962,6 +1016,12 @@ fn shared_telemetry() -> &'static SharedTelemetry {
         system_info_loading: Arc::default(),
         stats: telemetry::SystemStatsSampler::default(),
         net: Arc::default(),
+        poll_snapshot: Arc::default(),
+        stats_top: Arc::default(),
+        stats_top_cpu: Arc::default(),
+        stats_cpu_baseline: Arc::default(),
+        stats_top_in_flight: Arc::default(),
+        last_stats_top: Arc::default(),
         focus: SharedFocusSession::default(),
         awake: Arc::default(),
         timers: Arc::default(),
@@ -972,60 +1032,7 @@ impl WidgetRuntime {
     /// A dock's runtime: its own UI state over the process-wide telemetry caches.
     /// [`Self::with_settings`] keeps private caches for previews and tests.
     pub fn with_shared_telemetry(settings: &DockSettings) -> Self {
-        let shared = shared_telemetry();
-        let mut runtime = Self::with_settings(settings);
-        runtime.twitch = Arc::clone(&shared.twitch);
-        runtime.kick = Arc::clone(&shared.kick);
-        runtime.kick_live_update = Arc::clone(&shared.kick_live_update);
-        runtime.weather = Arc::clone(&shared.weather);
-        runtime.weather_extra = Arc::clone(&shared.weather_extra);
-        runtime.currency = Arc::clone(&shared.currency);
-        runtime.currency_pairs = Arc::clone(&shared.currency_pairs);
-        runtime.crypto = Arc::clone(&shared.crypto);
-        runtime.stock_market = Arc::clone(&shared.stock_market);
-        runtime.stock_market_extra = Arc::clone(&shared.stock_market_extra);
-        runtime.git_status = Arc::clone(&shared.git_status);
-        runtime.github_activity = Arc::clone(&shared.github_activity);
-        runtime.email_activity = Arc::clone(&shared.email_activity);
-        runtime.bt_battery = Arc::clone(&shared.bt_battery);
-        runtime.wb_generation = Arc::clone(&shared.wb_generation);
-        runtime.wb_queue = Arc::clone(&shared.wb_queue);
-        runtime.wb_live_update = Arc::clone(&shared.wb_live_update);
-        runtime.ai_usage = Arc::clone(&shared.ai_usage);
-        runtime.social = Arc::clone(&shared.social);
-        runtime.ai_full = Arc::clone(&shared.ai_full);
-        runtime.ai_full_in_flight = Arc::clone(&shared.ai_full_in_flight);
-        runtime.ai_full_retry_at = Arc::clone(&shared.ai_full_retry_at);
-        runtime.analytics = Arc::clone(&shared.analytics);
-        runtime.analytics_live_update = Arc::clone(&shared.analytics_live_update);
-        runtime.prayer = std::sync::LazyLock::new(|| {
-            Arc::clone(std::sync::LazyLock::force(&shared_telemetry().prayer))
-        });
-        runtime.prayer_extra = std::sync::LazyLock::new(|| {
-            Arc::clone(std::sync::LazyLock::force(&shared_telemetry().prayer_extra))
-        });
-        runtime.markets = std::sync::LazyLock::new(|| {
-            Arc::clone(std::sync::LazyLock::force(&shared_telemetry().markets))
-        });
-        runtime.brightness = Arc::clone(&shared.brightness);
-        runtime.last_brightness_poll = Arc::clone(&shared.last_brightness_poll);
-        runtime.last_wb_poll = Arc::clone(&shared.last_wb_poll);
-        runtime.system_info = Arc::clone(&shared.system_info);
-        runtime.system_info_loading = Arc::clone(&shared.system_info_loading);
-        runtime.stats = shared.stats.clone();
-        runtime.net_shared = Some(Arc::clone(&shared.net));
-        runtime.focus = shared.focus.clone();
-        runtime.focus.mark_process_shared();
-        runtime.sync_focus_mirrors();
-        runtime.awake = awake::AwakeController::with_shared_session(Arc::clone(&shared.awake));
-        let (timer_sync, timers) = TimerSync::with_shared(Arc::clone(&shared.timers));
-        runtime.timer_sync = timer_sync;
-        // Seed the mirrors from live shared state only; the first dock keeps its
-        // settings-derived countdown default until it advances the clock.
-        if let Some(timers) = timers {
-            runtime.apply_timers(timers);
-        }
-        runtime
+        Self::build(settings, Some(shared_telemetry()))
     }
 }
 
@@ -1042,10 +1049,44 @@ mod shared_telemetry_tests {
         assert!(Arc::ptr_eq(&first.crypto, &second.crypto));
         assert!(Arc::ptr_eq(&first.wb_queue, &second.wb_queue));
         assert!(Arc::ptr_eq(&first.ai_usage, &second.ai_usage));
+        assert!(Arc::ptr_eq(&first.brightness, &second.brightness));
+        assert!(Arc::ptr_eq(&first.system_info, &second.system_info));
+        assert!(Arc::ptr_eq(&first.bt_battery, &second.bt_battery));
+        assert!(!first.night_light_on);
+        // The expensive poll inputs and the top-process sweep are process-wide too.
+        assert!(Arc::ptr_eq(&first.poll_snapshot, &second.poll_snapshot));
+        assert!(Arc::ptr_eq(&first.stats_top, &second.stats_top));
+        assert!(Arc::ptr_eq(
+            &first.stats_top_in_flight,
+            &second.stats_top_in_flight
+        ));
+        assert!(Arc::ptr_eq(&first.last_stats_top, &second.last_stats_top));
         // UI state and private runtimes stay independent.
-        assert!(!Arc::ptr_eq(&first.stats_top, &second.stats_top));
         let private = WidgetRuntime::with_settings(&settings);
+        assert!(!Arc::ptr_eq(&first.stats_top, &private.stats_top));
+        assert!(!Arc::ptr_eq(&first.poll_snapshot, &private.poll_snapshot));
         assert!(!Arc::ptr_eq(&first.weather, &private.weather));
+        assert!(!Arc::ptr_eq(&first.brightness, &private.brightness));
+    }
+
+    #[test]
+    fn lyrics_are_shared_between_docks_once_enabled() {
+        let mut lyrics_settings = DockSettings::default();
+        lyrics_settings.set_media_lyrics_enabled(true);
+        let mut shared_a = WidgetRuntime::with_shared_telemetry(&lyrics_settings);
+        let mut shared_b = WidgetRuntime::with_shared_telemetry(&lyrics_settings);
+        shared_a.sync_lazy_subsystems(&lyrics_settings);
+        shared_b.sync_lazy_subsystems(&lyrics_settings);
+        assert!(Arc::ptr_eq(
+            shared_a.lyrics.as_ref().expect("shared lyrics"),
+            shared_b.lyrics.as_ref().expect("shared lyrics")
+        ));
+        let mut private = WidgetRuntime::with_settings(&lyrics_settings);
+        private.sync_lazy_subsystems(&lyrics_settings);
+        assert!(!Arc::ptr_eq(
+            shared_a.lyrics.as_ref().expect("shared lyrics"),
+            private.lyrics.as_ref().expect("private lyrics")
+        ));
     }
 }
 
@@ -1057,21 +1098,58 @@ impl Default for WidgetRuntime {
 
 impl WidgetRuntime {
     pub fn with_settings(settings: &DockSettings) -> Self {
+        Self::build(settings, None)
+    }
+
+    /// Constructs either a shared-telemetry dock runtime (`Some(shared)`) or a
+    /// private preview/test runtime (`None`) without allocating throwaway `Arc`/`Mutex`
+    /// caches that `with_shared_telemetry` previously created and immediately dropped.
+    fn build(settings: &DockSettings, shared: Option<&SharedTelemetry>) -> Self {
         let countdown_default_secs = u64::from(settings.countdown_default_minutes()) * 60;
-        Self {
-            stats: telemetry::SystemStatsSampler::default(),
+        let (focus, awake, timer_sync, timers_seed) = if let Some(s) = shared {
+            let focus = s.focus.clone();
+            focus.mark_process_shared();
+            let awake = awake::AwakeController::with_shared_session(Arc::clone(&s.awake));
+            let (timer_sync, timers) = TimerSync::with_shared(Arc::clone(&s.timers));
+            (focus, awake, timer_sync, timers)
+        } else {
+            (
+                SharedFocusSession::default(),
+                awake::AwakeController::default(),
+                TimerSync::default(),
+                None,
+            )
+        };
+        let mut runtime = Self {
+            stats: shared.map_or_else(telemetry::SystemStatsSampler::default, |s| s.stats.clone()),
             net: telemetry::NetSpeedSampler::default(),
             cpu_pct: 0,
             ram_pct: 0,
-            stats_uptime: telemetry::system_uptime_string(),
-            stats_top: Arc::new(Mutex::new(Vec::new())),
-            last_stats_top: None,
+            stats_uptime: String::new(),
+            stats_top: shared.map_or_else(
+                || Arc::new(Mutex::new(Vec::new())),
+                |s| Arc::clone(&s.stats_top),
+            ),
+            last_stats_top: shared.map_or_else(
+                || Arc::new(Mutex::new(None)),
+                |s| Arc::clone(&s.last_stats_top),
+            ),
             stats_live_update: Arc::new(Mutex::new(None)),
-            stats_top_in_flight: Arc::new(AtomicBool::new(false)),
-            stats_top_cpu: Arc::new(Mutex::new(Vec::new())),
+            stats_top_in_flight: shared.map_or_else(
+                || Arc::new(AtomicBool::new(false)),
+                |s| Arc::clone(&s.stats_top_in_flight),
+            ),
+            stats_top_cpu: shared.map_or_else(
+                || Arc::new(Mutex::new(Vec::new())),
+                |s| Arc::clone(&s.stats_top_cpu),
+            ),
             stats_process_sort: StatsProcessSort::default(),
-            stats_cpu_baseline: Arc::new(Mutex::new(None)),
+            stats_cpu_baseline: shared.map_or_else(
+                || Arc::new(Mutex::new(None)),
+                |s| Arc::clone(&s.stats_cpu_baseline),
+            ),
             stats_island_seen: None,
+            ai_detail_seen: None,
             gpu_pct: 0,
             gpu_temp_c: None,
             gpu_engine_name: String::new(),
@@ -1088,12 +1166,16 @@ impl WidgetRuntime {
             bt_width: 78.0,
             prayer_width: 152.0,
             brightness_width: brightness_width_dips(settings.brightness_show_percent()),
-            brightness: Arc::new(brightness::BrightnessController::new()),
+            brightness: shared.map_or_else(
+                || Arc::new(brightness::BrightnessController::new()),
+                |s| Arc::clone(&s.brightness),
+            ),
             brightness_live_update: Arc::new(Mutex::new(None)),
             power_mode: Arc::new(Mutex::new(power_mode::PowerModeController::default())),
             power_mode_live_update: Arc::new(Mutex::new(None)),
             brightness_wheel_remainder: 0,
-            last_brightness_poll: Arc::default(),
+            last_brightness_poll: shared
+                .map_or_else(Arc::default, |s| Arc::clone(&s.last_brightness_poll)),
             net_down_history: VecDeque::new(),
             net_up_history: VecDeque::new(),
             flyout_samples_widget: None,
@@ -1117,17 +1199,17 @@ impl WidgetRuntime {
             countdown_remaining_secs: countdown_default_secs,
             countdown_duration_draft: None,
             countdown_duration_invalid: false,
-            focus: SharedFocusSession::default(),
-            awake: awake::AwakeController::default(),
+            focus,
+            awake,
             focus_running: false,
             focus_preset_mins: 25,
             focus_remaining_secs: 25 * 60,
             focus_completed: 0,
-            twitch: Arc::new(Mutex::new(telemetry::TwitchCache::default())),
-            kick: Arc::new(Mutex::new(telemetry::KickCache::default())),
-            kick_live_update: Arc::new(Mutex::new(None)),
-            weather: Arc::new(Mutex::new(telemetry::WeatherCache::default())),
-            weather_extra: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            twitch: shared.map_or_else(Arc::default, |s| Arc::clone(&s.twitch)),
+            kick: shared.map_or_else(Arc::default, |s| Arc::clone(&s.kick)),
+            kick_live_update: shared.map_or_else(Arc::default, |s| Arc::clone(&s.kick_live_update)),
+            weather: shared.map_or_else(Arc::default, |s| Arc::clone(&s.weather)),
+            weather_extra: shared.map_or_else(Arc::default, |s| Arc::clone(&s.weather_extra)),
             weather_extra_retry: std::collections::HashMap::new(),
             weather_last_city: String::new(),
             weather_fail_count: 0,
@@ -1136,46 +1218,67 @@ impl WidgetRuntime {
             weather_route: None,
             weather_route_sampled: false,
             weather_retry_at: None,
-            currency: Arc::new(Mutex::new(telemetry::CurrencyCache::default())),
-            currency_pairs: Arc::new(Mutex::new(telemetry::CurrencyPairCaches::default())),
-            crypto: Arc::new(Mutex::new(telemetry::CryptoCache::default())),
+            currency: shared.map_or_else(Arc::default, |s| Arc::clone(&s.currency)),
+            currency_pairs: shared.map_or_else(Arc::default, |s| Arc::clone(&s.currency_pairs)),
+            crypto: shared.map_or_else(Arc::default, |s| Arc::clone(&s.crypto)),
             converter_amount: 100.0,
             converter_base: 0,
-            stock_market: Arc::new(Mutex::new(telemetry::StockMarketCache::default())),
-            stock_market_extra: Arc::new(Mutex::new(telemetry::StockMarketCaches::default())),
-            git_status: Arc::new(Mutex::new(telemetry::GitStatusCache::default())),
+            stock_market: shared.map_or_else(Arc::default, |s| Arc::clone(&s.stock_market)),
+            stock_market_extra: shared
+                .map_or_else(Arc::default, |s| Arc::clone(&s.stock_market_extra)),
+            git_status: shared.map_or_else(Arc::default, |s| Arc::clone(&s.git_status)),
             git_status_extra: Vec::new(),
-            github_activity: Arc::new(Mutex::new(telemetry::GitHubActivityCache::default())),
+            github_activity: shared.map_or_else(Arc::default, |s| Arc::clone(&s.github_activity)),
             github_activity_extra: Vec::new(),
             github_activity_alert_repository: None,
             github_activity_alert_account: None,
             github_activity_alert_credential_revision: None,
             github_activity_alert_review_count: None,
-            email_activity: Arc::new(Mutex::new(telemetry::EmailActivityCache::default())),
-            prayer: std::sync::LazyLock::new(Default::default),
-            prayer_extra: std::sync::LazyLock::new(Default::default),
+            email_activity: shared.map_or_else(Arc::default, |s| Arc::clone(&s.email_activity)),
+            prayer: if shared.is_some() {
+                std::sync::LazyLock::new(|| {
+                    Arc::clone(std::sync::LazyLock::force(&shared_telemetry().prayer))
+                })
+            } else {
+                std::sync::LazyLock::new(Default::default)
+            },
+            prayer_extra: if shared.is_some() {
+                std::sync::LazyLock::new(|| {
+                    Arc::clone(std::sync::LazyLock::force(&shared_telemetry().prayer_extra))
+                })
+            } else {
+                std::sync::LazyLock::new(Default::default)
+            },
             prayer_extra_retry: std::collections::HashMap::new(),
             prayer_live_update: std::sync::LazyLock::new(Default::default),
             prayer_last_key: None,
             pending_prayer_reminder: None,
             prayer_retry_at: None,
-            markets: std::sync::LazyLock::new(Default::default),
+            markets: if shared.is_some() {
+                std::sync::LazyLock::new(|| {
+                    Arc::clone(std::sync::LazyLock::force(&shared_telemetry().markets))
+                })
+            } else {
+                std::sync::LazyLock::new(Default::default)
+            },
             markets_live_update: std::sync::LazyLock::new(Default::default),
-            bt_battery: Arc::new(Mutex::new(telemetry::BluetoothBatteryCache::default())),
+            bt_battery: shared.map_or_else(Arc::default, |s| Arc::clone(&s.bt_battery)),
             bt_summary_pairs: Mutex::new(None),
-            wb_generation: Arc::new(AtomicU64::new(0)),
-            wb_queue: Arc::new(Mutex::new(WirelessRefreshQueue::default())),
-            wb_live_update: Arc::new(Mutex::new(None)),
-            last_wb_poll: Arc::default(),
+            wb_generation: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_generation)),
+            wb_queue: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_queue)),
+            last_wb_poll: shared.map_or_else(Arc::default, |s| Arc::clone(&s.last_wb_poll)),
+            wb_live_update: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_live_update)),
             notified_low_bt: HashSet::new(),
-            net_shared: None,
-            ai_usage: Arc::new(Mutex::new(telemetry::AiUsageCache::default())),
-            social: Arc::new(Mutex::new(telemetry::SocialCache::default())),
-            ai_full: Arc::new(Mutex::new(HashMap::new())),
-            ai_full_in_flight: Arc::new(Mutex::new(AiFullFlightState::default())),
-            ai_full_retry_at: Arc::new(Mutex::new(HashMap::new())),
-            analytics: Arc::new(Mutex::new(telemetry::AnalyticsCache::default())),
-            analytics_live_update: Arc::new(Mutex::new(None)),
+            net_shared: shared.map(|s| Arc::clone(&s.net)),
+            ai_usage: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_usage)),
+            social: shared.map_or_else(Arc::default, |s| Arc::clone(&s.social)),
+            ai_full: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_full)),
+            ai_full_in_flight: shared
+                .map_or_else(Arc::default, |s| Arc::clone(&s.ai_full_in_flight)),
+            ai_full_retry_at: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_full_retry_at)),
+            analytics: shared.map_or_else(Arc::default, |s| Arc::clone(&s.analytics)),
+            analytics_live_update: shared
+                .map_or_else(Arc::default, |s| Arc::clone(&s.analytics_live_update)),
             media_session: initial_media_session(),
             media_palette: Mutex::new(media_ambient::AmbientPaletteCache::default()),
             media_timeline: MediaTimeline::default(),
@@ -1184,16 +1287,23 @@ impl WidgetRuntime {
             media_seek: telemetry::SeekCoalescer::default(),
             last_media_session_identity: String::new(),
             timeline_epoch: Instant::now(),
-            poll_snapshot: WidgetPollSnapshot::default(),
+            poll_snapshot: shared.map_or_else(Arc::default, |s| Arc::clone(&s.poll_snapshot)),
+            poll_snapshot_shared: shared.is_some(),
+            stats_shared: shared.is_some(),
+            clock_sample: telemetry::TtlMemo::new(CLOCK_SAMPLE_TTL),
+            battery_sample: telemetry::TtlMemo::new(BATTERY_SAMPLE_TTL),
             local_widget_store: Mutex::new(super::local_widgets::LocalWidgetStore::default()),
             reminders: super::reminders::ReminderService::default(),
-            system_info: Arc::new(Mutex::new(None)),
-            system_info_loading: Arc::new(AtomicBool::new(false)),
+            system_info: shared.map_or_else(Arc::default, |s| Arc::clone(&s.system_info)),
+            system_info_loading: shared
+                .map_or_else(Arc::default, |s| Arc::clone(&s.system_info_loading)),
             shutdown_timer: super::shutdown_timer::ShutdownTimer::default(),
             sticky_notes: super::sticky_notes::NoteService::default(),
             net_monitor: NetMonitorClient::default(),
             hover: WidgetHoverCoordinator::new(),
-            night_light_on: telemetry::read_night_light().unwrap_or(false),
+            // Read lazily by `tick()` only when `quicksettings` is enabled so startup
+            // never hits the registry for an unused widget.
+            night_light_on: false,
             wifi_on: false,
             bluetooth_on: false,
             radio_loading: true,
@@ -1207,25 +1317,39 @@ impl WidgetRuntime {
             keyboard_override: None,
             keyboard_target_hwnd: None,
             last_tick: Instant::now(),
+            startup_at: Instant::now(),
             tick_debt_secs: 0.0,
-            last_poll: None,
+            defer_remote_fetch: false,
+            poll_deadlines: crate::poll_deadlines::PollDeadlines::default(),
+            force_poll: false,
+            remote_fetch_paused: false,
             last_night_light_check: None,
             tooltip_text: None,
-            ai_detected_cache: HashMap::new(),
+            ai_detected_cache: std::cell::RefCell::new(HashMap::new()),
             audio_detail_cache: None,
             keyboard_layouts_cache: None,
             lyrics: None,
+            shared_lyrics: shared.map(|s| Arc::clone(&s.lyrics)),
             worldclock_active_id: None,
             release_mask: None,
             release_fingerprint: None,
-            timer_sync: TimerSync::default(),
+            timer_sync,
             screen_time: crate::screen_time::shared_screen_time(),
             screen_time_live_update: Arc::new(Mutex::new(None)),
             screen_time_icons: Arc::default(),
             screen_time_icon_rev: Arc::new(AtomicU64::new(0)),
             screen_time_last_check: None,
             screen_time_chip: Mutex::default(),
+        };
+        if shared.is_some() {
+            runtime.sync_focus_mirrors();
+            // Seed the mirrors from live shared state only; the first dock keeps its
+            // settings-derived countdown default until it advances the clock.
+            if let Some(timers) = timers_seed {
+                runtime.apply_timers(timers);
+            }
         }
+        runtime
     }
 
     pub fn sync_countdown_default(&mut self, settings: &DockSettings) {
@@ -1361,11 +1485,11 @@ pub struct IslandFileTile {
 /// FileDrop-specific expanded Dynamic Island card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IslandFileDropDetail {
-    pub title: String,
+    pub title: &'static str,
     pub count_label: String,
-    pub clear_label: String,
-    pub drop_hint: String,
-    pub empty_label: String,
+    pub clear_label: &'static str,
+    pub drop_hint: &'static str,
+    pub empty_label: &'static str,
     pub files: Vec<IslandFileTile>,
 }
 
@@ -1388,11 +1512,11 @@ pub struct IslandKeyboardDetail {
 /// Screenshot-specific expanded Dynamic Island card (3 clean modes + compact last-capture row).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IslandScreenshotDetail {
-    pub title: String,
-    pub modes: [String; 3],
+    pub title: &'static str,
+    pub modes: [&'static str; 3],
     pub last_filename: Option<String>,
-    pub copy_label: String,
-    pub folder_label: String,
+    pub copy_label: &'static str,
+    pub folder_label: &'static str,
 }
 
 /// Expanded Dynamic Island detail data for Pack 7 widgets.

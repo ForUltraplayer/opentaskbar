@@ -122,7 +122,7 @@ impl SettingsView {
         providers.push((
             "WidgetCategoryDeveloper",
             "github",
-            loc::t("SearchLabelGitHub"),
+            loc::t(loc::Key::SearchLabelGitHub).to_owned(),
         ));
         for widget in widgets::telemetry::DeveloperWidget::ALL {
             if matches!(
@@ -163,7 +163,8 @@ impl SettingsView {
         let selected = providers
             .iter()
             .find(|(_, id, _)| *id == self.selected_account_provider)
-            .unwrap_or(&providers[1]);
+            .cloned()
+            .unwrap_or_else(|| providers[1].clone());
         let is_dark = self.resolve_is_dark();
         let choices = div().w_full().flex().flex_col().gap(px(4.0)).children(
             providers
@@ -171,8 +172,10 @@ impl SettingsView {
                 .enumerate()
                 .map(|(index, (category, id, name))| {
                     let header = (index == 0 || providers[index - 1].0 != *category).then(|| {
+                        let rtl = opentaskbar_ui::direction::direction().is_rtl();
                         div()
-                            .pl(px(9.0))
+                            .when(!rtl, |d| d.pl(px(9.0)))
+                            .when(rtl, |d| d.pr(px(9.0)))
                             .pt(px(if index == 0 { 0.0 } else { 16.0 }))
                             .pb(px(6.0))
                             .text_size(px(fonts::scaled_role_size(
@@ -180,7 +183,7 @@ impl SettingsView {
                             )))
                             .text_color(rgba(t.text_secondary))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(loc::t(category))
+                            .child(loc::t(*category))
                     });
                     let provider_id = *id;
                     let active = selected.1 == provider_id;

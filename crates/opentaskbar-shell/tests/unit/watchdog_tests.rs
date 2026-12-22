@@ -172,11 +172,12 @@ fn store_watchdog_uses_packaged_side_by_side_binary_only() {
 #[test]
 fn heartbeat_thread_pulses_until_stopped() {
     let heartbeat = test_event("heartbeat", false);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = HeartbeatStop::default();
     let thread = spawn_heartbeat(
         heartbeat.clone(),
-        Arc::clone(&stop),
+        stop.clone(),
         Duration::from_millis(20),
+        None,
     )
     .expect("heartbeat thread must spawn");
 
@@ -186,11 +187,52 @@ fn heartbeat_thread_pulses_until_stopped() {
     );
     // Auto-reset: the C watchdog's timeout loop sees a fresh pulse each time.
     assert!(!is_signalled(&heartbeat), "pulse was consumed by the wait");
-    stop.store(true, Ordering::Relaxed);
+    stop.request();
     thread.join().expect("heartbeat thread must stop cleanly");
 
     thread::sleep(Duration::from_millis(80));
     assert!(!is_signalled(&heartbeat), "no pulse after stop");
+}
+
+#[test]
+fn heartbeat_requires_a_fresh_ui_tick() {
+    let heartbeat = test_event("ui-heartbeat", false);
+    let stop = HeartbeatStop::default();
+    let ui_pulse = Arc::new(AtomicBool::new(false));
+    let thread = spawn_heartbeat(
+        heartbeat.clone(),
+        stop.clone(),
+        Duration::from_millis(10),
+        Some(Arc::clone(&ui_pulse)),
+    )
+    .expect("heartbeat thread must spawn");
+    assert!(!wait_signalled(&heartbeat, Duration::from_millis(50)));
+    ui_pulse.store(true, Ordering::Release);
+    assert!(wait_signalled(&heartbeat, Duration::from_secs(5)));
+    assert!(!wait_signalled(&heartbeat, Duration::from_millis(50)));
+    stop.request();
+    thread.join().expect("heartbeat thread must stop");
+}
+
+#[test]
+fn heartbeat_wakes_immediately_on_stop() {
+    let heartbeat = test_event("fast-stop-hb", false);
+    let stop = HeartbeatStop::default();
+    let thread = spawn_heartbeat(
+        heartbeat.clone(),
+        stop.clone(),
+        Duration::from_secs(10),
+        None,
+    )
+    .expect("heartbeat thread must spawn");
+    assert!(wait_signalled(&heartbeat, Duration::from_secs(5)));
+    let started = Instant::now();
+    stop.request();
+    thread.join().expect("heartbeat thread must stop quickly");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "condvar stop must wake heartbeat without sleeping out the 10 s interval"
+    );
 }
 
 /// A briefly-lived real child (`ping -n 5` ≈ 4 s) used where a test needs a
@@ -221,23 +263,26 @@ fn exited_child() -> Child {
 fn clean_exit_stops_heartbeat_before_signalling() {
     let heartbeat = test_event("clean-hb", false);
     let clean_exit = test_event("clean-exit", true);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = HeartbeatStop::default();
     let thread = spawn_heartbeat(
         heartbeat.clone(),
-        Arc::clone(&stop),
+        stop.clone(),
         Duration::from_millis(20),
+        None,
     );
     let mut state = WatchdogState {
         clean_exit: clean_exit.clone(),
-        heartbeat,
-        stop: Arc::clone(&stop),
+        final_exit: test_event("stop-final", true),
+        _heartbeat: heartbeat,
+        ui_pulse: Arc::new(AtomicBool::new(true)),
+        stop: stop.clone(),
         pulse_thread: thread,
         child: None,
     };
 
     assert!(!is_signalled(&clean_exit));
     assert!(stop_heartbeat_and_signal(&mut state));
-    assert!(stop.load(Ordering::Relaxed), "heartbeat stop flag set");
+    assert!(stop.is_stopped(), "heartbeat stop flag set");
     assert!(state.pulse_thread.is_none(), "thread joined and taken");
     assert!(is_signalled(&clean_exit), "clean-exit event signalled");
 }
@@ -249,17 +294,20 @@ fn clean_exit_signal_waits_for_verified_restore() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let clean_exit = test_event("gate-clean", true);
     let heartbeat = test_event("gate-heartbeat", false);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = HeartbeatStop::default();
     let pulse_thread = spawn_heartbeat(
         heartbeat.clone(),
-        Arc::clone(&stop),
+        stop.clone(),
         Duration::from_millis(20),
+        None,
     );
     *WATCHDOG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WatchdogState {
         clean_exit: clean_exit.clone(),
-        heartbeat,
+        final_exit: test_event("gate-final", true),
+        _heartbeat: heartbeat,
+        ui_pulse: Arc::new(AtomicBool::new(true)),
         stop,
         pulse_thread,
         child: Some(live_child()),
@@ -289,6 +337,35 @@ fn clean_exit_signal_waits_for_verified_restore() {
 }
 
 #[test]
+fn final_exit_hands_recovery_to_the_watchdog_after_process_exit() {
+    let _serial = GATE_SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let clean_exit = test_event("final-clean", true);
+    let final_exit = test_event("final-handoff", true);
+    *WATCHDOG
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WatchdogState {
+        clean_exit: clean_exit.clone(),
+        final_exit: final_exit.clone(),
+        _heartbeat: test_event("final-heartbeat", false),
+        ui_pulse: Arc::new(AtomicBool::new(true)),
+        stop: HeartbeatStop::default(),
+        pulse_thread: None,
+        child: None,
+    });
+    set_restore_verified(false);
+    notify_final_exit();
+    assert!(!is_signalled(&final_exit));
+    assert!(!is_signalled(&clean_exit));
+    set_restore_verified(true);
+    notify_final_exit();
+    assert!(is_signalled(&final_exit));
+    assert!(is_signalled(&clean_exit));
+    set_restore_verified(false);
+}
+
+#[test]
 fn dead_child_or_dead_pulse_is_not_armed() {
     // Regression: `is_armed()` used to be a bare `slot.is_some()`, so a slot
     // whose C watchdog process had died (or whose pulse thread never ran —
@@ -301,12 +378,14 @@ fn dead_child_or_dead_pulse_is_not_armed() {
 
     // Running child + running pulse: live.
     let heartbeat = test_event("live-hb", false);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = HeartbeatStop::default();
     let mut live = WatchdogState {
         clean_exit: test_event("live-clean", true),
-        heartbeat: heartbeat.clone(),
-        stop: Arc::clone(&stop),
-        pulse_thread: spawn_heartbeat(heartbeat, Arc::clone(&stop), Duration::from_millis(20)),
+        final_exit: test_event("live-final", true),
+        _heartbeat: heartbeat.clone(),
+        ui_pulse: Arc::new(AtomicBool::new(true)),
+        stop: stop.clone(),
+        pulse_thread: spawn_heartbeat(heartbeat, stop.clone(), Duration::from_millis(20), None),
         child: Some(live_child()),
     };
     assert!(watchdog_state_is_live(&mut live), "both halves running");
@@ -315,8 +394,10 @@ fn dead_child_or_dead_pulse_is_not_armed() {
     // Running child + finished pulse thread: not live.
     let mut dead_pulse = WatchdogState {
         clean_exit: test_event("deadpulse-clean", true),
-        heartbeat: test_event("deadpulse-hb", false),
-        stop: Arc::new(AtomicBool::new(false)),
+        final_exit: test_event("deadpulse-final", true),
+        _heartbeat: test_event("deadpulse-hb", false),
+        ui_pulse: Arc::new(AtomicBool::new(true)),
+        stop: HeartbeatStop::default(),
         pulse_thread: Some(thread::spawn(|| {})),
         child: Some(live_child()),
     };
@@ -333,16 +414,18 @@ fn dead_child_or_dead_pulse_is_not_armed() {
     // Exited child + running pulse, installed in the real slot: not armed,
     // and discarding the stale slot leaves nothing armed behind.
     let heartbeat = test_event("deadchild-hb", false);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = HeartbeatStop::default();
     {
         let mut slot = WATCHDOG
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *slot = Some(WatchdogState {
             clean_exit: test_event("deadchild-clean", true),
-            heartbeat: heartbeat.clone(),
-            stop: Arc::clone(&stop),
-            pulse_thread: spawn_heartbeat(heartbeat, Arc::clone(&stop), Duration::from_millis(20)),
+            final_exit: test_event("deadchild-final", true),
+            _heartbeat: heartbeat.clone(),
+            ui_pulse: Arc::new(AtomicBool::new(true)),
+            stop: stop.clone(),
+            pulse_thread: spawn_heartbeat(heartbeat, stop.clone(), Duration::from_millis(20), None),
             child: Some(exited_child()),
         });
     }
@@ -381,9 +464,9 @@ fn heartbeat_loop_gives_up_on_a_broken_event_handle() {
         raw: std::ptr::null_mut(),
         _owner: Arc::new(EventOwner::new(std::ptr::null_mut())),
     };
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = HeartbeatStop::default();
     let thread = thread::spawn(move || {
-        heartbeat_loop(broken, stop, Duration::from_millis(1));
+        heartbeat_loop(broken, stop, Duration::from_millis(1), None);
     });
     thread
         .join()
@@ -394,7 +477,7 @@ fn heartbeat_loop_gives_up_on_a_broken_event_handle() {
 fn native_watchdog_restores_a_hidden_taskbar_without_a_journal() {
     let source = include_str!("../../../../tools/watchdog/watchdog.c");
     let restore = source
-        .split("static void RestoreNativeTaskbars")
+        .split("static BOOL RestoreNativeTaskbars")
         .nth(1)
         .expect("RestoreNativeTaskbars must exist");
     let fallback = restore
@@ -411,4 +494,153 @@ fn native_watchdog_restores_a_hidden_taskbar_without_a_journal() {
     // The restore loop (ABM_SETSTATE + SW_SHOW) runs after the fallback.
     let show = restore.find("ShowWindow(hPrimary, SW_SHOW)").unwrap();
     assert!(restore.find("if (!journalLoaded)").unwrap() < show);
+}
+
+/// A stand-in for a verified image: the preparation state machine only owns
+/// and hands the handle around, so an ordinary open file is enough.
+fn test_image(tag: &str) -> WatchdogImage {
+    let path = std::env::temp_dir().join(format!(
+        "ot-watchdog-preparation-{tag}-{}.exe",
+        TEST_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .expect("temp image file must be creatable");
+    WatchdogImage {
+        path,
+        _handle: handle,
+        _directory_guards: Vec::new(),
+    }
+}
+
+/// Blocks until the shared gate is opened; stands in for the slow image
+/// preparation so tests can observe the `Preparing` phase deterministically.
+fn wait_until_released(gate: &(Mutex<bool>, Condvar)) {
+    let (lock, condvar) = gate;
+    let mut released = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while !*released {
+        released = condvar
+            .wait(released)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+    drop(released);
+}
+
+fn release(gate: &(Mutex<bool>, Condvar)) {
+    let (lock, condvar) = gate;
+    *lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    condvar.notify_all();
+}
+
+#[test]
+fn preparation_is_single_flight_and_take_joins_it() {
+    let preparation = Arc::new(Preparation::new());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let work = |tag: &'static str| {
+        let runs = Arc::clone(&runs);
+        let gate = Arc::clone(&gate);
+        let started = started_tx.clone();
+        move || {
+            runs.fetch_add(1, Ordering::SeqCst);
+            let _ = started.send(());
+            wait_until_released(&gate);
+            Some(test_image(tag))
+        }
+    };
+    preparation.start(work("first"));
+    // A second request (second monitor, re-arm, another thread) joins the
+    // in-flight preparation instead of duplicating it.
+    preparation.start(work("second"));
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("preparation worker must start");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "only one preparation may run"
+    );
+
+    // `take` waits for the worker instead of returning early.
+    let taker = Arc::clone(&preparation);
+    let handle = thread::spawn(move || taker.take());
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        !handle.is_finished(),
+        "take must join the in-flight preparation"
+    );
+    release(&gate);
+    let image = handle
+        .join()
+        .expect("taker thread must finish")
+        .expect("prepared image");
+    let path = image.path.clone();
+    drop(image);
+    assert!(
+        preparation.take().is_none(),
+        "the image is handed out exactly once"
+    );
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn preparation_failure_yields_no_image_and_a_later_attempt_retries() {
+    let preparation = Preparation::new();
+    preparation.start(|| None);
+    assert!(
+        preparation.take().is_none(),
+        "a failed preparation yields no image and arm() falls back"
+    );
+    // A failed attempt must not block a later one.
+    preparation.start(|| Some(test_image("retry")));
+    preparation.wait_settled();
+    // A repeated request must keep the prepared image, not replace it.
+    preparation.start(|| panic!("a prepared image must not be prepared again"));
+    let image = preparation
+        .take()
+        .expect("the retained image must be handed out");
+    let path = image.path.clone();
+    drop(image);
+    let _ = fs::remove_file(path);
+    assert!(
+        preparation.take().is_none(),
+        "nothing else is prepared after the image was consumed"
+    );
+}
+
+#[test]
+fn cancel_discards_ready_and_in_flight_images() {
+    // A ready image is dropped and never handed out.
+    let preparation = Preparation::new();
+    preparation.start(|| Some(test_image("cancel-ready")));
+    preparation.wait_settled();
+    preparation.cancel();
+    assert!(
+        preparation.take().is_none(),
+        "a cancelled image must not be handed out"
+    );
+
+    // An in-flight worker discards its result when it was cancelled.
+    let preparation = Preparation::new();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_gate = Arc::clone(&gate);
+    preparation.start(move || {
+        wait_until_released(&worker_gate);
+        Some(test_image("cancel-in-flight"))
+    });
+    preparation.cancel();
+    release(&gate);
+    assert!(
+        preparation.take().is_none(),
+        "a cancelled in-flight result must be discarded"
+    );
 }

@@ -84,7 +84,7 @@ Liever niets installeren? Download [`OpenTaskbar-x64.exe`](https://github.com/al
 
 Je hebt Windows 10 (versie 2004 of nieuwer) of Windows 11 nodig. Zie [Installeren](docs/guides/installing.md) voor taaltransforms, stille implementatie en pakketbeheerdernotities.
 
-Om de taal of het uiterlijk te wijzigen, open **Instellingen → Uiterlijk**. Er zijn 15 talen, waaronder Traditioneel Chinees (Taiwan); zie [Talen](docs/guides/localization.md).
+Om de taal of het uiterlijk te wijzigen, open **Instellingen → Uiterlijk**. Er zijn 25 talen, waaronder Traditioneel Chinees (Taiwan); zie [Talen](docs/guides/localization.md).
 
 ## Privacy en licentie
 

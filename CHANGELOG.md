@@ -6,6 +6,12 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### Windows taskbar recovery
+
+- Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.
+- Retain recovery state through failed shell operations and recheck it after final process exit.
+- Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
+
 ### Dock interaction
 
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
@@ -19,6 +25,12 @@ gated against it by `cargo xtask gate version`.
 - Preserve per-monitor fullscreen suppression while using the custom Alt+Tab switcher, and keep the switcher open when a window closes.
 - Improve AppBar monitor geometry and use a bounded, process-scoped placement fallback for newly launched windows when the Shell ignores the monitor hint.
 - Align the secondary Dock's bottom reservation with the painted pill and report per-monitor maximized frames and DPI separately from Dock scaling.
+
+### Performance
+
+- Fewer idle wakeups and less polled work by coalescing polls, parking workers and reusing handles across the dock, shell, widgets and platform layers: no idle CPU regression measured against master (p50 unchanged) and fewer worker threads.
+- Screen Time, widget flyouts and the Dynamic Island reuse cached layout, text and icon work instead of redoing it per frame.
+- The dock starts faster in warm runs (ready 0.44-0.66 s vs 0.62-0.89 s in the balanced measurement).
 
 ## 0.3.6-stable
 

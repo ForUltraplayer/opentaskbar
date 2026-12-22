@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn failed_appbar_removal_keeps_the_owner_for_a_later_attempt() {
+    let registration = AtomicUsize::new(42);
+    assert!(!remove_registration(&registration, |hwnd| {
+        assert_eq!(hwnd, 42);
+        false
+    }));
+    assert_eq!(registration.load(Ordering::SeqCst), 42);
+    assert!(remove_registration(&registration, |hwnd| hwnd == 42));
+    assert_eq!(registration.load(Ordering::SeqCst), 0);
+    assert!(remove_registration(&registration, |_| unreachable!()));
+}
+
+#[test]
+fn failed_removal_does_not_overwrite_a_newer_owner() {
+    let registration = AtomicUsize::new(42);
+    assert!(!remove_registration(&registration, |_| {
+        registration.store(73, Ordering::SeqCst);
+        false
+    }));
+    assert_eq!(registration.load(Ordering::SeqCst), 73);
+}
+
+#[test]
 fn native_taskbar_height_is_normalized_to_logical_dips() {
     assert_eq!(taskbar_height_dips(72, 144), Some(48.0));
     assert_eq!(taskbar_height_dips(48, 96), Some(48.0));
@@ -312,7 +335,10 @@ fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
 fn a_session_baseline_beats_the_dock_own_auto_hide() {
     // The dock's ABS_AUTOHIDE (1) seen on a visible tray must not replace the
     // normal taskbar (0) this session recorded when it started.
-    assert_eq!(restore_target(Some(0), 1), 0);
-    assert_eq!(restore_target(Some(3), 0), 3);
-    assert_eq!(restore_target(None, 1), 1);
+    assert_eq!(restore_target(Some(0), Some(1), Some(1), true), Some(0));
+    assert_eq!(restore_target(Some(3), Some(0), None, false), Some(3));
+    assert_eq!(restore_target(None, Some(1), None, true), Some(1));
+    assert_eq!(restore_target(None, Some(1), Some(0), true), Some(0));
+    assert_eq!(restore_target(None, Some(1), Some(0), false), Some(1));
+    assert_eq!(restore_target(None, None, None, true), None);
 }

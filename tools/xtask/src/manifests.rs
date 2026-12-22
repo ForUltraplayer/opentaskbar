@@ -9,6 +9,14 @@ use serde_json::Value;
 
 use crate::{repo_path, version};
 
+pub(crate) const WINGET_SCHEMA_VERSION: &str = "1.10.0";
+
+pub(crate) fn winget_schema_header(kind: &str) -> String {
+    format!(
+        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{WINGET_SCHEMA_VERSION}.schema.json"
+    )
+}
+
 fn read_lines(path: &Path) -> Result<Vec<String>, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
@@ -118,6 +126,17 @@ pub fn run(tag: Option<String>, output_dir: Option<String>) -> Result<String, Ve
     };
 
     let mut failures = Vec::new();
+    for (lines, kind) in [
+        (&installer_lines, "installer"),
+        (&default_lines, "defaultLocale"),
+        (&version_lines, "version"),
+    ] {
+        if lines.first() != Some(&winget_schema_header(kind)) {
+            failures.push(format!(
+                "winget {kind} has a missing or incorrect schema header."
+            ));
+        }
+    }
     let single = |lines: &[String], prefix: &str, expected: &str, message: &str| {
         let found = values(lines, prefix);
         if found.len() != 1 || found[0] != expected {
@@ -145,7 +164,7 @@ pub fn run(tag: Option<String>, output_dir: Option<String>) -> Result<String, Ve
     if let Some(error) = single(
         &installer_lines,
         "ManifestVersion:",
-        "1.10.0",
+        WINGET_SCHEMA_VERSION,
         "winget ManifestVersion must be 1.10.0.",
     ) {
         failures.push(error);
@@ -163,7 +182,7 @@ pub fn run(tag: Option<String>, output_dir: Option<String>) -> Result<String, Ve
             "PackageIdentifier: OpenTaskbar.OpenTaskbar",
             package_version.as_str(),
             &format!("ManifestType: {kind}"),
-            "ManifestVersion: 1.10.0",
+            &format!("ManifestVersion: {WINGET_SCHEMA_VERSION}"),
             extra,
         ] {
             if !contains_line(lines, required) {

@@ -328,7 +328,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 .and_then(|p| full_num(p, "percent_remaining"))
                 .map(|rem| ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32)?;
             out.used = used;
-            out.label = loc::t("AiUsageMonthly");
+            out.label = loc::t(loc::Key::AiUsageMonthly).to_owned();
             let raw_reset = full_str(&root, "quota_reset_date_utc")
                 .or_else(|| full_str(&root, "quota_reset_date"));
             let ms = parse_reset_ms(raw_reset.as_deref());
@@ -344,7 +344,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             let data = full_obj(&root, "data")?;
             let balance = full_num(data, "available_balance")?;
             out.credits = Some(balance);
-            out.label = loc::t("AiUsageBalance");
+            out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
             out.plan = Some(format!("${balance:.2}"));
             out.limit_reached = balance <= 0.0;
             out.used = f32::from(out.limit_reached);
@@ -354,7 +354,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             ] {
                 if let Some(value) = full_num(data, key) {
                     out.balance_rows
-                        .push((loc::t(label), format!("${value:.2}")));
+                        .push((loc::t(label).to_owned(), format!("${value:.2}")));
                 }
             }
         }
@@ -362,12 +362,14 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             let included = &root["included"];
             let purchased = full_num(&root["purchased"], "balance_usd");
             if let Some(value) = purchased {
-                out.balance_rows
-                    .push((loc::t("AiUsagePurchased"), format!("${value:.2}")));
+                out.balance_rows.push((
+                    loc::t(loc::Key::AiUsagePurchased).to_owned(),
+                    format!("${value:.2}"),
+                ));
             }
             if let Some(balance) = full_num(included, "balance_usd") {
                 out.credits = Some(balance);
-                out.label = loc::t("AiUsageBalance");
+                out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
                 out.plan = Some(format!("${balance:.2}"));
                 out.credit_ratio = full_num(included, "allowance_usd")
                     .filter(|v| *v > 0.0)
@@ -426,7 +428,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 .or_else(|| full_str(info, "total_balance")?.parse::<f64>().ok())?;
             let currency = full_str(info, "currency").unwrap_or_else(|| "USD".to_owned());
             out.used = if balance <= 0.0 { 1.0 } else { 0.0 };
-            out.label = loc::t("AiUsageBalance");
+            out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
             out.credits = Some(balance);
             out.plan = Some(format!("{balance:.2} {currency}"));
             out.reset_text = "—".to_owned();
@@ -442,7 +444,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             } else {
                 0.0
             };
-            out.label = loc::t("AiUsageCreditsLabel");
+            out.label = loc::t(loc::Key::AiUsageCreditsLabel).to_owned();
             out.credits = Some(remaining);
             out.plan = Some(format!("${remaining:.2}"));
             out.reset_text = "—".to_owned();
@@ -487,7 +489,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 || (period_hint.as_deref() != Some("INCLUDED_USAGE_PERIOD_MONTHLY")
                     && seconds.is_some_and(|s| (5 * 86_400..=9 * 86_400).contains(&s)));
             if weekly {
-                out.label = loc::t("AiUsageWeeklyShort").clone();
+                out.label = loc::t(loc::Key::AiUsageWeeklyShort).to_owned().clone();
             }
             let auto = full_num(usage, "autoPercentUsed");
             let api = full_num(usage, "apiPercentUsed");
@@ -496,7 +498,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             {
                 if let Some(a) = auto {
                     out.breakdown.push(AiUsageShare {
-                        name: loc::t("Automatic").clone(),
+                        name: loc::t(loc::Key::Automatic).to_owned().clone(),
                         used: (a / 100.0).clamp(0.0, 1.0) as f32,
                     });
                 }
@@ -516,7 +518,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 &["used", "usedPercent", "utilization", "used_percent"],
             )?;
             out.used = used;
-            out.label = loc::t("AiUsageSessionShort").clone();
+            out.label = loc::t(loc::Key::AiUsageSessionShort).to_owned().clone();
             out.limit_reached = used >= 1.0 || full_bool(&root, "limit_reached");
         }
     }

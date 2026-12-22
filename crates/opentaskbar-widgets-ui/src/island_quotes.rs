@@ -88,13 +88,13 @@ impl WidgetRuntime {
         };
         let spec = IslandDetailSpec {
             widget_id: "markets".to_owned(),
-            title: loc::t("WidgetMarkets"),
+            title: loc::t(loc::Key::WidgetMarkets).to_owned(),
             headline: "—".to_owned(),
-            subtitle: loc::t(status),
+            subtitle: loc::t(status).to_owned(),
             rows: Vec::new(),
             actions: vec![Self::island_detail_action(
                 "refresh",
-                loc::t("AiUsageRefresh"),
+                loc::t(loc::Key::AiUsageRefresh),
                 true,
             )],
             has_full_flyout: true,
@@ -123,7 +123,10 @@ impl WidgetRuntime {
                     let display = self.stock_market_widget_display(&widget_id, settings, false);
                     rows.push(QuoteRow::new(display.symbol, display.price, display.change));
                 }
-                (loc::t("WidgetMarkets"), loc::t(primary_display.status_key))
+                (
+                    loc::t(loc::Key::WidgetMarkets),
+                    std::borrow::Cow::Borrowed(loc::t(primary_display.status_key)),
+                )
             }
             "crypto" => {
                 let display = crypto_display_from_shared(&self.crypto, settings);
@@ -144,9 +147,12 @@ impl WidgetRuntime {
                 let subtitle = if display.stale || display.price.is_none() {
                     loc::t(display.status_key)
                 } else {
-                    loc::t("CryptoPeriodDay")
+                    loc::t(loc::Key::CryptoPeriodDay)
                 };
-                (loc::t("WidgetCrypto"), subtitle)
+                (
+                    loc::t(loc::Key::WidgetCrypto),
+                    std::borrow::Cow::Borrowed(subtitle),
+                )
             }
             "currency" => {
                 let cache = self
@@ -189,19 +195,20 @@ impl WidgetRuntime {
                     let amount = currency::format_decimal(self.converter_amount, 4, 0);
                     let result = currency::format_decimal(self.converter_amount * rate, 2, 2);
                     actions.push(Self::island_detail_action("amount", amount, false));
-                    actions.push(Self::island_detail_action("unit", base, false));
+                    actions.push(Self::island_detail_action("unit", base.to_owned(), false));
                     conversion = format!("{result} {quote}");
                 } else {
                     rows.push(QuoteRow::new(display.pair, None, None));
                 }
                 (
-                    loc::t("WidgetCurrency"),
+                    loc::t(loc::Key::WidgetCurrency),
                     if display.stale {
-                        loc::t(display.status_key)
+                        std::borrow::Cow::Borrowed(loc::t(display.status_key))
                     } else {
-                        display
-                            .published_on
-                            .unwrap_or_else(|| loc::t(display.status_key))
+                        display.published_on.map_or_else(
+                            || std::borrow::Cow::Borrowed(loc::t(display.status_key)),
+                            std::borrow::Cow::Owned,
+                        )
                     },
                 )
             }
@@ -210,7 +217,7 @@ impl WidgetRuntime {
         Some((
             IslandDetailSpec {
                 widget_id: id.into(),
-                title,
+                title: title.to_owned(),
                 headline: if conversion.is_empty() {
                     // No conversion result yet (markets/crypto always, and
                     // currency before the first rates snapshot): keep the
@@ -219,7 +226,7 @@ impl WidgetRuntime {
                 } else {
                     conversion
                 },
-                subtitle,
+                subtitle: subtitle.into_owned(),
                 rows: Vec::new(),
                 actions,
                 // Currency has no flyout to open; markets, stocks and crypto keep theirs.

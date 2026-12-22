@@ -572,15 +572,15 @@ mod widget_card_icon_tests {
     fn every_builtin_catalog_widget_resolves_a_specific_icon() {
         let settings = DockSettings::default();
         for w in widgets::registry::BUILTINS.iter().filter(|w| w.catalog) {
-            let icon = default_widget_card_icon(w.id);
-            if let Some(brand) = opentaskbar_design::brand_paths::brand_path_data(w.id) {
+            let icon = default_widget_card_icon(w.id.as_ref());
+            if let Some(brand) = opentaskbar_design::brand_paths::brand_path_data(w.id.as_ref()) {
                 assert!(
                     matches!(&icon, WidgetIcon::PathData(data) if data == brand),
                     "AI widget `{}` must use its brand path",
                     w.id
                 );
                 assert!(
-                    brand_logo(w.id).is_some(),
+                    brand_logo(w.id.as_ref()).is_some(),
                     "AI widget `{}` must parse its brand logo",
                     w.id
                 );
@@ -609,7 +609,8 @@ mod widget_card_icon_tests {
                 );
             }
 
-            let resolved = widgets::widget_icons::resolve_widget_icon(w.id, &settings, icon);
+            let resolved =
+                widgets::widget_icons::resolve_widget_icon(w.id.as_ref(), &settings, icon);
             assert!(matches!(
                 resolved,
                 WidgetIcon::PathData(_)

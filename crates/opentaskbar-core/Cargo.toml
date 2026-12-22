@@ -13,7 +13,13 @@ workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+unicode-bidi.workspace = true
 unicode-normalization.workspace = true
+unicode-segmentation.workspace = true
+
+[build-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

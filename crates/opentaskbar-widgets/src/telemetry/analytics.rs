@@ -4,7 +4,6 @@
 //! and are never written to `settings.json` or diagnostic logs. No outbound request is sent
 //! until the corresponding widget is enabled AND configured.
 
-use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -13,7 +12,7 @@ use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::DockSettings;
 use serde_json::Value;
 
-use super::{has_dpapi_secret, read_dpapi_secret, secret_file_path, winhttp_json};
+use super::{has_dpapi_secret, read_dpapi_secret, secret_file_path, spawn_named, winhttp_json};
 
 /// Automatic background poll cadence for configured analytics widgets (5 minutes).
 pub const ANALYTICS_POLL_INTERVAL: Duration = Duration::from_mins(5);
@@ -337,9 +336,11 @@ pub fn format_trend_pct(pct: f64) -> Option<String> {
     }
     let rounded = pct.round() as i64;
     match rounded.cmp(&0) {
-        std::cmp::Ordering::Greater => Some(loc::t_fmt("Percent", &[&format!("+{rounded}")])),
-        std::cmp::Ordering::Less => Some(loc::t_fmt("Percent", &[&rounded.to_string()])),
-        std::cmp::Ordering::Equal => Some(loc::t_fmt("Percent", &["0"])),
+        std::cmp::Ordering::Greater => {
+            Some(loc::t(loc::Key::Percent.args(&[&format!("+{rounded}")])))
+        }
+        std::cmp::Ordering::Less => Some(loc::t(loc::Key::Percent.args(&[&rounded.to_string()]))),
+        std::cmp::Ordering::Equal => Some(loc::t(loc::Key::Percent.args(&["0"]))),
     }
 }
 
@@ -874,9 +875,9 @@ where
     }
     let shared = Arc::clone(cache);
     let settings = settings.clone();
-    let spawned = std::thread::Builder::new()
-        .name(format!("otb-analytics-range-{id}"))
-        .spawn_inherited(move || {
+    let spawned = spawn_named(
+        format!("otb-analytics-range-{id}"),
+        Box::new(move || {
             let result = fetch_analytics_period(id, period, &settings);
             let finished = Instant::now();
             {
@@ -907,7 +908,8 @@ where
                 }
             }
             on_complete();
-        });
+        }),
+    );
     if spawned.is_err() {
         if let Some(entry) = cache
             .lock()
@@ -996,26 +998,32 @@ pub fn fetch_analytics_provider(
 /// Tests live API connectivity for Settings UI feedback (runs on a background executor).
 pub fn test_analytics_connection(provider_id: &str, settings: &DockSettings) -> (bool, String) {
     let Some(meta) = analytics_provider_meta(provider_id) else {
-        return (false, loc::t("AnalyticsStatusUnavailable"));
+        return (
+            false,
+            loc::t(loc::Key::AnalyticsStatusUnavailable).to_owned(),
+        );
     };
     if meta.requires_site_id && plausible_site_id(settings).is_empty() {
-        return (false, loc::t("AnalyticsSiteMissing"));
+        return (false, loc::t(loc::Key::AnalyticsSiteMissing).to_owned());
     }
     if !has_dpapi_secret(meta.secret_key) {
-        return (false, loc::t("AnalyticsApiKeyMissing"));
+        return (false, loc::t(loc::Key::AnalyticsApiKeyMissing).to_owned());
     }
     match fetch_analytics_provider(meta.id, settings) {
         Ok(parsed) => {
             let count = format_compact_count(parsed.primary_count);
             let detail = match parsed.trend_pct.and_then(format_trend_pct) {
                 Some(trend) => {
-                    format!("{} · {count} ({trend})", loc::t("AnalyticsStatusConnected"))
+                    format!(
+                        "{} · {count} ({trend})",
+                        loc::t(loc::Key::AnalyticsStatusConnected)
+                    )
                 }
-                None => format!("{} · {count}", loc::t("AnalyticsStatusConnected")),
+                None => format!("{} · {count}", loc::t(loc::Key::AnalyticsStatusConnected)),
             };
             (true, detail)
         }
-        Err(err) => (false, loc::t(err.status_key())),
+        Err(err) => (false, loc::t(err.status_key()).to_owned()),
     }
 }
 
@@ -1145,9 +1153,9 @@ where
 
     let cache_clone = Arc::clone(cache);
     let settings_clone = settings.clone();
-    let spawned = std::thread::Builder::new()
-        .name(format!("otb-analytics-{id}"))
-        .spawn_inherited(move || {
+    let spawned = spawn_named(
+        format!("otb-analytics-{id}"),
+        Box::new(move || {
             let mut flight = AnalyticsFlightGuard {
                 cache: Arc::clone(&cache_clone),
                 id,
@@ -1195,8 +1203,9 @@ where
                 drop(guard);
             }
             on_complete();
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
 
     if !spawned {
         let mut guard = cache

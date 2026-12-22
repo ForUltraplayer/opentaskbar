@@ -31,7 +31,18 @@ exceptions = []
 
 [bans]
 # Multiple versions are common in the Windows/GPUI dependency tree; keep this
-# visible as a warning instead of blocking releases.
+# visible as a warning instead of blocking releases. The duplicates compiled
+# into the shipped Windows app are all upstream (see `cargo tree -d` for the
+# current owners and versions):
+#   getrandom    rand 0.8/0.9/0.10 consumers, uuid, zip, tempfile
+#   hashbrown    accesskit vs indexmap (serde_json preserve_order, gpui)
+#   miniz_oxide  exr/png vs flate2/backtrace
+#   spin         flume vs gpui
+#   syn          proc-macro crates that still require syn 2 and syn 3
+# The remaining duplicates are dev-only (proptest, tempfile, rusty-fork,
+# postage, criterion) or inactive optional versions (windows 0.57/0.61).
+# Aligning any of them needs an upstream release; never force a breaking
+# downgrade here.
 multiple-versions = "warn"
 wildcards = "deny"
 # Workspace path dependencies intentionally omit a version; they are not registry wildcards.

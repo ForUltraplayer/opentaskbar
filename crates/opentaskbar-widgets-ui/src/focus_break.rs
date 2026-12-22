@@ -16,6 +16,7 @@ use opentaskbar_core::settings::DockSettings;
 
 use opentaskbar_ui::flyout::FlyoutButton;
 use opentaskbar_ui::flyout::{FlyoutBlock, FlyoutSpec};
+use std::borrow::Cow;
 
 pub const FOCUS_TAB_FOCUS_ID: u32 = 10;
 pub const FOCUS_TAB_SHORT_BREAK_ID: u32 = 11;
@@ -32,8 +33,8 @@ pub enum FocusPhase {
 impl FocusPhase {
     pub fn label(self) -> String {
         match self {
-            Self::Focus => loc::t("Focus"),
-            Self::Break => loc::t("Break"),
+            Self::Focus => loc::t(loc::Key::Focus).to_owned(),
+            Self::Break => loc::t(loc::Key::Break).to_owned(),
         }
     }
 }
@@ -317,13 +318,10 @@ impl FocusSession {
     }
 
     pub fn session_label(&self) -> String {
-        loc::t_fmt(
-            "FocusSessionProgress",
-            &[
-                &self.session_number.to_string(),
-                &self.sessions_target.to_string(),
-            ],
-        )
+        loc::t(loc::Key::FocusSessionProgress.args(&[
+            &self.session_number.to_string(),
+            &self.sessions_target.to_string(),
+        ]))
     }
 
     pub fn status_text(&self) -> String {
@@ -446,12 +444,11 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
     let tones = crate::flyout_detail::gallery_tones(is_dark);
     let focus_accent = if is_break { tones.mint } else { tones.red };
     let caption = match mode {
-        0 => loc::t_fmt(
-            "FocusRoundProgress",
-            &[&(done + 1).to_string(), &target.to_string()],
+        0 => loc::t(
+            loc::Key::FocusRoundProgress.args(&[&(done + 1).to_string(), &target.to_string()]),
         ),
-        1 => loc::t("FocusShortBreak"),
-        _ => loc::t("FocusLongBreak"),
+        1 => loc::t(loc::Key::FocusShortBreak).to_owned(),
+        _ => loc::t(loc::Key::FocusLongBreak).to_owned(),
     };
     let stage_completed = if mode == 2 && session.sessions_completed > 0 && done == 0 {
         target as usize
@@ -465,11 +462,11 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
     };
     let full_secs = session.phase_duration_secs();
     let start_label = if session.running {
-        loc::t("TimedWidgetPause")
+        loc::t(loc::Key::TimedWidgetPause)
     } else if session.remaining_secs < full_secs && session.remaining_secs > 0 {
-        loc::t("TimedWidgetResume")
+        loc::t(loc::Key::TimedWidgetResume)
     } else {
-        loc::t("TimedWidgetStart")
+        loc::t(loc::Key::TimedWidgetStart)
     };
     let duration_val = session
         .duration_draft
@@ -480,7 +477,7 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
         FlyoutBlock::HeaderBar {
             glyph: 0xE823,
             glyph_color: tones.amber,
-            title: loc::t("WidgetFocus"),
+            title: Cow::Borrowed(loc::t(loc::Key::WidgetFocus)),
             right_text: None,
             right_text_color: None,
             action_id: None,
@@ -488,13 +485,21 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
         },
         FlyoutBlock::SegmentedTabs {
             items: vec![
-                (FOCUS_TAB_FOCUS_ID, loc::t("Focus"), mode == 0),
+                (
+                    FOCUS_TAB_FOCUS_ID,
+                    loc::t(loc::Key::Focus).to_owned(),
+                    mode == 0,
+                ),
                 (
                     FOCUS_TAB_SHORT_BREAK_ID,
-                    loc::t("FocusShortBreak"),
+                    loc::t(loc::Key::FocusShortBreak).to_owned(),
                     mode == 1,
                 ),
-                (FOCUS_TAB_LONG_BREAK_ID, loc::t("FocusLongBreak"), mode == 2),
+                (
+                    FOCUS_TAB_LONG_BREAK_ID,
+                    loc::t(loc::Key::FocusLongBreak).to_owned(),
+                    mode == 2,
+                ),
             ],
             disabled: session.running,
         },
@@ -511,7 +516,7 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
         },
         FlyoutBlock::InlineNumberInput {
             id: FOCUS_DURATION_INPUT_ID,
-            label: loc::t("TimerDurationMinutes"),
+            label: loc::t(loc::Key::TimerDurationMinutes).to_owned(),
             value: duration_val,
             min: 1.0,
             max: 1440.0,
@@ -521,16 +526,18 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
             FlyoutButton::new(1, start_label, true)
                 .with_accent(focus_accent)
                 .with_disabled(session.duration_invalid),
-            FlyoutButton::new(2, loc::t("Reset"), false),
+            FlyoutButton::new(2, loc::t(loc::Key::Reset), false),
         ]),
     ];
     if session.duration_invalid {
-        blocks.push(FlyoutBlock::Note(loc::t("TimerDurationInvalid")));
+        blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
+            loc::Key::TimerDurationInvalid,
+        ))));
     }
 
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: Cow::Borrowed(""),
         subtitle: None,
         width_dips: 360.0,
         blocks,

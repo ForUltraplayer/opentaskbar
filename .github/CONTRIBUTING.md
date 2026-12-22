@@ -87,6 +87,10 @@ cargo xtask gate i18n
 cargo xtask gate version --tag vX.Y.Z-dev
 ```
 
+For a single invocation of the locale, i18n and policy gates, run
+`cargo xtask gate source`. The individual commands remain available. See
+`docs/development/build-workflow.md` for release gate inputs and direct execution.
+
 Ensure all checks pass before submitting a pull request. Live Windows shell behavior still needs a manual smoke run; see `docs/development/windows-reliability-audit.md` and `docs/development/windows-taskbar-model.md`.
 
 ## Development Guidelines

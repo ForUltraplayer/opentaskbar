@@ -1,5 +1,5 @@
-use opentaskbar_platform::connectivity::SpawnInherited as _;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -15,6 +15,58 @@ const MAX_GITHUB_HTML_URL_BYTES: usize = 2048;
 const GITHUB_API_HOST: &str = "api.github.com";
 const GITHUB_API_VERSION: &str = "2022-11-28";
 const MAX_GITHUB_RESPONSE_BYTES: usize = 1024 * 1024;
+
+/// How long a GitHub API document is shared between widget instances and docks. Each
+/// consumer keeps its own refresh cycle; the window only collapses bursts.
+const GITHUB_RESPONSE_SHARE_WINDOW: Duration = Duration::from_secs(30);
+
+/// Recently fetched GitHub API documents, keyed by credential digest and request path.
+type RecentResponses = Mutex<HashMap<(String, String), (Instant, Value)>>;
+static RECENT_RESPONSES: OnceLock<RecentResponses> = OnceLock::new();
+
+fn recent_responses() -> &'static RecentResponses {
+    RECENT_RESPONSES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Digest used as the cache key so one account's response is never served to another.
+fn credential_digest(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(token.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in &digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Runs `fetch` once per credential and path within the share window and returns the parsed
+/// document. Failures are never memoized.
+fn cached_github_json(
+    path: &str,
+    token: &str,
+    now: Instant,
+    fetch: impl FnOnce() -> Result<Value, GitHubFetchError>,
+) -> Result<Value, GitHubFetchError> {
+    let key = (credential_digest(token), path.to_owned());
+    if let Ok(mut cache) = recent_responses().lock() {
+        if let Some((fetched_at, value)) = cache.get(&key)
+            && now.saturating_duration_since(*fetched_at) < GITHUB_RESPONSE_SHARE_WINDOW
+        {
+            let value = value.clone();
+            drop(cache);
+            return Ok(value);
+        }
+        cache.retain(|_, (fetched_at, _)| {
+            now.saturating_duration_since(*fetched_at) < GITHUB_RESPONSE_SHARE_WINDOW
+        });
+    }
+    let value = fetch()?;
+    if let Ok(mut cache) = recent_responses().lock() {
+        cache.insert(key, (now, value.clone()));
+    }
+    Ok(value)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GitHubActivityState {
@@ -196,10 +248,7 @@ pub fn refresh_github_activity_user(
         let result = fetch_github_activity_for_user(&username);
         complete_github_activity_refresh(&worker_cache, generation, &key, result, Instant::now());
     });
-    if std::thread::Builder::new()
-        .name("opentaskbar-github-activity-user".to_owned())
-        .spawn_inherited(work)
-        .is_err()
+    if spawn_named("opentaskbar-github-activity-user".to_owned(), work).is_err()
         && let Ok(mut guard) = cache.lock()
         && guard.generation == generation
     {
@@ -570,6 +619,12 @@ fn parse_search_count(value: &Value) -> Result<u32, GitHubFetchError> {
 }
 
 fn request_github_json(path: &str, token: &str) -> Result<Value, GitHubFetchError> {
+    cached_github_json(path, token, Instant::now(), || {
+        request_github_json_uncached(path, token)
+    })
+}
+
+fn request_github_json_uncached(path: &str, token: &str) -> Result<Value, GitHubFetchError> {
     let authorization = format!("Bearer {token}");
     let (status, body) = winhttp_get(
         GITHUB_API_HOST,
@@ -815,5 +870,59 @@ mod tests {
             items.iter().map(|i| i.number).collect::<Vec<_>>(),
             vec![101, 104, 105, 106, 107]
         );
+    }
+
+    #[test]
+    fn responses_are_shared_per_credential_and_path_until_the_window_expires() {
+        let now = Instant::now();
+        let fetches = std::cell::Cell::new(0);
+        let fetch = |value: &str| {
+            cached_github_json("share-test-path", "share-test-token", now, || {
+                fetches.set(fetches.get() + 1);
+                Ok(serde_json::json!({ "value": value }))
+            })
+        };
+        assert_eq!(
+            fetch("first").unwrap(),
+            serde_json::json!({ "value": "first" })
+        );
+        // Same credential and path inside the window: no second request.
+        assert_eq!(
+            fetch("second").unwrap(),
+            serde_json::json!({ "value": "first" })
+        );
+        assert_eq!(fetches.get(), 1);
+        // A different path never reuses the entry.
+        let other = cached_github_json("share-test-other", "share-test-token", now, || {
+            Ok(serde_json::json!({ "value": "other" }))
+        })
+        .unwrap();
+        assert_eq!(other["value"], "other");
+        // After the window the document is fetched again.
+        let later = cached_github_json(
+            "share-test-path",
+            "share-test-token",
+            now + GITHUB_RESPONSE_SHARE_WINDOW,
+            || {
+                fetches.set(fetches.get() + 1);
+                Ok(serde_json::json!({ "value": "third" }))
+            },
+        )
+        .unwrap();
+        assert_eq!(later["value"], "third");
+        assert_eq!(fetches.get(), 2);
+        // Failures are never memoized.
+        assert_eq!(
+            cached_github_json("share-test-fail", "share-test-token", now, || {
+                Err(GitHubFetchError::Failed)
+            })
+            .err(),
+            Some(GitHubFetchError::Failed)
+        );
+        let retried = cached_github_json("share-test-fail", "share-test-token", now, || {
+            Ok(serde_json::json!({ "value": "retry" }))
+        })
+        .unwrap();
+        assert_eq!(retried["value"], "retry");
     }
 }

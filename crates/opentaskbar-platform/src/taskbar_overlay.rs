@@ -69,7 +69,8 @@ mod imp {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::mem::size_of;
-    use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
     use std::thread::JoinHandle;
 
     use opentaskbar_core::wide;
@@ -79,9 +80,10 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-        DispatchMessageW, EnumChildWindows, GetClassNameW, GetMessageW, GetPropW, IsWindow, MSG,
-        MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-        SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, WM_CLOSE, WM_DESTROY, WM_USER,
+        DispatchMessageW, EnumChildWindows, GetClassNameW, GetMessageW, GetPropW,
+        GetWindowThreadProcessId, IsChild, IsWindow, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW,
+        PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
+        SendMessageTimeoutW, SetPropW, SetTimer, WM_CLOSE, WM_DESTROY, WM_TIMER, WM_USER,
         WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
@@ -92,6 +94,8 @@ mod imp {
     const TASKBAND_PROP: &str = "TaskbandHWND";
     const TASKBAND_CLASS: &str = "MSTaskSwWClass";
     const TAP_CLASS: &str = "OpenTaskbarOverlayIconTap";
+    const REINSTALL_TIMER: usize = 1;
+    const REINSTALL_ATTEMPTS: u8 = 10;
     /// `ITaskbarList3::SetOverlayIcon`: `wParam` = app window, `lParam` = `HICON` (0 clears).
     pub(super) const MSG_SET_OVERLAY_ICON: u32 = WM_USER + 79;
     #[cfg(test)]
@@ -182,7 +186,7 @@ mod imp {
     /// The tray the tap is installed on and Explorer's band it forwards to.
     #[derive(Clone, Copy)]
     struct Installation {
-        tray: HWND,
+        tray: opentaskbar_shell::native_tray::TaskbarLease,
         band: HWND,
     }
 
@@ -191,6 +195,7 @@ mod imp {
         tap: HWND,
         taskbar_created_msg: u32,
         installation: Option<Installation>,
+        reinstall_attempts: u8,
     }
 
     thread_local! {
@@ -211,15 +216,25 @@ mod imp {
         SHARED.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Window handle and stop flag shared with the tap thread after `start`
+    /// returned, so the handshake never blocks the dock's pre-loop.
+    #[derive(Default)]
+    struct TapLifecycle {
+        hwnd: AtomicUsize,
+        stop: AtomicBool,
+    }
+
     /// Owns the tap thread; dropping it hands `TaskbandHWND` back to Explorer.
     pub struct OverlayIconTap {
-        hwnd: usize,
+        lifecycle: Arc<TapLifecycle>,
         thread: Option<JoinHandle<()>>,
     }
 
     impl OverlayIconTap {
-        /// Starts the tap thread. `notify` runs on that thread whenever an overlay appears,
-        /// changes or disappears; it must only post a repaint request to the dock.
+        /// Starts the tap thread without waiting for its window. `notify` runs
+        /// on that thread whenever an overlay appears, changes or disappears;
+        /// it must only post a repaint request to the dock. A startup failure
+        /// is logged by the thread instead of delaying the dock's pre-loop.
         pub fn start(notify: fn()) -> Result<Self, String> {
             // The tap relays arbitrary pointer-shaped operands from any sender
             // into Explorer. An elevated dock must never be that relay: leave
@@ -231,30 +246,22 @@ mod imp {
                      (or elevation is unknown); ITaskbarList messages stay with Explorer.",
                 );
                 return Ok(Self {
-                    hwnd: 0,
+                    lifecycle: Arc::default(),
                     thread: None,
                 });
             }
-            let (ready, started) = mpsc::channel();
+            shared().notify = Some(notify);
+            let lifecycle = Arc::new(TapLifecycle::default());
+            let tap_lifecycle = Arc::clone(&lifecycle);
             let thread = std::thread::Builder::new()
                 .name("opentaskbar-overlay-tap".into())
-                .spawn(move || run_tap(&ready))
-                .map_err(|err| format!("starting the overlay icon tap thread failed: {err}"))?;
-            // The thread reports once its window exists; if it dies first, the sender is dropped.
-            let hwnd = match started.recv() {
-                Ok(Ok(hwnd)) => hwnd,
-                Ok(Err(err)) => {
-                    let _ = thread.join();
-                    return Err(err);
-                }
-                Err(_) => {
-                    let _ = thread.join();
-                    return Err("the overlay icon tap thread stopped while starting".into());
-                }
-            };
-            shared().notify = Some(notify);
+                .spawn(move || run_tap(&tap_lifecycle))
+                .map_err(|err| {
+                    shared().notify = None;
+                    format!("starting the overlay icon tap thread failed: {err}")
+                })?;
             Ok(Self {
-                hwnd,
+                lifecycle,
                 thread: Some(thread),
             })
         }
@@ -262,17 +269,23 @@ mod imp {
 
     impl Drop for OverlayIconTap {
         fn drop(&mut self) {
-            if self.hwnd != 0 {
+            // SeqCst pairs the stop flag with the published handle: either this
+            // side sees the handle and posts `WM_CLOSE`, or the thread sees the
+            // stop flag after publishing and tears itself down.
+            self.lifecycle.stop.store(true, Ordering::SeqCst);
+            let hwnd = self.lifecycle.hwnd.load(Ordering::SeqCst);
+            {
                 let mut shared = shared();
                 shared.notify = None;
                 shared.store = OverlayStore::default();
-                drop(shared);
+            }
+            if hwnd != 0 {
                 // SAFETY: posting to the tap window; its thread uninstalls and destroys it on `WM_CLOSE`.
-                let posted = unsafe { PostMessageW(self.hwnd as HWND, WM_CLOSE, 0, 0) } != 0;
+                let posted = unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) } != 0;
                 if !posted {
                     // The tap thread may have exited without its `WM_CLOSE`; hand the
                     // property back ourselves so it never names the dead window.
-                    uninstall_stale(self.hwnd);
+                    uninstall_stale(hwnd);
                 }
             }
             if let Some(thread) = self.thread.take() {
@@ -282,7 +295,7 @@ mod imp {
     }
 
     /// Creates the tap window, installs it and pumps its messages until `WM_CLOSE`.
-    fn run_tap(ready: &mpsc::Sender<Result<usize, String>>) {
+    fn run_tap(lifecycle: &TapLifecycle) {
         let class_name = wide(TAP_CLASS);
         // SAFETY: plain window class/creation calls; the class name buffer outlives both calls
         // and `tap_wnd_proc` matches `WNDPROC`. Re-registering an existing class fails
@@ -315,10 +328,10 @@ mod imp {
             )
         };
         if hwnd.is_null() {
-            let _ = ready.send(Err(format!(
-                "creating the overlay icon tap window failed: {}",
+            opentaskbar_core::log::warn(format!(
+                "App overlay badges unavailable: creating the overlay icon tap window failed: {}",
                 std::io::Error::last_os_error()
-            )));
+            ));
             return;
         }
         for msg in TASKBAR_LIST_MESSAGES {
@@ -342,9 +355,19 @@ mod imp {
                 tap: hwnd,
                 taskbar_created_msg,
                 installation,
+                reinstall_attempts: 0,
             });
         });
-        let _ = ready.send(Ok(hwnd as usize));
+        if installation.is_none() {
+            schedule_reinstall(hwnd);
+        }
+        lifecycle.hwnd.store(hwnd as usize, Ordering::SeqCst);
+        if lifecycle.stop.load(Ordering::SeqCst) {
+            // The dock dropped the tap while this thread was starting: undo the
+            // installation instead of pumping messages nobody will close.
+            close_tap(hwnd);
+            return;
+        }
         // SAFETY: standard message loop for this thread's window.
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
@@ -363,6 +386,7 @@ mod imp {
         if let Some(installation) = state.and_then(|state| state.installation) {
             uninstall(hwnd, installation);
         }
+        uninstall_stale(hwnd as usize);
         // SAFETY: the window belongs to this thread and is destroyed exactly once.
         unsafe {
             DestroyWindow(hwnd);
@@ -411,26 +435,49 @@ mod imp {
         String::from_utf16_lossy(&buf[..usize::try_from(len).unwrap_or(0)])
     }
 
+    struct BandSearch {
+        tray: opentaskbar_shell::native_tray::TaskbarLease,
+        found: HWND,
+    }
+
+    fn valid_band(tray: opentaskbar_shell::native_tray::TaskbarLease, hwnd: HWND) -> bool {
+        let mut pid = 0;
+        // SAFETY: these queries tolerate a destroyed window handle.
+        tray.is_valid_primary()
+            && unsafe {
+                IsChild(tray.hwnd as HWND, hwnd) != 0
+                    && GetWindowThreadProcessId(hwnd, &raw mut pid) != 0
+            }
+            && pid == tray.pid
+            && class_name_of(hwnd) == TASKBAND_CLASS
+    }
+
     unsafe extern "system" fn find_band_proc(hwnd: HWND, found: LPARAM) -> i32 {
-        if class_name_of(hwnd) != TASKBAND_CLASS {
+        // SAFETY: the synchronous enumeration owns this search for its duration.
+        let search = unsafe { &mut *(found as *mut BandSearch) };
+        if !valid_band(search.tray, hwnd) {
             return 1;
         }
-        // SAFETY: `found` is the `&mut HWND` passed by `find_band`, alive for the enumeration.
-        unsafe {
-            *(found as *mut HWND) = hwnd;
-        }
+        search.found = hwnd;
         0
     }
 
     /// Explorer's own band under `tray`, found by class rather than read from the property,
     /// which may still name a tap window left behind by a crashed dock.
-    fn find_band(tray: HWND) -> Option<HWND> {
-        let mut found: HWND = std::ptr::null_mut();
+    fn find_band(tray: opentaskbar_shell::native_tray::TaskbarLease) -> Option<HWND> {
+        let mut search = BandSearch {
+            tray,
+            found: std::ptr::null_mut(),
+        };
         // SAFETY: the callback only writes through the pointer to `found`, which outlives the call.
         unsafe {
-            EnumChildWindows(tray, Some(find_band_proc), (&raw mut found) as LPARAM);
+            EnumChildWindows(
+                tray.hwnd as HWND,
+                Some(find_band_proc),
+                (&raw mut search) as LPARAM,
+            );
         }
-        (!found.is_null()).then_some(found)
+        valid_band(tray, search.found).then_some(search.found)
     }
 
     fn install(tap: HWND) -> Option<Installation> {
@@ -440,8 +487,17 @@ mod imp {
         let tray = lease.hwnd as HWND;
         // SAFETY: NUL-terminated property name; the tray was validated by `native_tray::find()`.
         unsafe {
-            let band = find_band(tray)?;
-            (SetPropW(tray, prop.as_ptr(), tap) != 0).then_some(Installation { tray, band })
+            let band = find_band(lease)?;
+            let current = GetPropW(tray, prop.as_ptr());
+            // A property left behind by a crashed dock names a destroyed tap
+            // window; only a *live* foreign owner may block installation (the
+            // watchdog's restore makes the same dead-vs-live distinction).
+            let foreign_live =
+                !current.is_null() && current != band && current != tap && IsWindow(current) != 0;
+            if !lease.is_valid_primary() || foreign_live {
+                return None;
+            }
+            (SetPropW(tray, prop.as_ptr(), tap) != 0).then_some(Installation { tray: lease, band })
         }
     }
 
@@ -450,11 +506,11 @@ mod imp {
         // SAFETY: NUL-terminated property name; handles are only validated or compared. The
         // property is only handed back while it still names this tap, so a newer owner keeps it.
         unsafe {
-            if IsWindow(installation.tray) != 0
-                && GetPropW(installation.tray, prop.as_ptr()) == tap
-                && IsWindow(installation.band) != 0
+            if installation.tray.is_valid_primary()
+                && GetPropW(installation.tray.hwnd as HWND, prop.as_ptr()) == tap
+                && let Some(band) = find_band(installation.tray)
             {
-                SetPropW(installation.tray, prop.as_ptr(), installation.band);
+                SetPropW(installation.tray.hwnd as HWND, prop.as_ptr(), band);
             }
         }
     }
@@ -473,19 +529,17 @@ mod imp {
             if GetPropW(tray, prop.as_ptr()) != tap as HWND {
                 return;
             }
-            if let Some(band) = find_band(tray) {
+            if let Some(band) = find_band(lease) {
                 SetPropW(tray, prop.as_ptr(), band);
             }
         }
     }
 
     fn forward(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        let Some(band) = TAP.with(|tap| {
-            tap.borrow()
-                .as_ref()
-                .and_then(|state| state.installation)
-                .map(|installation| installation.band)
-        }) else {
+        let installation =
+            TAP.with(|tap| tap.borrow().as_ref().and_then(|state| state.installation));
+        let Some(installation) = installation.filter(|entry| valid_band(entry.tray, entry.band))
+        else {
             return 0;
         };
         let mut result = 0usize;
@@ -493,7 +547,7 @@ mod imp {
         // handle it passed alive until this returns. A hung Explorer aborts the call.
         unsafe {
             SendMessageTimeoutW(
-                band,
+                installation.band,
                 msg,
                 wparam,
                 lparam,
@@ -510,12 +564,45 @@ mod imp {
         let Some(tap) = TAP.with(|tap| tap.borrow().as_ref().map(|state| state.tap)) else {
             return;
         };
-        let installation = install(tap);
-        TAP.with(|tap| {
-            if let Some(state) = tap.borrow_mut().as_mut() {
-                state.installation = installation;
+        if let Some(installation) = install(tap) {
+            TAP.with(|state| {
+                if let Some(state) = state.borrow_mut().as_mut() {
+                    if let Some(previous) = state.installation
+                        && previous.tray.hwnd != installation.tray.hwnd
+                    {
+                        uninstall(tap, previous);
+                    }
+                    state.installation = Some(installation);
+                    state.reinstall_attempts = 0;
+                }
+            });
+            // SAFETY: this timer belongs to the tap window on this thread.
+            unsafe {
+                KillTimer(tap, REINSTALL_TIMER);
             }
+        } else {
+            schedule_reinstall(tap);
+        }
+    }
+
+    fn schedule_reinstall(tap: HWND) {
+        let scheduled = TAP.with(|tap| {
+            if let Some(state) = tap.borrow_mut().as_mut()
+                && state.reinstall_attempts < REINSTALL_ATTEMPTS
+            {
+                state.reinstall_attempts += 1;
+                return true;
+            }
+            false
         });
+        // SAFETY: the timer is bounded and owned by the tap window.
+        unsafe {
+            if scheduled {
+                SetTimer(tap, REINSTALL_TIMER, 500, None);
+            } else {
+                KillTimer(tap, REINSTALL_TIMER);
+            }
+        }
     }
 
     unsafe extern "system" fn tap_wnd_proc(
@@ -530,10 +617,19 @@ mod imp {
                 .map_or(0, |state| state.taskbar_created_msg)
         });
         if msg != 0 && msg == taskbar_created_msg {
+            TAP.with(|tap| {
+                if let Some(state) = tap.borrow_mut().as_mut() {
+                    state.reinstall_attempts = 0;
+                }
+            });
             reinstall();
             return 0;
         }
         match msg {
+            WM_TIMER if wparam == REINSTALL_TIMER => {
+                reinstall();
+                return 0;
+            }
             WM_CLOSE => {
                 close_tap(hwnd);
                 return 0;

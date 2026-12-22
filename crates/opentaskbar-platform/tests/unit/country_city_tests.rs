@@ -179,3 +179,29 @@ fn has_full_city_list_distinguishes_complete_offline_turkey_from_partial_fallbac
         assert!(!has_full_city_list("TH"));
     }
 }
+
+#[test]
+fn cache_writes_are_atomic_and_leave_no_temp_files() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ot-cc-atomic-{}-{unique}", std::process::id()));
+    let path = dir.join("country-city-cache.json");
+    write_cache_atomically(&path, b"{\"TR\":[\"Ankara\"]}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{\"TR\":[\"Ankara\"]}"
+    );
+    // A second write replaces the first in one rename.
+    write_cache_atomically(&path, b"{\"TR\":[\"Ankara\"],\"VN\":[\"Hanoi\"]}");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("Hanoi"), "{saved}");
+    let leftovers = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+        .count();
+    assert_eq!(leftovers, 0, "temp files must never survive a write");
+    let _ = std::fs::remove_dir_all(&dir);
+}

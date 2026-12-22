@@ -1,8 +1,12 @@
 #define UNICODE
 #define _UNICODE
+#define COBJMACROS
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <dwmapi.h>
+#include <UIAutomationClient.h>
+#include <oleauto.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -13,6 +17,8 @@
 #define WATCHDOG_PATH_CAPACITY 1024
 #define HEARTBEAT_TIMEOUT_MS 4000
 #define HEARTBEAT_MISSES_REQUIRED 3
+#define HUNG_CHECKS_REQUIRED 12
+#define FINAL_EXIT_TIMEOUT_MS 12000
 #define TOKEN_CAPACITY 128
 
 // Journal write failures are logged by the Rust side; the watchdog only reads
@@ -36,48 +42,261 @@ typedef struct {
     DWORD explorerPid;
     int count;
     BOOL presented;
+    BOOL show;
 } TrayObservation;
 
 static BOOL IsTaskbarPresented(HWND hwnd);
 
-static BOOL CALLBACK EnumSecondaryTrays(HWND hwnd, LPARAM lParam) {
+// Window handles can be recycled. Only act on trays owned by the current shell.
+static DWORD ShellProcessId(void) {
+    HWND shell = GetShellWindow();
+    DWORD pid = 0;
+    if (shell) GetWindowThreadProcessId(shell, &pid);
+    return pid;
+}
+
+static BOOL IsShellTray(HWND hwnd, LPCWSTR expectedClass, DWORD shellPid) {
     WCHAR className[64];
-    if (GetClassNameW(hwnd, className, 64) > 0) {
-        if (wcscmp(className, L"Shell_SecondaryTrayWnd") == 0) {
-            if (lParam) {
-                TrayObservation *observation = (TrayObservation *)lParam;
-                DWORD pid = 0;
-                GetWindowThreadProcessId(hwnd, &pid);
-                if (pid == observation->explorerPid) {
-                    observation->count++;
-                    if (!IsTaskbarPresented(hwnd)) observation->presented = FALSE;
-                }
-                return TRUE;
-            }
+    DWORD pid = 0;
+    return shellPid && hwnd && IsWindow(hwnd) &&
+        GetWindowThreadProcessId(hwnd, &pid) && pid == shellPid &&
+        GetClassNameW(hwnd, className, 64) && !lstrcmpiW(className, expectedClass) &&
+        ShellProcessId() == shellPid;
+}
+
+typedef struct {
+    DWORD pid;
+    BOOL found;
+    BOOL responsiveOrUnknown;
+    unsigned int count;
+} DockProbe;
+
+static BOOL IsDockWindow(HWND hwnd, DWORD expectedPid) {
+    WCHAR className[64];
+    DWORD pid = 0;
+    return GetWindowThreadProcessId(hwnd, &pid) && pid == expectedPid &&
+        GetClassNameW(hwnd, className, 64) && !lstrcmpiW(className, L"OpenTaskBarDock");
+}
+
+static BOOL CALLBACK ProbeDockWindow(HWND hwnd, LPARAM param) {
+    DockProbe *probe = (DockProbe *)param;
+    if (!IsDockWindow(hwnd, probe->pid)) return TRUE;
+    probe->found = TRUE;
+    // An excessive or changing window set is inconclusive, never grounds for termination.
+    if (++probe->count > 16) {
+        probe->responsiveOrUnknown = TRUE;
+        return FALSE;
+    }
+    SetLastError(ERROR_SUCCESS);
+    LRESULT result = SendMessageTimeoutW(hwnd, WM_NULL, 0, 0,
+        SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 250, NULL);
+    DWORD error = GetLastError();
+    if (result || !IsDockWindow(hwnd, probe->pid) || (error && error != ERROR_TIMEOUT))
+        probe->responsiveOrUnknown = TRUE;
+    return !probe->responsiveOrUnknown;
+}
+
+static BOOL DockIsUnresponsive(DWORD pid) {
+    DockProbe probe = {pid, FALSE, FALSE, 0};
+    // EnumWindows returns FALSE when the callback deliberately stops early.
+    BOOL enumerated = EnumWindows(ProbeDockWindow, (LPARAM)&probe);
+    return enumerated && probe.found && !probe.responsiveOrUnknown;
+}
+
+// Called only after the sustained-miss budget. Never terminate a process on
+// heartbeat loss alone, or after a clean/final exit has begun.
+static BOOL TryTerminateHungDock(HANDLE process, DWORD pid, HANDLE cleanExit, HANDLE finalExit, HANDLE heartbeat) {
+    if (!process || GetProcessId(process) != pid || !cleanExit || !finalExit || !heartbeat ||
+        !DockIsUnresponsive(pid) ||
+        WaitForSingleObject(heartbeat, 0) != WAIT_TIMEOUT ||
+        WaitForSingleObject(cleanExit, 0) != WAIT_TIMEOUT ||
+        WaitForSingleObject(finalExit, 0) != WAIT_TIMEOUT ||
+        WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return FALSE;
+    DebugLogW(L"Dock UI remained unresponsive; terminating the owned parent before recovery.");
+    return TerminateProcess(process, 1) && WaitForSingleObject(process, 5000) == WAIT_OBJECT_0;
+}
+
+static HWND FindPrimaryTray(void) {
+    DWORD pid = ShellProcessId();
+    HWND hwnd = NULL;
+    if (!pid) return NULL;
+    while ((hwnd = FindWindowExW(NULL, hwnd, L"Shell_TrayWnd", NULL)) != NULL) {
+        if (IsShellTray(hwnd, L"Shell_TrayWnd", pid)) return hwnd;
+    }
+    return NULL;
+}
+
+static BOOL CALLBACK EnumSecondaryTrays(HWND hwnd, LPARAM lParam) {
+    TrayObservation *observation = (TrayObservation *)lParam;
+    if (observation && IsShellTray(hwnd, L"Shell_SecondaryTrayWnd", observation->explorerPid)) {
+        observation->count++;
+        if (observation->show) {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         }
+        if (!IsTaskbarPresented(hwnd)) observation->presented = FALSE;
     }
     return TRUE;
 }
 
-static TrayObservation ObserveSecondaryTrays(HWND primary) {
-    TrayObservation observation = {0, 0, TRUE};
+static TrayObservation ObserveSecondaryTrays(HWND primary, BOOL show) {
+    TrayObservation observation = {0, 0, TRUE, show};
     if (!primary || !GetWindowThreadProcessId(primary, &observation.explorerPid) ||
+        !IsShellTray(primary, L"Shell_TrayWnd", observation.explorerPid) ||
         !EnumWindows(EnumSecondaryTrays, (LPARAM)&observation)) {
         observation.presented = FALSE;
     }
     return observation;
 }
 
-static BOOL CALLBACK FindTaskband(HWND hwnd, LPARAM lParam) {
+typedef struct {
+    HWND tray;
+    DWORD pid;
+    HWND band;
+} TaskbandSearch;
+
+static BOOL IsTaskband(HWND hwnd, const TaskbandSearch *search) {
     WCHAR className[64];
-    if (GetClassNameW(hwnd, className, 64) > 0 && wcscmp(className, L"MSTaskSwWClass") == 0) {
-        *(HWND *)lParam = hwnd;
+    DWORD pid = 0;
+    return hwnd && IsChild(search->tray, hwnd) && GetWindowThreadProcessId(hwnd, &pid) &&
+        pid == search->pid && GetClassNameW(hwnd, className, 64) > 0 &&
+        lstrcmpiW(className, L"MSTaskSwWClass") == 0;
+}
+
+static BOOL CALLBACK FindTaskband(HWND hwnd, LPARAM lParam) {
+    TaskbandSearch *search = (TaskbandSearch *)lParam;
+    if (IsTaskband(hwnd, search)) {
+        search->band = hwnd;
         return FALSE;
     }
     return TRUE;
+}
+
+typedef struct {
+    HWND primary;
+    DWORD pid;
+    DWORD reveal;
+    DWORD visible;
+    BOOL xamlHost;
+} TrayContent;
+
+static BOOL CALLBACK ObserveTrayContent(HWND hwnd, LPARAM lParam) {
+    TrayContent *content = (TrayContent *)lParam;
+    WCHAR className[64];
+    DWORD pid = 0, bit = 0;
+    if (!IsChild(content->primary, hwnd) || !GetWindowThreadProcessId(hwnd, &pid) || pid != content->pid ||
+        !GetClassNameW(hwnd, className, 64)) return TRUE;
+    if (!lstrcmpiW(className, L"Start")) bit = 1;
+    else if (!lstrcmpiW(className, L"MSTaskListWClass")) bit = 2;
+    else if (!lstrcmpiW(className, L"MSTaskSwWClass")) bit = 4;
+    else if (!lstrcmpiW(className, L"Windows.UI.Composition.DesktopWindowContentBridge")) {
+        if ((content->reveal & 8) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if (IsWindowVisible(hwnd)) content->xamlHost = TRUE;
+    }
+    if (bit && (content->reveal & bit) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if (bit && IsWindowVisible(hwnd)) content->visible |= bit;
+    return TRUE;
+}
+
+// UIA providers can stall independently of Explorer's window thread. Keep at
+// most one query alive and bound the wait for each query.
+typedef struct { HWND tray; DWORD pid; } StartQuery;
+static volatile LONG startQueryRunning = 0;
+
+static DWORD WINAPI QueryXamlStart(LPVOID parameter) {
+    StartQuery query = *(StartQuery *)parameter;
+    free(parameter);
+    BOOL found = FALSE;
+    HRESULT initialized = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IUIAutomation *automation = NULL;
+    IUIAutomation2 *bounded = NULL;
+    IUIAutomationCondition *condition = NULL;
+    IUIAutomationElement *root = NULL;
+    IUIAutomationElementArray *elements = NULL;
+    DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    VARIANT value;
+    VariantInit(&value);
+    RECT trayRect;
+    if (FAILED(initialized) || !previous) goto done;
+    if (FAILED(CoCreateInstance(&CLSID_CUIAutomation8, NULL, CLSCTX_INPROC_SERVER,
+        &IID_IUIAutomation, (void **)&automation)) ||
+        FAILED(IUIAutomation_QueryInterface(automation, &IID_IUIAutomation2, (void **)&bounded)) ||
+        FAILED(IUIAutomation2_put_ConnectionTimeout(bounded, 500)) ||
+        FAILED(IUIAutomation2_put_TransactionTimeout(bounded, 500))) goto done;
+    if (!IsShellTray(query.tray, L"Shell_TrayWnd", query.pid) ||
+        !GetWindowRect(query.tray, &trayRect)) goto done;
+    V_VT(&value) = VT_BSTR;
+    V_BSTR(&value) = SysAllocString(L"StartButton");
+    if (!V_BSTR(&value) ||
+        FAILED(IUIAutomation_CreatePropertyCondition(automation, UIA_AutomationIdPropertyId, value, &condition)) ||
+        FAILED(IUIAutomation_ElementFromHandle(automation, query.tray, &root)) ||
+        FAILED(IUIAutomationElement_FindAll(root, TreeScope_Descendants, condition, &elements))) goto done;
+    int length = 0;
+    if (FAILED(IUIAutomationElementArray_get_Length(elements, &length))) goto done;
+    for (int i = 0; i < length && i < 16 && !found; ++i) {
+        IUIAutomationElement *element = NULL;
+        int pid = 0, type = 0;
+        BOOL offscreen = TRUE;
+        RECT rect;
+        if (SUCCEEDED(IUIAutomationElementArray_GetElement(elements, i, &element))) {
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentProcessId(element, &pid)) && (DWORD)pid == query.pid &&
+                SUCCEEDED(IUIAutomationElement_get_CurrentControlType(element, &type)) && type == UIA_ButtonControlTypeId &&
+                SUCCEEDED(IUIAutomationElement_get_CurrentIsOffscreen(element, &offscreen)) && !offscreen &&
+                SUCCEEDED(IUIAutomationElement_get_CurrentBoundingRectangle(element, &rect)) &&
+                rect.right > rect.left && rect.bottom > rect.top &&
+                rect.right > trayRect.left && rect.left < trayRect.right &&
+                rect.bottom > trayRect.top && rect.top < trayRect.bottom) found = TRUE;
+            IUIAutomationElement_Release(element);
+        }
+    }
+done:
+    VariantClear(&value);
+    if (elements) IUIAutomationElementArray_Release(elements);
+    if (root) IUIAutomationElement_Release(root);
+    if (condition) IUIAutomationCondition_Release(condition);
+    if (bounded) IUIAutomation2_Release(bounded);
+    if (automation) IUIAutomation_Release(automation);
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    if (previous) SetThreadDpiAwarenessContext(previous);
+    InterlockedExchange(&startQueryRunning, 0);
+    return found ? 1 : 0;
+}
+
+static BOOL XamlStartPresent(HWND tray, DWORD pid) {
+    if (InterlockedCompareExchange(&startQueryRunning, 1, 0) != 0) return FALSE;
+    StartQuery *query = (StartQuery *)malloc(sizeof(*query));
+    if (!query) {
+        InterlockedExchange(&startQueryRunning, 0);
+        return FALSE;
+    }
+    query->tray = tray;
+    query->pid = pid;
+    HANDLE thread = CreateThread(NULL, 0, QueryXamlStart, query, 0, NULL);
+    if (!thread) {
+        free(query);
+        InterlockedExchange(&startQueryRunning, 0);
+        return FALSE;
+    }
+    DWORD exitCode = 0;
+    if (WaitForSingleObject(thread, 900) == WAIT_OBJECT_0) GetExitCodeThread(thread, &exitCode);
+    CloseHandle(thread);
+    return exitCode == 1 && IsShellTray(tray, L"Shell_TrayWnd", pid);
+}
+
+static DWORD PrimaryContent(HWND primary, DWORD reveal) {
+    TrayContent content = {primary, ShellProcessId(), reveal, 0, FALSE};
+    if (!IsShellTray(primary, L"Shell_TrayWnd", content.pid)) return 0;
+    EnumChildWindows(primary, ObserveTrayContent, (LPARAM)&content);
+    if (content.xamlHost && !(content.visible & 1) && (content.visible & (2 | 4)) &&
+        XamlStartPresent(primary, content.pid)) content.visible |= 8;
+    return IsShellTray(primary, L"Shell_TrayWnd", content.pid) ? content.visible : 0;
+}
+
+static BOOL ContentIsRestored(DWORD expected, DWORD visible) {
+    BOOL ready = (visible & (1 | 8)) && (visible & (2 | 4));
+    DWORD required = expected & ~(1u | 8u);
+    return ready && (visible & required) == required;
 }
 
 // Mirrors native_tray::tray_is_presented on the Rust side: a WS_VISIBLE tray
@@ -86,6 +305,8 @@ static BOOL IsTaskbarPresented(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd)) return FALSE;
     RECT rc;
     if (!GetWindowRect(hwnd, &rc)) return FALSE;
+    DWORD cloaked = 0;
+    if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked) return FALSE;
     if (rc.right <= rc.left || rc.bottom <= rc.top) return FALSE;
     HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
     if (!monitor) return FALSE;
@@ -101,16 +322,35 @@ static BOOL IsTaskbarPresented(HWND hwnd) {
 // The dock points the tray's "TaskbandHWND" property at its own window to receive ITaskbarList
 // calls (overlay badges). If the dock died or hung while holding it, hand it back to Explorer's
 // band so app overlays, progress and thumbnail buttons reach the native taskbar again.
-static void RestoreTaskbandProperty(HWND hTray, DWORD dockPid) {
+static BOOL RestoreTaskbandProperty(HWND hTray, DWORD dockPid) {
+    TaskbandSearch search = {hTray, ShellProcessId(), NULL};
+    if (!IsShellTray(hTray, L"Shell_TrayWnd", search.pid)) return FALSE;
     HWND current = (HWND)GetPropW(hTray, L"TaskbandHWND");
+    if (!current || IsTaskband(current, &search)) return TRUE;
     DWORD ownerPid = 0;
     if (current && IsWindow(current)) {
-        GetWindowThreadProcessId(current, &ownerPid);
-        if (ownerPid != dockPid) return;
+        WCHAR className[64];
+        if (!GetWindowThreadProcessId(current, &ownerPid) || ownerPid != dockPid ||
+            !GetClassNameW(current, className, 64) || lstrcmpiW(className, L"OpenTaskbarOverlayIconTap")) {
+            return FALSE; // A live foreign property must never be overwritten.
+        }
     }
-    HWND band = NULL;
-    EnumChildWindows(hTray, FindTaskband, (LPARAM)&band);
-    if (band && band != current) SetPropW(hTray, L"TaskbandHWND", (HANDLE)band);
+    EnumChildWindows(hTray, FindTaskband, (LPARAM)&search);
+    if (!search.band || !IsShellTray(hTray, L"Shell_TrayWnd", search.pid) ||
+        !IsTaskband(search.band, &search) || (HWND)GetPropW(hTray, L"TaskbandHWND") != current) return FALSE;
+    return SetPropW(hTray, L"TaskbandHWND", (HANDLE)search.band) &&
+        (HWND)GetPropW(hTray, L"TaskbandHWND") == search.band && IsTaskband(search.band, &search);
+}
+
+// A zero state is valid. Reject an absent or unresponsive shell separately.
+static BOOL TaskbarMessage(HWND tray, DWORD message, APPBARDATA *data, UINT_PTR *result) {
+    DWORD pid = ShellProcessId();
+    if (!IsShellTray(tray, L"Shell_TrayWnd", pid) ||
+        !SendMessageTimeoutW(tray, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, NULL)) return FALSE;
+    if (!IsShellTray(tray, L"Shell_TrayWnd", pid)) return FALSE;
+    *result = SHAppBarMessage(message, data);
+    return IsShellTray(tray, L"Shell_TrayWnd", pid) &&
+        SendMessageTimeoutW(tray, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, NULL) != 0;
 }
 
 typedef enum FlyoutRestoreStatus {
@@ -174,8 +414,14 @@ static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
             continue;
         }
 
-        SetWindowPos(handle, NULL, left, top, 0, 0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT rect;
+        DWORD verifiedPid = 0;
+        if (!SetWindowPos(handle, NULL, left, top, 0, 0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) ||
+            !GetWindowThreadProcessId(handle, &verifiedPid) || verifiedPid != processId ||
+            !GetWindowRect(handle, &rect) || rect.left != left || rect.top != top) {
+            status = FLYOUT_JOURNAL_DEFERRED;
+        }
     }
     fclose(file);
     return status;
@@ -187,7 +433,7 @@ static void BroadcastTaskbarCreated(void) {
     if (message) SendNotifyMessageW((HWND)0xFFFF, message, 0, 0);
 }
 
-static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
+static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     AttachToDefaultDesktop();
 
     // 0. The dock may be gone, but its flyouts are hosted by long-lived shell processes. Put them back first.
@@ -201,6 +447,21 @@ static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     BOOL hasJournal = GetJournalPath(L"taskbar-state.txt", journalPath, WATCHDOG_PATH_CAPACITY);
     DWORD state = 0;
     BOOL journalLoaded = FALSE;
+    DWORD content = 0;
+    BOOL contentLoaded = FALSE;
+    WCHAR contentPath[WATCHDOG_PATH_CAPACITY] = {0};
+    BOOL hasContent = GetJournalPath(L"taskbar-content.txt", contentPath, WATCHDOG_PATH_CAPACITY);
+    if (hasContent) {
+        FILE *cf = _wfopen(contentPath, L"r");
+        unsigned int value = 0;
+        if (cf) {
+            if (fwscanf(cf, L"%u", &value) == 1 && (value & ~15u) == 0) {
+                content = value;
+                contentLoaded = TRUE;
+            }
+            fclose(cf);
+        }
+    }
     if (hasJournal) {
         FILE *jf = _wfopen(journalPath, L"r");
         if (jf) {
@@ -214,9 +475,9 @@ static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     }
 
     // 2. Locate primary taskbar
-    HWND hPrimary = FindWindowW(L"Shell_TrayWnd", NULL);
-    if (!hPrimary) return;
-    RestoreTaskbandProperty(hPrimary, dockPid);
+    HWND hPrimary = FindPrimaryTray();
+    if (!hPrimary) return FALSE;
+    BOOL bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
 
     // 2b. Missing or unreadable journal (e.g. the app data was removed by an MSIX uninstall while the
     //     dock was running). A hidden taskbar must still come back, with the Windows defaults: visible,
@@ -224,13 +485,16 @@ static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     //     auto-hide preference untouched and only make sure the secondary taskbars are shown.
     if (!journalLoaded) {
         if (IsWindowVisible(hPrimary)) {
-            EnumWindows(EnumSecondaryTrays, 0);
+            TrayObservation trays = ObserveSecondaryTrays(hPrimary, TRUE);
             if (hasFlyoutJournal && flyoutStatus == FLYOUT_JOURNAL_CLEAN
                 && DeleteFileW(flyoutPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
                 DebugLogW(L"Could not delete flyout position recovery journal.");
             }
-            DebugLogW(L"No taskbar-state journal and the taskbar is visible; nothing to restore.");
-            return;
+            DWORD visibleContent = PrimaryContent(hPrimary, content);
+            if (flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored && IsTaskbarPresented(hPrimary) && trays.presented && trays.count >= expectedSecondary &&
+                ContentIsRestored(content, visibleContent))
+                return TRUE;
+            return FALSE;
         }
         DebugLogW(L"No taskbar-state journal; restoring the hidden taskbar with default state.");
         state = 0;
@@ -238,18 +502,22 @@ static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
 
     // 3. Re-assert state and visibility with retries (defeats transient Explorer re-hides)
     for (int attempt = 0; attempt < 3; attempt++) {
+        if (hPrimary != FindPrimaryTray()) return FALSE;
         APPBARDATA abd;
         ZeroMemory(&abd, sizeof(abd));
         abd.cbSize = sizeof(APPBARDATA);
         abd.hWnd = hPrimary;
         abd.lParam = (LPARAM)state;
-        SHAppBarMessage(ABM_SETSTATE, &abd);
+        UINT_PTR result = 0;
+        if (!TaskbarMessage(hPrimary, ABM_SETSTATE, &abd, &result)) return FALSE;
+        bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
 
         ShowWindow(hPrimary, SW_SHOW);
         SetWindowPos(hPrimary, NULL, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
 
-        EnumWindows(EnumSecondaryTrays, 0);
+        ObserveSecondaryTrays(hPrimary, TRUE);
+        PrimaryContent(hPrimary, content);
 
         if (attempt < 2) Sleep(60);
     }
@@ -259,35 +527,72 @@ static void RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     //    positive observation is not enough to delete the only recovery clue.
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
-        TrayObservation trays = ObserveSecondaryTrays(hPrimary);
+        TrayObservation trays = ObserveSecondaryTrays(hPrimary, FALSE);
         int available = GetSystemMetrics(SM_CMONITORS) - 1;
         int required = expectedSecondary < available ? expectedSecondary : available;
         APPBARDATA query = {0};
         query.cbSize = sizeof(query);
         query.hWnd = hPrimary;
-        DWORD observed = (DWORD)SHAppBarMessage(ABM_GETSTATE, &query);
-        if (hPrimary == FindWindowW(L"Shell_TrayWnd", NULL) && IsTaskbarPresented(hPrimary) &&
+        UINT_PTR observed = 0;
+        BOOL stateObserved = TaskbarMessage(hPrimary, ABM_GETSTATE, &query, &observed);
+        bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
+        if (stateObserved && bandRestored && hPrimary == FindPrimaryTray() && IsTaskbarPresented(hPrimary) &&
             trays.presented && trays.count >= required &&
+            ContentIsRestored(content, PrimaryContent(hPrimary, content)) &&
             (observed & (ABS_AUTOHIDE | ABS_ALWAYSONTOP)) == state) {
             cleanPasses++;
             if (cleanPasses >= 2) break;
         } else {
             cleanPasses = 0;
+            if (hPrimary != FindPrimaryTray()) return FALSE;
             ShowWindow(hPrimary, SW_SHOW);
-            EnumWindows(EnumSecondaryTrays, 0);
+            ObserveSecondaryTrays(hPrimary, TRUE);
+            PrimaryContent(hPrimary, content);
         }
         if (attempt < 2) Sleep(60);
     }
-    if (cleanPasses < 2) return;
+    if (cleanPasses < 2 || flyoutStatus != FLYOUT_JOURNAL_CLEAN || (journalLoaded && !contentLoaded)) return FALSE;
 
     if (hasJournal && DeleteFileW(journalPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
         DebugLogW(L"Could not delete taskbar-state recovery journal.");
+        return FALSE;
+    } else if (hasContent) {
+        if (!DeleteFileW(contentPath) && GetLastError() != ERROR_FILE_NOT_FOUND) return FALSE;
     }
     if (hasFlyoutJournal && flyoutStatus == FLYOUT_JOURNAL_CLEAN
         && DeleteFileW(flyoutPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
         DebugLogW(L"Could not delete flyout position recovery journal.");
+        return FALSE;
     }
     BroadcastTaskbarCreated();
+    return TRUE;
+}
+
+// Explorer may be absent while it restarts. Keep the journal and retry for a
+// bounded interval, rediscovering the shell on every attempt.
+static void RecoverNativeTaskbars(DWORD dockPid, int expectedSecondary) {
+    // The dock uses the existence of this named object as its single-instance
+    // gate. Keep it alive throughout recovery so a new dock cannot take over
+    // while this watchdog is restoring an older session.
+    HANDLE recoveryLease = CreateMutexW(NULL, FALSE, L"Local\\OpenTaskbar.SingleInstance");
+    if (!recoveryLease) {
+        DebugLogW(L"Could not acquire the recovery lease.");
+        return;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(recoveryLease);
+        DebugLogW(L"Another dock owns the session; leaving recovery to it.");
+        return;
+    }
+    for (int attempt = 0; attempt < 20; attempt++) {
+        if (RestoreNativeTaskbars(dockPid, expectedSecondary)) {
+            CloseHandle(recoveryLease);
+            return;
+        }
+        if (attempt < 19) Sleep(250);
+    }
+    CloseHandle(recoveryLease);
+    DebugLogW(L"Taskbar recovery was not verified; retaining the recovery journal.");
 }
 
 static BOOL IsHexToken(LPCWSTR token) {
@@ -352,10 +657,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     // The taskbar may already be hidden. Count actual Explorer trays instead
     // of assuming the user enables a taskbar on every connected display.
-    int expectedSecondary = ObserveSecondaryTrays(FindWindowW(L"Shell_TrayWnd", NULL)).count;
-    HANDLE hProcess = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parentPid);
+    int expectedSecondary = ObserveSecondaryTrays(FindPrimaryTray(), FALSE).count;
+    HANDLE hProcess = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)parentPid);
+    BOOL canTerminate = hProcess != NULL;
+    if (!hProcess) hProcess = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)parentPid);
     if (!hProcess) {
-        RestoreNativeTaskbars((DWORD)parentPid, expectedSecondary);
+        // Access denied is not evidence that the parent exited.
+        if (GetLastError() == ERROR_INVALID_PARAMETER)
+            RecoverNativeTaskbars((DWORD)parentPid, expectedSecondary);
+        else
+            DebugLogW(L"Cannot identify the parent process; recovery deferred.");
         return 0;
     }
 
@@ -368,12 +679,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     HANDLE hCleanExit = OpenEventW(SYNCHRONIZE, FALSE, eventName);
     if (!hCleanExit) DebugLogW(L"Clean-exit event could not be opened; fail-closed on restore.");
 
+    HANDLE hFinalExit = NULL;
+    if (_snwprintf_s(eventName, 256, _TRUNCATE, L"Local\\OpenTaskbar.FinalExit.%d.%s", parentPid, token) >= 0)
+        hFinalExit = OpenEventW(SYNCHRONIZE, FALSE, eventName);
+
     WCHAR heartbeatName[256];
     HANDLE hHeartbeat = NULL;
     if (_snwprintf_s(heartbeatName, 256, _TRUNCATE, L"Local\\OpenTaskbar.Heartbeat.%d.%s", parentPid, token) >= 0) {
         hHeartbeat = OpenEventW(SYNCHRONIZE, FALSE, heartbeatName);
     } else {
         DebugLogW(L"Heartbeat event name was truncated.");
+    }
+
+    // A recycled PID can open an unrelated process. Both session-specific
+    // events disappearing means this watchdog can no longer identify the dock.
+    if (!hCleanExit && !hHeartbeat) {
+        // The PID may already belong to an unrelated process. The recovery
+        // lease protects a newer dock without waiting on that process.
+        CloseHandle(hProcess);
+        RecoverNativeTaskbars((DWORD)parentPid, expectedSecondary);
+        if (hFinalExit) CloseHandle(hFinalExit);
+        return 0;
     }
 
     // No `(DWORD)-1` index sentinels: a missing handle is never a wait index,
@@ -386,6 +712,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     BOOL cleanExit = FALSE;
     int heartbeatMisses = 0;
+    int unresponsiveChecks = 0;
     for (;;) {
         DWORD waitResult = WaitForMultipleObjects(
             waitCount, waitHandles, FALSE, hHeartbeat ? HEARTBEAT_TIMEOUT_MS : INFINITE);
@@ -400,25 +727,62 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             DebugLogW(L"Wait abandoned; restoring taskbar (fail closed).");
             break;
         }
-        if (waitResult >= WAIT_OBJECT_0 && waitResult < WAIT_OBJECT_0 + waitCount) {
+        if (waitResult < WAIT_OBJECT_0 + waitCount) {
             HANDLE signalled = waitHandles[waitResult - WAIT_OBJECT_0];
             if (signalled == hProcess) {
                 // Process death: only a previously signalled clean-exit event
                 // makes this a clean shutdown.
-                cleanExit = hCleanExit && WaitForSingleObject(hCleanExit, 0) == WAIT_OBJECT_0;
+                cleanExit = hCleanExit && hFinalExit &&
+                    WaitForSingleObject(hCleanExit, 0) == WAIT_OBJECT_0 &&
+                    WaitForSingleObject(hFinalExit, 0) != WAIT_OBJECT_0;
                 break;
             }
             if (signalled == hCleanExit) {
-                cleanExit = TRUE;
+                // Intermediate teardown can release the watchdog immediately.
+                // On final shutdown, verify again after the dock has exited.
+                if (!hFinalExit || WaitForSingleObject(hFinalExit, 0) == WAIT_OBJECT_0) {
+                    DWORD exited = WaitForSingleObject(hProcess, FINAL_EXIT_TIMEOUT_MS);
+                    // ExitProcess can deadlock in DLL detach after terminating
+                    // the dock's own deadline thread. The authenticated final
+                    // handoff lets this external process finish that shutdown.
+                    if (exited == WAIT_TIMEOUT && canTerminate && hFinalExit &&
+                        WaitForSingleObject(hFinalExit, 0) == WAIT_OBJECT_0 &&
+                        GetProcessId(hProcess) == (DWORD)parentPid &&
+                        WaitForSingleObject(hProcess, 0) == WAIT_TIMEOUT) {
+                        DebugLogW(L"Final exit stalled; terminating the owned dock before recovery.");
+                        if (TerminateProcess(hProcess, 1))
+                            exited = WaitForSingleObject(hProcess, 5000);
+                    }
+                    // Verify even if termination was denied or timed out. A live,
+                    // stuck parent must not cause recovery to be skipped.
+                    cleanExit = FALSE;
+                    if (exited != WAIT_OBJECT_0) DebugLogW(L"Final exit timed out; verifying recovery.");
+                } else {
+                    cleanExit = TRUE;
+                }
                 break;
             }
             if (signalled == hHeartbeat) {
                 heartbeatMisses = 0;
+                unresponsiveChecks = 0;
                 continue;
             }
         }
         if (waitResult == WAIT_TIMEOUT) {
-            if (hHeartbeat && ++heartbeatMisses >= HEARTBEAT_MISSES_REQUIRED) break;
+            if (hHeartbeat && ++heartbeatMisses >= HEARTBEAT_MISSES_REQUIRED) {
+                // A missing pulse alone can mean the dock suspended its timer.
+                // Require repeated failed probes of this process's actual dock
+                // windows before terminating our own unresponsive parent.
+                if (canTerminate && hCleanExit && hFinalExit && DockIsUnresponsive((DWORD)parentPid)) {
+                    if (++unresponsiveChecks >= HUNG_CHECKS_REQUIRED) {
+                        if (TryTerminateHungDock(hProcess, (DWORD)parentPid, hCleanExit, hFinalExit, hHeartbeat)) break;
+                        unresponsiveChecks = 0;
+                    }
+                } else {
+                    unresponsiveChecks = 0;
+                }
+                heartbeatMisses = HEARTBEAT_MISSES_REQUIRED;
+            }
             continue;
         }
         break;
@@ -426,10 +790,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if (hHeartbeat) CloseHandle(hHeartbeat);
     if (hCleanExit) CloseHandle(hCleanExit);
+    if (hFinalExit) CloseHandle(hFinalExit);
     CloseHandle(hProcess);
 
     if (!cleanExit) {
-        RestoreNativeTaskbars((DWORD)parentPid, expectedSecondary);
+        RecoverNativeTaskbars((DWORD)parentPid, expectedSecondary);
     }
 
     return 0;

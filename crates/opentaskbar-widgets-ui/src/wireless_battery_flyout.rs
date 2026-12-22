@@ -20,6 +20,11 @@ use opentaskbar_widgets::wireless_history::{
 
 use crate::setting_value;
 
+/// [`loc::t`] for runtime keys, owned: this module builds label strings.
+fn t_owned(key: &str) -> String {
+    loc::t(key).to_owned()
+}
+
 /// Exact Layout B flyout width in DIPs.
 pub const WIRELESS_BATTERY_FLYOUT_WIDTH_DIPS: f32 = 356.0;
 
@@ -195,24 +200,24 @@ fn format_pct_display(percent: Option<u8>, state: WirelessChipState, coarse: boo
 
 fn state_badge_short(state: WirelessChipState, coarse: bool) -> Option<String> {
     match state {
-        WirelessChipState::Critical => Some(loc::t("WirelessBatteryStateCritical")),
-        WirelessChipState::Low => Some(loc::t("WirelessBatteryStateLow")),
-        WirelessChipState::Charging => Some(loc::t("WirelessBatteryStateChargingShort")),
-        WirelessChipState::Sleeping => Some(loc::t("WirelessBatteryStateSleepingShort")),
-        WirelessChipState::Disconnected => Some(loc::t("WirelessBatteryStateDisconnected")),
-        WirelessChipState::Normal if coarse => Some(loc::t("WirelessBatteryStateCoarseShort")),
+        WirelessChipState::Critical => Some(t_owned("WirelessBatteryStateCritical")),
+        WirelessChipState::Low => Some(t_owned("WirelessBatteryStateLow")),
+        WirelessChipState::Charging => Some(t_owned("WirelessBatteryStateChargingShort")),
+        WirelessChipState::Sleeping => Some(t_owned("WirelessBatteryStateSleepingShort")),
+        WirelessChipState::Disconnected => Some(t_owned("WirelessBatteryStateDisconnected")),
+        WirelessChipState::Normal if coarse => Some(t_owned("WirelessBatteryStateCoarseShort")),
         WirelessChipState::Normal => None,
     }
 }
 
 fn state_badge_full(state: WirelessChipState, coarse: bool) -> Option<String> {
     match state {
-        WirelessChipState::Critical => Some(loc::t("WirelessBatteryStateCritical")),
-        WirelessChipState::Low => Some(loc::t("WirelessBatteryStateLow")),
-        WirelessChipState::Charging => Some(loc::t("WirelessBatteryStateCharging")),
-        WirelessChipState::Sleeping => Some(loc::t("WirelessBatteryStateSleeping")),
-        WirelessChipState::Disconnected => Some(loc::t("WirelessBatteryStateDisconnected")),
-        WirelessChipState::Normal if coarse => Some(loc::t("WirelessBatteryStateCoarse")),
+        WirelessChipState::Critical => Some(t_owned("WirelessBatteryStateCritical")),
+        WirelessChipState::Low => Some(t_owned("WirelessBatteryStateLow")),
+        WirelessChipState::Charging => Some(t_owned("WirelessBatteryStateCharging")),
+        WirelessChipState::Sleeping => Some(t_owned("WirelessBatteryStateSleeping")),
+        WirelessChipState::Disconnected => Some(t_owned("WirelessBatteryStateDisconnected")),
+        WirelessChipState::Normal if coarse => Some(t_owned("WirelessBatteryStateCoarse")),
         WirelessChipState::Normal => None,
     }
 }
@@ -225,13 +230,13 @@ fn connection_labels(source_label: &str) -> (String, String) {
         || lower.contains("pnp")
     {
         (
-            loc::t("WirelessBatteryConnBtShort"),
-            loc::t("WirelessBatteryConnBtFull"),
+            t_owned("WirelessBatteryConnBtShort"),
+            t_owned("WirelessBatteryConnBtFull"),
         )
     } else {
         (
-            loc::t("WirelessBatteryConnReceiverShort"),
-            loc::t("WirelessBatteryConnReceiverFull"),
+            t_owned("WirelessBatteryConnReceiverShort"),
+            t_owned("WirelessBatteryConnReceiverFull"),
         )
     }
 }
@@ -256,23 +261,23 @@ fn forecast_outcome_strings(
             let (subtitle, no_forecast) = match (state, reason) {
                 (WirelessChipState::Disconnected, _)
                 | (_, ForecastUnavailableReason::Disconnected) => (
-                    loc::t("WirelessBatteryStateDisconnected"),
-                    loc::t("WirelessBatteryNoForecastDisconnected"),
+                    t_owned("WirelessBatteryStateDisconnected"),
+                    t_owned("WirelessBatteryNoForecastDisconnected"),
                 ),
                 (WirelessChipState::Sleeping, _) | (_, ForecastUnavailableReason::Sleeping) => (
-                    loc::t("WirelessBatteryDetailSleeping"),
-                    loc::t("WirelessBatteryNoForecastSleeping"),
+                    t_owned("WirelessBatteryDetailSleeping"),
+                    t_owned("WirelessBatteryNoForecastSleeping"),
                 ),
                 (WirelessChipState::Charging, _) | (_, ForecastUnavailableReason::Charging) => {
-                    (String::new(), loc::t("WirelessBatteryNoHistoryForecast"))
+                    (String::new(), t_owned("WirelessBatteryNoHistoryForecast"))
                 }
                 (_, ForecastUnavailableReason::CoarseLevel) if coarse => (
-                    loc::t("WirelessBatteryDetailCoarse"),
-                    loc::t("WirelessBatteryNoHistoryForecast"),
+                    t_owned("WirelessBatteryDetailCoarse"),
+                    t_owned("WirelessBatteryNoHistoryForecast"),
                 ),
                 _ => (
-                    loc::t("WirelessBatteryDetailCollecting"),
-                    loc::t("WirelessBatteryNoHistoryForecast"),
+                    t_owned("WirelessBatteryDetailCollecting"),
+                    t_owned("WirelessBatteryNoHistoryForecast"),
                 ),
             };
             (String::new(), subtitle, None, no_forecast)
@@ -283,30 +288,30 @@ fn forecast_outcome_strings(
 #[must_use]
 pub fn localized_chart_labels() -> WirelessChartLabels {
     WirelessChartLabels {
-        axis_start: loc::t("WirelessBatteryAxisStart"),
-        axis_now: loc::t("WirelessBatteryAxisNow"),
-        axis_end: loc::t("WirelessBatteryAxisEnd"),
-        legend_measured: loc::t("WirelessBatteryLegendMeasured"),
-        legend_forecast: loc::t("WirelessBatteryLegendForecast"),
-        default_with_forecast: loc::t("WirelessBatteryChartRangeBoth"),
-        default_measured_only: loc::t("WirelessBatteryChartRangeMeasured"),
-        off_label: loc::t("WirelessBatteryChartOff"),
-        ago_template: loc::t("WirelessBatteryTimeAgo"),
-        later_template: loc::t("WirelessBatteryTimeLater"),
-        hours_short: loc::t("AwakeHoursShort"),
-        mins_short: loc::t("AwakeMinutesShort"),
-        hours_mins_short: loc::t("AwakeHoursMinutesShort"),
-        ring_sub_battery: loc::t("WirelessBatteryRingSubBattery"),
-        ring_sub_coarse: loc::t("WirelessBatteryRingSubCoarse"),
-        chart_accessible_name: loc::t("WirelessBatteryChartAccessible"),
+        axis_start: t_owned("WirelessBatteryAxisStart"),
+        axis_now: t_owned("WirelessBatteryAxisNow"),
+        axis_end: t_owned("WirelessBatteryAxisEnd"),
+        legend_measured: t_owned("WirelessBatteryLegendMeasured"),
+        legend_forecast: t_owned("WirelessBatteryLegendForecast"),
+        default_with_forecast: t_owned("WirelessBatteryChartRangeBoth"),
+        default_measured_only: t_owned("WirelessBatteryChartRangeMeasured"),
+        off_label: t_owned("WirelessBatteryChartOff"),
+        ago_template: t_owned("WirelessBatteryTimeAgo"),
+        later_template: t_owned("WirelessBatteryTimeLater"),
+        hours_short: t_owned("AwakeHoursShort"),
+        mins_short: t_owned("AwakeMinutesShort"),
+        hours_mins_short: t_owned("AwakeHoursMinutesShort"),
+        ring_sub_battery: t_owned("WirelessBatteryRingSubBattery"),
+        ring_sub_coarse: t_owned("WirelessBatteryRingSubCoarse"),
+        chart_accessible_name: t_owned("WirelessBatteryChartAccessible"),
     }
 }
 
 fn earbud_part_label(part: EarbudPartKind) -> (&'static str, String) {
     match part {
-        EarbudPartKind::Left => ("left", loc::t("WirelessBatteryEarbudLeft")),
-        EarbudPartKind::Right => ("right", loc::t("WirelessBatteryEarbudRight")),
-        EarbudPartKind::Case => ("case", loc::t("WirelessBatteryEarbudCase")),
+        EarbudPartKind::Left => ("left", t_owned("WirelessBatteryEarbudLeft")),
+        EarbudPartKind::Right => ("right", t_owned("WirelessBatteryEarbudRight")),
+        EarbudPartKind::Case => ("case", t_owned("WirelessBatteryEarbudCase")),
     }
 }
 
@@ -374,7 +379,7 @@ pub fn build_wireless_battery_flyout(
                 if any_case_charging {
                     conn_short = format!(
                         "{conn_short} · {}",
-                        loc::t("WirelessBatteryCaseChargingShort")
+                        t_owned("WirelessBatteryCaseChargingShort")
                     );
                 }
                 let built: Vec<WirelessFlyoutEarbudPart> = g
@@ -520,14 +525,14 @@ pub fn build_wireless_battery_flyout(
 
     let all_hidden = devices.is_empty() && !ignored.is_empty();
     let empty_title = if all_hidden {
-        loc::t("WirelessBatteryAllHidden")
+        t_owned("WirelessBatteryAllHidden")
     } else {
-        loc::t("WirelessBatteryEmptyState")
+        t_owned("WirelessBatteryEmptyState")
     };
     let empty_action_label = if all_hidden {
-        loc::t("WirelessBatteryRestoreAction")
+        t_owned("WirelessBatteryRestoreAction")
     } else {
-        loc::t("WirelessBatteryRefresh")
+        t_owned("WirelessBatteryRefresh")
     };
 
     let toast = session
@@ -535,7 +540,7 @@ pub fn build_wireless_battery_flyout(
         .as_ref()
         .map(|(name, _)| WirelessFlyoutToast {
             message: loc::t_fmt("WirelessBatteryHiddenToast", &[name]),
-            undo_label: loc::t("WirelessBatteryUndo"),
+            undo_label: t_owned("WirelessBatteryUndo"),
         });
 
     let mut chart_labels = localized_chart_labels();
@@ -583,10 +588,10 @@ pub fn build_wireless_battery_flyout(
         chart_labels.chart_accessible_name = values.join(", ");
     }
     let panel = WirelessBatteryPanelSpec {
-        header_title: loc::t("WirelessBatteryFlyoutTitle"),
+        header_title: t_owned("WirelessBatteryFlyoutTitle"),
         header_pill,
-        back_label: loc::t("WirelessBatteryBackDevices"),
-        refreshing_label: loc::t("WirelessBatteryRefreshing"),
+        back_label: t_owned("WirelessBatteryBackDevices"),
+        refreshing_label: t_owned("WirelessBatteryRefreshing"),
         refreshing: loading,
         view,
         selected_earbud_part: session.selected_earbud_part,
@@ -594,11 +599,11 @@ pub fn build_wireless_battery_flyout(
         empty_title,
         empty_action_label,
         empty_action_is_restore: all_hidden,
-        empty_bt_settings_label: loc::t("QuickBluetoothSettings"),
-        bt_settings_accessible_name: loc::t("QuickBluetoothSettings"),
-        refresh_accessible_name: loc::t("WirelessBatteryRefresh"),
-        settings_accessible_name: loc::t("DeveloperConfigure"),
-        hide_accessible_name: loc::t("WirelessBatteryHideDevice"),
+        empty_bt_settings_label: t_owned("QuickBluetoothSettings"),
+        bt_settings_accessible_name: t_owned("QuickBluetoothSettings"),
+        refresh_accessible_name: t_owned("WirelessBatteryRefresh"),
+        settings_accessible_name: t_owned("DeveloperConfigure"),
+        hide_accessible_name: t_owned("WirelessBatteryHideDevice"),
         toast,
         chart_labels,
         initial_hover_index: None,
@@ -606,7 +611,7 @@ pub fn build_wireless_battery_flyout(
 
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: WIRELESS_BATTERY_FLYOUT_WIDTH_DIPS,
         blocks: vec![FlyoutBlock::WirelessBatteryPanel(Box::new(panel))],
@@ -1067,20 +1072,20 @@ fn sample_devices_catalog() -> Vec<WirelessFlyoutDevice> {
     stylus_hist[24] = Some(91);
 
     let pct_str = |p: u8| crate::format_percent(u32::from(p));
-    let no_fc_msg = loc::t("WirelessBatteryNoHistoryForecast");
+    let no_fc_msg = t_owned("WirelessBatteryNoHistoryForecast");
 
     vec![
         WirelessFlyoutDevice {
             key: "sample-mouse".to_owned(),
-            name: loc::t("WirelessBatterySampleMouse"),
+            name: t_owned("WirelessBatterySampleMouse"),
             kind: BluetoothDeviceKind::Mouse,
             percent: Some(84),
             percent_text: pct_str(84),
             secondary_level: None,
             state: WirelessChipState::Normal,
             coarse: false,
-            conn_short: loc::t("WirelessBatteryConnReceiverShort"),
-            conn_full: loc::t("WirelessBatteryConnReceiverFull"),
+            conn_short: t_owned("WirelessBatteryConnReceiverShort"),
+            conn_full: t_owned("WirelessBatteryConnReceiverFull"),
             estimate_mini: format_remaining_mini(3 * 24 * 60 + 13 * 60),
             detail_subtitle: format_remaining_full(3 * 24 * 60 + 13 * 60),
             state_badge_short: None,
@@ -1089,15 +1094,15 @@ fn sample_devices_catalog() -> Vec<WirelessFlyoutDevice> {
             forecast: Some(mouse_fc),
             no_forecast_reason: String::new(),
             earbuds: None,
-            accessible_name: format!("{} {}", loc::t("WirelessBatterySampleMouse"), pct_str(84)),
+            accessible_name: format!("{} {}", t_owned("WirelessBatterySampleMouse"), pct_str(84)),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleMouse")],
+                &[&t_owned("WirelessBatterySampleMouse")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-earbuds".to_owned(),
-            name: loc::t("WirelessBatterySampleEarbuds"),
+            name: t_owned("WirelessBatterySampleEarbuds"),
             kind: BluetoothDeviceKind::Headphones,
             percent: Some(76),
             percent_text: pct_str(76),
@@ -1106,10 +1111,10 @@ fn sample_devices_catalog() -> Vec<WirelessFlyoutDevice> {
             coarse: false,
             conn_short: format!(
                 "{} · {}",
-                loc::t("WirelessBatteryConnBtShort"),
-                loc::t("WirelessBatteryCaseChargingShort")
+                t_owned("WirelessBatteryConnBtShort"),
+                t_owned("WirelessBatteryCaseChargingShort")
             ),
-            conn_full: loc::t("WirelessBatteryConnBtFull"),
+            conn_full: t_owned("WirelessBatteryConnBtFull"),
             estimate_mini: format_remaining_mini(11 * 60),
             detail_subtitle: format_remaining_full(11 * 60),
             state_badge_short: None,
@@ -1120,7 +1125,7 @@ fn sample_devices_catalog() -> Vec<WirelessFlyoutDevice> {
             earbuds: Some(vec![
                 WirelessFlyoutEarbudPart {
                     key: "left",
-                    label: loc::t("WirelessBatteryEarbudLeft"),
+                    label: t_owned("WirelessBatteryEarbudLeft"),
                     percent: Some(84),
                     percent_text: pct_str(84),
                     state: WirelessChipState::Normal,
@@ -1131,13 +1136,13 @@ fn sample_devices_catalog() -> Vec<WirelessFlyoutDevice> {
                     no_forecast_reason: String::new(),
                     accessible_name: format!(
                         "{} {}",
-                        loc::t("WirelessBatteryEarbudLeft"),
+                        t_owned("WirelessBatteryEarbudLeft"),
                         pct_str(84)
                     ),
                 },
                 WirelessFlyoutEarbudPart {
                     key: "right",
-                    label: loc::t("WirelessBatteryEarbudRight"),
+                    label: t_owned("WirelessBatteryEarbudRight"),
                     percent: Some(76),
                     percent_text: pct_str(76),
                     state: WirelessChipState::Normal,
@@ -1148,208 +1153,212 @@ fn sample_devices_catalog() -> Vec<WirelessFlyoutDevice> {
                     no_forecast_reason: String::new(),
                     accessible_name: format!(
                         "{} {}",
-                        loc::t("WirelessBatteryEarbudRight"),
+                        t_owned("WirelessBatteryEarbudRight"),
                         pct_str(76)
                     ),
                 },
                 WirelessFlyoutEarbudPart {
                     key: "case",
-                    label: loc::t("WirelessBatteryEarbudCase"),
+                    label: t_owned("WirelessBatteryEarbudCase"),
                     percent: Some(52),
                     percent_text: pct_str(52),
                     state: WirelessChipState::Charging,
                     // Strictly discharge-only forecast policy: no fabricated charging ETA number.
                     detail_subtitle: String::new(),
-                    state_badge_full: Some(loc::t("WirelessBatteryStateCharging")),
+                    state_badge_full: Some(t_owned("WirelessBatteryStateCharging")),
                     history: case_hist,
                     forecast: None,
                     no_forecast_reason: no_fc_msg.clone(),
                     accessible_name: format!(
                         "{} {}, {}",
-                        loc::t("WirelessBatteryEarbudCase"),
+                        t_owned("WirelessBatteryEarbudCase"),
                         pct_str(52),
-                        loc::t("WirelessBatteryStateCharging")
+                        t_owned("WirelessBatteryStateCharging")
                     ),
                 },
             ]),
-            accessible_name: format!("{} {}", loc::t("WirelessBatterySampleEarbuds"), pct_str(76)),
+            accessible_name: format!(
+                "{} {}",
+                t_owned("WirelessBatterySampleEarbuds"),
+                pct_str(76)
+            ),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleEarbuds")],
+                &[&t_owned("WirelessBatterySampleEarbuds")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-headset".to_owned(),
-            name: loc::t("WirelessBatterySampleHeadset"),
+            name: t_owned("WirelessBatterySampleHeadset"),
             kind: BluetoothDeviceKind::Headphones,
             percent: Some(16),
             percent_text: pct_str(16),
             secondary_level: None,
             state: WirelessChipState::Low,
             coarse: false,
-            conn_short: loc::t("WirelessBatteryConnBtShort"),
-            conn_full: loc::t("WirelessBatteryConnBtFull"),
+            conn_short: t_owned("WirelessBatteryConnBtShort"),
+            conn_full: t_owned("WirelessBatteryConnBtFull"),
             estimate_mini: format_remaining_mini(4 * 60),
             detail_subtitle: format_remaining_full(4 * 60),
-            state_badge_short: Some(loc::t("WirelessBatteryStateLow")),
-            state_badge_full: Some(loc::t("WirelessBatteryStateLow")),
+            state_badge_short: Some(t_owned("WirelessBatteryStateLow")),
+            state_badge_full: Some(t_owned("WirelessBatteryStateLow")),
             history: headset_hist,
             forecast: Some(headset_fc),
             no_forecast_reason: String::new(),
             earbuds: None,
             accessible_name: format!(
                 "{} {}, {}",
-                loc::t("WirelessBatterySampleHeadset"),
+                t_owned("WirelessBatterySampleHeadset"),
                 pct_str(16),
-                loc::t("WirelessBatteryStateLow")
+                t_owned("WirelessBatteryStateLow")
             ),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleHeadset")],
+                &[&t_owned("WirelessBatterySampleHeadset")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-keyboard".to_owned(),
-            name: loc::t("WirelessBatterySampleKeyboard"),
+            name: t_owned("WirelessBatterySampleKeyboard"),
             kind: BluetoothDeviceKind::Keyboard,
             percent: Some(68),
             percent_text: pct_str(68),
             secondary_level: None,
             state: WirelessChipState::Charging,
             coarse: false,
-            conn_short: loc::t("WirelessBatteryConnBtShort"),
-            conn_full: loc::t("WirelessBatteryConnBtFull"),
+            conn_short: t_owned("WirelessBatteryConnBtShort"),
+            conn_full: t_owned("WirelessBatteryConnBtFull"),
             estimate_mini: String::new(),
             detail_subtitle: String::new(),
-            state_badge_short: Some(loc::t("WirelessBatteryStateChargingShort")),
-            state_badge_full: Some(loc::t("WirelessBatteryStateCharging")),
+            state_badge_short: Some(t_owned("WirelessBatteryStateChargingShort")),
+            state_badge_full: Some(t_owned("WirelessBatteryStateCharging")),
             history: kb_hist,
             forecast: None,
             no_forecast_reason: no_fc_msg.clone(),
             earbuds: None,
             accessible_name: format!(
                 "{} {}, {}",
-                loc::t("WirelessBatterySampleKeyboard"),
+                t_owned("WirelessBatterySampleKeyboard"),
                 pct_str(68),
-                loc::t("WirelessBatteryStateCharging")
+                t_owned("WirelessBatteryStateCharging")
             ),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleKeyboard")],
+                &[&t_owned("WirelessBatterySampleKeyboard")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-gamepad".to_owned(),
-            name: loc::t("WirelessBatterySampleGamepad"),
+            name: t_owned("WirelessBatterySampleGamepad"),
             kind: BluetoothDeviceKind::Gamepad,
             percent: Some(8),
             percent_text: pct_str(8),
             secondary_level: None,
             state: WirelessChipState::Critical,
             coarse: false,
-            conn_short: loc::t("WirelessBatteryConnReceiverShort"),
-            conn_full: loc::t("WirelessBatteryConnReceiverFull"),
+            conn_short: t_owned("WirelessBatteryConnReceiverShort"),
+            conn_full: t_owned("WirelessBatteryConnReceiverFull"),
             estimate_mini: format_remaining_mini(45),
             detail_subtitle: format_remaining_full(45),
-            state_badge_short: Some(loc::t("WirelessBatteryStateCritical")),
-            state_badge_full: Some(loc::t("WirelessBatteryStateCritical")),
+            state_badge_short: Some(t_owned("WirelessBatteryStateCritical")),
+            state_badge_full: Some(t_owned("WirelessBatteryStateCritical")),
             history: pad_hist,
             forecast: Some(pad_fc),
             no_forecast_reason: String::new(),
             earbuds: None,
             accessible_name: format!(
                 "{} {}, {}",
-                loc::t("WirelessBatterySampleGamepad"),
+                t_owned("WirelessBatterySampleGamepad"),
                 pct_str(8),
-                loc::t("WirelessBatteryStateCritical")
+                t_owned("WirelessBatteryStateCritical")
             ),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleGamepad")],
+                &[&t_owned("WirelessBatterySampleGamepad")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-mouse2".to_owned(),
-            name: loc::t("WirelessBatterySampleMouseSecondary"),
+            name: t_owned("WirelessBatterySampleMouseSecondary"),
             kind: BluetoothDeviceKind::Mouse,
             percent: Some(54),
             percent_text: format!("~{}", pct_str(54)),
             secondary_level: None,
             state: WirelessChipState::Sleeping,
             coarse: false,
-            conn_short: loc::t("WirelessBatteryConnReceiverShort"),
-            conn_full: loc::t("WirelessBatteryConnReceiverFull"),
+            conn_short: t_owned("WirelessBatteryConnReceiverShort"),
+            conn_full: t_owned("WirelessBatteryConnReceiverFull"),
             estimate_mini: String::new(),
-            detail_subtitle: loc::t("WirelessBatteryDetailSleeping"),
-            state_badge_short: Some(loc::t("WirelessBatteryStateSleepingShort")),
-            state_badge_full: Some(loc::t("WirelessBatteryStateSleeping")),
+            detail_subtitle: t_owned("WirelessBatteryDetailSleeping"),
+            state_badge_short: Some(t_owned("WirelessBatteryStateSleepingShort")),
+            state_badge_full: Some(t_owned("WirelessBatteryStateSleeping")),
             history: sleep_hist,
             forecast: None,
-            no_forecast_reason: loc::t("WirelessBatteryNoForecastSleeping"),
+            no_forecast_reason: t_owned("WirelessBatteryNoForecastSleeping"),
             earbuds: None,
             accessible_name: format!(
                 "{} ~{}, {}",
-                loc::t("WirelessBatterySampleMouseSecondary"),
+                t_owned("WirelessBatterySampleMouseSecondary"),
                 pct_str(54),
-                loc::t("WirelessBatteryStateSleeping")
+                t_owned("WirelessBatteryStateSleeping")
             ),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleMouseSecondary")],
+                &[&t_owned("WirelessBatterySampleMouseSecondary")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-speaker".to_owned(),
-            name: loc::t("WirelessBatterySampleSpeaker"),
+            name: t_owned("WirelessBatterySampleSpeaker"),
             kind: BluetoothDeviceKind::Speaker,
             percent: Some(75),
             percent_text: format!("~{}", pct_str(75)),
             secondary_level: None,
             state: WirelessChipState::Normal,
             coarse: true,
-            conn_short: loc::t("WirelessBatteryConnBtShort"),
-            conn_full: loc::t("WirelessBatteryConnBtFull"),
+            conn_short: t_owned("WirelessBatteryConnBtShort"),
+            conn_full: t_owned("WirelessBatteryConnBtFull"),
             estimate_mini: String::new(),
-            detail_subtitle: loc::t("WirelessBatteryDetailCoarse"),
-            state_badge_short: Some(loc::t("WirelessBatteryStateCoarseShort")),
-            state_badge_full: Some(loc::t("WirelessBatteryStateCoarse")),
+            detail_subtitle: t_owned("WirelessBatteryDetailCoarse"),
+            state_badge_short: Some(t_owned("WirelessBatteryStateCoarseShort")),
+            state_badge_full: Some(t_owned("WirelessBatteryStateCoarse")),
             history: coarse_hist,
             forecast: None,
             no_forecast_reason: no_fc_msg.clone(),
             earbuds: None,
             accessible_name: format!(
                 "{} ~{}",
-                loc::t("WirelessBatterySampleSpeaker"),
+                t_owned("WirelessBatterySampleSpeaker"),
                 pct_str(75)
             ),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleSpeaker")],
+                &[&t_owned("WirelessBatterySampleSpeaker")],
             ),
         },
         WirelessFlyoutDevice {
             key: "sample-stylus".to_owned(),
-            name: loc::t("WirelessBatterySampleStylus"),
+            name: t_owned("WirelessBatterySampleStylus"),
             kind: BluetoothDeviceKind::Generic,
             percent: Some(91),
             percent_text: pct_str(91),
             secondary_level: None,
             state: WirelessChipState::Normal,
             coarse: false,
-            conn_short: loc::t("WirelessBatteryConnBtShort"),
-            conn_full: loc::t("WirelessBatteryConnBtFull"),
+            conn_short: t_owned("WirelessBatteryConnBtShort"),
+            conn_full: t_owned("WirelessBatteryConnBtFull"),
             estimate_mini: String::new(),
-            detail_subtitle: loc::t("WirelessBatteryDetailCollecting"),
+            detail_subtitle: t_owned("WirelessBatteryDetailCollecting"),
             state_badge_short: None,
             state_badge_full: None,
             history: stylus_hist,
             forecast: None,
             no_forecast_reason: no_fc_msg,
             earbuds: None,
-            accessible_name: format!("{} {}", loc::t("WirelessBatterySampleStylus"), pct_str(91)),
+            accessible_name: format!("{} {}", t_owned("WirelessBatterySampleStylus"), pct_str(91)),
             hide_accessible_name: loc::t_fmt(
                 "WirelessBatteryHideDeviceNamed",
-                &[&loc::t("WirelessBatterySampleStylus")],
+                &[&t_owned("WirelessBatterySampleStylus")],
             ),
         },
     ]
@@ -1382,37 +1391,37 @@ fn wrap_sample_panel(
         loc::t_fmt("WirelessBatteryCountOnly", &[&devices.len().to_string()])
     };
     let panel = WirelessBatteryPanelSpec {
-        header_title: loc::t("WirelessBatteryFlyoutTitle"),
+        header_title: t_owned("WirelessBatteryFlyoutTitle"),
         header_pill,
-        back_label: loc::t("WirelessBatteryBackDevices"),
-        refreshing_label: loc::t("WirelessBatteryRefreshing"),
+        back_label: t_owned("WirelessBatteryBackDevices"),
+        refreshing_label: t_owned("WirelessBatteryRefreshing"),
         refreshing: false,
         view,
         selected_earbud_part,
         devices,
         empty_title: if all_hidden {
-            loc::t("WirelessBatteryAllHidden")
+            t_owned("WirelessBatteryAllHidden")
         } else {
-            loc::t("WirelessBatteryEmptyState")
+            t_owned("WirelessBatteryEmptyState")
         },
         empty_action_label: if all_hidden {
-            loc::t("WirelessBatteryRestoreAction")
+            t_owned("WirelessBatteryRestoreAction")
         } else {
-            loc::t("WirelessBatteryRefresh")
+            t_owned("WirelessBatteryRefresh")
         },
         empty_action_is_restore: all_hidden,
-        empty_bt_settings_label: loc::t("QuickBluetoothSettings"),
-        bt_settings_accessible_name: loc::t("QuickBluetoothSettings"),
-        refresh_accessible_name: loc::t("WirelessBatteryRefresh"),
-        settings_accessible_name: loc::t("DeveloperConfigure"),
-        hide_accessible_name: loc::t("WirelessBatteryHideDevice"),
+        empty_bt_settings_label: t_owned("QuickBluetoothSettings"),
+        bt_settings_accessible_name: t_owned("QuickBluetoothSettings"),
+        refresh_accessible_name: t_owned("WirelessBatteryRefresh"),
+        settings_accessible_name: t_owned("DeveloperConfigure"),
+        hide_accessible_name: t_owned("WirelessBatteryHideDevice"),
         toast: None,
         chart_labels: localized_chart_labels(),
         initial_hover_index,
     };
     FlyoutSpec {
         atmosphere: None,
-        title: String::new(),
+        title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: WIRELESS_BATTERY_FLYOUT_WIDTH_DIPS,
         blocks: vec![FlyoutBlock::WirelessBatteryPanel(Box::new(panel))],

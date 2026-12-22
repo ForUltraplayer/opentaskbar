@@ -81,28 +81,34 @@ pub fn extended_style(hwnd: usize) -> usize {
 /// `cloaked` is the raw `DWMWA_CLOAKED` value (0 when the query failed): passing
 /// the value rather than a bool keeps the shell-cloak exception intact.
 pub fn has_taskbar_button_for_hwnd(hwnd: usize, cloaked: u32) -> bool {
+    has_taskbar_button_for_class(hwnd, cloaked, &window_class(hwnd))
+}
+
+/// [`has_taskbar_button_for_hwnd`] with the class already read by the caller, so
+/// one pass reads it once instead of twice.
+pub fn has_taskbar_button_for_class(hwnd: usize, cloaked: u32, class: &str) -> bool {
     if hwnd == 0 || is_hidden_cloak(cloaked) || is_deleted_from_taskbar(hwnd) {
         return false;
     }
     let style = extended_style(hwnd);
     // SAFETY: `hwnd` comes from a synchronous top-level enumeration.
     let has_owner = unsafe { !GetWindow(hwnd as HWND, GW_OWNER).is_null() };
-    let mut class_buffer = [0u16; 64];
-    // SAFETY: bounded UTF-16 buffer on a live HWND from the caller.
-    let length = unsafe {
-        GetClassNameW(
-            hwnd as HWND,
-            class_buffer.as_mut_ptr(),
-            class_buffer.len() as i32,
-        )
-    };
-    if length > 0 {
-        let class = String::from_utf16_lossy(&class_buffer[..length as usize]);
-        if is_hidden_immersive_frame(&class, style) {
-            return false;
-        }
+    if is_hidden_immersive_frame(class, style) {
+        return false;
     }
     has_taskbar_button(style, has_owner, false)
+}
+
+/// Lossy UTF-16 class name of `hwnd` (empty when the query fails).
+pub fn window_class(hwnd: usize) -> String {
+    let mut buffer = [0u16; 64];
+    // SAFETY: bounded UTF-16 buffer on a live HWND from the caller.
+    let length = unsafe { GetClassNameW(hwnd as HWND, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if length > 0 {
+        String::from_utf16_lossy(&buffer[..length as usize])
+    } else {
+        String::new()
+    }
 }
 
 #[cfg(test)]

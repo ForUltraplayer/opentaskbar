@@ -18,7 +18,8 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
@@ -419,6 +420,28 @@ fn cache_dir() -> PathBuf {
     opentaskbar_core::paths::shared_app_data_dir()
 }
 
+/// Serializes the read-merge-write of the two cache files: a country and a city
+/// pick can land on different threads and must not lose one another.
+static CACHE_FILE_LOCK: Mutex<()> = Mutex::new(());
+static CACHE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Replaces `path` atomically with a unique sibling temp file and a rename, so
+/// a crash mid-write can never leave a truncated JSON cache behind.
+fn write_cache_atomically(path: &Path, bytes: &[u8]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let sequence = CACHE_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("json.tmp-{}-{sequence}", std::process::id()));
+    if std::fs::write(&temp, bytes).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return;
+    }
+    if std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+}
+
 fn cache_file() -> PathBuf {
     cache_dir().join("country-city-cache.json")
 }
@@ -690,14 +713,15 @@ pub fn fetch_countries() -> Vec<(String, String)> {
             *cache = list.clone();
         }
         let path = countries_cache_file();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let entries: Vec<serde_json::Value> = list
             .iter()
             .map(|(code, name)| serde_json::json!({ "Iso2": code, "name": name }))
             .collect();
-        let _ = std::fs::write(&path, serde_json::to_string(&entries).unwrap_or_default());
+        let json = serde_json::to_string(&entries).unwrap_or_default();
+        let _guard = CACHE_FILE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write_cache_atomically(&path, json.as_bytes());
     }
     countries()
 }
@@ -761,20 +785,23 @@ pub fn fetch_cities(country: &str) -> Vec<String> {
         map.insert(key.clone(), list.clone());
     }
     let path = cache_file();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    // Read-merge-write under one lock: two picks in a row must not lose one.
+    let _guard = CACHE_FILE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Ok(existing) = std::fs::read_to_string(&path) {
         let mut merged: serde_json::Value =
             serde_json::from_str(&existing).unwrap_or_else(|_| serde_json::json!({}));
         if let Some(obj) = merged.as_object_mut() {
             obj.insert(key, serde_json::to_value(&list).unwrap_or_default());
         }
-        let _ = std::fs::write(&path, serde_json::to_string(&merged).unwrap_or_default());
+        let json = serde_json::to_string(&merged).unwrap_or_default();
+        write_cache_atomically(&path, json.as_bytes());
     } else {
         let mut root = serde_json::Map::new();
         root.insert(key, serde_json::to_value(&list).unwrap_or_default());
-        let _ = std::fs::write(&path, serde_json::to_string(&root).unwrap_or_default());
+        let json = serde_json::to_string(&root).unwrap_or_default();
+        write_cache_atomically(&path, json.as_bytes());
     }
     list
 }

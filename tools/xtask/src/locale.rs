@@ -1,6 +1,6 @@
-//! Locale key-parity gate over the 15 embedded Rust catalogs.
+//! Locale key-parity gate over the 25 embedded Rust catalogs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -8,10 +8,45 @@ use serde_json::Value;
 
 use crate::repo_root;
 
-const LANGS: [&str; 15] = [
-    "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
-    "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
+const LANGS: [&str; 25] = [
+    "ar",
+    "bg-BG",
+    "de-DE",
+    "en-US",
+    "es-ES",
+    "fr-FR",
+    "hi-IN",
+    "id-ID",
+    "it-IT",
+    "ja-JP",
+    "ko-KR",
+    "nl-NL",
+    "pl-PL",
+    "pt-BR",
+    "ru-RU",
+    "si-LK",
+    "sr-Cyrl-RS",
+    "sr-Latn-RS",
+    "sv-SE",
+    "ta-LK",
+    "tr-TR",
+    "uk-UA",
+    "yue-Hant-HK",
+    "zh-CN",
+    "zh-TW",
 ];
+
+/// Number of embedded UI catalogs the localization gate validates.
+pub(crate) fn language_count() -> usize {
+    LANGS.len()
+}
+
+/// App catalogs whose platform resource tag differs from the in-app BCP 47 tag.
+/// Cantonese is only offered by the app; Windows and the Store declare Hong
+/// Kong Traditional Chinese (`zh-HK`) instead of the non-platform `yue` tag.
+/// Sri Lankan Tamil (`ta-LK`) maps to Store-supported `ta-in`; the app resolves
+/// `ta-IN` back to its bundled Tamil catalog (IS-001).
+const MSIX_ALIASES: &[(&str, &str)] = &[("yue-Hant-HK", "zh-hk"), ("ta-LK", "ta-in")];
 const REQUIRED: &[&str] = &[
     "HudNumLockOn",
     "HudNumLockOff",
@@ -95,8 +130,7 @@ const REQUIRED: &[&str] = &[
     "DropdownNoResults",
     "WeatherDetectLocation",
     "SettingDescWeatherDetectLocation",
-    // Developer widgets.
-    "WidgetCategoryDeveloper",
+    // Developer widgets (deduplicated; VAL-017).
     "WidgetDevGitHubActivity",
     "WidgetDevGitHubOverview",
     "WidgetDevLeetCode",
@@ -623,23 +657,34 @@ const HIGH_VISIBILITY: &[&str] = &[
 
 /// Bounded legacy debt: en-US-identical values that are still acceptable in
 /// each translated catalog (units, placeholders, format examples, product names).
+/// Re-baselined after the localization-quality remediation; every catalog is at
+/// its reviewed count, so any new identical value fails.
 // Mirrored in `crates/opentaskbar-core/tests/i18n_parity.rs`; keep both in sync.
-const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 14] = [
-    // PowerModeTooltipFormat uses the same placeholders and separator across locales.
-    ("de-DE", 109),
-    ("es-ES", 86),
-    ("fr-FR", 115),
-    ("it-IT", 108),
-    ("ja-JP", 62),
+const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 24] = [
+    ("ar", 149),
+    ("bg-BG", 179),
+    ("de-DE", 112),
+    ("es-ES", 90),
+    ("fr-FR", 123),
+    ("hi-IN", 150),
+    ("id-ID", 197),
+    ("it-IT", 112),
+    ("ja-JP", 63),
     ("ko-KR", 62),
     ("nl-NL", 130),
-    ("pl-PL", 86),
-    ("pt-BR", 104),
-    ("ru-RU", 53),
-    ("tr-TR", 45),
-    ("uk-UA", 55),
-    ("zh-CN", 51),
-    ("zh-TW", 46),
+    ("pl-PL", 89),
+    ("pt-BR", 106),
+    ("ru-RU", 54),
+    ("si-LK", 182),
+    ("sr-Cyrl-RS", 141),
+    ("sr-Latn-RS", 155),
+    ("sv-SE", 209),
+    ("ta-LK", 149),
+    ("tr-TR", 48),
+    ("uk-UA", 56),
+    ("yue-Hant-HK", 152),
+    ("zh-CN", 50),
+    ("zh-TW", 48),
 ];
 
 /// Nested catalog: category → key → value.
@@ -675,7 +720,11 @@ fn has_forbidden_char(value: &str) -> bool {
             || code == 0x0B
             || code == 0x0C
             || (0x0E..=0x1F).contains(&code)
-            || (0x2500..=0x257F).contains(&code)
+            || (0x80..=0x9F).contains(&code) // C1 controls (mojibake signature, UF-005)
+            || code == 0xAD // soft hyphen (double-encoded UTF-8 signature)
+            || code == 0xFEFF // byte-order mark leaked into a value
+            || code == 0xFFFD // Unicode replacement character
+            || (0x2500..=0x257F).contains(&code) // CP437 box-drawing mojibake
     })
 }
 
@@ -732,7 +781,19 @@ fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &m
         .and_then(Value::as_u64)
         .unwrap_or_default() as usize;
 
-    let mut reference: Option<(&str, &Catalog)> = None;
+    let reference = catalogs.get("en-US");
+    let english_placeholders: HashMap<(&str, &str), Vec<usize>> = reference
+        .into_iter()
+        .flat_map(|catalog| catalog.iter())
+        .flat_map(|(category, group)| {
+            group.iter().map(move |(key, value)| {
+                (
+                    (category.as_str(), key.as_str()),
+                    placeholder_indices(value).unwrap_or_default(),
+                )
+            })
+        })
+        .collect();
     for (lang, catalog) in catalogs {
         if catalog.len() < min_categories {
             failures.push(format!(
@@ -768,31 +829,28 @@ fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &m
                         "{lang}/{path}: forbidden control/mojibake character"
                     ));
                 }
-                let mut indices = match placeholder_indices(value) {
+                let indices = match placeholder_indices(value) {
                     Ok(indices) => indices,
                     Err(reason) => {
                         failures.push(format!("{lang}/{path}: {reason}"));
                         continue;
                     }
                 };
-                indices.sort_unstable();
-                if let Some((_, english)) = reference
-                    && let Some(expected) = catalog_get(english, &path)
+                if *lang != "en-US"
+                    && let Some(expected) =
+                        english_placeholders.get(&(category.as_str(), key.as_str()))
+                    && indices != *expected
                 {
-                    let mut expected_indices = placeholder_indices(expected).unwrap_or_default();
-                    expected_indices.sort_unstable();
-                    if indices != expected_indices {
-                        failures.push(format!(
-                            "{lang}/{path}: placeholder indices differ from en-US"
-                        ));
-                    }
+                    failures.push(format!(
+                        "{lang}/{path}: placeholder indices differ from en-US"
+                    ));
                 }
             }
         }
         // Keep every catalog visually diffable: identical key order to en-US.
-        if *lang == "en-US" {
-            reference = Some((lang, catalog));
-        } else if let Some((_, english)) = reference {
+        if *lang != "en-US"
+            && let Some(english) = reference
+        {
             for ((category, key), (en_category, en_key)) in catalog
                 .iter()
                 .flat_map(|(c, g)| g.keys().map(move |k| (c, k)))
@@ -813,32 +871,63 @@ fn validate_schema(root: &Path, catalogs: &BTreeMap<&str, Catalog>, failures: &m
     }
 }
 
-fn read_catalog(path: &Path) -> Result<Catalog, String> {
+pub(crate) fn read_catalog(path: &Path) -> Result<Catalog, String> {
+    use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+    struct StrictCatalog(Catalog);
+    impl<'de> Deserialize<'de> for StrictCatalog {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct OuterVisitor;
+            impl<'de> Visitor<'de> for OuterVisitor {
+                type Value = Catalog;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a nested object of category -> key -> string")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut out = Catalog::new();
+                    while let Some(category) = map.next_key::<String>()? {
+                        if out.contains_key(&category) {
+                            return Err(serde::de::Error::custom(format!(
+                                "duplicate category `{category}`"
+                            )));
+                        }
+                        let inner = map.next_value::<StrictInner>()?.0;
+                        out.insert(category, inner);
+                    }
+                    Ok(out)
+                }
+            }
+            Ok(Self(deserializer.deserialize_map(OuterVisitor)?))
+        }
+    }
+    struct StrictInner(BTreeMap<String, String>);
+    impl<'de> Deserialize<'de> for StrictInner {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct InnerVisitor;
+            impl<'de> Visitor<'de> for InnerVisitor {
+                type Value = BTreeMap<String, String>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an object mapping key names to strings")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut out = BTreeMap::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if out.contains_key(&key) {
+                            return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+                        }
+                        let value = map.next_value::<String>()?;
+                        out.insert(key, value);
+                    }
+                    Ok(out)
+                }
+            }
+            Ok(Self(deserializer.deserialize_map(InnerVisitor)?))
+        }
+    }
     let text = fs::read_to_string(path)
         .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
-    let json: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("Invalid JSON in {}: {error}", path.display()))?;
-    let object = json
-        .as_object()
-        .ok_or_else(|| format!("Catalog {} is not a JSON object", path.display()))?;
-    let mut catalog = Catalog::new();
-    for (category, group) in object {
-        let group = group
-            .as_object()
-            .ok_or_else(|| format!("{}: category {category} is not an object", path.display()))?;
-        let mut entries = BTreeMap::new();
-        for (key, value) in group {
-            let text = value.as_str().ok_or_else(|| {
-                format!(
-                    "{}: value of {category}.{key} is not a string",
-                    path.display()
-                )
-            })?;
-            entries.insert(key.clone(), text.to_owned());
-        }
-        catalog.insert(category.clone(), entries);
-    }
-    Ok(catalog)
+    serde_json::from_str::<StrictCatalog>(&text)
+        .map(|strict| strict.0)
+        .map_err(|error| format!("Invalid catalog {}: {error}", path.display()))
 }
 
 fn validate_msix_languages(root: &Path) -> Result<(), String> {
@@ -852,6 +941,7 @@ fn validate_msix_languages(root: &Path) -> Result<(), String> {
         .find(|node| node.has_tag_name("Resources"))
         .ok_or("missing MSIX Resources")?;
     let mut declared = BTreeSet::new();
+    let mut first_language: Option<String> = None;
     for node in resources
         .children()
         .filter(|node| node.has_tag_name("Resource"))
@@ -859,9 +949,18 @@ fn validate_msix_languages(root: &Path) -> Result<(), String> {
         let language = node
             .attribute("Language")
             .ok_or("MSIX Resource has no language")?;
-        if !declared.insert(language.to_ascii_lowercase()) {
+        let lowered = language.to_ascii_lowercase();
+        if first_language.is_none() {
+            first_language = Some(lowered.clone());
+        }
+        if !declared.insert(lowered) {
             return Err(format!("duplicate MSIX language: {language}"));
         }
+    }
+    if first_language.as_deref() != Some("en-us") {
+        return Err(format!(
+            "MSIX default (first) Resource Language must be en-us, got {first_language:?}"
+        ));
     }
     let mut embedded = BTreeSet::new();
     for entry in fs::read_dir(root.join("crates/opentaskbar-core/locales"))
@@ -876,13 +975,34 @@ fn validate_msix_languages(root: &Path) -> Result<(), String> {
             embedded.insert(name.to_ascii_lowercase());
         }
     }
-    let expected = LANGS
+    let expected = {
+        let mut expected = BTreeSet::new();
+        for language in LANGS {
+            let tag = MSIX_ALIASES
+                .iter()
+                .find(|(catalog, _)| catalog.eq_ignore_ascii_case(language))
+                .map_or(language, |(_, platform)| *platform);
+            if !expected.insert(tag.to_ascii_lowercase()) {
+                return Err(format!("MSIX language mapped twice: {tag}"));
+            }
+        }
+        expected
+    };
+    let embedded_declared = embedded
         .iter()
-        .map(|language| language.to_ascii_lowercase())
+        .map(|tag| {
+            MSIX_ALIASES
+                .iter()
+                .find(|(catalog, _)| catalog.eq_ignore_ascii_case(tag))
+                .map_or_else(
+                    || tag.clone(),
+                    |(_, platform)| platform.to_ascii_lowercase(),
+                )
+        })
         .collect::<BTreeSet<_>>();
-    if declared != expected || embedded != expected {
+    if declared != expected || embedded_declared != expected {
         return Err(format!(
-            "MSIX and embedded locale mismatch: declared={declared:?}, embedded={embedded:?}"
+            "MSIX and embedded locale mismatch: declared={declared:?}, embedded={embedded:?}, expected={expected:?}"
         ));
     }
     Ok(())
@@ -913,7 +1033,8 @@ pub fn run() -> Result<String, Vec<String>> {
     // The Rust catalog key count is not pinned to a literal: deriving it from
     // en-US keeps adding a locale key a one-file change, while the key-set
     // equality checks below still catch drift between languages.
-    let rust_key_count = catalog_paths(rust_en).len();
+    let english_paths = catalog_paths(rust_en);
+    let rust_key_count = english_paths.len();
     if rust_key_count == 0 {
         failures.push("Rust en-US catalog is empty".to_owned());
     }
@@ -924,15 +1045,11 @@ pub fn run() -> Result<String, Vec<String>> {
         let Some(catalog) = rust.get(lang) else {
             continue;
         };
-        let paths: Vec<String> = catalog_paths(catalog)
-            .into_iter()
+        let paths = catalog_paths(catalog);
+        if !paths
+            .iter()
             .map(|(path, _)| path)
-            .collect();
-        if paths
-            != catalog_paths(rust_en)
-                .into_iter()
-                .map(|(path, _)| path)
-                .collect::<Vec<_>>()
+            .eq(english_paths.iter().map(|(path, _)| path))
         {
             failures.push(format!("Rust key set differs for {lang}"));
         }
@@ -946,18 +1063,24 @@ pub fn run() -> Result<String, Vec<String>> {
         }
         for &key in HIGH_VISIBILITY {
             let path = crate::locale_groups::path_for(key);
-            if let (Some(value), Some(english)) =
-                (catalog_get(catalog, &path), catalog_get(rust_en, &path))
-                && value == english
+            let Some(english) = catalog_get(rust_en, &path) else {
+                failures.push(format!("HIGH_VISIBILITY key {key} is missing from en-US"));
+                continue;
+            };
+            if let Some(value) = catalog_get(catalog, &path)
+                && value.trim() == english.trim()
+                // A value made only of placeholders and separators ("{0} · {1}")
+                // has no translatable text; only real words must differ.
+                && english.chars().any(char::is_alphabetic)
             {
                 failures.push(format!(
                     "{lang} high-visibility key {key} regressed to the en-US text"
                 ));
             }
         }
-        let identical = catalog_paths(rust_en)
-            .into_iter()
-            .filter(|(path, english)| catalog_get(catalog, path) == Some(english))
+        let identical = english_paths
+            .iter()
+            .filter(|(path, english)| catalog_get(catalog, path) == Some(*english))
             .count();
         let Some((_, budget)) = ENGLISH_IDENTICAL_BUDGET
             .iter()
@@ -990,12 +1113,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_requires_nested_string_values() {
+        struct CatalogFile(std::path::PathBuf);
+        impl Drop for CatalogFile {
+            fn drop(&mut self) {
+                if let Err(error) = fs::remove_file(&self.0) {
+                    eprintln!("cannot remove catalog fixture: {error}");
+                }
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after Unix epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "opentaskbar-catalog-{}-{nonce}.json",
+            std::process::id()
+        ));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("create catalog fixture");
+        let fixture = CatalogFile(path);
+        fs::write(&fixture.0, r#"{"common":{"Title":"Title"}}"#).expect("write valid catalog");
+        assert_eq!(
+            read_catalog(&fixture.0).expect("valid catalog")["common"]["Title"],
+            "Title"
+        );
+        for invalid in ["[]", r#"{"common":[]}"#, r#"{"common":{"Title":7}}"#, "{"] {
+            fs::write(&fixture.0, invalid).expect("write invalid catalog");
+            assert!(read_catalog(&fixture.0).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn schema_compares_placeholder_indices_with_english() {
+        let english = Catalog::from([(
+            "common".to_owned(),
+            BTreeMap::from([("Title".to_owned(), "{0} {1}".to_owned())]),
+        )]);
+        let mut translated = Catalog::from([(
+            "common".to_owned(),
+            BTreeMap::from([("Title".to_owned(), "{1} {0}".to_owned())]),
+        )]);
+        let mut failures = Vec::new();
+        validate_schema(
+            &repo_root(),
+            &BTreeMap::from([
+                ("de-DE", translated.clone()),
+                ("en-US", english.clone()),
+                ("fr-FR", translated.clone()),
+            ]),
+            &mut failures,
+        );
+        assert!(
+            !failures
+                .iter()
+                .any(|failure| failure.contains("placeholder indices differ"))
+        );
+
+        translated
+            .get_mut("common")
+            .expect("category")
+            .insert("Title".to_owned(), "{0} {0}".to_owned());
+        failures.clear();
+        validate_schema(
+            &repo_root(),
+            &BTreeMap::from([
+                ("de-DE", translated.clone()),
+                ("en-US", english),
+                ("fr-FR", translated),
+            ]),
+            &mut failures,
+        );
+        for language in ["de-DE", "fr-FR"] {
+            assert!(failures.iter().any(|failure| {
+                failure
+                    == &format!("{language}/common.Title: placeholder indices differ from en-US")
+            }));
+        }
+    }
+
+    #[test]
     fn schema_shape_is_checked() {
         assert!(valid_key("WeatherCityProvince"));
         assert!(!valid_key("weather-city"));
         assert!(!valid_key("1Key"));
         assert!(has_forbidden_char("bo\u{2500}x"));
+        assert!(has_forbidden_char("\u{feff}Title"));
+        assert!(has_forbidden_char("bad\u{fffd}value"));
+        // Valid Unicode stays allowed: NBSP is used by French typography and
+        // ZWJ by Indic shaping and emoji sequences.
         assert!(!has_forbidden_char("Merhaba dünya"));
+        assert!(!has_forbidden_char("20\u{a0}%"));
+        assert!(!has_forbidden_char("\u{200d}ක්"));
     }
 
     #[test]

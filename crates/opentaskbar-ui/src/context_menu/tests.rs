@@ -57,7 +57,7 @@ fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
                     icon: MenuIcon::Layers,
                     label,
                     ..
-                } if *label == loc::t("Profiles")
+                } if *label == loc::t(loc::Key::Profiles)
             )
         })
         .expect("profiles submenu");
@@ -99,11 +99,11 @@ fn dock_menu_places_extra_entries_in_quick_access_and_keeps_exit_last() {
     let restore_label = entries
         .iter()
         .find_map(|e| match e {
-            MenuEntry::Item { id, label, .. } if *id == MENU_RESTORE => Some(label.as_str()),
+            MenuEntry::Item { id, label, .. } if *id == MENU_RESTORE => Some(label.as_ref()),
             _ => None,
         })
         .expect("restore taskbar entry");
-    assert_eq!(restore_label, loc::t("RestoreWindowsTaskbar"));
+    assert_eq!(restore_label, loc::t(loc::Key::RestoreWindowsTaskbar));
 
     let base = build_dock_menu_entries(&settings, Vec::new());
     assert!(matches!(
@@ -138,7 +138,9 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
     let profiles_icon = entries
         .iter()
         .find_map(|e| match e {
-            MenuEntry::Submenu { icon, label, .. } if *label == loc::t("Profiles") => Some(*icon),
+            MenuEntry::Submenu { icon, label, .. } if *label == loc::t(loc::Key::Profiles) => {
+                Some(*icon)
+            }
             _ => None,
         })
         .expect("profiles submenu");
@@ -183,7 +185,9 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
     let group_tools = entries
         .iter()
         .find_map(|entry| match entry {
-            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t(loc::Key::AppGroups) => {
+                Some(items)
+            }
             _ => None,
         })
         .expect("group tools submenu");
@@ -197,7 +201,7 @@ fn dock_menu_assigns_distinct_icons_to_notifications_taskmgr_focus_and_profiles(
     assert_eq!(group_tool_ids, [MENU_NEW_GROUP]);
     assert!(entries.iter().any(|entry| matches!(
         entry,
-        MenuEntry::Submenu { label, .. } if *label == loc::t("FolderStacks")
+        MenuEntry::Submenu { label, .. } if *label == loc::t(loc::Key::FolderStacks)
     )));
     assert!(entries.iter().any(|entry| matches!(
         entry,
@@ -251,7 +255,9 @@ fn existing_groups_are_listed_for_management_and_app_assignment() {
     let group_menu = entries
         .iter()
         .find_map(|entry| match entry {
-            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t(loc::Key::AppGroups) => {
+                Some(items)
+            }
             _ => None,
         })
         .expect("app groups menu");
@@ -277,7 +283,7 @@ fn existing_groups_are_listed_for_management_and_app_assignment() {
     assert!(app_actions.iter().any(|entry| matches!(
         entry,
         MenuEntry::Submenu { label, items, .. }
-            if *label == loc::t("AppGroups")
+            if *label == loc::t(loc::Key::AppGroups)
                 && items.iter().any(|item| matches!(
                     item,
                     MenuEntry::Item { id, label, .. }
@@ -304,7 +310,7 @@ fn folder_stack_context_menu_and_dock_submenu_expose_add_and_destructive_remove(
     let stack_submenu = entries
         .iter()
         .find_map(|entry| match entry {
-            MenuEntry::Submenu { label, items, .. } if *label == loc::t("FolderStacks") => {
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t(loc::Key::FolderStacks) => {
                 Some(items)
             }
             _ => None,
@@ -506,11 +512,11 @@ fn island_widget_menu_exposes_details_and_pin_in_both_states() {
             } else {
                 "DynamicIslandExpand"
             });
-            let pin_label = loc::t("DynamicIslandPin");
+            let pin_label = loc::t(loc::Key::DynamicIslandPin);
             let pin_label = if pinned {
                 format!("✓ {pin_label}")
             } else {
-                pin_label
+                pin_label.to_owned()
             };
             assert!(entries.iter().any(|entry| matches!(
                 entry,
@@ -598,13 +604,15 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     let groups = bottom_running
         .iter()
         .find_map(|entry| match entry {
-            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t(loc::Key::AppGroups) => {
+                Some(items)
+            }
             _ => None,
         })
         .expect("app groups submenu");
     assert!(matches!(
         bottom_running.first(),
-        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t("AppGroups")
+        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t(loc::Key::AppGroups)
     ));
     assert!(matches!(
         bottom_running.get(1),
@@ -634,13 +642,15 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     let groups = bottom_group
         .iter()
         .find_map(|entry| match entry {
-            MenuEntry::Submenu { label, items, .. } if *label == loc::t("AppGroups") => Some(items),
+            MenuEntry::Submenu { label, items, .. } if *label == loc::t(loc::Key::AppGroups) => {
+                Some(items)
+            }
             _ => None,
         })
         .expect("group actions submenu");
     assert!(matches!(
         bottom_group.first(),
-        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t("AppGroups")
+        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t(loc::Key::AppGroups)
     ));
     let group_ids: Vec<u32> = groups
         .iter()
@@ -690,12 +700,12 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             label,
             destructive: true,
             ..
-        } if *id == super::GROUP_MEMBER_MENU_REMOVE && *label == loc::t("AppGroupRemoveMember")
+        } if *id == super::GROUP_MEMBER_MENU_REMOVE && *label == loc::t(loc::Key::AppGroupRemoveMember)
     ));
     // Pin label dynamically reflects pinned state, and Terminate stays destructive.
     assert!(matches!(
         &bottom_running[3],
-        MenuEntry::Item { label, .. } if *label == loc::t("PinApplication")
+        MenuEntry::Item { label, .. } if *label == loc::t(loc::Key::PinApplication)
     ));
     assert!(matches!(
         &bottom_running[6],
@@ -722,13 +732,13 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     assert!(bottom_stopped.iter().any(|entry| matches!(
         entry,
         MenuEntry::Submenu { label, items, .. }
-            if *label == loc::t("AppGroups") && items.iter().any(
+            if *label == loc::t(loc::Key::AppGroups) && items.iter().any(
                 |item| matches!(item, MenuEntry::Item { id, .. } if *id == APP_MENU_CREATE_GROUP)
             )
     )));
     assert!(matches!(
         &bottom_stopped[3],
-        MenuEntry::Item { label, .. } if *label == loc::t("Unpin")
+        MenuEntry::Item { label, .. } if *label == loc::t(loc::Key::Unpin)
     ));
 
     // With Jump List + filtered native submenu: top preserves order with a single separator

@@ -94,12 +94,26 @@ impl Ink<'_> {
                 )?;
             }
             if let Some(result) = converter_result_rect(layout) {
+                let dir = opentaskbar_ui::direction::direction();
                 let bar = (viewport.0, result.1 - 4.0, viewport.2, result.3 + 4.0);
                 // Drawn first, so the amount and unit buttons sit on it.
                 self.fill(bar, 10.0, self.theme_ink(), 0.05)?;
-                let arrow = (result.0, result.1, result.0 + 16.0, result.3);
-                self.text("\u{2192}", 13.0, false, 1, arrow, muted, 0.92)?;
-                let value = (arrow.2 + 2.0, result.1, result.2 - 8.0, result.3);
+                let m = |l: f32, r: f32| {
+                    opentaskbar_ui::direction::mirror_span(dir, result.0, result.2, l, r)
+                };
+                let (al, ar) = m(result.0, result.0 + 16.0);
+                let (vl, vr) = m(result.0 + 18.0, result.2 - 8.0);
+                let arrow = (al, result.1, ar, result.3);
+                self.text(
+                    opentaskbar_ui::direction::glyph("\u{2192}"),
+                    13.0,
+                    false,
+                    1,
+                    arrow,
+                    muted,
+                    0.92,
+                )?;
+                let value = (vl, result.1, vr, result.3);
                 let size = [15.0, 13.0]
                     .into_iter()
                     .find(|&size| self.measure(&spec.headline, size, true) <= value.2 - value.0)

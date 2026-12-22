@@ -12,6 +12,7 @@
 #![allow(clippy::expect_used)]
 #![allow(clippy::map_unwrap_or)]
 
+use std::borrow::Cow;
 use std::mem::size_of;
 use std::sync::OnceLock;
 use std::sync::RwLock;
@@ -23,7 +24,7 @@ pub use cache::TextCache;
 use super::tokens::TypeRole;
 use opentaskbar_core::settings::DockSettings;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
+    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{BOOL, HSTRING};
@@ -35,17 +36,68 @@ const DEFAULT_FONT_SIZE: f32 = 13.0;
 static NATIVE_FACE: OnceLock<String> = OnceLock::new();
 static INSTALLED_FONTS: OnceLock<Vec<String>> = OnceLock::new();
 static FONT_SIZE_CENTI: AtomicU32 = AtomicU32::new((DEFAULT_FONT_SIZE * 100.0) as u32);
-static SELECTED_FAMILY: RwLock<Option<&'static str>> = RwLock::new(None);
+static SELECTED_FAMILY: RwLock<Option<String>> = RwLock::new(None);
 
-fn selected_family() -> Option<&'static str> {
-    *SELECTED_FAMILY.read().expect("font lock poisoned")
+fn selected_family() -> Option<String> {
+    SELECTED_FAMILY.read().expect("font lock poisoned").clone()
 }
 
-fn installed_family(name: &str) -> Option<&'static str> {
-    installed_fonts()
-        .iter()
-        .find(|f| f.eq_ignore_ascii_case(name))
-        .map(String::as_str)
+/// Canonical installed name for `name`, resolved through the DirectWrite
+/// collection's family index instead of scanning the materialized list.
+fn installed_family(name: &str) -> Option<String> {
+    with_system_collection(|collection| unsafe {
+        let mut index = 0u32;
+        let mut exists = BOOL(0);
+        if collection
+            .FindFamilyName(&HSTRING::from(name), &mut index, &mut exists)
+            .is_err()
+            || !exists.as_bool()
+        {
+            return None;
+        }
+        family_name(collection, index)
+    })?
+}
+
+/// `true` when the DirectWrite system collection contains `name` (case-insensitive).
+/// Answers from the collection's family index without materializing every family name.
+pub(crate) fn font_family_installed(name: &str) -> bool {
+    with_system_collection(|collection| unsafe {
+        let mut index = 0u32;
+        let mut exists = BOOL(0);
+        collection
+            .FindFamilyName(&HSTRING::from(name), &mut index, &mut exists)
+            .is_ok()
+            && exists.as_bool()
+    })
+    .unwrap_or(false)
+}
+
+/// Runs `f` against the DirectWrite system font collection, balancing COM
+/// initialization for the calling thread.
+fn with_system_collection<R>(f: impl FnOnce(&IDWriteFontCollection) -> R) -> Option<R> {
+    // The bundled Inter faces must be registered before the collection is
+    // first queried: the resolved UI family is cached for the process, so a
+    // process that renders before `apply_settings` ran (tests, tools) would
+    // otherwise pin a system fallback for its whole lifetime.
+    #[cfg(any(test, feature = "testing"))]
+    ensure_inter_fonts();
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // `RPC_E_CHANGED_MODE` means the thread already lives in another
+        // apartment: this call added no reference, so it must not uninitialize
+        // the owner's. Only S_OK/S_FALSE balance with CoUninitialize.
+        let initialized = hr.is_ok();
+        let result = (|| {
+            let factory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            let collection = system_collection(&factory)?;
+            Some(f(&collection))
+        })();
+        if initialized {
+            CoUninitialize();
+        }
+        result
+    }
 }
 
 pub fn set_selected_family(family: &str) {
@@ -96,23 +148,16 @@ pub fn system_menu_face() -> &'static str {
 /// Read once from the DirectWrite system font collection and cached for the process.
 pub fn installed_fonts() -> &'static [String] {
     INSTALLED_FONTS.get_or_init(|| {
-        let mut families = Vec::new();
-        unsafe {
-            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let initialized = hr.is_ok() || hr.0 == 0x8001_0106u32 as i32; // RPC_E_CHANGED_MODE
-            if let Ok(factory) = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
-                && let Some(collection) = system_collection(&factory)
-            {
-                for index in 0..collection.GetFontFamilyCount() {
-                    if let Some(name) = family_name(&collection, index) {
-                        families.push(name);
-                    }
+        let mut families = with_system_collection(|collection| {
+            let mut families = Vec::new();
+            for index in 0..unsafe { collection.GetFontFamilyCount() } {
+                if let Some(name) = unsafe { family_name(collection, index) } {
+                    families.push(name);
                 }
             }
-            if initialized {
-                CoUninitialize();
-            }
-        }
+            families
+        })
+        .unwrap_or_default();
         families.sort_by_key(|name| name.to_lowercase());
         families.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         if families.is_empty() {
@@ -158,10 +203,83 @@ unsafe fn family_name(
     }
 }
 
-#[cfg(test)]
+/// Explicit Windows script fallback family list ordered for the active UI
+/// language so Arabic, Indic, Sinhala, Tamil, CJK, and Korean text never rely
+/// solely on implicit system fallback (UF-001).
+pub fn script_fallback_families() -> &'static [&'static str] {
+    let tag = opentaskbar_core::i18n::language();
+    if tag.eq_ignore_ascii_case("ja-JP") {
+        &[
+            "Segoe UI",
+            "Yu Gothic UI",
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Malgun Gothic",
+            "Nirmala UI",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+        ]
+    } else if tag.eq_ignore_ascii_case("zh-TW") || tag.eq_ignore_ascii_case("yue-Hant-HK") {
+        &[
+            "Segoe UI",
+            "Microsoft JhengHei UI",
+            "Microsoft YaHei UI",
+            "Yu Gothic UI",
+            "Malgun Gothic",
+            "Nirmala UI",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+        ]
+    } else if tag.eq_ignore_ascii_case("zh-CN") {
+        &[
+            "Segoe UI",
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Yu Gothic UI",
+            "Malgun Gothic",
+            "Nirmala UI",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+        ]
+    } else if tag.eq_ignore_ascii_case("ko-KR") {
+        &[
+            "Segoe UI",
+            "Malgun Gothic",
+            "Yu Gothic UI",
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Nirmala UI",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+        ]
+    } else {
+        &[
+            "Segoe UI",
+            "Nirmala UI",
+            "Yu Gothic UI",
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Malgun Gothic",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+        ]
+    }
+}
+
 /// Comma-separated family list for CSS/GPUI style fallback chains.
 pub fn ui_family_list() -> String {
-    family_list_with(selected_family().unwrap_or_else(native_ui_face))
+    family_list_with(&selected_family().unwrap_or_else(|| native_ui_face().to_owned()))
+}
+
+/// Explicit GPUI fallback list for the active UI language (UF-001).
+#[cfg(feature = "gpui")]
+pub fn gpui_font_fallbacks() -> gpui::FontFallbacks {
+    gpui::FontFallbacks::from_fonts(
+        script_fallback_families()
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect(),
+    )
 }
 
 /// Single verified installed font family name for DirectWrite `CreateTextFormat`.
@@ -172,7 +290,7 @@ pub fn ui_family_list() -> String {
 /// installed family (if set), else `"Inter"` when present in
 /// `IDWriteFactory::GetSystemFontCollection`, else [`system_menu_face()`].
 pub fn dwrite_ui_family() -> String {
-    resolved_family(400).to_owned()
+    resolved_family(400).into_owned()
 }
 
 /// [`dwrite_ui_family`] resolved for a specific weight.
@@ -185,18 +303,26 @@ pub fn dwrite_ui_family() -> String {
 /// renders symbol-like glyphs (issue #424), while 400/600 still resolve.
 /// Map those weights to their legacy family names when installed.
 pub fn dwrite_ui_family_for_weight(weight: u16) -> String {
-    resolved_family(weight).to_owned()
+    resolved_family(weight).into_owned()
 }
 
-// The installed collection is immutable. Keep references into it instead of
-// scanning and copying family names on every text-format cache hit.
-pub(crate) fn resolved_family(weight: u16) -> &'static str {
-    static DEFAULT: OnceLock<&str> = OnceLock::new();
-    static MEDIUM: OnceLock<Option<&str>> = OnceLock::new();
-    static SEMIBOLD: OnceLock<Option<&str>> = OnceLock::new();
-    let base = selected_family().unwrap_or_else(|| {
-        DEFAULT.get_or_init(|| installed_family(INTER_FAMILY).unwrap_or_else(system_menu_face))
-    });
+/// The installed collection is immutable. Names resolved without a user
+/// selection are kept in process-lifetime `OnceLock`s so repeated text-format
+/// lookups borrow instead of scanning and copying family names.
+pub(crate) fn resolved_family(weight: u16) -> Cow<'static, str> {
+    static DEFAULT: OnceLock<String> = OnceLock::new();
+    static MEDIUM: OnceLock<Option<String>> = OnceLock::new();
+    static SEMIBOLD: OnceLock<Option<String>> = OnceLock::new();
+    let base = match selected_family() {
+        Some(family) => Cow::Owned(family),
+        None => Cow::Borrowed(
+            DEFAULT
+                .get_or_init(|| {
+                    installed_family(INTER_FAMILY).unwrap_or_else(|| system_menu_face().to_owned())
+                })
+                .as_str(),
+        ),
+    };
     if !base.eq_ignore_ascii_case(INTER_FAMILY) {
         return base;
     }
@@ -205,18 +331,18 @@ pub(crate) fn resolved_family(weight: u16) -> &'static str {
         600 => SEMIBOLD.get_or_init(|| installed_family("Inter SemiBold")),
         _ => return base,
     };
-    legacy.unwrap_or(base)
+    match legacy {
+        Some(family) => Cow::Borrowed(family.as_str()),
+        None => base,
+    }
 }
 
-#[cfg(test)]
 fn family_list_with(primary: &str) -> String {
     let mut families = vec![primary.to_owned()];
-    for fallback in [
-        system_menu_face(),
-        "Segoe UI",
-        "Microsoft Sans Serif",
-        "Arial",
-    ] {
+    for fallback in [system_menu_face()]
+        .into_iter()
+        .chain(script_fallback_families().iter().copied())
+    {
         if !families
             .iter()
             .any(|family| family.eq_ignore_ascii_case(fallback))
@@ -328,9 +454,6 @@ mod tests;
 
 // ---- Bundled assets ----
 #[cfg(feature = "gpui")]
-use std::borrow::Cow;
-
-#[cfg(feature = "gpui")]
 use gpui::{App, AssetSource, SharedString};
 
 /// Inter family name exposed to GPUI styles.
@@ -375,9 +498,32 @@ pub fn load_bundled_fonts(cx: &mut App) -> gpui::Result<()> {
     cx.text_system().add_fonts(fonts)
 }
 
-pub const FLAG_LOCALES: [&str; 15] = [
-    "de-DE", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR",
-    "ru-RU", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
+pub const FLAG_LOCALES: [&str; 25] = [
+    "ar",
+    "bg-BG",
+    "de-DE",
+    "en-US",
+    "es-ES",
+    "fr-FR",
+    "hi-IN",
+    "id-ID",
+    "it-IT",
+    "ja-JP",
+    "ko-KR",
+    "nl-NL",
+    "pl-PL",
+    "pt-BR",
+    "ru-RU",
+    "si-LK",
+    "sr-Cyrl-RS",
+    "sr-Latn-RS",
+    "sv-SE",
+    "ta-LK",
+    "tr-TR",
+    "uk-UA",
+    "yue-Hant-HK",
+    "zh-CN",
+    "zh-TW",
 ];
 
 /// Looks up an embedded flag by locale name (e.g. `tr-TR`). Case-insensitive.
@@ -439,6 +585,18 @@ pub static EMBEDDED_ASSETS: &[(&str, &[u8])] = embedded_assets![
     ("flags/vi-VN.png", "assets/flags/vi-VN.png"),
     ("flags/zh-CN.png", "assets/flags/zh-CN.png"),
     ("flags/zh-TW.png", "assets/flags/TW.png"),
+    // Language entries added after the original catalog set reuse the country
+    // artwork already embedded for the city/country pickers.
+    ("flags/ar.png", "assets/flags/SA.png"),
+    ("flags/bg-BG.png", "assets/flags/BG.png"),
+    ("flags/hi-IN.png", "assets/flags/IN.png"),
+    ("flags/id-ID.png", "assets/flags/ID.png"),
+    ("flags/si-LK.png", "assets/flags/LK.png"),
+    ("flags/sr-Cyrl-RS.png", "assets/flags/RS.png"),
+    ("flags/sr-Latn-RS.png", "assets/flags/RS.png"),
+    ("flags/sv-SE.png", "assets/flags/SE.png"),
+    ("flags/ta-LK.png", "assets/flags/LK.png"),
+    ("flags/yue-Hant-HK.png", "assets/flags/HK.png"),
     ("flags/TR.png", "assets/flags/TR.png"),
     ("flags/AF.png", "assets/flags/AF.png"),
     ("flags/AX.png", "assets/flags/AX.png"),

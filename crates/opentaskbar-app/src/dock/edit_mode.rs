@@ -147,7 +147,7 @@ impl DoneLayout {
 /// The Done button is deliberately excluded and never receives a badge.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum RemovableItem {
-    Widget(&'static str),
+    Widget(String),
     PinnedApp {
         slot_index: usize,
         key: String,
@@ -281,7 +281,7 @@ impl EditMode {
     pub(super) fn removal_pose(&self, id: &str) -> Option<(f32, f32)> {
         self.removal
             .as_ref()
-            .filter(|r| matches!(r.item, RemovableItem::Widget(wid) if wid == id))
+            .filter(|r| matches!(&r.item, RemovableItem::Widget(wid) if wid == id))
             .map(Removal::pose)
     }
 
@@ -414,14 +414,16 @@ impl EditMode {
                     .filter_map(|item| item.badge_hit.as_ref())
                     .find(|(badge_target, _, _)| badge_target == target)?;
                 let text = match target {
-                    RemovableItem::Group { name, .. } => loc::t_fmt("DockEditUngroupItem", &[name]),
+                    RemovableItem::Group { name, .. } => {
+                        loc::t(loc::Key::DockEditUngroupItem.args(&[name]))
+                    }
                     _ => remove_badge_accessible_name(label),
                 };
                 Some((text, axis.main_coordinate(badge.x, badge.y)))
             }
             Control::Done if self.layout.compact => {
                 let (l, r) = axis.main_span(visuals.done_rect);
-                Some((loc::t("DockEditDone"), (l + r) * 0.5))
+                Some((loc::t(loc::Key::DockEditDone).to_owned(), (l + r) * 0.5))
             }
             Control::Done | Control::Empty => None,
         }
@@ -429,7 +431,7 @@ impl EditMode {
 }
 
 pub(super) fn remove_badge_accessible_name(item_name: &str) -> String {
-    loc::t_fmt("DockEditRemoveItem", &[item_name])
+    loc::t(loc::Key::DockEditRemoveItem.args(&[item_name]))
 }
 
 pub(super) fn widget_accessible_name(id: &str) -> String {
@@ -437,7 +439,7 @@ pub(super) fn widget_accessible_name(id: &str) -> String {
     let canonical = crate::widgets::registry::canonical_widget_id(base);
     widgets::registry::widget_descriptor(canonical)
         .or_else(|| widgets::registry::widget_descriptor(base))
-        .map(|wd| loc::t(wd.name_key))
+        .map(|wd| loc::t(wd.name_key.as_ref()).to_owned())
         .unwrap_or_else(|| id.to_owned())
 }
 
@@ -805,8 +807,10 @@ impl DockState {
             return true;
         };
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let (pill_left, _, pill_w, _) = self.live_pill_geometry();
         let (l, r) = axis.main_span(rect);
-        let main = axis.main_coordinate(x, y);
+        let (l, r) = axis.phys_main_span((pill_left, pill_left + pill_w), l, r);
+        let main = self.logical_main_coordinate(axis, x, y);
         let grab_offset_x = main - (l + r) * 0.5;
         match item {
             ContentItem::Widget(from_index) => {
@@ -1014,10 +1018,10 @@ impl DockState {
         let Some(r) = self.edit.removal.as_ref() else {
             return 0.0;
         };
-        let RemovableItem::Widget(id) = r.item else {
+        let RemovableItem::Widget(id) = &r.item else {
             return 0.0;
         };
-        let Some(w) = self.widget_visuals.iter().find(|w| w.id == id) else {
+        let Some(w) = self.widget_visuals.iter().find(|w| w.id == *id) else {
             return 0.0;
         };
         removal_gap_for(
@@ -1178,18 +1182,35 @@ struct Badge {
 }
 
 impl Badge {
+    #[cfg(test)]
     fn new(rect: DipRect, edge: DockEdge, overhang: f32, scale: f32, dpi: f32) -> Self {
+        Self::new_for_dir(rect, edge, overhang, scale, dpi, false)
+    }
+
+    fn new_for_dir(
+        rect: DipRect,
+        edge: DockEdge,
+        overhang: f32,
+        scale: f32,
+        dpi: f32,
+        rtl_horizontal: bool,
+    ) -> Self {
         let axis = layout::axis_for_edge(edge);
         let (main_start, main_end) = axis.main_span(rect);
         let (cross_start, cross_end) = axis.cross_span(rect);
         let inward = layout::bounce_direction(edge);
         let inward_edge = if inward < 0.0 { cross_start } else { cross_end };
         let hover_only = overhang < BADGE_MIN_OVERHANG;
-        // Seat the remove badge tightly inside the top-right corner of its own card
-        // so it never clips the dock edge or overlaps widget text (e.g. percentages).
+        // Seat the remove badge tightly inside the top-right (LTR) or top-left
+        // (RTL) corner of its own card so it never clips the dock edge or
+        // overlaps widget text (e.g. percentages).
         let radius = BADGE_RADIUS * 0.85 * scale;
         let inset = radius + 1.0;
-        let main = (main_end - inset).max(main_start + radius);
+        let main = if rtl_horizontal && axis == layout::DockAxis::Horizontal {
+            (main_start + inset).min(main_end - radius)
+        } else {
+            (main_end - inset).max(main_start + radius)
+        };
         let cross = inward_edge - inward * inset;
         let (cx, cy) = axis.point(main, cross);
         // Snap the surface origin just once. Hit testing uses this same center.

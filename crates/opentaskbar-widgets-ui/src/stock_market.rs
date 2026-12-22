@@ -238,7 +238,7 @@ pub fn format_stock_percent(value: f64) -> String {
         return "—".to_owned();
     }
     let sign = if value >= 0.0 { "+" } else { "−" };
-    let percent = loc::t_fmt("Percent", &[&format_number(value.abs(), 2, false)]);
+    let percent = loc::t(loc::Key::Percent.arg(&format_number(value.abs(), 2, false)));
     format!("{sign}{percent}")
 }
 
@@ -274,7 +274,7 @@ fn format_freshness(updated_unix: u64) -> String {
         .and_then(|timestamp| u64::try_from(timestamp).ok())
         .unwrap_or(updated_unix);
     let minutes = now.saturating_sub(updated_unix) / 60;
-    loc::t_fmt("StockMarketDataAge", &[&minutes.to_string()])
+    loc::t(loc::Key::StockMarketDataAge.arg(&minutes.to_string()))
 }
 
 fn decimal_separator() -> char {

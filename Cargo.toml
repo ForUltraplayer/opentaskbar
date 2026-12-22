@@ -26,28 +26,47 @@ repository = "https://github.com/alztrk/opentaskbar"
 [workspace.dependencies]
 base64 = "0.23"
 cc = "1.11"
+embed-resource = "3.0.12"
 # Windows application manifest is embedded via crates/opentaskbar-app/resources/opentaskbar.rc.
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform_windows = { version = "=0.3.0", default-features = false, features = [
   "d3d11",
 ] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Must stay on the same rev as the `[patch.crates-io]` PlainUI entries below.
+plainui = { git = "https://github.com/alztrk/plainui", rev = "e800a248a17769e70108564282b63c3f35890bc1", default-features = false }
 raw-window-handle = "0.6"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
+# Preserve object key order: settings, theme packs, widget manifests and
+# backups round-trip through serde_json::Value and are written back to disk,
+# so reordering a user's file by key would be a visible change. The feature
+# cannot be scoped to one crate - Cargo unifies features across the workspace,
+# and serde_json::Map is either ordered everywhere or nowhere.
 serde_json = { version = "1", features = ["preserve_order"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+winreg = "0.56"
+zip = { version = "9", default-features = false, features = [
+  "deflate-flate2-zlib-rs",
+] }
 # Each workspace member enables only the Win32/WinRT namespaces it uses so
 # standalone builds of `opentaskbar-core` and `opentaskbar-shell` do not
 # compile app-only bindings. Radio toggles use raw WinRT activation in
 # `platform/radio.rs` (`Devices_Radios` is intentionally omitted).
+# `Devices_Display_Core` references `Foundation::Numerics::Rational` without
+# declaring that feature dependency, so crates enabling it also enable
+# `Foundation_Numerics`.
 # See `docs/development/windows-features.md` for the complete feature map.
 windows = "0.62"
 # Keep these versions aligned with the types and macros used by windows 0.62.
+# `#[implement]` expansions name `windows_core::` paths, so crates that
+# implement COM interfaces need windows-core as a direct dependency.
 windows-core = "0.62"
 windows-numerics = "0.3"
 windows-sys = "0.61"
+unicode-bidi = "0.3.18"
 unicode-normalization = "0.1.25"
+unicode-segmentation = "1.14.0"
 
 [patch.crates-io]
 gpui = { git = "https://github.com/alztrk/plainui", rev = "e800a248a17769e70108564282b63c3f35890bc1" }
@@ -113,9 +132,19 @@ no_effect_underscore_binding = "allow"
 # Use `cargo build --profile debugging` for a full debugger session.
 [profile.dev]
 debug = 0
+incremental = true
 
 [profile.dev.package."*"]
 debug = false
+
+# Repository gates scan large source and locale catalogs. Optimize the gate
+# executable in development without changing application build profiles.
+[profile.dev.package.opentaskbar-xtask]
+opt-level = 2
+
+# Release validation hashes SDK and package files in development builds.
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.debugging]
 inherits = "dev"
@@ -129,6 +158,7 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+incremental = false
 
 # Keep release LTO and size optimization while parallelizing the large app crate.
 [profile.release.package.opentaskbar-app]
@@ -138,3 +168,4 @@ codegen-units = 16
 inherits = "release"
 lto = false
 codegen-units = 16
+incremental = true

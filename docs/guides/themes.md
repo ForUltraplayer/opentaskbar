@@ -4,7 +4,7 @@ A theme changes OpenTaskbar's colors, fonts and widget looks. The app ships with
 
 ## Choose a theme
 
-Open **Settings → Appearance → Theme → Theme pack**. **Open folder** takes you to the themes folder; **Reload** applies changes after you edit a theme's files.
+Open **Settings → Themes → Theme pack**. **Open folder** takes you to the themes folder. There is no Reload button in the current UI: after editing a theme's files, reopen the Themes page or restart the app so the pack is read again.
 
 Themes live in `%LOCALAPPDATA%\OpenTaskbar\Themes\`. Each theme is a folder:
 
@@ -42,7 +42,7 @@ A `pack.json` in the theme's `widgets` folder changes colors, gradients and corn
 | Radius | A number, `"x,y"` or `"left,top,right,bottom"` | `WidgetRadius`, `DockRadius`, `PopupRadius` |
 | Mode | `"Glass"`, `"Solid"` or `"None"` | `DockBackgroundMode` |
 
-Colors and gradients change right away. Your own choices in **Settings → Appearance** (glass, solid, true black or none, and how see-through it is) always win over the theme. The theme editor is always available in Settings, which can also list, import and export themes. A `.otbackup` archive contains settings and pins only — theme packs are installed separately in `Themes\` and are not part of it.
+Colors and gradients change right away. Your own choices in **Settings → Themes** (glass, solid, true black or none, and how see-through it is) always win over the theme. Theme Studio is always available in Settings, which can also list, import and export themes. A `.otbackup` archive contains settings, pinned apps and the installed theme files; restore treats bundled packs as ordinary theme data.
 
 ## Custom widget icons
 
@@ -66,7 +66,7 @@ Only include pictures you're allowed to share — logos may be trademarks. Theme
 
 Comments and trailing commas are allowed in `pack.json`.
 
-Widget values follow the type of the thing they replace: colors are `#AARRGGBB` or a gradient with `stops` and `direction`; radii are numbers, `"x,y"` or `"left,top,right,bottom"`; `DockBackgroundMode` takes `"Glass"`, `"Solid"` or `"None"`. The Rust resolver applies a **256-token limit**: tokens outside the registered editor set, and wrongly typed values, are skipped without aborting theme load. There is no preset gallery; the built-in material presets in Theme Studio are the eight one-click looks (Liquid Glass, Frosted Acrylic, Dark Mica, OLED Black, Solid Flat, Minimal, Vibrant and High Contrast).
+Widget values follow the type of the thing they replace: colors are `#AARRGGBB` or a gradient with `stops` and `direction`; radii are numbers, `"x,y"` or `"left,top,right,bottom"`; `DockBackgroundMode` takes `"Glass"`, `"Solid"` or `"None"`. The Rust resolver applies a **256-token merged limit** (the shared `tokens` block plus the active `dark` or `light` block): tokens outside the registered editor set, wrongly typed values, and packs whose merged token count exceeds the limit are skipped or rejected at import instead of silently applying nothing. There is no preset gallery in the current Theme Studio: it edits the eight core colour tokens, advanced pack data, and import/export.
 
 The Rust app reads these folders and files directly, so themes work in the single Rust build; the theme editor is always available in Settings.
 

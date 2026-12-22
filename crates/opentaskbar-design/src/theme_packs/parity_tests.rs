@@ -111,3 +111,66 @@ fn save_custom_theme_validates_and_round_trips_swatches_export_import() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn preview_swatches_match_live_resolution_for_every_bundled_pack() {
+    use opentaskbar_core::settings::{AppTheme, DockSettings};
+
+    let _guard = crate::theme::theme_test_guard();
+    let live = |keys: &[&str], visible: bool| -> Option<crate::tokens::Rgba> {
+        let value = if visible {
+            crate::theme::ThemeManager::resolve_alias_visible(keys)
+        } else {
+            crate::theme::ThemeManager::resolve_alias(keys)
+        };
+        value.and_then(|value| crate::theme::token_rgba(&value))
+    };
+    for theme in [AppTheme::Dark, AppTheme::Light] {
+        let layers = ThemePreviewLayers::new(theme);
+        for id in built_in_ids() {
+            let dir = std::path::Path::new(crate::resource!("themes")).join(id);
+            let pack = ThemePack::load(&dir).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let detail = layers.detail(&pack);
+            crate::theme::sync_from_settings(&DockSettings {
+                theme,
+                theme_pack: (*id).to_owned(),
+                ..DockSettings::default()
+            });
+            let cases = [
+                (
+                    "surface",
+                    detail.surface,
+                    ["DockMaterial"].as_slice(),
+                    false,
+                ),
+                (
+                    "card",
+                    detail.card,
+                    ["SettingsControl", "WidgetCard", "SettingsBackground"].as_slice(),
+                    false,
+                ),
+                (
+                    "accent",
+                    detail.accent,
+                    ["AccentBrush", "WidgetAccent"].as_slice(),
+                    true,
+                ),
+                ("text", detail.text, ["TextPrimary"].as_slice(), true),
+                (
+                    "border",
+                    detail.border,
+                    ["DockBorderMaterial", "StrokeSubtle", "WidgetCardStroke"].as_slice(),
+                    false,
+                ),
+            ];
+            for (name, swatch, keys, visible) in cases {
+                assert_eq!(
+                    Some(swatch.summary_rgba()),
+                    live(keys, visible),
+                    "{id} {name} ({theme:?}) preview differs from the live resolver"
+                );
+            }
+        }
+    }
+    crate::theme::sync_from_settings(&DockSettings::default());
+}

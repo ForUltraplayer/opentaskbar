@@ -193,7 +193,7 @@ pub(crate) fn theme_surface_tabs(
         .style(Style::new().border_color(paint(t.border)))
         .focus_style(Style::new().border_width(1.0).border_color(paint(ring)))
         .typeahead(false)
-        .accessible_label(loc::t("SectionSurfaces"))
+        .accessible_label(loc::t(loc::Key::SectionSurfaces))
         .focus_handle(focus)
         .on_change(move |index, win, app| {
             if let Some((tab, _, _)) = tabs.get(index) {
@@ -207,11 +207,17 @@ impl SettingsView {
     /// Populates `theme_packs_cache` once per `is_dark` state or explicit invalidation,
     /// avoiding synchronous filesystem discovery and JSON parsing on every scroll frame.
     pub(crate) fn ensure_theme_packs_cache(&mut self, is_dark: bool) {
-        if self
-            .theme_packs_cache
-            .as_ref()
-            .is_some_and(|(cached_dark, _)| *cached_dark == is_dark)
-        {
+        let generation = opentaskbar_design::theme::ThemeManager::generation();
+        let root_stamp = std::fs::metadata(Self::themes_root())
+            .and_then(|meta| meta.modified())
+            .ok();
+        if self.theme_packs_cache.as_ref().is_some_and(
+            |(cached_dark, cached_generation, cached_stamp, _)| {
+                *cached_dark == is_dark
+                    && *cached_generation == generation
+                    && *cached_stamp == root_stamp
+            },
+        ) {
             return;
         }
         let effective_theme = if is_dark {
@@ -233,7 +239,7 @@ impl SettingsView {
             Vec::with_capacity(built_in_packs.len() + custom_packs.len() + 1);
         specs.push(ThemeCardSpec {
             id: None,
-            title: loc::t("ThemeWindowsAppearance"),
+            title: loc::t(loc::Key::ThemeWindowsAppearance).to_owned(),
             is_built_in: true,
             swatches: win_default_swatches,
         });
@@ -257,7 +263,7 @@ impl SettingsView {
                 swatches,
             });
         }
-        self.theme_packs_cache = Some((is_dark, specs));
+        self.theme_packs_cache = Some((is_dark, generation, root_stamp, specs));
     }
 
     pub(crate) fn render_themes(
@@ -305,7 +311,7 @@ impl SettingsView {
             let cached = self
                 .theme_packs_cache
                 .as_ref()
-                .map(|(_, cached)| cached.as_slice())
+                .map(|(_, _, _, cached)| cached.as_slice())
                 .unwrap_or_default();
             let specs: Vec<&ThemeCardSpec> = cached
                 .iter()
@@ -330,7 +336,7 @@ impl SettingsView {
                         .text_size(px(fonts::scaled_size(14.5)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgba(t.text_primary))
-                        .child(loc::t("ThemePack")),
+                        .child(loc::t(loc::Key::ThemePack)),
                 )
                 .child(
                     div()
@@ -340,14 +346,14 @@ impl SettingsView {
                         .child(compact_card_button(
                             "btn-theme-import",
                             t,
-                            loc::t("ThemePackImport"),
+                            loc::t(loc::Key::ThemePackImport),
                             ButtonVariant::Secondary,
                             cx.listener(|this, _, _, cx| this.import_theme(cx)),
                         ))
                         .child(compact_card_button(
                             "btn-theme-folder",
                             t,
-                            loc::t("ThemePackOpenFolder"),
+                            loc::t(loc::Key::ThemePackOpenFolder),
                             ButtonVariant::Secondary,
                             cx.listener(|_, _, _, _| {
                                 pins::launch(Self::themes_root().to_string_lossy().into_owned());
@@ -377,7 +383,7 @@ impl SettingsView {
                         .justify_center()
                         .text_size(px(fonts::scaled_size(12.5)))
                         .text_color(rgba(t.text_secondary))
-                        .child(loc::t("SettingsSearchEmpty")),
+                        .child(loc::t(loc::Key::SettingsSearchEmpty)),
                 );
             } else {
                 let mut cards: Vec<AnyElement> = specs
@@ -425,10 +431,13 @@ impl SettingsView {
                 "themes-glass-rim",
                 t,
                 vec![
-                    (loc::t("GlassRimSheen"), GlassRimStyle::Sheen),
-                    (loc::t("GlassRimGradientRim"), GlassRimStyle::GradientRim),
-                    (loc::t("GlassRimSoftHalo"), GlassRimStyle::SoftHalo),
-                    (loc::t("GlassRimNone"), GlassRimStyle::None),
+                    (loc::t(loc::Key::GlassRimSheen), GlassRimStyle::Sheen),
+                    (
+                        loc::t(loc::Key::GlassRimGradientRim),
+                        GlassRimStyle::GradientRim,
+                    ),
+                    (loc::t(loc::Key::GlassRimSoftHalo), GlassRimStyle::SoftHalo),
+                    (loc::t(loc::Key::GlassRimNone), GlassRimStyle::None),
                 ],
                 self.settings.glass_rim_style,
                 |this, style, win, cx| {
@@ -445,7 +454,7 @@ impl SettingsView {
                 None,
                 t,
                 None,
-                loc::t("GlassRimLabel"),
+                loc::t(loc::Key::GlassRimLabel),
                 None,
                 rim_dd,
                 SettingRowLayout::Inline,
@@ -470,14 +479,14 @@ impl SettingsView {
                         Some("GlassBlurLabel"),
                         t,
                         None,
-                        loc::t("GlassBlurLabel"),
+                        loc::t(loc::Key::GlassBlurLabel),
                         None,
                         self.setting_slider(
                             "glass-blur",
                             t,
                             (self.settings.glass_blur_sigma.clamp(0.0, 36.0) as f32) / 36.0,
                             37,
-                            loc::t_fmt("PixelsValue", &[&blur_px.to_string()]),
+                            loc::t(loc::Key::PixelsValue.arg(&blur_px.to_string())),
                             |this, i, win, cx| {
                                 let next = (i as f64).clamp(0.0, 36.0);
                                 if (this.settings.glass_blur_sigma - next).abs() > 0.01 {
@@ -494,14 +503,14 @@ impl SettingsView {
                         Some("GlassSaturationLabel"),
                         t,
                         None,
-                        loc::t("GlassSaturationLabel"),
+                        loc::t(loc::Key::GlassSaturationLabel),
                         None,
                         self.setting_slider(
                             "glass-sat",
                             t,
                             ((self.settings.glass_saturation.clamp(0.8, 2.0) as f32) - 0.8) / 1.2,
                             31,
-                            loc::t_fmt("Percent", &[&sat_pct.to_string()]),
+                            loc::t(loc::Key::Percent.arg(&sat_pct.to_string())),
                             |this, i, win, cx| {
                                 let next = (0.80 + (i as f64) * 0.04).clamp(0.80, 2.0);
                                 if (this.settings.glass_saturation - next).abs() > 0.001 {
@@ -519,14 +528,14 @@ impl SettingsView {
                         Some("GlassEdgeGlowLabel"),
                         t,
                         None,
-                        loc::t("GlassEdgeGlowLabel"),
+                        loc::t(loc::Key::GlassEdgeGlowLabel),
                         None,
                         self.setting_slider(
                             "glass-edge",
                             t,
                             self.settings.glass_edge_glow.clamp(0.0, 1.0) as f32,
                             26,
-                            loc::t_fmt("Percent", &[&edge_pct.to_string()]),
+                            loc::t(loc::Key::Percent.arg(&edge_pct.to_string())),
                             |this, i, win, cx| {
                                 let next = ((i as f64) * 0.04).clamp(0.0, 1.0);
                                 if (this.settings.glass_edge_glow - next).abs() > 0.001 {
@@ -543,14 +552,14 @@ impl SettingsView {
                         Some("GlassReadabilityLabel"),
                         t,
                         None,
-                        loc::t("GlassReadabilityLabel"),
+                        loc::t(loc::Key::GlassReadabilityLabel),
                         None,
                         self.setting_slider(
                             "glass-readability",
                             t,
                             self.settings.glass_readability.clamp(0.0, 1.0) as f32,
                             21,
-                            loc::t_fmt("Percent", &[&readability_pct.to_string()]),
+                            loc::t(loc::Key::Percent.arg(&readability_pct.to_string())),
                             |this, i, win, cx| {
                                 let next = ((i as f64) * 0.05).clamp(0.0, 1.0);
                                 if (this.settings.glass_readability - next).abs() > 0.001 {
@@ -567,7 +576,7 @@ impl SettingsView {
                         Some("GlassPointerLightLabel"),
                         t,
                         None,
-                        loc::t("GlassPointerLightLabel"),
+                        loc::t(loc::Key::GlassPointerLightLabel),
                         None,
                         self.bool_switch(
                             "sw-glass-ptr",
@@ -589,14 +598,14 @@ impl SettingsView {
                         None,
                         t,
                         None,
-                        loc::t("GlassNoiseLabel"),
+                        loc::t(loc::Key::GlassNoiseLabel),
                         None,
                         self.setting_slider(
                             "glass-noise",
                             t,
                             self.settings.glass_noise.clamp(0.0, 1.0) as f32,
                             21,
-                            loc::t_fmt("Percent", &[&noise_pct.to_string()]),
+                            loc::t(loc::Key::Percent.arg(&noise_pct.to_string())),
                             |this, i, win, cx| {
                                 let next = (i as f64 * 0.05).clamp(0.0, 1.0);
                                 if (this.settings.glass_noise - next).abs() > 0.001 {
@@ -612,7 +621,7 @@ impl SettingsView {
                 ]);
             }
 
-            out.push(setting_section(loc::t("SectionTheme"), glass_rows));
+            out.push(setting_section(loc::t(loc::Key::SectionTheme), glass_rows));
         }
 
         // ---------------------------------------------------------------------
@@ -652,7 +661,7 @@ impl SettingsView {
                             "surf-dock",
                             "SurfaceDock",
                             true,
-                            loc::t("SurfaceDock"),
+                            loc::t(loc::Key::SurfaceDock).to_owned(),
                             self.settings.dock_background,
                             |settings, value| settings.dock_background = value,
                         )),
@@ -669,7 +678,7 @@ impl SettingsView {
                                 SharedString::from("hint-opacity-0"),
                                 t,
                                 self.settings.dock_background == SurfaceBackground::None,
-                                loc::t("DisabledReasonOpacityNeedsSurface"),
+                                loc::t(loc::Key::DisabledReasonOpacityNeedsSurface),
                                 |enabled, cx| {
                                     self.surface_opacity_row(
                                         t,
@@ -678,7 +687,7 @@ impl SettingsView {
                                         "surf-op-dock",
                                         enabled,
                                         SurfaceKind::Dock,
-                                        loc::t("SurfaceOpacityLabel"),
+                                        loc::t(loc::Key::SurfaceOpacityLabel).to_owned(),
                                         self.settings.dock_background,
                                         self.settings.dock_opacity,
                                     )
@@ -691,7 +700,7 @@ impl SettingsView {
                     0usize,
                     "border-dock",
                     "SurfaceBorderDock",
-                    loc::t("SurfaceDock"),
+                    loc::t(loc::Key::SurfaceDock),
                     self.settings.dock_border_thickness,
                     self.settings.dock_border_color.clone(),
                 ),
@@ -702,7 +711,7 @@ impl SettingsView {
                         "surf-menu",
                         "SurfaceMenu",
                         true,
-                        loc::t("SurfaceMenu"),
+                        loc::t(loc::Key::SurfaceMenu).to_owned(),
                         self.settings.menu_background,
                         |settings, value| settings.menu_background = value,
                     ),
@@ -717,7 +726,7 @@ impl SettingsView {
                                 SharedString::from("hint-opacity-1"),
                                 t,
                                 self.settings.menu_background == SurfaceBackground::None,
-                                loc::t("DisabledReasonOpacityNeedsSurface"),
+                                loc::t(loc::Key::DisabledReasonOpacityNeedsSurface),
                                 |enabled, cx| {
                                     self.surface_opacity_row(
                                         t,
@@ -726,7 +735,7 @@ impl SettingsView {
                                         "surf-op-menu",
                                         enabled,
                                         SurfaceKind::Menu,
-                                        loc::t("SurfaceOpacityLabel"),
+                                        loc::t(loc::Key::SurfaceOpacityLabel).to_owned(),
                                         self.settings.menu_background,
                                         self.settings.menu_opacity,
                                     )
@@ -739,7 +748,7 @@ impl SettingsView {
                     1usize,
                     "border-menu",
                     "SurfaceBorderMenu",
-                    loc::t("SurfaceMenu"),
+                    loc::t(loc::Key::SurfaceMenu),
                     self.settings.menu_border_thickness,
                     self.settings.menu_border_color.clone(),
                 ),
@@ -750,7 +759,7 @@ impl SettingsView {
                         "surf-widget",
                         "SurfaceWidget",
                         true,
-                        loc::t("SurfaceWidget"),
+                        loc::t(loc::Key::SurfaceWidget).to_owned(),
                         self.settings.widget_background,
                         |settings, value| settings.widget_background = value,
                     ),
@@ -758,7 +767,7 @@ impl SettingsView {
                         SharedString::from("hint-opacity-2"),
                         t,
                         self.settings.widget_background == SurfaceBackground::None,
-                        loc::t("DisabledReasonOpacityNeedsSurface"),
+                        loc::t(loc::Key::DisabledReasonOpacityNeedsSurface),
                         |enabled, cx| {
                             self.surface_opacity_row(
                                 t,
@@ -767,7 +776,7 @@ impl SettingsView {
                                 "surf-op-widget",
                                 enabled,
                                 SurfaceKind::Widget,
-                                loc::t("SurfaceOpacityLabel"),
+                                loc::t(loc::Key::SurfaceOpacityLabel).to_owned(),
                                 self.settings.widget_background,
                                 self.settings.widget_opacity,
                             )
@@ -779,7 +788,7 @@ impl SettingsView {
                     2usize,
                     "border-widget",
                     "SurfaceBorderWidget",
-                    loc::t("SurfaceWidget"),
+                    loc::t(loc::Key::SurfaceWidget),
                     self.settings.widget_border_thickness,
                     self.settings.widget_border_color.clone(),
                 ),
@@ -790,7 +799,7 @@ impl SettingsView {
                         "surf-settings",
                         "SurfaceSettings",
                         true,
-                        loc::t("SurfaceSettings"),
+                        loc::t(loc::Key::SurfaceSettings).to_owned(),
                         self.settings.settings_background,
                         |settings, value| settings.settings_background = value,
                     ),
@@ -798,7 +807,7 @@ impl SettingsView {
                         SharedString::from("hint-opacity-3"),
                         t,
                         self.settings.settings_background == SurfaceBackground::None,
-                        loc::t("DisabledReasonOpacityNeedsSurface"),
+                        loc::t(loc::Key::DisabledReasonOpacityNeedsSurface),
                         |enabled, cx| {
                             self.surface_opacity_row(
                                 t,
@@ -807,7 +816,7 @@ impl SettingsView {
                                 "surf-op-settings",
                                 enabled,
                                 SurfaceKind::Settings,
-                                loc::t("SurfaceOpacityLabel"),
+                                loc::t(loc::Key::SurfaceOpacityLabel).to_owned(),
                                 self.settings.settings_background,
                                 self.settings.settings_opacity,
                             )
@@ -819,7 +828,7 @@ impl SettingsView {
                     3usize,
                     "border-settings",
                     "SurfaceBorderSettings",
-                    loc::t("SurfaceSettings"),
+                    loc::t(loc::Key::SurfaceSettings),
                     self.settings.settings_border_thickness,
                     self.settings.settings_border_color.clone(),
                 ),
@@ -854,7 +863,7 @@ impl SettingsView {
                 t,
                 true,
                 surf_border_color.as_deref().and_then(parse_hex_color),
-                surf_border_color.unwrap_or_else(|| loc::t("Automatic")),
+                surf_border_color.unwrap_or_else(|| loc::t(loc::Key::Automatic).to_owned()),
                 None,
                 false,
                 cx.listener(move |this, _, _, cx| {
@@ -868,9 +877,9 @@ impl SettingsView {
                 Some(surf_border_target),
                 t,
                 None,
-                loc::t_fmt(
-                    "BorderStyleRowLabel",
-                    &[&surf_border_label, &loc::t("BorderStyleLabel")],
+                loc::t(
+                    loc::Key::BorderStyleRowLabel
+                        .args(&[surf_border_label, loc::t(loc::Key::BorderStyleLabel)]),
                 ),
                 None,
                 div()
@@ -887,18 +896,18 @@ impl SettingsView {
                 t,
                 vec![
                     (
-                        loc::t("ShellStyleFloatingPill"),
+                        loc::t(loc::Key::ShellStyleFloatingPill),
                         DockShellStyle::FloatingPill,
                     ),
                     (
-                        loc::t("ShellStyleSplitIslands"),
+                        loc::t(loc::Key::ShellStyleSplitIslands),
                         DockShellStyle::SplitIslands,
                     ),
                     (
-                        loc::t("ShellStyleFullWidthBar"),
+                        loc::t(loc::Key::ShellStyleFullWidthBar),
                         DockShellStyle::FullWidthBar,
                     ),
-                    (loc::t("ShellStyleBare"), DockShellStyle::Bare),
+                    (loc::t(loc::Key::ShellStyleBare), DockShellStyle::Bare),
                 ],
                 self.settings.dock_shell_style,
                 |this, style, win, cx| {
@@ -914,10 +923,16 @@ impl SettingsView {
                 "themes-corner-style",
                 t,
                 vec![
-                    (loc::t("CornerStyleTheme"), DockCornerStyle::Theme),
-                    (loc::t("CornerStyleCapsule"), DockCornerStyle::Capsule),
-                    (loc::t("CornerStyleSquircle"), DockCornerStyle::Squircle),
-                    (loc::t("CornerStyleSubtle"), DockCornerStyle::Subtle),
+                    (loc::t(loc::Key::CornerStyleTheme), DockCornerStyle::Theme),
+                    (
+                        loc::t(loc::Key::CornerStyleCapsule),
+                        DockCornerStyle::Capsule,
+                    ),
+                    (
+                        loc::t(loc::Key::CornerStyleSquircle),
+                        DockCornerStyle::Squircle,
+                    ),
+                    (loc::t(loc::Key::CornerStyleSubtle), DockCornerStyle::Subtle),
                 ],
                 self.settings.dock_corner_style,
                 |this, style, win, cx| {
@@ -930,20 +945,23 @@ impl SettingsView {
                 cx,
             );
             let radius_label = self.settings.dock_corner_radius.map_or_else(
-                || loc::t("Automatic"),
-                |r| loc::t_fmt("PixelsValue", &[&r.to_string()]),
+                || loc::t(loc::Key::Automatic).to_owned(),
+                |r| loc::t(loc::Key::PixelsValue.arg(&r.to_string())),
             );
             let icon_container_dd = self.enum_dropdown_win(
                 "themes-icon-container",
                 t,
                 vec![
-                    (loc::t("IconContainerNone"), IconContainerStyle::None),
                     (
-                        loc::t("IconContainerFrostedBubble"),
+                        loc::t(loc::Key::IconContainerNone),
+                        IconContainerStyle::None,
+                    ),
+                    (
+                        loc::t(loc::Key::IconContainerFrostedBubble),
                         IconContainerStyle::FrostedBubble,
                     ),
                     (
-                        loc::t("IconContainerSolidBubble"),
+                        loc::t(loc::Key::IconContainerSolidBubble),
                         IconContainerStyle::SolidBubble,
                     ),
                 ],
@@ -961,9 +979,18 @@ impl SettingsView {
                 "themes-active-indicator",
                 t,
                 vec![
-                    (loc::t("ActiveIndicatorDot"), ActiveIndicatorStyle::Dot),
-                    (loc::t("ActiveIndicatorBar"), ActiveIndicatorStyle::Bar),
-                    (loc::t("ActiveIndicatorTile"), ActiveIndicatorStyle::Tile),
+                    (
+                        loc::t(loc::Key::ActiveIndicatorDot),
+                        ActiveIndicatorStyle::Dot,
+                    ),
+                    (
+                        loc::t(loc::Key::ActiveIndicatorBar),
+                        ActiveIndicatorStyle::Bar,
+                    ),
+                    (
+                        loc::t(loc::Key::ActiveIndicatorTile),
+                        ActiveIndicatorStyle::Tile,
+                    ),
                 ],
                 self.settings.active_indicator_style,
                 |this, style, win, cx| {
@@ -987,7 +1014,7 @@ impl SettingsView {
                     None,
                     t,
                     None,
-                    loc::t("ShellStyleLabel"),
+                    loc::t(loc::Key::ShellStyleLabel),
                     None,
                     shell_style_dd,
                     SettingRowLayout::Inline,
@@ -996,13 +1023,13 @@ impl SettingsView {
                     SharedString::from("hint-page-0"),
                     t,
                     self.settings.dock_shell_style != DockShellStyle::SplitIslands,
-                    loc::t("DisabledReasonSplitIslands"),
+                    loc::t(loc::Key::DisabledReasonSplitIslands),
                     |enabled, cx| {
                         self.setting_row(
                             None,
                             t,
                             None,
-                            loc::t("IslandGapLabel"),
+                            loc::t(loc::Key::IslandGapLabel),
                             None,
                             self.setting_slider_with_state(
                                 "island-gap",
@@ -1010,7 +1037,7 @@ impl SettingsView {
                                 enabled,
                                 island_gap as f32 / 64.0,
                                 65,
-                                loc::t_fmt("PixelsValue", &[&island_gap.to_string()]),
+                                loc::t(loc::Key::PixelsValue.arg(&island_gap.to_string())),
                                 |this, i, win, cx| {
                                     let next = (i as i32).clamp(0, 64);
                                     if this.settings.island_gap_dips != next {
@@ -1032,7 +1059,7 @@ impl SettingsView {
                     None,
                     t,
                     None,
-                    loc::t("CornerStyleLabel"),
+                    loc::t(loc::Key::CornerStyleLabel),
                     None,
                     corner_style_dd,
                     SettingRowLayout::Inline,
@@ -1041,7 +1068,7 @@ impl SettingsView {
                     Some("DockCornerRadius"),
                     t,
                     None,
-                    loc::t("DockCornerRadius"),
+                    loc::t(loc::Key::DockCornerRadius),
                     None,
                     div()
                         .flex()
@@ -1066,7 +1093,7 @@ impl SettingsView {
                             row.child(compact_card_button(
                                 "btn-radius-auto",
                                 t,
-                                loc::t("Automatic"),
+                                loc::t(loc::Key::Automatic),
                                 ButtonVariant::Secondary,
                                 cx.listener(|this, _, _, cx| {
                                     this.settings.dock_corner_radius = None;
@@ -1080,7 +1107,7 @@ impl SettingsView {
                     None,
                     t,
                     None,
-                    loc::t("IconContainerLabel"),
+                    loc::t(loc::Key::IconContainerLabel),
                     None,
                     icon_container_dd,
                     SettingRowLayout::Inline,
@@ -1089,13 +1116,13 @@ impl SettingsView {
                     SharedString::from("hint-page-1"),
                     t,
                     self.settings.icon_container_style == IconContainerStyle::None,
-                    loc::t("DisabledReasonIconContainerNone"),
+                    loc::t(loc::Key::DisabledReasonIconContainerNone),
                     |enabled, cx| {
                         self.setting_row(
                             None,
                             t,
                             None,
-                            loc::t("IconContainerOpacityLabel"),
+                            loc::t(loc::Key::IconContainerOpacityLabel),
                             None,
                             self.setting_slider_with_state(
                                 "icon-bubble-opacity",
@@ -1103,7 +1130,7 @@ impl SettingsView {
                                 enabled,
                                 self.settings.icon_container_opacity.clamp(0.0, 1.0) as f32,
                                 21,
-                                loc::t_fmt("OpacityPercent", &[&container_pct.to_string()]),
+                                loc::t(loc::Key::OpacityPercent.arg(&container_pct.to_string())),
                                 |this, i, win, cx| {
                                     let next = (i as f64 * 0.05).clamp(0.0, 1.0);
                                     if (this.settings.icon_container_opacity - next).abs() > 0.001 {
@@ -1125,7 +1152,7 @@ impl SettingsView {
                     None,
                     t,
                     None,
-                    loc::t("ActiveIndicatorLabel"),
+                    loc::t(loc::Key::ActiveIndicatorLabel),
                     None,
                     indicator_dd,
                     SettingRowLayout::Inline,
@@ -1168,7 +1195,7 @@ impl SettingsView {
                                     .text_size(px(fonts::scaled_size(14.5)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgba(t.text_primary))
-                                    .child(loc::t("SectionSurfaces")),
+                                    .child(loc::t(loc::Key::SectionSurfaces)),
                             )
                             .child(surface_tabs),
                     )
@@ -1178,13 +1205,13 @@ impl SettingsView {
 
             // Shell button icon colors
             out.push(setting_section(
-                loc::t("SectionShellButtonColors"),
+                loc::t(loc::Key::SectionShellButtonColors),
                 vec![
                     self.setting_row(
                         Some("StartButtonColor"),
                         t,
                         None,
-                        loc::t("StartButtonColor"),
+                        loc::t(loc::Key::StartButtonColor),
                         None,
                         self.shell_color_control(
                             t,
@@ -1197,7 +1224,7 @@ impl SettingsView {
                         Some("SearchButtonColor"),
                         t,
                         None,
-                        loc::t("SearchButtonColor"),
+                        loc::t(loc::Key::SearchButtonColor),
                         None,
                         self.shell_color_control(
                             t,
@@ -1210,7 +1237,7 @@ impl SettingsView {
                         Some("TaskViewButtonColor"),
                         t,
                         None,
-                        loc::t("TaskViewButtonColor"),
+                        loc::t(loc::Key::TaskViewButtonColor),
                         None,
                         self.shell_color_control(
                             t,
@@ -1282,11 +1309,11 @@ impl SettingsView {
                     let label = if value == 0 {
                         format!(
                             "{} · {}",
-                            loc::t("WirelessBatteryAlertOff"),
-                            loc::t_fmt("Percent", &["0"])
+                            loc::t(loc::Key::WirelessBatteryAlertOff),
+                            loc::t(loc::Key::Percent.arg("0"))
                         )
                     } else {
-                        loc::t_fmt("Percent", &[&value.to_string()])
+                        loc::t(loc::Key::Percent.arg(&value.to_string()))
                     };
                     (label, value)
                 })
@@ -1294,13 +1321,13 @@ impl SettingsView {
             let shift_minutes = self.settings.burn_in_shift_minutes.clamp(5, 120);
 
             out.push(setting_section(
-                loc::t("ThemeSectionTypography"),
+                loc::t(loc::Key::ThemeSectionTypography),
                 vec![
                     self.setting_row(
                         Some("UiFontFamily"),
                         t,
                         None,
-                        loc::t("UiFontFamily"),
+                        loc::t(loc::Key::UiFontFamily),
                         None,
                         self.make_searchable_dropdown(
                             "ui-font-family",
@@ -1315,16 +1342,16 @@ impl SettingsView {
                         Some("UiFontSize"),
                         t,
                         None,
-                        loc::t("UiFontSize"),
+                        loc::t(loc::Key::UiFontSize),
                         None,
                         self.setting_slider(
                             "ui-font-size",
                             t,
                             (self.settings.ui_font_size - 9.0) / 15.0,
                             16,
-                            loc::t_fmt(
-                                "PixelsValue",
-                                &[&(self.settings.ui_font_size.round() as i32).to_string()],
+                            loc::t(
+                                loc::Key::PixelsValue
+                                    .arg(&(self.settings.ui_font_size.round() as i32).to_string()),
                             ),
                             |this, i, _, cx| {
                                 let next = (9.0 + i as f32).clamp(9.0, 24.0);
@@ -1346,13 +1373,13 @@ impl SettingsView {
                     "SurfaceTrueBlack",
                     t,
                     div().w_full().flex().flex_col().child(setting_section(
-                        loc::t("SectionDisplayCare"),
+                        loc::t(loc::Key::SectionDisplayCare),
                         vec![
                             self.setting_row(
                                 Some("OledReduceGlow"),
                                 t,
                                 None,
-                                loc::t("OledReduceGlow"),
+                                loc::t(loc::Key::OledReduceGlow),
                                 None,
                                 self.bool_switch(
                                     "sw-oled-reduce-glow",
@@ -1374,7 +1401,7 @@ impl SettingsView {
                                 Some("BurnInShift"),
                                 t,
                                 None,
-                                loc::t("BurnInShift"),
+                                loc::t(loc::Key::BurnInShift),
                                 None,
                                 self.bool_switch(
                                     "sw-burn-in-shift",
@@ -1391,13 +1418,16 @@ impl SettingsView {
                                 SharedString::from("hint-page-6"),
                                 t,
                                 !self.settings.burn_in_shift_enabled,
-                                loc::t_fmt("DisabledReasonEnableAbove", &[&loc::t("BurnInShift")]),
+                                loc::t(
+                                    loc::Key::DisabledReasonEnableAbove
+                                        .arg(loc::t(loc::Key::BurnInShift)),
+                                ),
                                 |enabled, cx| {
                                     self.setting_row(
                                         Some("BurnInShiftInterval"),
                                         t,
                                         None,
-                                        loc::t("BurnInShiftInterval"),
+                                        loc::t(loc::Key::BurnInShiftInterval),
                                         None,
                                         self.setting_slider_with_state(
                                             "burn-in-interval",
@@ -1405,9 +1435,9 @@ impl SettingsView {
                                             enabled,
                                             (shift_minutes - 5) as f32 / 115.0,
                                             116,
-                                            loc::t_fmt(
-                                                "MinutesShort",
-                                                &[&shift_minutes.to_string()],
+                                            loc::t(
+                                                loc::Key::MinutesShort
+                                                    .arg(&shift_minutes.to_string()),
                                             ),
                                             |this, i, _, cx| {
                                                 let next = (5 + i as i32).clamp(5, 120);
@@ -1429,7 +1459,7 @@ impl SettingsView {
                                 Some("OledAutoTrigger"),
                                 t,
                                 None,
-                                loc::t("OledAutoTrigger"),
+                                loc::t(loc::Key::OledAutoTrigger),
                                 None,
                                 self.bool_switch(
                                     "sw-oled-auto-trigger",
@@ -1446,16 +1476,16 @@ impl SettingsView {
                                 SharedString::from("hint-page-7"),
                                 t,
                                 !self.settings.oled_auto_trigger_enabled,
-                                loc::t_fmt(
-                                    "DisabledReasonEnableAbove",
-                                    &[&loc::t("OledAutoTrigger")],
+                                loc::t(
+                                    loc::Key::DisabledReasonEnableAbove
+                                        .arg(loc::t(loc::Key::OledAutoTrigger)),
                                 ),
                                 |enabled, cx| {
                                     self.setting_row(
                                         Some("OledLowBatteryThreshold"),
                                         t,
                                         None,
-                                        loc::t("OledLowBatteryThreshold"),
+                                        loc::t(loc::Key::OledLowBatteryThreshold),
                                         None,
                                         self.enum_dropdown_with_state(
                                             "oled-low-battery-threshold",
@@ -1480,7 +1510,7 @@ impl SettingsView {
                                 Some("OledAutoOnNightLight"),
                                 t,
                                 None,
-                                loc::t("OledAutoOnNightLight"),
+                                loc::t(loc::Key::OledAutoOnNightLight),
                                 None,
                                 self.bool_switch(
                                     "sw-oled-night-light",
@@ -1497,7 +1527,7 @@ impl SettingsView {
                                 Some("AmbientMode"),
                                 t,
                                 None,
-                                loc::t("AmbientMode"),
+                                loc::t(loc::Key::AmbientMode),
                                 None,
                                 self.bool_switch(
                                     "sw-ambient-mode",

@@ -195,7 +195,7 @@ impl PowerModePanelSpec {
 #[must_use]
 pub fn power_mode_panel(spec: &FlyoutSpec) -> Option<&PowerModePanelSpec> {
     spec.blocks.iter().find_map(|block| match block {
-        FlyoutBlock::PowerModePanel(panel) => Some(panel),
+        FlyoutBlock::PowerModePanel(panel) => Some(panel.as_ref()),
         _ => None,
     })
 }

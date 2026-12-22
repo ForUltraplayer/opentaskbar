@@ -4,4 +4,5 @@
   <String Id="DowngradeError" Value="Een nieuwere versie van OpenTaskbar is al geïnstalleerd." />
   <String Id="PerUserOnlyError" Value="OpenTaskbar wordt alleen voor de huidige gebruiker geïnstalleerd. Verwijder de optie ALLUSERS en voer het installatieprogramma opnieuw uit." />
   <String Id="LaunchAfterInstall" Value="OpenTaskbar starten" />
+  <String Id="ShortcutDescription" Value="Een aanpasbaar dock en taakbalk voor Windows." />
 </WixLocalization>

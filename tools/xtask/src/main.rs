@@ -16,6 +16,8 @@
 // majors. cargo-deny still reports multiple versions and checks advisories.
 #![allow(clippy::multiple_crate_versions)]
 
+mod check_changed;
+mod gate_batch;
 mod git;
 mod guards;
 mod i18n_lint;
@@ -24,9 +26,11 @@ mod locale_groups;
 mod manifests;
 mod msi;
 mod msi_ice;
+mod notice;
 mod policy;
 mod portable;
 mod release;
+mod sources;
 mod target_dir;
 mod version;
 
@@ -36,7 +40,7 @@ use std::process::ExitCode;
 /// Anchored to the crate manifest so gates work from any working directory.
 fn repo_root() -> PathBuf {
     // std::fs::canonicalize returns a Windows verbatim path (\\\\?\\).
-    // Legacy tools such as UPX and Windows Installer need ordinary DOS paths.
+    // Legacy tools such as Windows Installer need ordinary DOS paths.
     dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .expect("repository root must exist")
 }
@@ -73,12 +77,14 @@ fn flag(args: &[String], name: &str) -> bool {
 }
 
 fn usage() {
+    eprintln!("Usage: cargo xtask check changed");
+    eprintln!("Usage: cargo xtask notice");
     eprintln!("Usage: cargo xtask release --help");
     eprintln!("Usage: cargo xtask target --help");
     eprintln!(
-        "Usage: cargo xtask gate <locale|i18n|version|portable|manifests|msi|policy|readiness> [options]"
+        "Usage: cargo xtask gate <source|all|locale|i18n|version|portable|manifests|msi|policy|readiness> [options]"
     );
-    eprintln!("  locale     parity of the 15 Rust locale catalogs");
+    eprintln!("  locale     parity of the 25 Rust locale catalogs");
     eprintln!("  i18n       literal key validity and localized UI text arguments");
     eprintln!("  version    tag <-> Cargo workspace version <-> MSIX identity");
     eprintln!("  portable   PE architecture, sidecar DLLs and icon-worker smoke test");
@@ -86,6 +92,8 @@ fn usage() {
     eprintln!("  msi        WiX ICE, dialog/payload contract and optional smoke install");
     eprintln!("  policy     flag asset parity, logging, parity + store-compliance gates");
     eprintln!("  readiness  independent release-readiness blockers (fails while tracked)");
+    eprintln!("  source     locale, i18n and policy in one process");
+    eprintln!("  all        source and release gates; requires --tag and --msi-path");
     eprintln!(
         "Common: --quiet; --tag, --output-dir, --architecture, --msi-path, --transform, --smoke-install"
     );
@@ -97,6 +105,8 @@ fn run_gate(args: &[String]) -> Result<String, Vec<String>> {
         .find(|arg| !arg.starts_with('-'))
         .map(String::as_str);
     match subcommand {
+        Some("source") => gate_batch::run(false, args),
+        Some("all") => gate_batch::run(true, args),
         Some("locale") => locale::run(),
         Some("i18n") => i18n_lint::run(),
         Some("version") => version::run(option(args, "tag").as_deref()),
@@ -126,6 +136,19 @@ fn run_gate(args: &[String]) -> Result<String, Vec<String>> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("check") {
+        if args.len() != 2 || args[1] != "changed" {
+            usage();
+            return ExitCode::FAILURE;
+        }
+        return match check_changed::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("check: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("release") {
         return match release::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -140,6 +163,18 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("target: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("notice") {
+        return match notice::run() {
+            Ok(message) => {
+                println!("{message}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("notice: {error}");
                 ExitCode::FAILURE
             }
         };

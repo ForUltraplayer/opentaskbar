@@ -44,7 +44,7 @@ fn read_bounded(mut reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, S
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     if data.len() as u64 > limit {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     Ok(data)
 }
@@ -55,7 +55,7 @@ pub fn read_backup_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
     if let Ok(metadata) = file.metadata()
         && metadata.len() > MAX_BACKUP_ARCHIVE_BYTES
     {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     read_bounded(file, MAX_BACKUP_ARCHIVE_BYTES)
 }
@@ -66,7 +66,7 @@ pub fn read_backup_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 /// streamed through a bounded reader instead of being pre-allocated from them.
 pub fn zip_unstore(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     if bytes.len() as u64 > MAX_BACKUP_ARCHIVE_BYTES {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
@@ -78,14 +78,14 @@ pub fn zip_unstore(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
             continue;
         }
         if file.compression() != zip::CompressionMethod::Stored {
-            return Err(loc::t("BackupCompressedEntriesUnsupported"));
+            return Err(loc::t(loc::Key::BackupCompressedEntriesUnsupported).to_owned());
         }
         let name = file.name().map_err(|e| e.to_string())?.into_owned();
         let limit = MAX_BACKUP_ENTRY_BYTES.min(remaining);
         let data = read_bounded(&mut file, limit)?;
         remaining -= data.len() as u64;
         if out.insert(name, data).is_some() {
-            return Err(loc::t("BackupInvalidArchive"));
+            return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
         }
     }
     Ok(out)
@@ -216,7 +216,7 @@ fn target_within_root(
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let name = rel
         .file_name()
-        .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+        .ok_or_else(|| loc::t(loc::Key::BackupInvalidArchive))?;
     let mut current = root.clone();
     for component in rel
         .parent()
@@ -224,12 +224,12 @@ fn target_within_root(
         .components()
     {
         let std::path::Component::Normal(part) = component else {
-            return Err(loc::t("BackupInvalidArchive"));
+            return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
         };
         current.push(part);
         match std::fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => return Err(loc::t("BackupInvalidArchive")),
+            Ok(_) => return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 match std::fs::create_dir(&current) {
                     Ok(()) => {}
@@ -241,7 +241,7 @@ fn target_within_root(
         }
         current = current.canonicalize().map_err(|e| e.to_string())?;
         if !current.starts_with(&root) {
-            return Err(loc::t("BackupInvalidArchive"));
+            return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
         }
     }
     Ok(current.join(name))
@@ -258,13 +258,13 @@ fn push_backup_entry(
     data: Vec<u8>,
 ) -> Result<(), String> {
     if data.len() as u64 > MAX_BACKUP_ENTRY_BYTES {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     *total = total
         .checked_add(data.len() as u64)
-        .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+        .ok_or_else(|| loc::t(loc::Key::BackupInvalidArchive))?;
     if *total > MAX_BACKUP_ARCHIVE_BYTES {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     files.push((name, data));
     Ok(())
@@ -427,7 +427,7 @@ pub fn try_build_backup(settings: &DockSettings) -> Result<Vec<u8>, String> {
     files[theme_start..].sort_by(|a, b| a.0.cmp(&b.0));
     let archive = write_stored_zip(&files)?;
     if archive.len() as u64 > MAX_BACKUP_ARCHIVE_BYTES {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     Ok(archive)
 }
@@ -489,14 +489,14 @@ pub fn inspect_backup(bytes: &[u8]) -> BackupPreview {
     if !manifest_ok {
         return BackupPreview {
             valid: false,
-            error: Some(loc::t("BackupNotOtbackupArchive")),
+            error: Some(loc::t(loc::Key::BackupNotOtbackupArchive).to_owned()),
             ..Default::default()
         };
     }
     if !settings::backup_manifest_version_supported(manifest) {
         return BackupPreview {
             valid: false,
-            error: Some(loc::t("BackupInvalidArchive")),
+            error: Some(loc::t(loc::Key::BackupInvalidArchive).to_owned()),
             ..Default::default()
         };
     }
@@ -523,7 +523,7 @@ pub fn inspect_backup(bytes: &[u8]) -> BackupPreview {
         error: if settings.is_some() {
             None
         } else {
-            Some(loc::t("BackupSettingsMissingOrCorrupt"))
+            Some(loc::t(loc::Key::BackupSettingsMissingOrCorrupt).to_owned())
         },
         settings,
         theme_files,
@@ -567,7 +567,7 @@ fn create_unique_dir(root: &std::path::Path, prefix: &str) -> Result<std::path::
             Err(err) => return Err(err.to_string()),
         }
     }
-    Err(loc::t("BackupInvalidArchive"))
+    Err(loc::t(loc::Key::BackupInvalidArchive).to_owned())
 }
 
 /// Validated `theme/…` entries shared by the staging and commit passes.
@@ -583,12 +583,12 @@ pub fn theme_entries(
         let Some(rel) = name.strip_prefix("theme/") else {
             continue;
         };
-        let path = safe_backup_path(rel).ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+        let path = safe_backup_path(rel).ok_or_else(|| loc::t(loc::Key::BackupInvalidArchive))?;
         if path.as_os_str().is_empty()
             || themes.len() >= MAX_THEME_FILES
             || !allowed_theme_extension(&path)
         {
-            return Err(loc::t("BackupInvalidArchive"));
+            return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
         }
         themes.push((path, data.as_slice()));
     }
@@ -609,7 +609,7 @@ pub fn theme_entries(
         .windows(2)
         .any(|pair| compare_windows_names(&pair[0].0, &pair[1].0) == std::cmp::Ordering::Equal)
     {
-        return Err(loc::t("BackupInvalidArchive"));
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
     }
     Ok(themes)
 }
@@ -654,7 +654,7 @@ fn atomic_write(target: &std::path::Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
     let parent = target
         .parent()
-        .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+        .ok_or_else(|| loc::t(loc::Key::BackupInvalidArchive))?;
     let tmp = unique_file(parent, ".theme-import-");
     let result = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
@@ -677,7 +677,7 @@ fn atomic_write(target: &std::path::Path, data: &[u8]) -> Result<(), String> {
 fn atomic_restore(source: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
     let parent = target
         .parent()
-        .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+        .ok_or_else(|| loc::t(loc::Key::BackupInvalidArchive))?;
     let tmp = unique_file(parent, ".theme-restore-");
     std::fs::copy(source, &tmp).map_err(|e| e.to_string())?;
     settings::replace_file_with_retry(&tmp, target).map_err(|e| {
@@ -783,7 +783,7 @@ impl ThemeCommit {
         } else {
             Err(format!(
                 "{}: {}",
-                loc::t("BackupImportFailed"),
+                loc::t(loc::Key::BackupImportFailed),
                 self.rollback.display()
             ))
         }
@@ -812,7 +812,7 @@ impl PreparedBackupImport {
         let staging = self
             .staging
             .take()
-            .ok_or_else(|| loc::t("BackupInvalidArchive"))?;
+            .ok_or_else(|| loc::t(loc::Key::BackupInvalidArchive))?;
         let settings = self.settings.clone();
         let mut written: Vec<std::path::PathBuf> = Vec::new();
         let mut backups: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
@@ -832,7 +832,7 @@ impl PreparedBackupImport {
                         std::fs::copy(&target, &backup).map_err(|e| e.to_string())?;
                         backups.push((target.clone(), backup));
                     }
-                    Ok(_) => return Err(loc::t("BackupInvalidArchive")),
+                    Ok(_) => return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned()),
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                     Err(err) => return Err(err.to_string()),
                 }
@@ -883,12 +883,12 @@ impl PreparedBackupImport {
         if !preview.valid {
             return Err(preview
                 .error
-                .unwrap_or_else(|| loc::t("BackupInvalidArchive")));
+                .unwrap_or_else(|| loc::t(loc::Key::BackupInvalidArchive).to_owned()));
         }
         let entries = zip_unstore(bytes)?;
         let mut next = preview
             .settings
-            .ok_or_else(|| loc::t("BackupNoSettingsInArchive"))?;
+            .ok_or_else(|| loc::t(loc::Key::BackupNoSettingsInArchive))?;
         if let Some(pins) = entries.get("pins.json")
             && let Ok(value) = serde_json::from_slice::<Value>(pins)
         {

@@ -83,7 +83,7 @@ Dock 執行期間，所有變更都會立即套用。
 
 需要 Windows 10（版本 2004 或更新版本）或 Windows 11。語系轉換、無人值守部署和套件管理員相關說明，請參閱[安裝指南](docs/guides/installing.md)。
 
-若要變更語言或外觀，請開啟 **設定 → 外觀**。OpenTaskbar 支援 15 種語言，包括繁體中文（台灣）；詳見[語言指南](docs/guides/localization.md)和[台灣用語指南](terminology.md)。
+若要變更語言或外觀，請開啟 **設定 → 外觀**。OpenTaskbar 支援 25 種語言，包括繁體中文（台灣）；詳見[語言指南](docs/guides/localization.md)和[台灣用語指南](terminology.md)。
 
 ## 隱私權與授權
 

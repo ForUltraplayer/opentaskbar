@@ -84,7 +84,7 @@ OpenTaskbar 用一排悬浮的应用图标取代了 Windows 任务栏。悬停�
 
 需要 Windows 10（2004 或更高版本）或 Windows 11。语言转换、静默部署和包管理器说明请参见[安装](docs/guides/installing.md)。
 
-如需更改语言或外观，请打开**设置 → 外观**。共有 15 种语言，包括繁体中文（台湾）；参见[语言](docs/guides/localization.md)。
+如需更改语言或外观，请打开**设置 → 外观**。共有 25 种语言，包括繁体中文（台湾）；参见[语言](docs/guides/localization.md)。
 
 ## 隐私与许可证
 

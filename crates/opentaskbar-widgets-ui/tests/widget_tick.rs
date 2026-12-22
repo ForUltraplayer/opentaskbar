@@ -67,7 +67,9 @@ fn widget_ticks() {
     let mut runtime = WidgetRuntime::default();
     for poll in [false, true] {
         measure(if poll { "poll" } else { "between polls" }, || {
-            runtime.last_poll = (!poll).then(Instant::now);
+            if poll {
+                runtime.poll_now();
+            }
             runtime.tick(black_box(&settings));
             black_box(&runtime);
         });
@@ -132,7 +134,7 @@ fn bytes_held_after_an_hour() {
     let before = LIVE.load(Ordering::Relaxed);
     let mut runtime = WidgetRuntime::default();
     for i in 1..=1800 {
-        runtime.last_poll = None;
+        runtime.poll_now();
         runtime.tick(&settings);
         if i == 60 || i == 1800 {
             std::thread::sleep(std::time::Duration::from_millis(500));

@@ -17,7 +17,7 @@ use super::tokens::{
 
 pub const MANIFEST_FILE_NAME: &str = "pack.json";
 const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
-const MAX_TOKENS: usize = 256;
+pub(crate) const MAX_TOKENS: usize = 256;
 pub const MAX_DIMENSION: f64 = 2048.0;
 const MAX_FONT_FAMILY: usize = 128;
 
@@ -292,7 +292,20 @@ where
         };
         match convert(value, kind) {
             Some(token) => {
-                result.tokens.insert(key.to_owned(), token);
+                // Store the canonical spelling. When a pack authors several case
+                // variants of one token, the canonical key always wins; among
+                // non-canonical variants the first authored one wins.
+                let canonical = super::tokens::canonical_editor_key(key).unwrap_or(key);
+                match result.tokens.entry(canonical.to_owned()) {
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        if key == canonical {
+                            entry.insert(token);
+                        }
+                    }
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(token);
+                    }
+                }
             }
             None => result.problems.push(format!(
                 "Token '{key}' expects a {} value.",

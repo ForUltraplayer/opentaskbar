@@ -248,16 +248,19 @@ fn status_tiles_reflect_scope_and_activity() {
     };
     let tiles = status_tiles(&snap);
     assert_eq!(tiles.len(), 4);
-    assert_eq!(tiles[0].1, loc::t("AwakeDisplayMayDim"));
-    assert_eq!(tiles[1].1, loc::t("AwakeSleepBlocked"));
+    assert_eq!(tiles[0].1, loc::t(loc::Key::AwakeDisplayMayDim));
+    assert_eq!(tiles[1].1, loc::t(loc::Key::AwakeSleepBlocked));
     snap.keep_display = true;
-    assert_eq!(status_tiles(&snap)[0].1, loc::t("AwakeDisplayKeptOn"));
+    assert_eq!(
+        status_tiles(&snap)[0].1,
+        loc::t(loc::Key::AwakeDisplayKeptOn)
+    );
     snap.mood = CaffeineMood::Off;
     snap.remaining_secs = None;
     let off = status_tiles(&snap);
-    assert_eq!(off[0].1, loc::t("AwakeDisplayMayDim"));
-    assert_eq!(off[1].1, loc::t("AwakeSleepNormal"));
-    assert_eq!(off[2].1, loc::t("AwakeRemainingOff"));
+    assert_eq!(off[0].1, loc::t(loc::Key::AwakeDisplayMayDim));
+    assert_eq!(off[1].1, loc::t(loc::Key::AwakeSleepNormal));
+    assert_eq!(off[2].1, loc::t(loc::Key::AwakeRemainingOff));
 }
 
 #[test]

@@ -17,7 +17,7 @@ fn list_remove_button(
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let remove_label = loc::t("WidgetRemove");
+    let remove_label = loc::t(loc::Key::WidgetRemove);
     let accessible_name = format!("{remove_label}: {row_context}");
     Button::with_id(id, remove_label)
         .variant(PlainButtonVariant::Secondary)
@@ -138,7 +138,7 @@ impl SettingsView {
                             .line_height(px(fonts::scaled_size(15.0)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.text_primary))
-                            .child(title.clone()),
+                            .child(*title),
                     )
                     .child(
                         div()
@@ -147,7 +147,7 @@ impl SettingsView {
                             .text_size(px(fonts::scaled_size(11.0)))
                             .line_height(px(fonts::scaled_size(14.0)))
                             .text_color(rgba(t.text_secondary))
-                            .child(description.clone()),
+                            .child(*description),
                     );
                 let preview = div()
                     .w_full()
@@ -240,8 +240,8 @@ impl SettingsView {
                     app.stop_propagation();
                 });
                 let mut info = AccessibilityInfo::for_role(SemanticRole::RadioButton);
-                info.name = Some(title.clone().into());
-                info.description = Some(description.clone().into());
+                info.name = Some((*title).into());
+                info.description = Some((*description).into());
                 info.checked = Some(selected);
                 info.selected = Some(selected);
                 row = row.child(wrap_accessible_with_actions(
@@ -263,7 +263,7 @@ impl SettingsView {
         }
         let title = loc::t("WirelessBatteryAppearance");
         let mut info = AccessibilityInfo::for_role(SemanticRole::RadioGroup);
-        info.name = Some(title.clone().into());
+        info.name = Some((*title).into());
         info.selection_required = true;
         let group = wrap_accessible(grid.into_any_element(), info, None);
         div()
@@ -286,7 +286,7 @@ impl SettingsView {
 
     fn apply_widget_placement_choice(
         &mut self,
-        wid: &'static str,
+        wid: &str,
         placement_target: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -294,10 +294,11 @@ impl SettingsView {
         if let Some(placement_target) = placement_target {
             // Placing the widget enables it, so AI providers with a local CLI
             // sign-in still use the existing consent gate.
+            let action_wid = wid.to_owned();
             self.with_ai_local_consent(wid, cx, move |this, cx| {
                 if !apply_widget_island_placement(
                     &mut this.settings,
-                    wid,
+                    &action_wid,
                     Some(placement_target.as_str()),
                 ) {
                     cx.notify();
@@ -315,7 +316,7 @@ impl SettingsView {
     fn render_widget_placement_display_dropdown(
         &self,
         id: String,
-        wid: &'static str,
+        wid: &str,
         surface: WidgetPlacementSurface,
         current_targets: &WidgetPlacementTargets,
         t: &UiTheme,
@@ -347,7 +348,7 @@ impl SettingsView {
                     _ => false,
                 })
                 .map(|(_, label)| label.clone())
-                .unwrap_or_else(|| loc::t("DynamicIslandAllDisplays"))
+                .unwrap_or_else(|| loc::t(loc::Key::DynamicIslandAllDisplays).to_owned())
         });
         let display_options = display_choices
             .into_iter()
@@ -367,6 +368,7 @@ impl SettingsView {
                 }
                 let target = join_widget_placement_targets(&next_targets);
                 let entity = cx.entity().downgrade();
+                let wid = wid.to_owned();
                 DropdownOption {
                     label: SharedString::from(label),
                     flag_path: None,
@@ -375,7 +377,7 @@ impl SettingsView {
                     on_select: std::rc::Rc::new(move |_win, app| {
                         let placement_target = target.clone();
                         let _ = entity.update(app, |this, cx| {
-                            this.apply_widget_placement_choice(wid, placement_target, cx);
+                            this.apply_widget_placement_choice(&wid, placement_target, cx);
                         });
                     }),
                 }
@@ -441,7 +443,7 @@ impl SettingsView {
         let control = segmented_item(
             t,
             self.resolve_is_dark(),
-            loc::t("PeriodProgressChipMode"),
+            loc::t(loc::Key::PeriodProgressChipMode),
             self.switch_focus_handle(
                 &SharedString::from(format!("period-progress-mode-{wid}")).into(),
                 cx,
@@ -459,7 +461,7 @@ impl SettingsView {
             Some("PeriodProgressChipMode"),
             t,
             Some("\u{E916}"),
-            loc::t("PeriodProgressChipMode"),
+            loc::t(loc::Key::PeriodProgressChipMode),
             None,
             control,
             SettingRowLayout::Inline,
@@ -470,7 +472,7 @@ impl SettingsView {
     pub(crate) fn render_widget_placement_dropdown(
         &self,
         id: String,
-        wid: &'static str,
+        wid: &str,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -493,6 +495,7 @@ impl SettingsView {
             let target = join_widget_placement_targets(&next_targets);
             let selected = surface == current_surface;
             let entity = cx.entity().downgrade();
+            let wid = wid.to_owned();
             DropdownOption {
                 label: SharedString::from(widget_placement_surface_label(surface)),
                 flag_path: None,
@@ -501,7 +504,7 @@ impl SettingsView {
                 on_select: std::rc::Rc::new(move |_win, app| {
                     let placement_target = target.clone();
                     let _ = entity.update(app, |this, cx| {
-                        this.apply_widget_placement_choice(wid, placement_target, cx);
+                        this.apply_widget_placement_choice(&wid, placement_target, cx);
                     });
                 }),
             }
@@ -559,7 +562,7 @@ impl SettingsView {
     /// per-widget. `Auto` follows the current global density.
     pub(crate) fn render_widget_density_dropdown(
         &self,
-        wid: &'static str,
+        wid: &str,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -570,9 +573,15 @@ impl SettingsView {
             format!("widget-density-{wid}"),
             t,
             vec![
-                (loc::t("WidgetDensityFollowGlobal"), WidgetDensityMode::Auto),
-                (loc::t("WidgetDensityCompact"), WidgetDensityMode::Compact),
-                (loc::t("WidgetDensityFull"), WidgetDensityMode::Full),
+                (
+                    loc::t(loc::Key::WidgetDensityFollowGlobal),
+                    WidgetDensityMode::Auto,
+                ),
+                (
+                    loc::t(loc::Key::WidgetDensityCompact),
+                    WidgetDensityMode::Compact,
+                ),
+                (loc::t(loc::Key::WidgetDensityFull), WidgetDensityMode::Full),
             ],
             current,
             move |this, value, cx| {
@@ -586,7 +595,7 @@ impl SettingsView {
 
     pub(crate) fn render_widget_shared_drawer_rows(
         &self,
-        wid: &'static str,
+        wid: &str,
         t: &UiTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -606,7 +615,7 @@ impl SettingsView {
                 Some(target_id),
                 t,
                 Some("\u{E80A}"),
-                loc::t("WidgetDensity"),
+                loc::t(loc::Key::WidgetDensity),
                 None,
                 density_control,
                 SettingRowLayout::Inline,
@@ -616,8 +625,8 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E80A}"),
-                loc::t("WidgetDensity"),
-                Some(loc::t("SettingDescWidgetDensity").into()),
+                loc::t(loc::Key::WidgetDensity),
+                Some(loc::t(loc::Key::SettingDescWidgetDensity).into()),
                 density_control,
                 SettingRowLayout::Inline,
             )
@@ -629,11 +638,14 @@ impl SettingsView {
 
     pub(crate) fn render_widget_inline_settings(
         &self,
-        wid: &'static str,
+        wid: &str,
         t: &UiTheme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let Some(wid) = widgets::builtin_widget_id(wid) else {
+            return self.render_widget_shared_drawer_rows(wid, t, cx);
+        };
         let mut rows: Vec<AnyElement> = match wid {
             "aiusage_claude" | "aiusage_codex" | "aiusage_opencode" | "aiusage_copilot"
             | "aiusage_deepseek" | "aiusage_kimi" | "aiusage_ollama" | "aiusage_openrouter"
@@ -659,7 +671,7 @@ impl SettingsView {
                     Some("ClockFormat24Hour"),
                     t,
                     Some("\u{E823}"),
-                    loc::t("ClockFormat24Hour"),
+                    loc::t(loc::Key::ClockFormat24Hour),
                     None,
                     self.bool_switch(
                         "sw-24h",
@@ -676,7 +688,7 @@ impl SettingsView {
                     Some("ClockShowSeconds"),
                     t,
                     Some("\u{E916}"),
-                    loc::t("ClockShowSeconds"),
+                    loc::t(loc::Key::ClockShowSeconds),
                     None,
                     self.bool_switch(
                         "sw-seconds",
@@ -693,20 +705,29 @@ impl SettingsView {
                     Some("DateStyleDayShort"),
                     t,
                     Some("\u{E787}"),
-                    loc::t("ClockDateStyleLabel"),
+                    loc::t(loc::Key::ClockDateStyleLabel),
                     None,
                     self.enum_dropdown(
                         "clock-date-style",
                         t,
                         vec![
-                            (loc::t("DateStyleDayShort"), ClockDateStyle::DayAndShortDate),
-                            (loc::t("DateStyleShort"), ClockDateStyle::ShortDateOnly),
                             (
-                                loc::t("DateStyleMonthDayWeekday"),
+                                loc::t(loc::Key::DateStyleDayShort),
+                                ClockDateStyle::DayAndShortDate,
+                            ),
+                            (
+                                loc::t(loc::Key::DateStyleShort),
+                                ClockDateStyle::ShortDateOnly,
+                            ),
+                            (
+                                loc::t(loc::Key::DateStyleMonthDayWeekday),
                                 ClockDateStyle::MonthDayWeekday,
                             ),
-                            (loc::t("DateStyleNumeric"), ClockDateStyle::NumericDate),
-                            (loc::t("DateStyleHidden"), ClockDateStyle::Hidden),
+                            (
+                                loc::t(loc::Key::DateStyleNumeric),
+                                ClockDateStyle::NumericDate,
+                            ),
+                            (loc::t(loc::Key::DateStyleHidden), ClockDateStyle::Hidden),
                         ],
                         self.settings.date_style,
                         |this, style, cx| {
@@ -721,18 +742,24 @@ impl SettingsView {
                     Some("ClockDateLayout"),
                     t,
                     Some("\u{E8A1}"),
-                    loc::t("ClockDateLayout"),
+                    loc::t(loc::Key::ClockDateLayout),
                     None,
                     self.enum_dropdown(
                         "clock-date-layout",
                         t,
                         vec![
-                            (loc::t("ClockDateLayoutBeside"), ClockDateLayout::Beside),
                             (
-                                loc::t("ClockDateLayoutDateFirst"),
+                                loc::t(loc::Key::ClockDateLayoutBeside),
+                                ClockDateLayout::Beside,
+                            ),
+                            (
+                                loc::t(loc::Key::ClockDateLayoutDateFirst),
                                 ClockDateLayout::DateFirst,
                             ),
-                            (loc::t("ClockDateLayoutBelow"), ClockDateLayout::Below),
+                            (
+                                loc::t(loc::Key::ClockDateLayoutBelow),
+                                ClockDateLayout::Below,
+                            ),
                         ],
                         self.settings.clock_date_layout,
                         |this, layout, cx| {
@@ -747,15 +774,21 @@ impl SettingsView {
                     Some("ClockDateFormat"),
                     t,
                     Some("\u{E8BF}"),
-                    loc::t("ClockDateFormat"),
+                    loc::t(loc::Key::ClockDateFormat),
                     None,
                     self.enum_dropdown(
                         "clock-date-format",
                         t,
                         vec![
-                            (loc::t("DateFormatSystem"), ClockDateFormat::System),
-                            (loc::t("DateFormatDdMmYyyy"), ClockDateFormat::DdMmYyyy),
-                            (loc::t("DateFormatYyyyMmDd"), ClockDateFormat::YyyyMmDd),
+                            (loc::t(loc::Key::DateFormatSystem), ClockDateFormat::System),
+                            (
+                                loc::t(loc::Key::DateFormatDdMmYyyy),
+                                ClockDateFormat::DdMmYyyy,
+                            ),
+                            (
+                                loc::t(loc::Key::DateFormatYyyyMmDd),
+                                ClockDateFormat::YyyyMmDd,
+                            ),
                         ],
                         self.settings.date_format,
                         |this, fmt, cx| {
@@ -774,7 +807,7 @@ impl SettingsView {
                     Some("WeatherCompactMode"),
                     t,
                     Some("\u{E753}"),
-                    loc::t("WeatherCompactMode"),
+                    loc::t(loc::Key::WeatherCompactMode),
                     None,
                     self.bool_switch(
                         "sw-weather-compact",
@@ -811,7 +844,7 @@ impl SettingsView {
                         Some("Cpu"),
                         t,
                         Some("\u{E950}"),
-                        loc::t("Cpu"),
+                        loc::t(loc::Key::Cpu),
                         None,
                         meter_sw("sw-meter-cpu", 1, cx),
                         SettingRowLayout::Inline,
@@ -820,7 +853,7 @@ impl SettingsView {
                         Some("Memory"),
                         t,
                         Some("\u{E964}"),
-                        loc::t("Memory"),
+                        loc::t(loc::Key::Memory),
                         None,
                         meter_sw("sw-meter-mem", 2, cx),
                         SettingRowLayout::Inline,
@@ -829,7 +862,7 @@ impl SettingsView {
                         Some("Gpu"),
                         t,
                         Some("\u{E7F4}"),
-                        loc::t("Gpu"),
+                        loc::t(loc::Key::Gpu),
                         None,
                         meter_sw("sw-meter-gpu", 16, cx),
                         SettingRowLayout::Inline,
@@ -838,8 +871,8 @@ impl SettingsView {
                         Some("GpuTemperature"),
                         t,
                         Some("\u{E9CA}"),
-                        loc::t("GpuTemperature"),
-                        Some(loc::t("StatsAvailabilityNote").into()),
+                        loc::t(loc::Key::GpuTemperature),
+                        Some(loc::t(loc::Key::StatsAvailabilityNote).into()),
                         meter_sw("sw-meter-gputemp", 32, cx),
                         SettingRowLayout::Inline,
                     ),
@@ -855,16 +888,16 @@ impl SettingsView {
                         Some("WirelessBatteryLowThreshold"),
                         t,
                         Some("\u{E850}"),
-                        loc::t("WirelessBatteryAlertLabel"),
+                        loc::t(loc::Key::WirelessBatteryAlertLabel),
                         None,
                         self.enum_dropdown(
                             "bt-low-threshold",
                             t,
                             vec![
-                                (loc::t("WirelessBatteryAlertOff"), 0),
-                                ("10%".to_owned(), 10),
-                                ("20%".to_owned(), 20),
-                                ("30%".to_owned(), 30),
+                                (loc::t(loc::Key::WirelessBatteryAlertOff), 0),
+                                ("10%", 10),
+                                ("20%", 20),
+                                ("30%", 30),
                             ],
                             self.settings.wireless_battery_low_threshold,
                             |this, threshold, cx| {
@@ -879,9 +912,9 @@ impl SettingsView {
                         Some("WirelessBatteryPollSeconds"),
                         t,
                         Some("\u{E916}"),
-                        loc::t_fmt(
-                            "WirelessBatteryPollInterval",
-                            &[&self.settings.wireless_battery_poll_seconds.to_string()],
+                        loc::t(
+                            loc::Key::WirelessBatteryPollInterval
+                                .arg(&self.settings.wireless_battery_poll_seconds.to_string()),
                         ),
                         None,
                         self.enum_dropdown(
@@ -890,7 +923,7 @@ impl SettingsView {
                             [15, 30, 60, 120, 300]
                                 .into_iter()
                                 .map(|secs| {
-                                    (loc::t_fmt("SecondsValue", &[&secs.to_string()]), secs)
+                                    (loc::t(loc::Key::SecondsValue.arg(&secs.to_string())), secs)
                                 })
                                 .collect(),
                             self.settings.wireless_battery_poll_seconds,
@@ -906,14 +939,13 @@ impl SettingsView {
                         Some("WirelessBatteryListenOnly"),
                         t,
                         Some("\u{E702}"),
-                        loc::t_fmt(
-                            "WirelessBatteryListenOnly",
-                            &[&loc::t(if self.settings.wireless_battery_listen_only {
+                        loc::t(loc::Key::WirelessBatteryListenOnly.arg(loc::t(
+                            if self.settings.wireless_battery_listen_only {
                                 "WirelessBatteryListenOnlyOn"
                             } else {
                                 "WirelessBatteryListenOnlyOff"
-                            })],
-                        ),
+                            },
+                        ))),
                         None,
                         self.bool_switch(
                             "sw-bt-listen-only",
@@ -930,21 +962,18 @@ impl SettingsView {
                         Some("RestoreIgnoredDevices"),
                         t,
                         Some("\u{E777}"),
-                        loc::t("RestoreIgnoredDevices"),
+                        loc::t(loc::Key::RestoreIgnoredDevices),
                         None,
                         button_with_state(
                             "btn-bt-restore-ignored",
                             t,
                             if ignored_count > 0 {
-                                loc::t_fmt(
-                                    "RestoreIgnoredCount",
-                                    &[
-                                        &loc::t("WirelessBatteryRestoreAction"),
-                                        &ignored_count.to_string(),
-                                    ],
-                                )
+                                loc::t(loc::Key::RestoreIgnoredCount.args(&[
+                                    loc::t(loc::Key::WirelessBatteryRestoreAction),
+                                    &ignored_count.to_string(),
+                                ]))
                             } else {
-                                loc::t("WirelessBatteryRestoreAction")
+                                loc::t(loc::Key::WirelessBatteryRestoreAction).to_owned()
                             },
                             ButtonVariant::Secondary,
                             ignored_count > 0,
@@ -959,7 +988,7 @@ impl SettingsView {
                         Some("WirelessMultiBrandEnabled"),
                         t,
                         Some("\u{E702}"),
-                        loc::t("WirelessMultiBrandEnabled"),
+                        loc::t(loc::Key::WirelessMultiBrandEnabled),
                         None,
                         self.bool_switch(
                             "sw-bt-multi-brand",
@@ -983,7 +1012,7 @@ impl SettingsView {
                     Some("NetSpeedCompactMode"),
                     t,
                     Some("\u{E8A9}"),
-                    loc::t("NetSpeedCompactMode"),
+                    loc::t(loc::Key::NetSpeedCompactMode),
                     None,
                     self.bool_switch(
                         "sw-netspeed-compact",
@@ -1000,7 +1029,7 @@ impl SettingsView {
                     Some("NetSpeedPerAppUsage"),
                     t,
                     Some("\u{E7FC}"),
-                    loc::t("NetSpeedPerAppUsage"),
+                    loc::t(loc::Key::NetSpeedPerAppUsage),
                     None,
                     self.bool_switch(
                         "sw-netspeed-per-app",
@@ -1018,7 +1047,7 @@ impl SettingsView {
                 Some("StorageCompactMode"),
                 t,
                 Some("\u{EDA2}"),
-                loc::t("StorageCompactMode"),
+                loc::t(loc::Key::StorageCompactMode),
                 None,
                 self.bool_switch(
                     "sw-storage-compact",
@@ -1055,8 +1084,8 @@ impl SettingsView {
                         Some("MediaAdaptiveBackground"),
                         t,
                         Some("\u{E790}"),
-                        loc::t("MediaAdaptiveBackground"),
-                        Some(loc::t("MediaAdaptiveBackgroundDescription").into()),
+                        loc::t(loc::Key::MediaAdaptiveBackground),
+                        Some(loc::t(loc::Key::MediaAdaptiveBackgroundDescription).into()),
                         self.bool_switch(
                             "sw-media-adaptive-bg",
                             t,
@@ -1076,17 +1105,17 @@ impl SettingsView {
                         SharedString::from("hint-drawer-0"),
                         t,
                         !adaptive_on,
-                        loc::t_fmt(
-                            "DisabledReasonEnableAbove",
-                            &[&loc::t("MediaAdaptiveBackground")],
+                        loc::t(
+                            loc::Key::DisabledReasonEnableAbove
+                                .arg(loc::t(loc::Key::MediaAdaptiveBackground)),
                         ),
                         |enabled, cx| {
                             self.setting_row(
                                 Some("MediaAnimatedGradient"),
                                 t,
                                 Some("\u{E945}"),
-                                loc::t("MediaAnimatedGradient"),
-                                Some(loc::t("MediaAnimatedGradientDescription").into()),
+                                loc::t(loc::Key::MediaAnimatedGradient),
+                                Some(loc::t(loc::Key::MediaAnimatedGradientDescription).into()),
                                 self.bool_switch_with_state(
                                     "sw-media-animated-gradient",
                                     t,
@@ -1119,15 +1148,15 @@ impl SettingsView {
                         DisabledReasons::from_reasons(
                             [
                                 (!adaptive_on).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("MediaAdaptiveBackground")],
+                                    loc::t(
+                                        loc::Key::DisabledReasonEnableAbove
+                                            .arg(loc::t(loc::Key::MediaAdaptiveBackground)),
                                     )
                                 }),
                                 (!animated_on).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("MediaAnimatedGradient")],
+                                    loc::t(
+                                        loc::Key::DisabledReasonEnableAbove
+                                            .arg(loc::t(loc::Key::MediaAnimatedGradient)),
                                     )
                                 }),
                             ]
@@ -1139,8 +1168,8 @@ impl SettingsView {
                                 Some("MediaAnimationSpeed"),
                                 t,
                                 Some("\u{EC4A}"),
-                                loc::t("MediaAnimationSpeed"),
-                                Some(loc::t("MediaAnimationSpeedDescription").into()),
+                                loc::t(loc::Key::MediaAnimationSpeed),
+                                Some(loc::t(loc::Key::MediaAnimationSpeedDescription).into()),
                                 self.setting_slider_with_state(
                                     "sl-media-anim-speed",
                                     t,
@@ -1176,24 +1205,24 @@ impl SettingsView {
                         SharedString::from("hint-drawer-2"),
                         t,
                         !adaptive_on,
-                        loc::t_fmt(
-                            "DisabledReasonEnableAbove",
-                            &[&loc::t("MediaAdaptiveBackground")],
+                        loc::t(
+                            loc::Key::DisabledReasonEnableAbove
+                                .arg(loc::t(loc::Key::MediaAdaptiveBackground)),
                         ),
                         |enabled, cx| {
                             self.setting_row(
                                 Some("MediaColorIntensity"),
                                 t,
                                 Some("\u{E7B3}"),
-                                loc::t("MediaColorIntensity"),
-                                Some(loc::t("MediaColorIntensityDescription").into()),
+                                loc::t(loc::Key::MediaColorIntensity),
+                                Some(loc::t(loc::Key::MediaColorIntensityDescription).into()),
                                 self.setting_slider_with_state(
                                     "sl-media-color-intensity",
                                     t,
                                     enabled,
                                     intensity_ratio,
                                     21,
-                                    loc::t_fmt("Percent", &[&intensity.to_string()]),
+                                    loc::t(loc::Key::Percent.arg(&intensity.to_string())),
                                     |this, i, _, cx| {
                                         if !this.settings.media_adaptive_background_enabled() {
                                             return;
@@ -1221,15 +1250,15 @@ impl SettingsView {
                         DisabledReasons::from_reasons(
                             [
                                 (!adaptive_on).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("MediaAdaptiveBackground")],
+                                    loc::t(
+                                        loc::Key::DisabledReasonEnableAbove
+                                            .arg(loc::t(loc::Key::MediaAdaptiveBackground)),
                                     )
                                 }),
                                 (!animated_on).then(|| {
-                                    loc::t_fmt(
-                                        "DisabledReasonEnableAbove",
-                                        &[&loc::t("MediaAnimatedGradient")],
+                                    loc::t(
+                                        loc::Key::DisabledReasonEnableAbove
+                                            .arg(loc::t(loc::Key::MediaAnimatedGradient)),
                                     )
                                 }),
                             ]
@@ -1241,8 +1270,8 @@ impl SettingsView {
                                 Some("MediaPauseWhenIdle"),
                                 t,
                                 Some("\u{E769}"),
-                                loc::t("MediaPauseWhenIdle"),
-                                Some(loc::t("MediaPauseWhenIdleDescription").into()),
+                                loc::t(loc::Key::MediaPauseWhenIdle),
+                                Some(loc::t(loc::Key::MediaPauseWhenIdleDescription).into()),
                                 self.bool_switch_with_state(
                                     "sw-media-pause-idle",
                                     t,
@@ -1274,7 +1303,7 @@ impl SettingsView {
                         Some("MediaWaveformEnabled"),
                         t,
                         Some("\u{E9D2}"),
-                        loc::t("MediaWaveformEnabled"),
+                        loc::t(loc::Key::MediaWaveformEnabled),
                         None,
                         self.bool_switch(
                             "sw-media-waveform",
@@ -1295,7 +1324,7 @@ impl SettingsView {
                         Some("MediaLyricsEnabled"),
                         t,
                         Some("\u{E8D6}"),
-                        loc::t("MediaLyricsEnabled"),
+                        loc::t(loc::Key::MediaLyricsEnabled),
                         None,
                         self.bool_switch(
                             "sw-media-lyrics",
@@ -1316,7 +1345,7 @@ impl SettingsView {
                         Some("MediaLyricsPillEnabled"),
                         t,
                         Some("\u{E8A1}"),
-                        loc::t("MediaLyricsPillEnabled"),
+                        loc::t(loc::Key::MediaLyricsPillEnabled),
                         None,
                         self.bool_switch(
                             "sw-media-lyrics-pill",
@@ -1337,8 +1366,8 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{ED1A}"),
-                        loc::t("MediaHideWhenIdle"),
-                        Some(loc::t("MediaHideWhenIdleDescription").into()),
+                        loc::t(loc::Key::MediaHideWhenIdle),
+                        Some(loc::t(loc::Key::MediaHideWhenIdleDescription).into()),
                         self.bool_switch(
                             "sw-media-hide-idle",
                             t,
@@ -1355,12 +1384,12 @@ impl SettingsView {
                         Some("ResetMediaAmbient"),
                         t,
                         Some("\u{E777}"),
-                        loc::t("ResetDefaults"),
+                        loc::t(loc::Key::ResetDefaults),
                         None,
                         button(
                             "btn-reset-media-ambient",
                             t,
-                            loc::t("Reset"),
+                            loc::t(loc::Key::Reset),
                             ButtonVariant::Secondary,
                             cx.listener(|this, _, _, cx| {
                                 this.settings.reset_media_ambient_settings();
@@ -1376,8 +1405,8 @@ impl SettingsView {
                     Some("WheelVolume"),
                     t,
                     Some("\u{E767}"),
-                    loc::t("WheelVolume"),
-                    Some(loc::t("WheelVolumeDescription").into()),
+                    loc::t(loc::Key::WheelVolume),
+                    Some(loc::t(loc::Key::WheelVolumeDescription).into()),
                     self.bool_switch(
                         "sw-audio-wheel-volume",
                         t,
@@ -1393,7 +1422,7 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E767}"),
-                    loc::t("VolumeWheelStep"),
+                    loc::t(loc::Key::VolumeWheelStep),
                     None,
                     self.number_stepper_with_suffix(
                         "audio-wheel-step",
@@ -1422,8 +1451,8 @@ impl SettingsView {
                     Some("BrightnessUnison"),
                     t,
                     Some("\u{E71B}"),
-                    loc::t("BrightnessUnison"),
-                    Some(loc::t("BrightnessUnisonDescription").into()),
+                    loc::t(loc::Key::BrightnessUnison),
+                    Some(loc::t(loc::Key::BrightnessUnisonDescription).into()),
                     self.bool_switch(
                         "sw-brightness-unison",
                         t,
@@ -1443,8 +1472,8 @@ impl SettingsView {
                     Some("BrightnessShowPercent"),
                     t,
                     Some("\u{E706}"),
-                    loc::t("BrightnessShowPercent"),
-                    Some(loc::t("BrightnessShowPercentDescription").into()),
+                    loc::t(loc::Key::BrightnessShowPercent),
+                    Some(loc::t(loc::Key::BrightnessShowPercentDescription).into()),
                     self.bool_switch(
                         "sw-brightness-show-percent",
                         t,
@@ -1464,8 +1493,8 @@ impl SettingsView {
                     Some("BrightnessWheelEnabled"),
                     t,
                     Some("\u{E962}"),
-                    loc::t("BrightnessWheel"),
-                    Some(loc::t("BrightnessWheelDescription").into()),
+                    loc::t(loc::Key::BrightnessWheel),
+                    Some(loc::t(loc::Key::BrightnessWheelDescription).into()),
                     self.bool_switch(
                         "sw-brightness-wheel-enabled",
                         t,
@@ -1485,7 +1514,7 @@ impl SettingsView {
                     Some("BrightnessWheelStep"),
                     t,
                     Some("\u{E706}"),
-                    loc::t("BrightnessWheelStep"),
+                    loc::t(loc::Key::BrightnessWheelStep),
                     None,
                     self.number_stepper_with_suffix(
                         "brightness-wheel-step",
@@ -1512,7 +1541,7 @@ impl SettingsView {
                     Some("FocusMinutes"),
                     t,
                     Some("\u{E7C8}"),
-                    loc::t("FocusMinutesLabel"),
+                    loc::t(loc::Key::FocusMinutesLabel),
                     None,
                     self.number_stepper(
                         "focus-minutes",
@@ -1530,7 +1559,7 @@ impl SettingsView {
                     Some("FocusBreakMinutes"),
                     t,
                     Some("\u{E7C8}"),
-                    loc::t("FocusBreakMinutesLabel"),
+                    loc::t(loc::Key::FocusBreakMinutesLabel),
                     None,
                     self.number_stepper(
                         "focus-break-minutes",
@@ -1548,7 +1577,7 @@ impl SettingsView {
                     Some("FocusSessions"),
                     t,
                     Some("\u{E7C8}"),
-                    loc::t("FocusSessionsLabel"),
+                    loc::t(loc::Key::FocusSessionsLabel),
                     None,
                     self.number_stepper(
                         "focus-sessions",
@@ -1566,7 +1595,7 @@ impl SettingsView {
             "twitch" => {
                 let current = widgets::twitch_channels(&self.settings);
                 let placeholder = if current.is_empty() {
-                    loc::t("TwitchChannelsPlaceholder")
+                    loc::t(loc::Key::TwitchChannelsPlaceholder).to_owned()
                 } else {
                     current.join(", ")
                 };
@@ -1595,7 +1624,7 @@ impl SettingsView {
                     .child(button_with_state(
                         SharedString::from("twitch-save"),
                         t,
-                        loc::t("TwitchSave"),
+                        loc::t(loc::Key::TwitchSave),
                         ButtonVariant::Primary,
                         can_save,
                         cx.listener(|this, _, _, cx| {
@@ -1621,7 +1650,7 @@ impl SettingsView {
                     .child(button_with_state(
                         SharedString::from("twitch-clear"),
                         t,
-                        loc::t("TwitchClear"),
+                        loc::t(loc::Key::TwitchClear),
                         ButtonVariant::Secondary,
                         can_clear,
                         cx.listener(|this, _, _, cx| {
@@ -1639,8 +1668,8 @@ impl SettingsView {
                     Some("TwitchChannels"),
                     t,
                     Some("\u{E7C4}"),
-                    loc::t("TwitchChannelsLabel"),
-                    Some(loc::t("SettingDescTwitchChannels").into()),
+                    loc::t(loc::Key::TwitchChannelsLabel),
+                    Some(loc::t(loc::Key::SettingDescTwitchChannels).into()),
                     controls,
                     SettingRowLayout::Inline,
                 )]
@@ -1650,8 +1679,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E8A5}"),
-                    loc::t("QuickNotesShowTitle"),
-                    Some(loc::t("QuickNotesShowTitleDescription").into()),
+                    loc::t(loc::Key::QuickNotesShowTitle),
+                    Some(loc::t(loc::Key::QuickNotesShowTitleDescription).into()),
                     self.bool_switch(
                         "sw-quicknotes-show-title",
                         t,
@@ -1670,8 +1699,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E9E9}"),
-                    loc::t("ShelfMaxItems"),
-                    Some(loc::t("FileDropMaxItemsDescription").into()),
+                    loc::t(loc::Key::ShelfMaxItems),
+                    Some(loc::t(loc::Key::FileDropMaxItemsDescription).into()),
                     self.number_stepper(
                         "filedrop-max-items",
                         t,
@@ -1689,8 +1718,8 @@ impl SettingsView {
                     None,
                     t,
                     Some("\u{E73A}"),
-                    loc::t("FileDropConfirmClear"),
-                    Some(loc::t("FileDropConfirmClearDescription").into()),
+                    loc::t(loc::Key::FileDropConfirmClear),
+                    Some(loc::t(loc::Key::FileDropConfirmClearDescription).into()),
                     self.bool_switch(
                         "sw-filedrop-confirm-clear",
                         t,
@@ -1707,11 +1736,11 @@ impl SettingsView {
             "clipboardhistory" => {
                 let excluded_apps = self.settings.clipboard_excluded_apps();
                 let excluded_summary = if excluded_apps.is_empty() {
-                    loc::t("ClipboardExcludedAppsDescription")
+                    loc::t(loc::Key::ClipboardExcludedAppsDescription).to_owned()
                 } else {
                     format!(
                         "{}: {}",
-                        loc::t("ClipboardExcludedAppsDescription"),
+                        loc::t(loc::Key::ClipboardExcludedAppsDescription).to_owned(),
                         excluded_apps.join(", ")
                     )
                 };
@@ -1720,8 +1749,8 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8C8}"),
-                        loc::t("ClipboardCollection"),
-                        Some(loc::t("ClipboardConsentBody").into()),
+                        loc::t(loc::Key::ClipboardCollection),
+                        Some(loc::t(loc::Key::ClipboardConsentBody).into()),
                         self.bool_switch(
                             "sw-clipboard-history-collection",
                             t,
@@ -1738,13 +1767,13 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8D7}"),
-                        loc::t("ClipboardRetention"),
-                        Some(loc::t("ClipboardRetentionDescription").into()),
+                        loc::t(loc::Key::ClipboardRetention),
+                        Some(loc::t(loc::Key::ClipboardRetentionDescription).into()),
                         self.number_stepper_with_suffix(
                             "clipboard-retention-days",
                             t,
                             self.settings.clipboard_retention_days() as i32,
-                            &loc::t("ClipboardDaysSuffix"),
+                            loc::t(loc::Key::ClipboardDaysSuffix),
                             1,
                             30,
                             1,
@@ -1759,8 +1788,8 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E9D2}"),
-                        loc::t("ClipboardMaxItems"),
-                        Some(loc::t("ClipboardMaxItemsDescription").into()),
+                        loc::t(loc::Key::ClipboardMaxItems),
+                        Some(loc::t(loc::Key::ClipboardMaxItemsDescription).into()),
                         self.number_stepper(
                             "clipboard-max-items",
                             t,
@@ -1778,19 +1807,19 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8D7}"),
-                        loc::t("ClipboardExcludedApps"),
+                        loc::t(loc::Key::ClipboardExcludedApps),
                         Some(excluded_summary.into()),
                         button(
                             "clipboard-excluded-apps-manage",
                             t,
-                            loc::t("ClipboardManageExcludedApps"),
+                            loc::t(loc::Key::ClipboardManageExcludedApps),
                             ButtonVariant::Secondary,
                             cx.listener(|_this, _, _, cx| {
-                                let title = loc::t("ClipboardSelectExcludedApp");
-                                let filter_name = loc::t("Application");
+                                let title = loc::t(loc::Key::ClipboardSelectExcludedApp);
+                                let filter_name = loc::t(loc::Key::Application);
                                 run_modal_then(
                                     cx,
-                                    move || prompt::open_file(&title, &filter_name, "*.exe"),
+                                    move || prompt::open_file(title, filter_name, "*.exe"),
                                     |this, picked, cx| {
                                         let Some(name) = picked
                                             .and_then(|path| {
@@ -1874,7 +1903,7 @@ impl SettingsView {
                     base_controls = base_controls.child(button(
                         "btn-currency-catalog-retry",
                         t,
-                        loc::t("AiUsageRefresh"),
+                        loc::t(loc::Key::AiUsageRefresh),
                         ButtonVariant::Secondary,
                         cx.listener(|_, _, _, cx| {
                             widgets::telemetry::reload_currency_catalog();
@@ -1887,9 +1916,9 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8C7}"),
-                        loc::t("CurrencyBase"),
+                        loc::t(loc::Key::CurrencyBase),
                         (catalog_status == widgets::telemetry::SymbolCatalogStatus::Loading)
-                            .then(|| SharedString::from(loc::t("CurrencyLoading"))),
+                            .then(|| SharedString::from(loc::t(loc::Key::CurrencyLoading))),
                         base_controls,
                         SettingRowLayout::Inline,
                     )
@@ -1898,7 +1927,7 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8C7}"),
-                        loc::t("CurrencyQuote"),
+                        loc::t(loc::Key::CurrencyQuote),
                         None,
                         self.enum_dropdown(
                             "currency-quote",
@@ -1923,8 +1952,8 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E895}"),
-                        loc::t("CurrencyRefresh"),
-                        Some(loc::t("CurrencyRefreshDescription").into()),
+                        loc::t(loc::Key::CurrencyRefresh),
+                        Some(loc::t(loc::Key::CurrencyRefreshDescription).into()),
                         self.enum_dropdown(
                             "currency-refresh",
                             t,
@@ -1932,7 +1961,10 @@ impl SettingsView {
                                 .into_iter()
                                 .map(|minutes| {
                                     (
-                                        loc::t_fmt("CurrencyRefreshEvery", &[&minutes.to_string()]),
+                                        loc::t(
+                                            loc::Key::CurrencyRefreshEvery
+                                                .arg(&minutes.to_string()),
+                                        ),
                                         minutes,
                                     )
                                 })
@@ -1951,8 +1983,8 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E73E}"),
-                        loc::t("CurrencyShowChange"),
-                        Some(loc::t("CurrencyShowChangeDescription").into()),
+                        loc::t(loc::Key::CurrencyShowChange),
+                        Some(loc::t(loc::Key::CurrencyShowChangeDescription).into()),
                         self.bool_switch(
                             "sw-currency-show-change",
                             t,
@@ -1984,7 +2016,7 @@ impl SettingsView {
                     }
                 }
                 let watchlist_summary = if watchlist.len() > 2 {
-                    loc::t_fmt("CryptoWatchlistSelected", &[&watchlist.len().to_string()])
+                    loc::t(loc::Key::CryptoWatchlistSelected.arg(&watchlist.len().to_string()))
                 } else {
                     watchlist.join(", ")
                 };
@@ -2052,7 +2084,7 @@ impl SettingsView {
                     watchlist_controls = watchlist_controls.child(button(
                         "btn-crypto-catalog-retry",
                         t,
-                        loc::t("AiUsageRefresh"),
+                        loc::t(loc::Key::AiUsageRefresh),
                         ButtonVariant::Secondary,
                         cx.listener(|_, _, _, cx| {
                             widgets::telemetry::reload_crypto_catalog();
@@ -2062,10 +2094,10 @@ impl SettingsView {
                 }
                 let catalog_desc = match catalog_status {
                     widgets::telemetry::SymbolCatalogStatus::Loading => {
-                        Some(SharedString::from(loc::t("CryptoLoading")))
+                        Some(SharedString::from(loc::t(loc::Key::CryptoLoading)))
                     }
                     widgets::telemetry::SymbolCatalogStatus::Failed => {
-                        Some(SharedString::from(loc::t("CryptoFailed")))
+                        Some(SharedString::from(loc::t(loc::Key::CryptoFailed)))
                     }
                     _ => None,
                 };
@@ -2074,7 +2106,7 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E945}"),
-                        loc::t("CryptoWatchlist"),
+                        loc::t(loc::Key::CryptoWatchlist),
                         catalog_desc,
                         watchlist_controls,
                         SettingRowLayout::Inline,
@@ -2084,7 +2116,7 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E8C7}"),
-                        loc::t("CryptoQuote"),
+                        loc::t(loc::Key::CryptoQuote),
                         None,
                         self.enum_dropdown(
                             "crypto-quote",
@@ -2111,15 +2143,18 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E895}"),
-                        loc::t("CryptoRefresh"),
-                        Some(loc::t("CryptoRefreshDescription").into()),
+                        loc::t(loc::Key::CryptoRefresh),
+                        Some(loc::t(loc::Key::CryptoRefreshDescription).into()),
                         self.enum_dropdown(
                             "crypto-refresh",
                             t,
                             [5_u32, 15, 30, 60]
                                 .into_iter()
                                 .map(|minutes| {
-                                    (loc::t_fmt("MinutesShort", &[&minutes.to_string()]), minutes)
+                                    (
+                                        loc::t(loc::Key::MinutesShort.arg(&minutes.to_string())),
+                                        minutes,
+                                    )
                                 })
                                 .collect(),
                             self.settings.crypto_refresh_minutes(),
@@ -2136,15 +2171,15 @@ impl SettingsView {
                         None,
                         t,
                         Some("\u{E823}"),
-                        loc::t("CryptoPeriod"),
-                        Some(loc::t("CryptoPeriodDescription").into()),
+                        loc::t(loc::Key::CryptoPeriod),
+                        Some(loc::t(loc::Key::CryptoPeriodDescription).into()),
                         self.enum_dropdown(
                             "crypto-period",
                             t,
                             [
-                                (loc::t("CryptoPeriodHour"), 1_u32),
-                                (loc::t("CryptoPeriodDay"), 24),
-                                (loc::t("CryptoPeriodWeek"), 168),
+                                (loc::t(loc::Key::CryptoPeriodHour), 1_u32),
+                                (loc::t(loc::Key::CryptoPeriodDay), 24),
+                                (loc::t(loc::Key::CryptoPeriodWeek), 168),
                             ]
                             .to_vec(),
                             self.settings.crypto_period_hours(),
@@ -2167,7 +2202,7 @@ impl SettingsView {
                     .iter()
                     .map(|&minutes| {
                         let label = if minutes == 0 {
-                            loc::t("AwakeIndefinite")
+                            loc::t(loc::Key::AwakeIndefinite).to_owned()
                         } else {
                             widgets::awake::duration_label(u64::from(minutes))
                         };
@@ -2179,7 +2214,7 @@ impl SettingsView {
                         Some("AwakeKeepDisplay"),
                         t,
                         Some("\u{E7F4}"),
-                        loc::t("AwakeKeepDisplay"),
+                        loc::t(loc::Key::AwakeKeepDisplay),
                         None,
                         self.bool_switch(
                             "sw-awake-display",
@@ -2196,7 +2231,7 @@ impl SettingsView {
                         Some("AwakeDefaultMinutes"),
                         t,
                         Some(widgets::awake::AWAKE_GLYPH_STR),
-                        loc::t("AwakeDefaultDuration"),
+                        loc::t(loc::Key::AwakeDefaultDuration),
                         None,
                         self.enum_dropdown(
                             "awake-default-minutes",
@@ -2222,8 +2257,8 @@ impl SettingsView {
                         Some("ScreenTimeTrackingEnabled"),
                         t,
                         Some(widgets::screen_time::SCREEN_TIME_GLYPH_STR),
-                        loc::t("ScreenTimeTrackingToggle"),
-                        Some(loc::t("SettingDescScreenTimeTracking").into()),
+                        loc::t(loc::Key::ScreenTimeTrackingToggle),
+                        Some(loc::t(loc::Key::SettingDescScreenTimeTracking).into()),
                         self.bool_switch(
                             "sw-screen-time-tracking",
                             t,
@@ -2239,15 +2274,15 @@ impl SettingsView {
                         Some("ScreenTimeClearHistory"),
                         t,
                         Some("\u{E74D}"),
-                        loc::t("ScreenTimeClearHistory"),
-                        Some(loc::t("SettingDescScreenTimeClearHistory").into()),
+                        loc::t(loc::Key::ScreenTimeClearHistory),
+                        Some(loc::t(loc::Key::SettingDescScreenTimeClearHistory).into()),
                         button_with_state(
                             SharedString::from("screen-time-clear"),
                             t,
                             if cleared {
-                                loc::t("ScreenTimeHistoryCleared")
+                                loc::t(loc::Key::ScreenTimeHistoryCleared)
                             } else {
-                                loc::t("ScreenTimeClearHistory")
+                                loc::t(loc::Key::ScreenTimeClearHistory)
                             },
                             ButtonVariant::Secondary,
                             true,
@@ -2275,7 +2310,7 @@ impl SettingsView {
             "kick" => {
                 let current = widgets::kick_channels(&self.settings);
                 let placeholder = if current.is_empty() {
-                    loc::t("KickChannelsPlaceholder")
+                    loc::t(loc::Key::KickChannelsPlaceholder).to_owned()
                 } else {
                     current.join(", ")
                 };
@@ -2302,7 +2337,7 @@ impl SettingsView {
                     .child(button_with_state(
                         SharedString::from("kick-save"),
                         t,
-                        loc::t("KickSave"),
+                        loc::t(loc::Key::KickSave),
                         ButtonVariant::Primary,
                         can_save,
                         cx.listener(|this, _, _, cx| {
@@ -2330,7 +2365,7 @@ impl SettingsView {
                     .child(button_with_state(
                         SharedString::from("kick-clear"),
                         t,
-                        loc::t("KickClear"),
+                        loc::t(loc::Key::KickClear),
                         ButtonVariant::Secondary,
                         can_clear,
                         cx.listener(|this, _, _, cx| {
@@ -2350,8 +2385,8 @@ impl SettingsView {
                     Some("KickChannels"),
                     t,
                     Some("\u{E7C4}"),
-                    loc::t("KickChannelsLabel"),
-                    Some(loc::t("SettingDescKickChannels").into()),
+                    loc::t(loc::Key::KickChannelsLabel),
+                    Some(loc::t(loc::Key::SettingDescKickChannels).into()),
                     controls,
                     SettingRowLayout::Inline,
                 )]
@@ -2360,13 +2395,13 @@ impl SettingsView {
                 Some("CountdownDefaultMinutes"),
                 t,
                 Some("\u{EA8F}"),
-                loc::t("CountdownDefaultMinutes"),
+                loc::t(loc::Key::CountdownDefaultMinutes),
                 None,
                 self.number_stepper_with_suffix(
                     "countdown-default-minutes",
                     t,
                     self.settings.countdown_default_minutes() as i32,
-                    &loc::t("MinutesSuffix"),
+                    loc::t(loc::Key::MinutesSuffix),
                     1,
                     180,
                     1,
@@ -2441,7 +2476,7 @@ impl SettingsView {
         let add_btn = button_with_state(
             "btn-currency-add-pair",
             t,
-            loc::t("CurrencyAddPair"),
+            loc::t(loc::Key::CurrencyAddPair),
             ButtonVariant::Secondary,
             can_add,
             cx.listener(move |this, _, _, cx| {
@@ -2466,7 +2501,7 @@ impl SettingsView {
             cx,
             None,
             Some("\u{E710}"),
-            loc::t("CurrencyExtraPairs"),
+            loc::t(loc::Key::CurrencyExtraPairs).to_owned(),
             None,
             add_btn,
             SettingRowLayout::Inline,
@@ -2474,13 +2509,13 @@ impl SettingsView {
             Some("\u{E8C7}"),
             |_, row| {
                 (
-                    loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]),
+                    loc::t(loc::Key::CurrencyPairNumber.arg(&(row + 2).to_string())),
                     None,
                 )
             },
             |cx, pair, row| {
                 let (base, quote) = pair;
-                let pair_label = loc::t_fmt("CurrencyPairNumber", &[&(row + 2).to_string()]);
+                let pair_label = loc::t(loc::Key::CurrencyPairNumber.arg(&(row + 2).to_string()));
                 let remove_context = format!("{pair_label} ({base}/{quote})");
                 let options_for = |except: &str| {
                     currencies
@@ -2577,7 +2612,7 @@ impl SettingsView {
             .gap(px(6.0))
             .child(self.render_widget_text_field(
                 KEY,
-                loc::t("WeatherCityProvince"),
+                loc::t(loc::Key::WeatherCityProvince).to_owned(),
                 false,
                 t,
                 window,
@@ -2586,7 +2621,7 @@ impl SettingsView {
             .child(button_with_state(
                 "btn-weather-add-city",
                 t,
-                loc::t("Apply"),
+                loc::t(loc::Key::Apply),
                 ButtonVariant::Secondary,
                 can_add,
                 cx.listener(move |this, _, _, cx| {
@@ -2615,7 +2650,7 @@ impl SettingsView {
             cx,
             None,
             Some("\u{E710}"),
-            loc::t("WeatherExtraCities"),
+            loc::t(loc::Key::WeatherExtraCities).to_owned(),
             None,
             controls.into_any_element(),
             SettingRowLayout::Inline,
@@ -2645,7 +2680,7 @@ impl SettingsView {
         let tracked = widgets::telemetry::tracked_world_cities(&self.settings);
         let tracked_ids: Vec<&'static str> = tracked.iter().map(|c| c.id).collect();
         let summary = if tracked.len() > 2 {
-            loc::t_fmt("CryptoWatchlistSelected", &[&tracked.len().to_string()])
+            loc::t(loc::Key::CryptoWatchlistSelected.arg(&tracked.len().to_string()))
         } else {
             tracked
                 .iter()
@@ -2710,7 +2745,7 @@ impl SettingsView {
             cx,
             Some("WorldClockWatchlist"),
             Some("\u{E774}"),
-            loc::t("WorldClockWatchlist"),
+            loc::t(loc::Key::WorldClockWatchlist).to_owned(),
             None,
             dropdown,
             SettingRowLayout::Inline,
@@ -2833,7 +2868,7 @@ impl SettingsView {
             let id_display = self.social_id_display(
                 wid,
                 raw_id,
-                loc::t("SocialHandlePlaceholder"),
+                loc::t(loc::Key::SocialHandlePlaceholder).to_owned(),
                 is_focused,
                 t,
             );
@@ -2881,7 +2916,7 @@ impl SettingsView {
             let id_input = self.accessible_text_field(
                 TextInput::new(id_inner, id_focus.clone(), cx.entity()),
                 ActiveTextField::SocialId(wid),
-                loc::t("SocialHandlePlaceholder"),
+                loc::t(loc::Key::SocialHandlePlaceholder),
                 id_focus,
                 cx,
             );
@@ -2895,7 +2930,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("social-id-save-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeySave"),
+                    loc::t(loc::Key::AiUsageApiKeySave),
                     ButtonVariant::Primary,
                     dirty,
                     cx.listener(move |this, _, _, cx| {
@@ -2931,12 +2966,12 @@ impl SettingsView {
                 _ => "SocialHandleLabelX",
             };
             let handle_desc = matches!(wid, "social_twitch" | "social_kick")
-                .then(|| loc::t("SocialSetupNoKeyHint").into());
+                .then(|| loc::t(loc::Key::SocialSetupNoKeyHint).into());
             rows.push(self.setting_row(
                 Some(row_id),
                 t,
                 Some("\u{E77B}"),
-                loc::t("SocialHandleLabel"),
+                loc::t(loc::Key::SocialHandleLabel),
                 handle_desc,
                 id_controls,
                 SettingRowLayout::Inline,
@@ -2984,11 +3019,11 @@ impl SettingsView {
         let mut rows: Vec<AnyElement> = Vec::new();
 
         let status_label = if configured {
-            loc::t("SocialStatusConnected")
+            loc::t(loc::Key::SocialStatusConnected)
         } else if has_target {
-            loc::t("SocialStatusApiKeyRequired")
+            loc::t(loc::Key::SocialStatusApiKeyRequired)
         } else {
-            loc::t("SocialStatusConfigure")
+            loc::t(loc::Key::SocialStatusConfigure)
         };
         let status_controls = div()
             .flex()
@@ -3000,7 +3035,7 @@ impl SettingsView {
             .child(button_with_state(
                 SharedString::from(format!("social-test-{wid}")),
                 t,
-                loc::t("AiUsageTestConnection"),
+                loc::t(loc::Key::AiUsageTestConnection),
                 ButtonVariant::Secondary,
                 configured && !is_testing,
                 cx.listener(move |this, _, _, cx| {
@@ -3047,8 +3082,13 @@ impl SettingsView {
             let is_focused = id_focus.is_focused(window);
             let dirty = raw_id.trim() != saved_target;
 
-            let id_display =
-                self.social_id_display(wid, raw_id, loc::t(id_placeholder_key), is_focused, t);
+            let id_display = self.social_id_display(
+                wid,
+                raw_id,
+                loc::t(id_placeholder_key).to_owned(),
+                is_focused,
+                t,
+            );
 
             let focus_for_click = id_focus.clone();
             let focus_for_keys = id_focus.clone();
@@ -3107,7 +3147,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("social-id-save-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeySave"),
+                    loc::t(loc::Key::AiUsageApiKeySave),
                     ButtonVariant::Primary,
                     dirty,
                     cx.listener(move |this, _, _, cx| {
@@ -3129,7 +3169,7 @@ impl SettingsView {
                 Some("SocialYoutubeChannelLabel"),
                 t,
                 Some("\u{E77B}"),
-                loc::t("SocialYoutubeChannelLabel"),
+                loc::t(loc::Key::SocialYoutubeChannelLabel),
                 None,
                 id_controls,
                 SettingRowLayout::Inline,
@@ -3145,7 +3185,7 @@ impl SettingsView {
             let has_input = !raw_secret.trim().is_empty();
 
             let placeholder = if has_secret {
-                loc::t("AiUsageApiKeySaved")
+                loc::t(loc::Key::AiUsageApiKeySaved)
             } else {
                 loc::t(secret_placeholder_key)
             };
@@ -3157,7 +3197,7 @@ impl SettingsView {
                 secret_focus,
                 ActiveTextField::SocialSecret(wid),
                 raw_secret,
-                placeholder,
+                placeholder.to_owned(),
                 Some(SharedString::from(format!("social-secret-caret-{wid}"))),
                 t,
                 window,
@@ -3195,7 +3235,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("social-secret-save-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeySave"),
+                    loc::t(loc::Key::AiUsageApiKeySave),
                     ButtonVariant::Primary,
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
@@ -3246,8 +3286,10 @@ impl SettingsView {
                                 cx.notify();
                             }
                         } else {
-                            this.social_test_status
-                                .insert(wid, (false, loc::t("ErrorAiUsageApiKey")));
+                            this.social_test_status.insert(
+                                wid,
+                                (false, loc::t(loc::Key::ErrorAiUsageApiKey).to_owned()),
+                            );
                             cx.notify();
                         }
                     }),
@@ -3255,7 +3297,7 @@ impl SettingsView {
                 .child(button_with_state(
                     SharedString::from(format!("social-secret-clear-{wid}")),
                     t,
-                    loc::t("AiUsageApiKeyClear"),
+                    loc::t(loc::Key::AiUsageApiKeyClear),
                     ButtonVariant::DangerSubtle,
                     has_secret || !raw_secret.is_empty(),
                     cx.listener(move |this, _, _, cx| {
@@ -3288,7 +3330,7 @@ impl SettingsView {
                 None,
                 t,
                 Some("\u{E774}"),
-                loc::t("WidgetDetailStatus"),
+                loc::t(loc::Key::WidgetDetailStatus),
                 None,
                 status_controls,
                 SettingRowLayout::Inline,

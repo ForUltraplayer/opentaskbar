@@ -11,7 +11,7 @@
 dist/
 release-ui-review/
 tmp/
-.reports/
+/.reports/
 .local/
 .notes/
 .research/

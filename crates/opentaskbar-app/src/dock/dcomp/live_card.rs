@@ -101,13 +101,8 @@ impl DcompEngine {
                 (rect.bottom - rect.top).max(1.0),
             )?;
             layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let trimming = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            let sign = self.dwrite_factory.CreateEllipsisTrimmingSign(fmt)?;
-            layout.SetTrimming(&raw const trimming, &sign)?;
+            // The cached format already carries character trimming with an
+            // ellipsis sign, which the layout inherits.
             layout.SetTypography(&self.tnum_typo, range)?;
             if style.underline {
                 layout.SetUnderline(true, range)?;

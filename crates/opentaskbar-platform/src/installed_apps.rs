@@ -696,6 +696,7 @@ pub fn rasterize_app_icon(icon_source: &str, px: u32) -> Option<(u32, u32, Vec<u
     let px = px.min(MAX_ICON_PX);
     let candidates = [spec.to_owned()];
     icon_cache::resolve_first_valid(&candidates, px)
+        .map(|raw| (raw.width, raw.height, raw.pixels.to_vec()))
 }
 
 #[cfg(test)]

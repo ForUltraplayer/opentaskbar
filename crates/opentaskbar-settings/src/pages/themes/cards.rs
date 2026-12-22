@@ -205,7 +205,7 @@ impl SettingsView {
                 format!("theme-dup-{pack_id}"),
                 "\u{E8C8}",
                 t.text_secondary,
-                loc::t("ThemePackDuplicate"),
+                loc::t(loc::Key::ThemePackDuplicate).to_owned(),
                 cx.listener(move |this, _, win, cx| {
                     this.open_dropdown = None;
                     // A duplicate is only a draft until it is saved: no folder
@@ -227,7 +227,7 @@ impl SettingsView {
                         format!("theme-exp-{pack_id}"),
                         "\u{EDE1}",
                         t.text_secondary,
-                        loc::t("ThemePackExport"),
+                        loc::t(loc::Key::ThemePackExport).to_owned(),
                         cx.listener(move |this, _, _, cx| {
                             this.open_dropdown = None;
                             this.export_theme(&exp_id, cx);
@@ -238,7 +238,7 @@ impl SettingsView {
                         format!("theme-edit-{pack_id}"),
                         "\u{E70F}",
                         t.text_secondary,
-                        loc::t("Edit"),
+                        loc::t(loc::Key::Edit).to_owned(),
                         cx.listener(move |this, _, win, cx| {
                             this.open_dropdown = None;
                             this.settings.theme_pack = edit_id.clone();
@@ -254,16 +254,16 @@ impl SettingsView {
                         format!("theme-del-{pack_id}"),
                         "\u{E74D}",
                         t.destructive,
-                        loc::t("ThemePackDelete"),
+                        loc::t(loc::Key::ThemePackDelete).to_owned(),
                         cx.listener(move |this, _, _, cx| {
                             this.open_dropdown = None;
-                            let title_text = loc::t("ThemePackDeleteConfirmTitle");
+                            let title_text = loc::t(loc::Key::ThemePackDeleteConfirmTitle);
                             let message =
-                                loc::t_fmt("ThemePackDeleteConfirmMessage", &[&del_title]);
+                                loc::t(loc::Key::ThemePackDeleteConfirmMessage.arg(&del_title));
                             let pid = del_id.clone();
                             run_modal_then(
                                 cx,
-                                move || prompt::confirm_replace(&title_text, &message),
+                                move || prompt::confirm_replace(title_text, &message),
                                 move |this, confirmed, cx| {
                                     if confirmed {
                                         this.delete_theme(&pid, None, cx);

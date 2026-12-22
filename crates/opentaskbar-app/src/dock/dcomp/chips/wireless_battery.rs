@@ -826,12 +826,12 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
         let show_no_dev = resolved == WirelessBatteryAppearance::SingleFocus
             && tier != WirelessBatterySizeTier::ExtraSmall;
         let label = if show_no_dev {
-            opentaskbar_core::i18n::t("WirelessBatteryEmptyShort")
+            opentaskbar_core::i18n::t("WirelessBatteryEmptyState")
         } else {
-            "—".to_owned()
+            "—"
         };
         let label_fmt = if show_no_dev { fmt_10_l } else { fmt_11_b_l };
-        let text_w = measure_text_w(&label, label_fmt).min((width_dips - 28.0).max(10.0));
+        let text_w = measure_text_w(label, label_fmt).min((width_dips - 28.0).max(10.0));
         let ico_sz = 13.5_f32;
         let gap = 5.0_f32;
         let total = ico_sz + gap + text_w;
@@ -849,7 +849,7 @@ pub(crate) unsafe fn paint_wireless_battery_chip(
             )?;
         }
         draw_text(
-            &label,
+            label,
             label_fmt,
             rect(sx + ico_sz + gap, 0.0, width_dips - 5.0, height_dips),
             s_brush,

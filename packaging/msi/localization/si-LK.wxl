@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="si-LK">
+  <String Id="ProductLanguage" Value="1115" />
+  <String Id="DowngradeError" Value="OpenTaskbar හි නවතම අනුවාදය දැනටමත් ස්ථාපනය කර ඇත." />
+  <String Id="PerUserOnlyError" Value="OpenTaskbar ස්ථාපනය වන්නේ වත්මන් පරිශීලකයා සඳහා පමණි. ALLUSERS විකල්පය ඉවත් කර ස්ථාපකය නැවත ධාවනය කරන්න." />
+  <String Id="LaunchAfterInstall" Value="OpenTaskbar ධාවනය කරන්න" />
+  <String Id="ShortcutDescription" Value="Windows සඳහා අභිරුචිකරණය කළ හැකි Dock සහ කාර්ය තීරුව." />
+  <!-- WixUI wizard strings. The WiX UI extension ships no localization for this
+       culture, so these mirror its en-US variables for the dialogs used by
+       WixUI_InstallDir (install, repair, modify and remove). [ProductName] is
+       expanded by Windows Installer; keep the placeholders and font prefixes. -->
+  <String Id="BrowseDlgComboLabel" Value="&amp;සොයන්නේ:" />
+  <String Id="BrowseDlgDescription" Value="ගමනාන්ත ෆෝල්ඩරයට යන්න" />
+  <String Id="BrowseDlgNewFolderTooltip" Value="නව ෆෝල්ඩරයක් සාදන්න" />
+  <String Id="BrowseDlgPathLabel" Value="&amp;ෆෝල්ඩර නම:" />
+  <String Id="BrowseDlgTitle" Value="{\WixUI_Font_Title}ගමනාන්ත ෆෝල්ඩරය වෙනස් කරන්න" />
+  <String Id="BrowseDlgWixUI_Bmp_UpTooltip" Value="එක් මට්ටමක් ඉහළට" />
+  <String Id="BrowseDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="CancelDlgIconTooltip" Value="තොරතුරු නිරූපකය" />
+  <String Id="CancelDlgText" Value="[ProductName] ස්ථාපනය අවලංගු කිරීමට අවශ්‍ය බව විශ්වාසද?" />
+  <String Id="CancelDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="DiskCostDlgDescription" Value="තෝරාගත් විශේෂාංග ස්ථාපනයට අවශ්‍ය තැටි ඉඩ." />
+  <String Id="DiskCostDlgText" Value="සලකුණු කළ වෙළුම්වල තෝරාගත් විශේෂාංග සඳහා ප්‍රමාණවත් තැටි ඉඩ නොමැත. සලකුණු කළ වෙළුම්වලින් ගොනු කිහිපයක් ඉවත් කළ හැකිය, අඩු විශේෂාංග ස්ථාපනය කළ හැකිය, හෝ වෙනත් ගමනාන්ත ධාවකයක් තෝරාගත හැකිය." />
+  <String Id="DiskCostDlgTitle" Value="{\WixUI_Font_Title}තැටි ඉඩ අවශ්‍යතා" />
+  <String Id="DiskCostDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="ErrorDlgErrorIconTooltip" Value="තොරතුරු නිරූපකය" />
+  <String Id="ErrorDlgErrorText" Value="තොරතුරු පෙළ" />
+  <String Id="ErrorDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="ExitDialogDescription" Value="ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවසන් කරන්න බොත්තම ක්ලික් කරන්න." />
+  <String Id="ExitDialogTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකය සම්පූර්ණයි" />
+  <String Id="ExitDialog_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="FatalErrorDescription1" Value="[ProductName] ස්ථාපන මාර්ගෝපදේශකය දෝෂයක් නිසා කලින් නතර විය. ඔබේ පද්ධතිය වෙනස් කර නැත. මෙම වැඩසටහන පසුව ස්ථාපනය කිරීමට නැවත ස්ථාපන මාර්ගෝපදේශකය ධාවනය කරන්න." />
+  <String Id="FatalErrorDescription2" Value="ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවසන් කරන්න බොත්තම ක්ලික් කරන්න." />
+  <String Id="FatalErrorTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකය කලින් නතර විය" />
+  <String Id="FatalError_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="FilesInUseDescription" Value="යාවත්කාලීන කළ යුතු ගොනු කිහිපයක් දැනට භාවිතයේ ඇත." />
+  <String Id="FilesInUseExit" Value="&amp;පිටවන්න" />
+  <String Id="FilesInUseText" Value="පහත යෙදුම් මෙම ස්ථාපනයෙන් යාවත්කාලීන කළ යුතු ගොනු භාවිතා කරයි. මෙම යෙදුම් වසා, ස්ථාපනය දිගටම කරගෙන යාමට &amp;නැවත උත්සාහ කරන්න ක්ලික් කරන්න, නැතහොත් පිටවීමට පිටවන්න ක්ලික් කරන්න." />
+  <String Id="FilesInUseTitle" Value="{\WixUI_Font_Title}භාවිතයේ ඇති ගොනු" />
+  <String Id="FilesInUse_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="InstallDirDlgChange" Value="&amp;වෙනස් කරන්න..." />
+  <String Id="InstallDirDlgDescription" Value="පෙරනිමි ෆෝල්ඩරයට ස්ථාපනය කිරීමට ඊළඟ ක්ලික් කරන්න, නැතහොත් වෙනත් ෆෝල්ඩරයක් තෝරාගැනීමට වෙනස් කරන්න ක්ලික් කරන්න." />
+  <String Id="InstallDirDlgFolderLabel" Value="[ProductName] ස්ථාපනය කරන්නේ මෙතැනට:" />
+  <String Id="InstallDirDlgTitle" Value="{\WixUI_Font_Title}ගමනාන්ත ෆෝල්ඩරය" />
+  <String Id="InstallDirDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="InvalidDirDlgIconTooltip" Value="තොරතුරු නිරූපකය" />
+  <String Id="InvalidDirDlgText" Value="ස්ථාපන නාමාවලිය දේශීය දෘඩ තැටියක තිබිය යුතුය." />
+  <String Id="InvalidDirDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="LicenseAgreementDlgDescription" Value="කරුණාකර පහත බලපත්‍ර ගිවිසුම හොඳින් කියවන්න" />
+  <String Id="LicenseAgreementDlgLicenseAcceptedCheckBox" Value="බලපත්‍ර ගිවිසුමේ කොන්දේසි මම &amp;පිළිගනිමි" />
+  <String Id="LicenseAgreementDlgTitle" Value="{\WixUI_Font_Title}අවසාන පරිශීලක බලපත්‍ර ගිවිසුම" />
+  <String Id="LicenseAgreementDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="MaintenanceTypeDlgChangeButton" Value="&amp;වෙනස් කරන්න" />
+  <String Id="MaintenanceTypeDlgChangeButtonTooltip" Value="ස්ථාපනය වෙනස් කරන්න" />
+  <String Id="MaintenanceTypeDlgChangeDisabledText" Value="[ProductName] හි ස්වාධීනව තෝරාගත හැකි විශේෂාංග නොමැත." />
+  <String Id="MaintenanceTypeDlgChangeText" Value="විශේෂාංග ස්ථාපනය වන ආකාරය වෙනස් කිරීමට ඉඩ දෙයි." />
+  <String Id="MaintenanceTypeDlgDescription" Value="ඔබට සිදු කිරීමට අවශ්‍ය ක්‍රියාව තෝරන්න." />
+  <String Id="MaintenanceTypeDlgRemoveButton" Value="&amp;ඉවත් කරන්න" />
+  <String Id="MaintenanceTypeDlgRemoveButtonTooltip" Value="ස්ථාපනය ඉවත් කරන්න" />
+  <String Id="MaintenanceTypeDlgRemoveDisabledText" Value="[ProductName] ඉවත් කළ නොහැක." />
+  <String Id="MaintenanceTypeDlgRemoveText" Value="[ProductName] ඔබේ පරිගණකයෙන් ඉවත් කරයි." />
+  <String Id="MaintenanceTypeDlgRepairButton" Value="&amp;අලුත්වැඩියා කරන්න" />
+  <String Id="MaintenanceTypeDlgRepairButtonTooltip" Value="ස්ථාපනය අලුත්වැඩියා කරන්න" />
+  <String Id="MaintenanceTypeDlgRepairDisabledText" Value="[ProductName] අලුත්වැඩියා කළ නොහැක." />
+  <String Id="MaintenanceTypeDlgRepairText" Value="නැති වූ සහ දෝෂ සහිත ගොනු, කෙටිමං සහ රෙජිස්ට්‍රි එකතු කිරීම් නිවැරදි කිරීමෙන් අවසන් ස්ථාපනයේ දෝෂ අලුත්වැඩියා කරයි." />
+  <String Id="MaintenanceTypeDlgTitle" Value="{\WixUI_Font_Title}ස්ථාපනය වෙනස් කරන්න, අලුත්වැඩියා කරන්න හෝ ඉවත් කරන්න" />
+  <String Id="MaintenanceTypeDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="MaintenanceWelcomeDlgDescription" Value="[ProductName] විශේෂාංග ඔබේ පරිගණකයේ ස්ථාපනය වන ආකාරය වෙනස් කිරීමට හෝ එය ඔබේ පරිගණකයෙන් ඉවත් කිරීමට ස්ථාපන මාර්ගෝපදේශකය ඔබට ඉඩ දෙයි. දිගටම කරගෙන යාමට ඊළඟ ක්ලික් කරන්න, නැතහොත් ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="MaintenanceWelcomeDlgTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකයට සාදරයෙන් පිළිගනිමු" />
+  <String Id="MaintenanceWelcomeDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="MsiRMFilesInUseDescription" Value="යාවත්කාලීන කළ යුතු ගොනු කිහිපයක් දැනට භාවිතයේ ඇත." />
+  <String Id="MsiRMFilesInUseText" Value="පහත යෙදුම් මෙම ස්ථාපනයෙන් යාවත්කාලීන කළ යුතු ගොනු භාවිතා කරයි. ස්ථාපන මාර්ගෝපදේශකයට ඒවා වසා නැවත ආරම්භ කිරීමට උත්සාහ කිරීමට ඉඩ දිය හැකිය, නැතහොත් පසුව පරිගණකය නැවත අරඹන්න." />
+  <String Id="MsiRMFilesInUseTitle" Value="{\WixUI_Font_Title}භාවිතයේ ඇති ගොනු" />
+  <String Id="MsiRMFilesInUse_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="OutOfDiskDlgDescription" Value="ස්ථාපනයට අවශ්‍ය තැටි ඉඩ පවතින තැටි ඉඩ ඉක්මවයි." />
+  <String Id="OutOfDiskDlgText" Value="සලකුණු කළ වෙළුම්වල දැනට තෝරාගත් විශේෂාංග සඳහා ප්‍රමාණවත් තැටි ඉඩ නොමැත. සලකුණු කළ වෙළුම්වලින් ගොනු කිහිපයක් ඉවත් කළ හැකිය, අඩු විශේෂාංග ස්ථාපනය කළ හැකිය, හෝ වෙනත් ගමනාන්ත ධාවකයක් තෝරාගත හැකිය." />
+  <String Id="OutOfDiskDlgTitle" Value="{\WixUI_Font_Title}තැටි ඉඩ අවසන්" />
+  <String Id="OutOfDiskDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="OutOfRbDiskDlgDescription" Value="ස්ථාපනයට අවශ්‍ය තැටි ඉඩ පවතින තැටි ඉඩ ඉක්මවයි." />
+  <String Id="OutOfRbDiskDlgText" Value="සලකුණු කළ වෙළුම්වල දැනට තෝරාගත් විශේෂාංග සඳහා ප්‍රමාණවත් තැටි ඉඩ නොමැත. සලකුණු කළ වෙළුම්වලින් ගොනු කිහිපයක් ඉවත් කළ හැකිය, අඩු විශේෂාංග ස්ථාපනය කළ හැකිය, හෝ වෙනත් ගමනාන්ත ධාවකයක් තෝරාගත හැකිය." />
+  <String Id="OutOfRbDiskDlgText2" Value="විකල්පයක් ලෙස, ස්ථාපකයේ ආපසු හැරවීමේ ක්‍රියාකාරිත්වය අක්‍රීය කිරීමට ඔබට තෝරාගත හැකිය. ආපසු හැරවීම අක්‍රීය කිරීමෙන්, ස්ථාපනය ඕනෑම ආකාරයකින් බාධා වුවහොත් ස්ථාපකයට ඔබේ පරිගණකයේ මුල් තත්ත්වය ප්‍රතිසාධනය කිරීම වළක්වයි. ආපසු හැරවීම අක්‍රීය කිරීමේ අවදානම ගැනීමට අවශ්‍ය නම් ඔව් ක්ලික් කරන්න." />
+  <String Id="OutOfRbDiskDlgTitle" Value="{\WixUI_Font_Title}තැටි ඉඩ අවසන්" />
+  <String Id="OutOfRbDiskDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="PrepareDlgDescription" Value="ස්ථාපන මාර්ගෝපදේශකය ඔබව ස්ථාපනය හරහා මෙහෙයවීමට සූදානම් වන අතරතුර රැඳී සිටින්න." />
+  <String Id="PrepareDlgTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකයට සාදරයෙන් පිළිගනිමු" />
+  <String Id="PrepareDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="ProgressDlgProgressBar" Value="ප්‍රගතිය අවසන්" />
+  <String Id="ProgressDlgStatusLabel" Value="තත්ත්වය:" />
+  <String Id="ProgressDlgTextChanging" Value="ස්ථාපන මාර්ගෝපදේශකය [ProductName] වෙනස් කරන අතරතුර රැඳී සිටින්න." />
+  <String Id="ProgressDlgTextInstalling" Value="ස්ථාපන මාර්ගෝපදේශකය [ProductName] ස්ථාපනය කරන අතරතුර රැඳී සිටින්න." />
+  <String Id="ProgressDlgTextRemoving" Value="ස්ථාපන මාර්ගෝපදේශකය [ProductName] ඉවත් කරන අතරතුර රැඳී සිටින්න." />
+  <String Id="ProgressDlgTextRepairing" Value="ස්ථාපන මාර්ගෝපදේශකය [ProductName] අලුත්වැඩියා කරන අතරතුර රැඳී සිටින්න." />
+  <String Id="ProgressDlgTextUpdating" Value="ස්ථාපන මාර්ගෝපදේශකය [ProductName] යාවත්කාලීන කරන අතරතුර රැඳී සිටින්න." />
+  <String Id="ProgressDlgTitleChanging" Value="{\WixUI_Font_Title}[ProductName] වෙනස් කරමින්" />
+  <String Id="ProgressDlgTitleInstalling" Value="{\WixUI_Font_Title}[ProductName] ස්ථාපනය කරමින්" />
+  <String Id="ProgressDlgTitleRemoving" Value="{\WixUI_Font_Title}[ProductName] ඉවත් කරමින්" />
+  <String Id="ProgressDlgTitleRepairing" Value="{\WixUI_Font_Title}[ProductName] අලුත්වැඩියා කරමින්" />
+  <String Id="ProgressDlgTitleUpdating" Value="{\WixUI_Font_Title}[ProductName] යාවත්කාලීන කරමින්" />
+  <String Id="ProgressDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="ResumeDlgDescription" Value="ස්ථාපන මාර්ගෝපදේශකය ඔබේ පරිගණකයේ [ProductName] ස්ථාපනය සම්පූර්ණ කරනු ඇත. දිගටම කරගෙන යාමට ස්ථාපනය කරන්න ක්ලික් කරන්න, නැතහොත් ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="ResumeDlgInstall" Value="&amp;ස්ථාපනය කරන්න" />
+  <String Id="ResumeDlgTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකය නැවත ආරම්භ කරමින්" />
+  <String Id="ResumeDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="UserExitDescription1" Value="[ProductName] ස්ථාපනය බාධා විය. ඔබේ පද්ධතිය වෙනස් කර නැත. මෙම වැඩසටහන පසුව ස්ථාපනය කිරීමට නැවත ස්ථාපනය ධාවනය කරන්න." />
+  <String Id="UserExitDescription2" Value="ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවසන් කරන්න බොත්තම ක්ලික් කරන්න." />
+  <String Id="UserExitTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකය බාධා විය" />
+  <String Id="UserExit_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="VerifyReadyDlgChange" Value="&amp;වෙනස් කරන්න" />
+  <String Id="VerifyReadyDlgChangeText" Value="ස්ථාපනය ආරම්භ කිරීමට වෙනස් කරන්න ක්ලික් කරන්න. ඔබේ ස්ථාපන සැකසීම් සමාලෝචනය කිරීමට හෝ වෙනස් කිරීමට ආපසු ක්ලික් කරන්න. මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="VerifyReadyDlgChangeTitle" Value="{\WixUI_Font_Title}[ProductName] වෙනස් කිරීමට සූදානම්" />
+  <String Id="VerifyReadyDlgInstall" Value="&amp;ස්ථාපනය කරන්න" />
+  <String Id="VerifyReadyDlgInstallText" Value="ස්ථාපනය ආරම්භ කිරීමට ස්ථාපනය කරන්න ක්ලික් කරන්න. ඔබේ ස්ථාපන සැකසීම් සමාලෝචනය කිරීමට හෝ වෙනස් කිරීමට ආපසු ක්ලික් කරන්න. මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="VerifyReadyDlgInstallTitle" Value="{\WixUI_Font_Title}[ProductName] ස්ථාපනය කිරීමට සූදානම්" />
+  <String Id="VerifyReadyDlgRemove" Value="&amp;ඉවත් කරන්න" />
+  <String Id="VerifyReadyDlgRemoveText" Value="[ProductName] ඔබේ පරිගණකයෙන් ඉවත් කිරීමට ඉවත් කරන්න ක්ලික් කරන්න. ඔබේ ස්ථාපන සැකසීම් සමාලෝචනය කිරීමට හෝ වෙනස් කිරීමට ආපසු ක්ලික් කරන්න. මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="VerifyReadyDlgRemoveTitle" Value="{\WixUI_Font_Title}[ProductName] ඉවත් කිරීමට සූදානම්" />
+  <String Id="VerifyReadyDlgRepair" Value="&amp;අලුත්වැඩියා කරන්න" />
+  <String Id="VerifyReadyDlgRepairText" Value="[ProductName] ස්ථාපනය අලුත්වැඩියා කිරීමට අලුත්වැඩියා කරන්න ක්ලික් කරන්න. ඔබේ ස්ථාපන සැකසීම් සමාලෝචනය කිරීමට හෝ වෙනස් කිරීමට ආපසු ක්ලික් කරන්න. මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="VerifyReadyDlgRepairTitle" Value="{\WixUI_Font_Title}[ProductName] අලුත්වැඩියා කිරීමට සූදානම්" />
+  <String Id="VerifyReadyDlgUpdate" Value="&amp;යාවත්කාලීන කරන්න" />
+  <String Id="VerifyReadyDlgUpdateText" Value="ඔබේ පරිගණකයේ [ProductName] යාවත්කාලීන කිරීමට යාවත්කාලීන කරන්න ක්ලික් කරන්න. ඔබේ ස්ථාපන සැකසීම් සමාලෝචනය කිරීමට හෝ වෙනස් කිරීමට ආපසු ක්ලික් කරන්න. මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="VerifyReadyDlgUpdateTitle" Value="{\WixUI_Font_Title}[ProductName] යාවත්කාලීන කිරීමට සූදානම්" />
+  <String Id="VerifyReadyDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="WaitForCostingDlgIconTooltip" Value="විස්මයාර්ථ නිරූපකය" />
+  <String Id="WaitForCostingDlgReturn" Value="&amp;ආපසු" />
+  <String Id="WaitForCostingDlgText" Value="ස්ථාපකය ඔබේ තැටි ඉඩ අවශ්‍යතා තීරණය කරන අතරතුර රැඳී සිටින්න." />
+  <String Id="WaitForCostingDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="WelcomeDlgDescription" Value="ස්ථාපන මාර්ගෝපදේශකය [ProductName] ඔබේ පරිගණකයේ ස්ථාපනය කරනු ඇත. දිගටම කරගෙන යාමට ඊළඟ ක්ලික් කරන්න, නැතහොත් ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="WelcomeDlgTitle" Value="{\WixUI_Font_Bigger}[ProductName] ස්ථාපන මාර්ගෝපදේශකයට සාදරයෙන් පිළිගනිමු" />
+  <String Id="WelcomeDlg_Title" Value="[ProductName] ස්ථාපනය" />
+  <String Id="WelcomeUpdateDlgDescriptionUpdate" Value="ස්ථාපන මාර්ගෝපදේශකය ඔබේ පරිගණකයේ [ProductName] යාවත්කාලීන කරනු ඇත. දිගටම කරගෙන යාමට ඊළඟ ක්ලික් කරන්න, නැතහොත් ස්ථාපන මාර්ගෝපදේශකයෙන් පිටවීමට අවලංගු කරන්න ක්ලික් කරන්න." />
+  <String Id="WixUIBack" Value="&amp;ආපසු" />
+  <String Id="WixUICancel" Value="අවලංගු කරන්න" />
+  <String Id="WixUIFinish" Value="&amp;අවසන් කරන්න" />
+  <String Id="WixUIIgnore" Value="නොසලකා &amp;හරින්න" />
+  <String Id="WixUINext" Value="&amp;ඊළඟ" />
+  <String Id="WixUINo" Value="නැ&amp;ත" />
+  <String Id="WixUIOK" Value="හරි" />
+  <String Id="WixUIPrint" Value="&amp;මුද්‍රණය කරන්න" />
+  <String Id="WixUIRetry" Value="&amp;නැවත උත්සාහ කරන්න" />
+  <String Id="WixUIYes" Value="&amp;ඔව්" />
+</WixLocalization>

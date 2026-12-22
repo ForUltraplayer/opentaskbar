@@ -1749,6 +1749,31 @@ fn settings_update_serializes_read_modify_write_across_handles() {
 }
 
 #[test]
+fn update_settings_skips_the_write_when_the_file_already_matches() {
+    use opentaskbar_core::settings::update_settings;
+
+    let (dir, path) = temp_settings("no-op-update");
+    save_to(&path, &DockSettings::default()).unwrap();
+    let before = fs::metadata(&path).unwrap().modified().unwrap();
+
+    // An edit that returns the snapshot unchanged must not touch the file.
+    let returned = update_settings(&path, |latest| Ok(Some(latest?))).unwrap();
+    assert!(returned.is_some(), "callers still get the snapshot back");
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap(),
+        before,
+        "a no-op save must not rewrite the file"
+    );
+
+    // A real change still writes.
+    let mut changed = returned.unwrap();
+    changed.theme = AppTheme::Dark;
+    update_settings(&path, move |_| Ok(Some(changed))).unwrap();
+    assert_eq!(load_from(&path).theme, AppTheme::Dark);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn merged_write_keeps_edits_another_window_saved_after_our_snapshot() {
     // Reproduces the settings-loss race: the dock holds a snapshot, the Settings
     // window saves a theme change, and the dock then writes its own change. A

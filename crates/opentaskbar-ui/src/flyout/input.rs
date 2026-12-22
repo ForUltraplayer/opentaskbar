@@ -267,6 +267,16 @@ pub fn next_strip_scroll_x(
     next.clamp(0, max_scroll)
 }
 
+/// Computes the next vertical offset of the internally scrolling
+/// `ProcessTable` body given wheel `delta` (negative scrolls down).
+#[must_use]
+pub fn next_process_scroll_y(current: i32, max_scroll: i32, delta: i16, step_px: i32) -> i32 {
+    if max_scroll <= 0 {
+        return 0;
+    }
+    (current - (i32::from(delta) * step_px) / 120).clamp(0, max_scroll)
+}
+
 /// Pure geometry test: whether client-space point `pt` sits over any
 /// `FlyoutBlock::InteractiveAreaPlot` graph area so live ticks pause while
 /// the pointer inspects historical samples.
@@ -329,10 +339,21 @@ impl FlyoutState<'_> {
         }
     }
 
-    /// Pointer x → slider ratio using the same thumb inset as the painter.
+    /// Pointer x → slider ratio using the same thumb inset and direction policy as the painter.
     fn slider_ratio(&self, x: i32, rect: RECT) -> f32 {
+        let is_seek = self.dragging_slider.is_some_and(|(_, _, seek)| seek);
+        let policy = if is_seek {
+            crate::direction::SliderDirectionPolicy::AlwaysLtr
+        } else {
+            crate::direction::SliderDirectionPolicy::LocaleInline
+        };
         let width = (rect.right - rect.left).max(1) as f32;
-        slider_ratio_at((x - rect.left) as f32, width, self.slider_hit_radius_px())
+        slider_ratio_at_with_policy(
+            (x - rect.left) as f32,
+            width,
+            self.slider_hit_radius_px(),
+            policy,
+        )
     }
 
     fn step_hover_animation(&mut self, now: Instant, snap: bool) {
@@ -738,9 +759,16 @@ impl FlyoutState<'_> {
         }) else {
             return false;
         };
+        let dir = crate::direction::direction();
         let next_day = match key {
-            VK_LEFT => selected_day.saturating_sub(1),
-            VK_RIGHT => (selected_day + 1).min(6),
+            VK_LEFT => {
+                let delta = crate::direction::horizontal_step(dir, true);
+                (selected_day as i32 + delta).clamp(0, 6) as usize
+            }
+            VK_RIGHT => {
+                let delta = crate::direction::horizontal_step(dir, false);
+                (selected_day as i32 + delta).clamp(0, 6) as usize
+            }
             VK_HOME => 0,
             VK_END => 6,
             _ => return false,
@@ -958,6 +986,8 @@ impl FlyoutState<'_> {
             .map_or((None, 0), |(vp, w)| (Some(vp), w));
         self.strip_viewport = strip_vp;
         self.strip_content_w_px = strip_w;
+        self.process_bounds = process_table_bounds(&self.spec, width_px, self.dpi);
+        self.process_scroll_y = self.process_scroll_y.clamp(0, self.max_process_scroll());
         self.targets = targets;
         self.keyboard_index = keyboard_index;
         if let Some(panel) = power_mode_panel(&self.spec) {
@@ -1041,11 +1071,16 @@ impl FlyoutState<'_> {
 
     pub(crate) fn dispatch_live(&mut self, event: LiveEvent) -> bool {
         let is_tick = matches!(event, LiveEvent::Update);
+        let is_closing = matches!(event, LiveEvent::Closing);
         let outcome = if let Some(cb) = self.on_live.as_deref_mut() {
             cb(event)
         } else {
             return false;
         };
+        if is_closing {
+            // A closing flush must never re-apply or reopen content.
+            return true;
+        }
         if matches!(outcome, LiveOutcome::KeepOpen) {
             return true;
         }
@@ -1191,8 +1226,10 @@ impl FlyoutState<'_> {
         };
         let changed = self.editing.as_mut().is_some_and(|(_, buf)| {
             if is_number {
-                if ch.is_ascii_digit() && buf.chars().count() < 6 {
-                    buf.push(ch);
+                if let Some(digit) = crate::text_input::normalize_decimal_digit(ch)
+                    && crate::text_input::grapheme_count(buf) < 6
+                {
+                    buf.push(digit);
                     true
                 } else {
                     false
@@ -1267,11 +1304,13 @@ impl FlyoutState<'_> {
         })
     }
 
-    /// Backspace in the active C2 `TextInput` editor.
+    /// Backspace in the active C2 `TextInput` editor (grapheme-aware, UF-017).
     pub(crate) fn editing_backspace(&mut self) {
         if let Some((_, buf)) = self.editing.as_mut()
-            && buf.pop().is_some()
+            && !buf.is_empty()
         {
+            let cut = crate::text_input::prev_grapheme_boundary(buf, buf.len());
+            buf.truncate(cut);
             unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
             self.notify_editable_change();
         }
@@ -1337,6 +1376,9 @@ impl FlyoutState<'_> {
         self.height_anim = None;
         self.close_from = self.opacity;
         self.closing = true;
+        // Last chance for a live handler to flush pending state (an unsaved
+        // note draft) before the timers and the callback are torn down.
+        self.dispatch_live(LiveEvent::Closing);
         self.cancel_tray_click();
         self.sync_dismiss_timer();
         unsafe {
@@ -1447,7 +1489,9 @@ impl FlyoutState<'_> {
             );
         }
         if let Some(ref mut glass) = self.spatial_glass {
-            glass.sync_rect(
+            // During a height animation the capsule is resized every frame; rebuild
+            // the glass surfaces only on the final frame (the dock does the same).
+            glass.sync_rect_quantized(
                 0.0,
                 0.0,
                 width_px as f32,
@@ -1456,6 +1500,7 @@ impl FlyoutState<'_> {
                 self.dpi,
                 0.0,
                 0.0,
+                self.height_anim.is_some(),
             );
         }
     }
@@ -1551,6 +1596,11 @@ impl FlyoutState<'_> {
         self.strip_viewport.map_or(0, |vp| {
             (self.strip_content_w_px - (vp.right - vp.left)).max(0)
         })
+    }
+
+    pub(crate) fn max_process_scroll(&self) -> i32 {
+        self.process_bounds
+            .map_or(0, |bounds| bounds.max_scroll_px())
     }
 
     pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<HitTarget> {
@@ -1919,7 +1969,12 @@ impl FlyoutState<'_> {
             return;
         }
         if let Some(panel) = power_mode_panel(&self.spec) {
-            if let Some((id, label)) = hit.and_then(|t| panel.pin_action(t.id)) {
+            // Own the label: it borrows `self.spec`, which must be released
+            // before dispatching the click mutably below.
+            let action = hit
+                .and_then(|t| panel.pin_action(t.id))
+                .map(|(id, label)| (id, label.to_owned()));
+            if let Some((id, label)) = action {
                 use crate::menu::{MenuEntry, MenuIcon, show_popup_menu_at_point};
                 let mut point = POINT { x, y };
                 // SAFETY: the point belongs to this live flyout.
@@ -2335,6 +2390,27 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                     return 0;
                 }
             }
+            // The process table scrolls its own row window; the rest of the
+            // flyout must not move under it.
+            if let Some(bounds) = state.process_bounds
+                && bounds.max_scroll_px() > 0
+                && pt_in_rect(&bounds.viewport, pt.x, pt.y + state.scroll_at(pt.y))
+            {
+                let step = (PROCESS_TABLE_ROW_HEIGHT_DIPS * state.dpi).round() as i32 * 3;
+                let next = next_process_scroll_y(
+                    state.process_scroll_y,
+                    bounds.max_scroll_px(),
+                    delta,
+                    step,
+                );
+                if next != state.process_scroll_y {
+                    state.process_scroll_y = next;
+                    unsafe {
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
+                }
+                return 0;
+            }
             let max_s = state.max_scroll();
             if max_s > 0 {
                 let step = (36.0 * state.dpi).round() as i32;
@@ -2630,7 +2706,10 @@ pub unsafe extern "system" fn flyout_wnd_proc(
             0
         }
         WM_CHAR if state.editing.is_some() && !state.closing => {
-            if let Some(ch) = char::from_u32(wparam as u32) {
+            if let Some(ch) = opentaskbar_platform::win32_helpers::decode_wm_char(
+                &mut state.pending_surrogate,
+                wparam as u32,
+            ) {
                 state.editing_char(ch);
             }
             0

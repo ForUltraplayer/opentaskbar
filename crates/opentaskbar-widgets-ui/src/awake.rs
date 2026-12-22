@@ -347,9 +347,9 @@ pub fn duration_label(minutes: u64) -> String {
     }
     let (hours, mins) = (minutes / 60, minutes % 60);
     match (hours, mins) {
-        (0, m) => loc::t_fmt("AwakeMinutesShort", &[&m.to_string()]),
-        (h, 0) => loc::t_fmt("AwakeHoursShort", &[&h.to_string()]),
-        (h, m) => loc::t_fmt("AwakeHoursMinutesShort", &[&h.to_string(), &m.to_string()]),
+        (0, m) => loc::t(loc::Key::AwakeMinutesShort.arg(&m.to_string())),
+        (h, 0) => loc::t(loc::Key::AwakeHoursShort.arg(&h.to_string())),
+        (h, m) => loc::t(loc::Key::AwakeHoursMinutesShort.args(&[&h.to_string(), &m.to_string()])),
     }
 }
 
@@ -379,11 +379,10 @@ pub fn countdown_clock(secs: u64) -> String {
 /// Uppercase status line shown in the flyout header and island detail.
 pub fn status_badge(snapshot: &AwakeSnapshot) -> String {
     match snapshot.mood {
-        CaffeineMood::Off => loc::t("AwakeStatusSleeping"),
-        CaffeineMood::ActiveIndefinite => loc::t("AwakeStatusIndefinite"),
-        CaffeineMood::ActiveTimed => loc::t_fmt(
-            "AwakeStatusActive",
-            &[&countdown_clock(snapshot.remaining_secs.unwrap_or(0))],
+        CaffeineMood::Off => loc::t(loc::Key::AwakeStatusSleeping).to_owned(),
+        CaffeineMood::ActiveIndefinite => loc::t(loc::Key::AwakeStatusIndefinite).to_owned(),
+        CaffeineMood::ActiveTimed => loc::t(
+            loc::Key::AwakeStatusActive.arg(&countdown_clock(snapshot.remaining_secs.unwrap_or(0))),
         ),
     }
 }
@@ -398,27 +397,30 @@ pub fn status_tiles(snapshot: &AwakeSnapshot) -> Vec<(String, String)> {
     let active = snapshot.mood.is_active();
     vec![
         (
-            loc::t("AwakeDisplay"),
+            loc::t(loc::Key::AwakeDisplay).to_owned(),
             loc::t(if active && snapshot.keep_display {
                 "AwakeDisplayKeptOn"
             } else {
                 "AwakeDisplayMayDim"
-            }),
+            })
+            .to_owned(),
         ),
         (
-            loc::t("AwakeSystemSleep"),
+            loc::t(loc::Key::AwakeSystemSleep).to_owned(),
             loc::t(if active {
                 "AwakeSleepBlocked"
             } else {
                 "AwakeSleepNormal"
-            }),
+            })
+            .to_owned(),
         ),
         (
-            loc::t("AwakeRemaining"),
-            remaining_label(snapshot).unwrap_or_else(|| loc::t("AwakeRemainingOff")),
+            loc::t(loc::Key::AwakeRemaining).to_owned(),
+            remaining_label(snapshot)
+                .unwrap_or_else(|| loc::t(loc::Key::AwakeRemainingOff).to_owned()),
         ),
         (
-            loc::t("AwakeDefaultDuration"),
+            loc::t(loc::Key::AwakeDefaultDuration).to_owned(),
             duration_label(u64::from(snapshot.default_minutes)),
         ),
     ]
@@ -452,7 +454,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
         GalleryItem::Head {
             glyph: 0xe7e8,
             tone: crate::flyout_detail::gallery_tones(is_dark).blue,
-            title: loc::t("WidgetAwake"),
+            title: loc::t(loc::Key::WidgetAwake).to_owned(),
             right: None,
             select: None,
         },
@@ -460,7 +462,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
     ));
     spec.blocks.push(gallery(
         GalleryItem::SelectRow {
-            label: loc::t("AwakeDuration"),
+            label: loc::t(loc::Key::AwakeDuration).to_owned(),
             select,
         },
         16.0,
@@ -472,7 +474,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
             } else {
                 AWAKE_ACTION_KEEP_DISPLAY
             },
-            label: loc::t("AwakeKeepDisplayToo"),
+            label: loc::t(loc::Key::AwakeKeepDisplayToo).to_owned(),
             checked: snapshot.keep_display,
         },
         16.0,
@@ -480,7 +482,7 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
     spec.blocks.push(gallery(
         GalleryItem::Button {
             id: AWAKE_ACTION_TOGGLE,
-            label: loc::t(if active { "AwakeStop" } else { "Start" }),
+            label: loc::t(if active { "AwakeStop" } else { "Start" }).to_owned(),
             pressed: active,
         },
         0.0,
@@ -490,9 +492,9 @@ pub fn build_awake_flyout(snapshot: &AwakeSnapshot, menu_open: bool, is_dark: bo
 
 fn option_label(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
-        (0, 0) => loc::t("AwakeIndefiniteShort"),
-        (0, m) => loc::t_fmt("AwakeOptionMinutes", &[&m.to_string()]),
-        (h, 0) => loc::t_fmt("AwakeOptionHours", &[&h.to_string()]),
+        (0, 0) => loc::t(loc::Key::AwakeIndefiniteShort).to_owned(),
+        (0, m) => loc::t(loc::Key::AwakeOptionMinutes.arg(&m.to_string())),
+        (h, 0) => loc::t(loc::Key::AwakeOptionHours.arg(&h.to_string())),
         _ => duration_label(u64::from(minutes)),
     }
 }

@@ -155,7 +155,7 @@ pub mod testing {
         pub row_id: String,
         pub title: String,
         pub section: String,
-        pub keywords: &'static str,
+        pub keywords: String,
     }
 
     pub struct SettingsSearchCatalog(Vec<crate::ui::settings_search::SettingsSearchEntry>);
@@ -179,7 +179,7 @@ pub mod testing {
                     row_id: entry.row_id.clone(),
                     title: entry.title.clone(),
                     section: entry.section.clone(),
-                    keywords: entry.keywords,
+                    keywords: entry.keywords.clone(),
                 })
                 .collect()
         }
@@ -221,7 +221,7 @@ pub mod testing {
     }
 
     pub fn refresh_widget_poll_snapshot(runtime: &mut WidgetRuntime) {
-        runtime.poll_snapshot.refresh();
+        runtime.poll_snapshot().refresh();
     }
 
     pub fn widget_lazy_subsystems_allocated(runtime: &WidgetRuntime) -> usize {
@@ -232,10 +232,25 @@ pub mod testing {
 #[cfg(windows)]
 fn enable_dpi_awareness() {
     use windows_sys::Win32::UI::HiDpi::{
-        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
     };
-    unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+    // SAFETY: This process-wide setting is requested before creating any UI.
+    if unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } != 0 {
+        return;
+    }
+    let error = std::io::Error::last_os_error();
+    // SAFETY: The current thread context can be compared with the requested context.
+    let matches = unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetThreadDpiAwarenessContext(),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    } != 0;
+    // A manifest may already have established the requested context.
+    if !matches {
+        opentaskbar_core::log::warn(format!("Could not set per-monitor DPI awareness: {error}"));
     }
 }
 
@@ -365,14 +380,17 @@ pub(crate) fn apply_native_flyout_reposition(settings: &opentaskbar_core::settin
     let enabled = native_flyout_reposition_enabled(settings);
     opentaskbar_shell::flyout_writer::set_enabled(Some(enabled));
     opentaskbar_shell::flyout_reposition::set_enabled(Some(enabled));
+    // The Start/Search fast paths run on the UI thread before the worker is
+    // queued; hand them the edge from this snapshot instead of a disk read.
+    opentaskbar_shell::flyout_reposition::set_configured_edge(settings.edge);
 }
 
 /// Shared startup wiring for the Settings process and the dock process.
 #[cfg(windows)]
 fn apply_startup_context(settings: &opentaskbar_core::settings::DockSettings) {
-    // A bundled-theme refresh rewrites the built-in packs on disk; the sync
-    // below must run afterwards so the selected pack picks up the new tokens.
-    let _ = platform::theme_packs::install_bundled();
+    // The selected theme pack is installed (or refreshed) on demand inside the
+    // sync, so only a built-in selection touches the themes folder here. The
+    // Settings process installs the full bundled set separately for its gallery.
     crate::design::theme::sync_from_settings(settings);
 }
 
@@ -423,11 +441,6 @@ pub fn run() {
     // shared file instead of acting invisibly. Later init calls with the
     // same path are silent no-ops.
     opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
-
-    // Remove zero-byte release/updater leftovers beside the exe on every
-    // entry path (issue #405), not just the main dock launch below.
-    platform::update::cleanup_stray_empty_release_artifacts();
-    platform::update::inspect_update_transaction();
 
     #[cfg(windows)]
     if let Some(code) = run_net_monitor_mode(&args) {
@@ -547,7 +560,7 @@ pub fn run() {
                         );
                         opentaskbar_core::settings::AppGroupEditorArgs::default()
                     });
-            ui::settings::run_app_group_editor(editor_args);
+            ui::settings::run_app_group_editor(editor_args, settings);
             return;
         }
         if args.iter().any(|a| {
@@ -561,10 +574,16 @@ pub fn run() {
                 let bt = std::backtrace::Backtrace::force_capture();
                 opentaskbar_core::log::error(format!("SETTINGS PANIC: {info}\n{bt}"));
             }));
-            let settings =
-                opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
+            let startup = opentaskbar_core::settings::load_with_recovery(
+                &opentaskbar_core::paths::settings_path(),
+            );
+            let settings = startup.settings;
             opentaskbar_core::i18n::init(Some(&settings.language));
             design::fonts::apply_settings(&settings);
+            // The theme gallery lists every bundled pack, so the Settings
+            // process keeps the full install; the dock installs only its
+            // selected pack on demand.
+            let _ = platform::theme_packs::install_bundled();
             apply_startup_context(&settings);
             preview_renderer::install();
             opentaskbar_settings::install_preview_host_callbacks(
@@ -572,13 +591,19 @@ pub fn run() {
                 std::sync::Arc::new(crate::dock::post_genie_window_action),
                 std::sync::Arc::new(crate::dock::notify_widget_data_ready),
             );
-            ui::settings::run_settings_window();
+            ui::settings::run_settings_window(settings, startup.unreadable);
             return;
         }
     }
 
     opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+    // The dock is the long-lived owner of the installation: short-lived helper
+    // processes must not pay this directory scan and transaction read. Remove
+    // zero-byte release/updater leftovers beside the exe (issue #405) and
+    // report an in-flight update transaction once here; the shutdown sweep
+    // below covers what the background watcher leaves behind.
     platform::update::cleanup_stray_empty_release_artifacts();
+    platform::update::inspect_update_transaction();
 
     // Never restore Explorer from the hook: it can run on worker threads (no COM apartment) while the
     // dock is still alive, which unregisters a live AppBar and clears the recovery journal. The main
@@ -609,6 +634,15 @@ pub fn run() {
         };
 
         let recovery_pending = opentaskbar_shell::journal::has_pending();
+        // A leftover marker means the previous process ended before restoring
+        // the native taskbar (deadline backstop, crash or updater handoff).
+        let shutdown_marker = opentaskbar_core::paths::journal_path(dock::SHUTDOWN_MARKER);
+        if let Ok(reason) = std::fs::read_to_string(&shutdown_marker) {
+            opentaskbar_core::log::warn(format!(
+                "Previous shutdown did not complete (reason: {}); recovery journal pending: {recovery_pending}.",
+                reason.trim()
+            ));
+        }
         if recovery_pending {
             opentaskbar_shell::taskbar::restore_from_journal();
             // Keep the out-of-process recovery active if Explorer could not yet
@@ -619,8 +653,10 @@ pub fn run() {
         }
 
         let settings_path = opentaskbar_core::paths::settings_path();
-        let loaded = opentaskbar_core::settings::load_with_recovery(&settings_path);
-        let mut settings = loaded.settings;
+        let startup = opentaskbar_core::settings::load_with_recovery(&settings_path);
+        // The dock keeps the untouched startup snapshot as its merge baseline:
+        // the consent answer below may change (and persist) the running copy.
+        let mut settings = startup.settings.clone();
         opentaskbar_core::i18n::init(Some(&settings.language));
         design::fonts::apply_settings(&settings);
         apply_startup_context(&settings);
@@ -628,6 +664,13 @@ pub fn run() {
         // and before the watchdog is armed so a slow answer cannot look like a
         // hung dock.
         taskbar_consent::resolve_at_startup(&mut settings);
+        // Materialize and verify the watchdog image on a worker now that the
+        // replacement decision is known. `begin_replacement` stays the
+        // fail-closed arming point, but its gate no longer pays for the image
+        // preparation. A declined consent starts no preparation at all.
+        if taskbar_consent::replacement_enabled() {
+            opentaskbar_shell::watchdog::prepare();
+        }
         platform::startup_registration::sync_on_startup(false, false);
         apply_native_flyout_reposition(&settings);
         // UNCLOAKED Start flyout: pin it above the dock Start button. If the
@@ -676,7 +719,7 @@ pub fn run() {
         // showing an Action Center toast otherwise.
         platform::update::start_background_watcher();
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
-        let panicked = std::panic::catch_unwind(|| dock::run(settings)).is_err();
+        let panicked = std::panic::catch_unwind(|| dock::run(settings, startup)).is_err();
         opentaskbar_core::log::info("Dock stopped; running final shutdown cleanup.");
         opentaskbar_widgets_ui::wireless_battery_flyout::flush_shared_wireless_history();
         // Idempotent backstop for the panic path, where `dock::run` teardown
@@ -684,7 +727,16 @@ pub fn run() {
         opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
         // `end_replacement` restores the native taskbar first and only then
         // publishes the verified clean-exit signal to the watchdog.
-        opentaskbar_shell::taskbar::end_replacement();
+        dock::end_replacement_for_shutdown();
+        // Stop the process-wide singleton workers. Every join is bounded, so a
+        // wedged worker is detached instead of delaying shutdown.
+        let worker_stop = std::time::Duration::from_millis(250);
+        platform::update::stop_background_watcher(worker_stop);
+        platform::hud_monitor::shutdown_hud_workers(worker_stop);
+        platform::privacy_dots::shutdown_privacy_worker(worker_stop);
+        platform::jumplist::broker::stop_read_broker(worker_stop);
+        opentaskbar_shell::tracker::stop_snapshot_worker(worker_stop);
+        widgets::custom_widgets::shutdown_watchdog(worker_stop);
         // Sweep again at shutdown: the background watcher may have applied
         // (or attempted) an update after the startup scan (issue #405).
         platform::update::cleanup_stray_empty_release_artifacts();
@@ -697,6 +749,21 @@ pub fn run() {
         }
         platform::start_menu_state::uninstall_hook();
         platform::taskbar_pin_monitor::stop_watch();
+        // Stop the process-wide media worker so its COM apartment is released
+        // deterministically instead of being abandoned at process exit.
+        opentaskbar_widgets::telemetry::shutdown_media_worker(std::time::Duration::from_millis(
+            500,
+        ));
+        // Refuse new telemetry jobs, drain the queue and let the pool's workers
+        // exit (bounded: a worker still blocked in a fetch is detached).
+        opentaskbar_widgets::telemetry::shutdown_worker_pool(std::time::Duration::from_millis(250));
+        // Bounded, idempotent teardown of the shared on-demand worker pool.
+        // A worker still blocked in a job is detached at the deadline.
+        if !opentaskbar_core::threads::shutdown_shared(std::time::Duration::from_millis(250)) {
+            opentaskbar_core::log::warn(
+                "Shared worker pool did not stop within the shutdown budget; detaching.",
+            );
+        }
         drop(_lock);
         std::process::exit(if panicked { 1 } else { 0 });
     }

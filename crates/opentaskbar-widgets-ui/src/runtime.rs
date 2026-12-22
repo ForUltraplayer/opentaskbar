@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
+use crate::poll_deadlines::{PollDue, PollSource};
 use crate::*;
 
 /// Builds the current chip spec of a widget id (see
@@ -36,6 +37,24 @@ pub fn wireless_poll_secs(settings: &DockSettings) -> u64 {
         i64::from(settings.wireless_battery_poll_seconds),
     )
     .clamp(15, 300) as u64
+}
+
+/// Which wireless refresh the poll clock allows now, as `Some(force)`.
+///
+/// A pending device-change / GATT notification is served first (a forced poll
+/// bypasses the aggregate reuse window) so one probe satisfies both the event
+/// and the periodic fallback instead of polling twice back to back.
+pub fn wireless_poll_action(
+    elapsed: Option<Duration>,
+    poll_secs: u64,
+    event_pending: bool,
+) -> Option<bool> {
+    if event_pending {
+        return Some(true);
+    }
+    elapsed
+        .is_none_or(|e| e >= Duration::from_secs(poll_secs))
+        .then_some(false)
 }
 
 /// Delay before the next weather attempt for one city. With a reading the refresher's
@@ -297,6 +316,23 @@ const REL_SOCIAL_INSTAGRAM: u64 = 1 << 30;
 const REL_SOCIAL_X: u64 = 1 << 31;
 const REL_POWER_MODE: u64 = 1 << 32;
 
+/// Cadence of the live telemetry groups (sensors, feeds): the dock's visible widget
+/// timer period. The 1 s `POLL_TTL` remains the floor for hover/click/animation
+/// refreshes, which never poll more often than this.
+const LIVE_POLL_TTL: Duration = Duration::from_secs(2);
+/// Media session fallback poll. SMTC events update the session asynchronously and the
+/// media timeline is synchronized on every tick regardless.
+const MEDIA_POLL_TTL: Duration = Duration::from_secs(2);
+/// While a media session plays, the session poll keeps its 1 s cadence.
+const MEDIA_PLAYING_POLL_TTL: Duration = Duration::from_secs(1);
+/// Night-light and radio state read by the quick settings flyout.
+const QUICK_SETTINGS_POLL_TTL: Duration = Duration::from_secs(2);
+/// DDC/CI brightness probes are slow on external monitors and back off on failure.
+const BRIGHTNESS_POLL_TTL: Duration = Duration::from_secs(30);
+/// Wireless battery change-event check; the device poll itself backs off to
+/// `wireless_poll_secs` internally.
+const BLUETOOTH_EVENT_POLL_TTL: Duration = Duration::from_secs(2);
+
 impl WidgetRuntime {
     /// Monotonic seconds on the media timeline clock.
     pub fn now_secs(&self) -> f64 {
@@ -541,7 +577,7 @@ impl WidgetRuntime {
         self.apply_timers(snapshot);
         if countdown_finished {
             play_break_chime();
-            let _ = toast::show_info_toast(&loc::t("CountdownFinished"));
+            let _ = toast::show_info_toast(loc::t(loc::Key::CountdownFinished));
         }
         // Shared focus/break session: crossing a phase boundary plays the Asterisk chime.
         if settings.is_widget_enabled("focus") || self.focus.snapshot().running {
@@ -623,10 +659,8 @@ impl WidgetRuntime {
                 self.media_timeline.update(sample, rate, now_secs, now_secs);
                 flipped_playing = Some(next_playing);
             }
-            if let Some(next_playing) = flipped_playing
-                && let Ok(mut hint) = CHIP_MEDIA_HINT.lock()
-            {
-                hint.playing = next_playing;
+            if let Some(next_playing) = flipped_playing {
+                CHIP_MEDIA_HINT.with_borrow_mut(|hint| hint.playing = next_playing);
             }
         }
         telemetry::schedule_fast_media_refresh(&self.media_session);
@@ -645,14 +679,27 @@ impl WidgetRuntime {
         usize::from(self.lyrics.is_some())
     }
 
+    /// The lyrics cache: the process-wide one for dock runtimes, a private one for previews.
+    fn ensure_lyrics(&mut self) -> Arc<Mutex<lyrics::LyricsCache>> {
+        let shared = self.shared_lyrics.clone();
+        Arc::clone(self.lyrics.get_or_insert_with(|| {
+            shared.unwrap_or_else(|| Arc::new(Mutex::new(lyrics::LyricsCache::new())))
+        }))
+    }
+
+    /// Pauses decorative remote polling while the dock is completely hidden.
+    pub fn set_remote_fetch_paused(&mut self, paused: bool) {
+        self.remote_fetch_paused = paused;
+    }
+
     /// Lazily instantiates or drops optional subsystems based on `settings`, keeping idle RAM
     /// and background thread count at zero while disabled.
     pub fn sync_lazy_subsystems(&mut self, settings: &DockSettings) {
         if settings.media_lyrics_enabled() {
-            let _ = self
-                .lyrics
-                .get_or_insert_with(|| Box::new(lyrics::LyricsCache::new()));
-        } else if let Some(mut cache) = self.lyrics.take() {
+            let _ = self.ensure_lyrics();
+        } else if let Some(cache) = self.lyrics.take()
+            && let Ok(mut cache) = cache.lock()
+        {
             cache.clear();
         }
         if !settings.is_widget_enabled("media") {
@@ -883,12 +930,32 @@ impl WidgetRuntime {
             tombstones.shrink_to_fit();
         }
         if released & REL_STATS != 0 {
-            // Detach every result slot so a pending sweep can only populate its old buffers.
-            self.stats_top = Arc::default();
-            self.stats_top_cpu = Arc::default();
-            self.stats_cpu_baseline = Arc::default();
+            if self.stats_shared {
+                // The slots belong to the process-wide hub: clear them in place so a
+                // second dock keeps sharing the sweep after Stats is re-enabled.
+                if let Ok(mut top) = self.stats_top.lock() {
+                    top.clear();
+                    top.shrink_to_fit();
+                }
+                if let Ok(mut cpu) = self.stats_top_cpu.lock() {
+                    cpu.clear();
+                    cpu.shrink_to_fit();
+                }
+                if let Ok(mut baseline) = self.stats_cpu_baseline.lock() {
+                    *baseline = None;
+                }
+                *self
+                    .last_stats_top
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            } else {
+                // Detach every result slot so a pending sweep can only populate its old buffers.
+                self.stats_top = Arc::default();
+                self.stats_top_cpu = Arc::default();
+                self.stats_cpu_baseline = Arc::default();
+                self.last_stats_top = Arc::new(Mutex::new(None));
+            }
             self.stats_island_seen = None;
-            self.last_stats_top = None;
             // Sparkline histories plus their CPU baseline; the next sample reads 0 %
             // instead of a stale delta.
             self.stats.reset();
@@ -917,6 +984,7 @@ impl WidgetRuntime {
         if released & REL_MEDIA != 0 {
             // Media artwork and the track path live in the shared chip hint.
             set_chip_media_hint(MediaChipHint::default());
+            media_ext::clear_cover_art_cache();
             if let Ok(mut cache) = self.media_palette.lock() {
                 cache.clear();
             }
@@ -1038,8 +1106,9 @@ impl WidgetRuntime {
                 retry_at.clear();
                 retry_at.shrink_to_fit();
             }
-            self.ai_detected_cache.clear();
-            self.ai_detected_cache.shrink_to_fit();
+            let mut cache = self.ai_detected_cache.borrow_mut();
+            cache.clear();
+            cache.shrink_to_fit();
         }
         if released & REL_ANALYTICS != 0 {
             if let Ok(mut cache) = self.analytics.lock() {
@@ -1097,7 +1166,9 @@ impl WidgetRuntime {
     /// Current synced lyric line at the active media timeline position, if enabled and cached.
     pub fn current_lyric_line(&mut self, settings: &DockSettings) -> Option<String> {
         if !settings.media_lyrics_enabled() {
-            if let Some(mut cache) = self.lyrics.take() {
+            if let Some(cache) = self.lyrics.take()
+                && let Ok(mut cache) = cache.lock()
+            {
                 cache.clear();
             }
             return None;
@@ -1113,13 +1184,14 @@ impl WidgetRuntime {
         };
         let dur_f64 = snap.effective_duration_secs_f64();
         let duration_secs = (dur_f64 > 0.0).then_some(dur_f64.round() as u64);
-        let cache = self
-            .lyrics
-            .get_or_insert_with(|| Box::new(lyrics::LyricsCache::new()));
+        let cache = self.ensure_lyrics();
+        let mut cache = cache.lock().ok()?;
         let synced = cache.poll_for_track(true, &snap.title, &snap.artist, duration_secs)?;
-        synced
+        let line = synced
             .line_at_secs(pos_secs)
-            .map(|(_, line)| line.text.clone())
+            .map(|(_, line)| line.text.clone());
+        drop(cache);
+        line
     }
 
     /// Cached `(device_name, percent)` pairs for Dynamic Island Bluetooth HUDs. Retained
@@ -1150,7 +1222,7 @@ impl WidgetRuntime {
                         let name = if dev.is_live() {
                             dev.name.clone()
                         } else {
-                            loc::t_fmt("WirelessBatteryStale", &[&dev.name])
+                            loc::t(loc::Key::WirelessBatteryStale.arg(&dev.name))
                         };
                         (name, dev.percent.min(100) as u8)
                     })
@@ -1233,14 +1305,14 @@ impl WidgetRuntime {
         let show_gpu = settings.stats_meters & 16 != 0;
         let show_gpu_temp = settings.stats_meters & 32 != 0;
         (self.cpu_pct, self.ram_pct) = self.stats.sample();
-        self.stats_uptime = telemetry::system_uptime_string();
+        telemetry::update_system_uptime_string(&mut self.stats_uptime);
         self.sample_top_processes_async(now);
         if (show_gpu || show_gpu_temp)
-            && let Some((pct, temp)) = telemetry::sample_gpu_temp()
+            && let Some((pct, temp)) =
+                telemetry::sample_gpu_temp_and_engine(&mut self.gpu_engine_name)
         {
             self.gpu_pct = pct;
             self.gpu_temp_c = temp;
-            self.gpu_engine_name = telemetry::sample_gpu_engine_name().unwrap_or_default();
             self.stats.push_gpu_history(pct as f32 / 100.0);
             self.gpu_samples = self.gpu_samples.saturating_add(1);
             self.gpu_misses = 0;
@@ -1321,26 +1393,144 @@ impl WidgetRuntime {
         }
     }
 
+    /// Refreshes the poll snapshot. Sampling is per input and TTL-gated: the poll
+    /// gate is 1 s while the snapshot TTL is longer, so hover/click bursts and an
+    /// open flyout reuse one drive/keyboard reading.
+    fn refresh_poll_snapshot(&mut self, need_drives: bool, need_keyboard: bool, now: Instant) {
+        let mut snapshot = self
+            .poll_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        snapshot.refresh_shared_for(need_drives, need_keyboard, now);
+        // Demand-gating applies to a private snapshot only: the process-wide hub
+        // must keep samples that another dock still reads.
+        if !self.poll_snapshot_shared {
+            snapshot.release_unused(need_drives, need_keyboard);
+        }
+    }
+
+    /// Delay until the earliest poll deadline, for the dock's widget timer. Returns
+    /// `None` when every deadline already passed (the current tick handles those)
+    /// or when nothing is scheduled.
+    pub fn next_poll_delay(&self, now: Instant) -> Option<Duration> {
+        self.poll_deadlines.next_delay(now)
+    }
+
+    /// Marks every poll source due for the next tick. A settings reload is a
+    /// deliberate full rebuild and must not wait for a source's deadline (a retry
+    /// deadline would otherwise skip the block that reconciles with the new settings).
+    pub fn poll_now(&mut self) {
+        self.force_poll = true;
+    }
+
+    /// Deadline of one source, computed from the current retry state so a cleared
+    /// retry (settings reload, connectivity recovery) is never delayed by a stale
+    /// deadline.
+    fn next_poll_deadline(&self, source: PollSource, now: Instant) -> Instant {
+        match source {
+            PollSource::Sensors | PollSource::Feeds => now + LIVE_POLL_TTL,
+            PollSource::Media => now + self.media_poll_ttl(),
+            PollSource::QuickSettings => now + QUICK_SETTINGS_POLL_TTL,
+            PollSource::Brightness => now + BRIGHTNESS_POLL_TTL,
+            PollSource::Bluetooth => now + BLUETOOTH_EVENT_POLL_TTL,
+            PollSource::Weather => self
+                .weather_retry_at
+                .into_iter()
+                .chain(self.weather_extra_retry.values().copied())
+                .min()
+                .unwrap_or(now + LIVE_POLL_TTL),
+            PollSource::Prayer => {
+                let mut at = self.prayer_retry_at.unwrap_or(now + LIVE_POLL_TTL);
+                if let Some(secs) = telemetry::now_unix_sec() {
+                    at = at.min(now + Duration::from_secs((60 - secs % 60) as u64));
+                }
+                if let Some(extra) = self.prayer_extra_retry.values().min() {
+                    at = at.min(*extra);
+                }
+                at
+            }
+        }
+    }
+
+    /// Re-arms the state-dependent sources before deciding what is due.
+    ///
+    /// Only ever moves a deadline *earlier*: a retry instant that was cleared or
+    /// set (settings reload, connectivity recovery, a failed fetch) must not be
+    /// delayed by a stale deadline, but a source without a pending retry keeps
+    /// the deadline [`Self::advance_poll_deadlines`] set after its last run -
+    /// re-arming it here would push it past `now` before [`PollDeadlines::due`]
+    /// is asked, so the source would never run at all.
+    fn sync_poll_deadlines(&mut self, now: Instant) {
+        for source in [
+            PollSource::Weather,
+            PollSource::Prayer,
+            PollSource::Bluetooth,
+        ] {
+            let at = self.next_poll_deadline(source, now);
+            self.poll_deadlines.note_min(source, at);
+        }
+    }
+
+    /// Re-arms every source that ran in this tick.
+    fn advance_poll_deadlines(&mut self, due: PollDue, now: Instant) {
+        for source in PollSource::ALL {
+            if due.contains(source) {
+                let at = self.next_poll_deadline(source, now);
+                self.poll_deadlines.note(source, at);
+            }
+        }
+    }
+
+    fn media_poll_ttl(&self) -> Duration {
+        let playing = self
+            .media_session
+            .lock()
+            .is_ok_and(|session| session.playing && !session.title.is_empty());
+        if playing {
+            MEDIA_PLAYING_POLL_TTL
+        } else {
+            MEDIA_POLL_TTL
+        }
+    }
+
+    /// Cached expensive chip inputs (drives / keyboard layout). Readers lock
+    /// only for the short field read; the poll gate refreshes it.
+    pub fn poll_snapshot(&self) -> std::sync::MutexGuard<'_, WidgetPollSnapshot> {
+        self.poll_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a decorative remote source may fetch: connectivity allows it and the dock is
+    /// not completely hidden.
+    #[must_use]
+    pub(crate) fn decorative_fetch_allowed(remote_allowed: bool, hidden: bool) -> bool {
+        remote_allowed && !hidden
+    }
+
     pub fn tick(&mut self, settings: &DockSettings) {
+        self.tick_inner(settings, true, false);
+    }
+
+    /// Animation-frame variant of [`Self::tick`]: advances timers, chip widths and the
+    /// media timeline, but never runs the heavy telemetry poll. Animation ticks (media
+    /// progress, hover, the battery wave) must not shorten the poll interval.
+    pub fn tick_animation(&mut self, settings: &DockSettings) {
+        self.tick_inner(settings, false, false);
+    }
+
+    /// Fully hidden dock: the heavy refresh still runs so data is fresh on reveal,
+    /// but probes that only feed invisible chips (wireless HID/BLE bursts) are skipped.
+    pub fn tick_hidden(&mut self, settings: &DockSettings) {
+        self.tick_inner(settings, true, true);
+    }
+
+    fn tick_inner(&mut self, settings: &DockSettings, heavy: bool, hidden: bool) {
         // Requests started from here are scheduled polls, which may wait while offline.
         let _background = opentaskbar_platform::connectivity::background_scope(true);
         self.tick_timers(settings);
-        self.show_due_reminders(settings);
         let now = self.last_tick;
-        self.sync_lazy_subsystems(settings);
-        super::developer::poll(settings, false);
-
-        if settings.is_widget_enabled("quicknotes")
-            || settings.is_widget_enabled("todo")
-            || settings.is_widget_enabled("filedrop")
-            || settings.is_widget_enabled("clipboardhistory")
-        {
-            if let Ok(mut store) = self.local_widget_store.lock() {
-                store.ensure_loaded();
-            }
-        } else if let Ok(mut store) = self.local_widget_store.lock() {
-            store.unload();
-        }
+        let startup_elapsed = now.saturating_duration_since(self.startup_at);
 
         let media_enabled = settings.is_widget_enabled("media");
         let need_media = media_enabled
@@ -1349,10 +1539,43 @@ impl WidgetRuntime {
                     telemetry::SOCIAL_YOUTUBE_ID,
                     &settings.youtube_channel_id,
                 ));
+        // Keep `media_timeline` synchronized with async SMTC event updates even
+        // between 1 s poll ticks so `media_snapshot()` never observes an identity lag.
+        // Only this part must run on every tick (animation frames included); the
+        // housekeeping and provider blocks below are poll work.
+        if need_media {
+            self.sync_media_timeline();
+            self.drain_media_seek();
+        }
+
+        // `refresh_widgets` also runs on hover/click and animation ticks; each poll
+        // group below runs only when its own deadline passed, and the dock arms one
+        // widget timer for the earliest deadline instead of a fixed 2 s tick.
+        self.sync_poll_deadlines(now);
+        let due = if !heavy {
+            // Animation frames repaint from current state; the heavy poll stays on
+            // the widget timer.
+            PollDue::default()
+        } else if std::mem::take(&mut self.force_poll) {
+            PollDue::all()
+        } else {
+            self.poll_deadlines.due(now)
+        };
+        if !due.any() {
+            return;
+        }
+
+        self.show_due_reminders(settings);
+        self.sync_lazy_subsystems(settings);
+
         let need_drives = settings.is_widget_enabled("storage");
         let need_keyboard = settings.is_widget_enabled("keyboard");
-        self.poll_snapshot
-            .release_unused(need_drives, need_keyboard);
+        // A shared hub keeps samples another dock still reads; a private snapshot
+        // is demand-gated immediately.
+        if !self.poll_snapshot_shared {
+            self.poll_snapshot()
+                .release_unused(need_drives, need_keyboard);
+        }
         if !need_keyboard {
             self.keyboard_override = None;
         }
@@ -1367,7 +1590,7 @@ impl WidgetRuntime {
             media_ext::release_audio_meter_cache();
         }
 
-        // Keep dynamic settings-driven chip widths current even between 1 Hz sensor polls.
+        // Keep dynamic settings-driven chip widths current even between sensor poll ticks.
         self.clock_width = clock_width_dips(settings);
         self.weather_width = weather_width_dips_for(settings);
         let prayer_compact = setting_bool(settings, "PrayerCompactMode", false)
@@ -1382,8 +1605,9 @@ impl WidgetRuntime {
         let storage_density_compact =
             opentaskbar_core::settings::resolve_widget_density(settings, "storage")
                 == WidgetDensityMode::Compact;
+        let storage_drive_count = self.poll_snapshot().fixed_drives().len();
         self.storage_width = storage_width_dips_for(
-            self.poll_snapshot.fixed_drives().len(),
+            storage_drive_count,
             storage_primary_only,
             storage_density_compact,
         );
@@ -1401,56 +1625,73 @@ impl WidgetRuntime {
             self.release_disabled_widget_state(settings);
         }
 
-        // Keep `media_timeline` synchronized with async SMTC event updates even
-        // between 1 s poll ticks so `media_snapshot()` never observes an identity lag.
-        if need_media {
-            self.sync_media_timeline();
-            self.drain_media_seek();
+        // Developer feeds poll every 5 min; keeping the periodic check on the Feeds
+        // deadline avoids locking `FEEDS` on hover, click, and animation ticks.
+        if due.contains(PollSource::Feeds) {
+            super::developer::poll(settings, false);
+            if settings.is_widget_enabled("quicknotes")
+                || settings.is_widget_enabled("todo")
+                || settings.is_widget_enabled("filedrop")
+                || settings.is_widget_enabled("clipboardhistory")
+            {
+                self.load_local_widget_store();
+            } else if let Ok(mut store) = self.local_widget_store.lock() {
+                store.unload();
+            }
         }
-
-        // `refresh_widgets` also runs on hover/click; those calls must not re-sample COM,
-        // registry, network and disk state. The 2 s widget timer still drives polling.
-        if self
-            .last_poll
-            .is_some_and(|t| now.duration_since(t) < POLL_TTL)
-        {
-            return;
-        }
-        self.last_poll = Some(now);
         // Do not hand confirmed-offline automatic polls to workers. This keeps their caches and
         // retry state untouched, so the first online tick follows the normal scheduler. The
-        // query is lazy because local-only ticks must not sample the routing table.
+        // query is lazy because local-only ticks must not sample the routing table. The hidden
+        // dock's refresh also defers every remote fetch to the reveal poll.
+        let defer_remote_fetch = self.defer_remote_fetch;
         let remote_fetch_allowed = std::cell::OnceCell::new();
         let allow_remote_fetch = || {
-            *remote_fetch_allowed.get_or_init(|| !opentaskbar_platform::connectivity::is_offline())
+            !defer_remote_fetch
+                && *remote_fetch_allowed
+                    .get_or_init(|| !opentaskbar_platform::connectivity::is_offline())
         };
+        // A completely hidden dock skips sources with no alert semantics: nothing is on
+        // screen, and the reveal path refreshes immediately. Alert-bearing sources keep
+        // polling so their notifications stay timely.
+        let remote_fetch_paused = self.remote_fetch_paused;
+        let allow_decorative_fetch =
+            || Self::decorative_fetch_allowed(allow_remote_fetch(), remote_fetch_paused);
         // Single cached read of the expensive chip inputs. Every renderer below (including the
         // 144 Hz animation path) reads this snapshot instead of touching the disk / locale APIs.
-        self.poll_snapshot.refresh_for(need_drives, need_keyboard);
-        self.storage_width = storage_width_dips_for(
-            self.poll_snapshot.fixed_drives().len(),
-            storage_primary_only,
-            storage_density_compact,
-        );
+        if due.contains(PollSource::Sensors) {
+            self.refresh_poll_snapshot(need_drives, need_keyboard, now);
+            let storage_drive_count = self.poll_snapshot().fixed_drives().len();
+            self.storage_width = storage_width_dips_for(
+                storage_drive_count,
+                storage_primary_only,
+                storage_density_compact,
+            );
+        }
 
-        // User widgets are polled on the same 1 Hz gate; each sidecar applies its
-        // own `pollSeconds` throttle and does its I/O on a worker thread.
-        for widget in registry::catalog_widgets() {
-            if custom_widgets::is_custom(widget.id) && settings.is_widget_enabled(widget.id) {
-                custom_widgets::poll_widget(widget.id, settings);
+        // User widgets are polled on the Feeds deadline; each sidecar applies its
+        // own `pollSeconds` throttle and does its I/O on a bounded request worker.
+        if due.contains(PollSource::Feeds) {
+            for widget in custom_widgets::descriptors_arc().iter() {
+                if settings.is_widget_enabled(widget.id.as_ref()) {
+                    custom_widgets::poll_widget(widget.id.as_ref(), settings);
+                }
             }
         }
 
-        if settings.is_widget_enabled("stats") && self.flyout_samples_widget != Some("stats") {
+        if due.contains(PollSource::Sensors)
+            && settings.is_widget_enabled("stats")
+            && self.flyout_samples_widget != Some("stats")
+        {
             self.sample_stats(settings, now);
         }
-        if settings.is_widget_enabled("audio")
-            || settings.is_widget_enabled("media")
-            || settings.is_widget_enabled("quicksettings")
+        if due.contains(PollSource::Sensors)
+            && (settings.is_widget_enabled("audio")
+                || settings.is_widget_enabled("media")
+                || settings.is_widget_enabled("quicksettings"))
         {
             (self.audio_vol, self.audio_muted) = get_audio_state();
         }
-        if settings.is_widget_enabled("brightness") {
+        if due.contains(PollSource::Brightness) && settings.is_widget_enabled("brightness") {
             let mut last_poll = self
                 .last_brightness_poll
                 .lock()
@@ -1462,10 +1703,10 @@ impl WidgetRuntime {
                     .refresh_async(false, Some(self.brightness_live_notify_cb()));
             }
         }
-        if settings.is_widget_enabled("screentime") {
+        if due.contains(PollSource::Sensors) && settings.is_widget_enabled("screentime") {
             self.tick_screen_time(settings, now);
         }
-        if need_media {
+        if due.contains(PollSource::Media) && need_media {
             telemetry::refresh_media_session(&self.media_session, false);
             let playing = self.sync_media_timeline();
             if !playing {
@@ -1475,7 +1716,9 @@ impl WidgetRuntime {
                 let _ = self.current_lyric_line(settings);
             }
         }
-        if settings.is_widget_enabled("netspeed") && self.flyout_samples_widget != Some("netspeed")
+        if due.contains(PollSource::Sensors)
+            && settings.is_widget_enabled("netspeed")
+            && self.flyout_samples_widget != Some("netspeed")
         {
             self.sample_net_speed();
             self.net_monitor.sync(
@@ -1483,7 +1726,7 @@ impl WidgetRuntime {
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
             );
         }
-        if settings.is_widget_enabled("weather") {
+        if due.contains(PollSource::Weather) && settings.is_widget_enabled("weather") {
             if self.weather_fail_count > 0 || !self.weather_extra_fails.is_empty() {
                 self.note_weather_connectivity(
                     opentaskbar_platform::connectivity::reachability(),
@@ -1502,7 +1745,7 @@ impl WidgetRuntime {
                 self.weather_fail_count = 0;
             }
             let can_fetch = self.weather_retry_at.is_none_or(|at| now >= at);
-            if can_fetch && allow_remote_fetch() {
+            if can_fetch && allow_decorative_fetch() {
                 let had_data = self.weather.lock().is_ok_and(|g| !g.temp_c.is_empty());
                 telemetry::refresh_weather(
                     &self.weather,
@@ -1533,37 +1776,49 @@ impl WidgetRuntime {
                     .retain(|key, _| wanted.contains(key));
                 self.weather_extra_fails
                     .retain(|key, _| wanted.contains(key));
+                let mut batch: Vec<(String, Arc<Mutex<telemetry::WeatherCache>>)> = Vec::new();
                 for city in extras {
                     let key = city.to_lowercase();
                     let due = self
                         .weather_extra_retry
                         .get(&key)
                         .is_none_or(|at| now >= *at);
-                    if due && allow_remote_fetch() {
+                    if due && allow_decorative_fetch() {
                         let cache = self.weather_cache_for_city(settings, &city);
                         let had_data = cache.lock().is_ok_and(|g| !g.temp_c.is_empty());
-                        telemetry::refresh_weather(&cache, &city, None, false);
                         let mut fails = self.weather_extra_fails.remove(&key).unwrap_or(0);
                         let delay = weather_retry_delay(had_data, &mut fails);
                         if fails > 0 {
                             self.weather_extra_fails.insert(key.clone(), fails);
                         }
                         self.weather_extra_retry.insert(key, now + delay);
+                        batch.push((city, cache));
                     }
+                }
+                // One worker and one forecast request serve every extra city.
+                if !batch.is_empty() {
+                    telemetry::refresh_weather_extra_batch(&batch);
                 }
             }
         }
-        if settings.is_widget_enabled("twitch") && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled("twitch")
+            && allow_remote_fetch()
+        {
             // `refresh_twitch` is a no-op while unconfigured, cooling down, or inside the
             // three-minute interval, so an idle enabled widget performs no network at all.
             telemetry::refresh_twitch(&self.twitch, &twitch_channels(settings), false);
         }
-        if settings.is_widget_enabled("currency") && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled("currency")
+            && allow_decorative_fetch()
+            && startup_phase_open("currency", startup_elapsed)
+        {
             self.refresh_currency_pairs(settings, false);
         }
-        if settings.is_widget_enabled("crypto") {
+        if due.contains(PollSource::Feeds) && settings.is_widget_enabled("crypto") {
             let force = self.take_day_change_request();
-            if force || allow_remote_fetch() {
+            if force || allow_decorative_fetch() {
                 // A forced fetch answers a card the user opened.
                 let _scope = opentaskbar_platform::connectivity::background_scope(!force);
                 telemetry::refresh_crypto(
@@ -1578,20 +1833,30 @@ impl WidgetRuntime {
                 );
             }
         }
-        if (settings.is_widget_enabled("stockmarket")
-            || super::stock_market::island_stock_list_enabled(settings))
-            && allow_remote_fetch()
+        if due.contains(PollSource::Feeds)
+            && (settings.is_widget_enabled("stockmarket")
+                || super::stock_market::island_stock_list_enabled(settings))
+            && allow_decorative_fetch()
+            && startup_phase_open("stockmarket", startup_elapsed)
         {
             self.refresh_stock_market_symbols(settings, false);
         }
-        if settings.is_widget_enabled("gitstatus") {
+        if due.contains(PollSource::Feeds) && settings.is_widget_enabled("gitstatus") {
             self.poll_git_status(settings, false);
         }
-        if settings.is_widget_enabled("githubactivity") && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled("githubactivity")
+            && allow_remote_fetch()
+            && startup_phase_open("githubactivity", startup_elapsed)
+        {
             self.poll_github_activity(settings, false);
             self.poll_github_activity_review_alerts(settings);
         }
-        if settings.is_widget_enabled("email") && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled("email")
+            && allow_remote_fetch()
+            && startup_phase_open("email", startup_elapsed)
+        {
             telemetry::refresh_email_activity(
                 &self.email_activity,
                 &settings.email_client_id(),
@@ -1601,7 +1866,10 @@ impl WidgetRuntime {
                 false,
             );
         }
-        if settings.is_widget_enabled("kick") && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled("kick")
+            && allow_remote_fetch()
+        {
             // `refresh_kick_with_notify` is a no-op while unconfigured, cooling down, or
             // inside the three-minute interval, so an idle enabled widget performs no network.
             let live_slot = Arc::clone(&self.kick_live_update);
@@ -1618,7 +1886,8 @@ impl WidgetRuntime {
                 }),
             );
         }
-        if let Some(key) = self.prayer_key(settings)
+        if due.contains(PollSource::Prayer)
+            && let Some(key) = self.prayer_key(settings)
             && let Some(now_sec) = telemetry::now_unix_sec()
         {
             let key_fingerprint = key.fingerprint();
@@ -1627,13 +1896,17 @@ impl WidgetRuntime {
                 // selection, reload the matching disk cache and re-arm the reminders.
                 self.prayer_last_key = Some(key_fingerprint);
                 self.pending_prayer_reminder = None;
+                // Read the cache before taking the mutex: the worker commits through
+                // the same lock, so a cold disk read must not hold it.
+                let cached =
+                    telemetry::PrayerRuntime::read_disk_cache(telemetry::PrayerStore::Legacy, &key);
                 let mut guard = self
                     .prayer
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.generation = guard.generation.wrapping_add(1);
                 guard.release();
-                guard.load_from_disk(&key);
+                guard.apply_disk_cache(cached);
                 self.prayer_retry_at = None;
                 guard.reset_reminder_baseline();
             }
@@ -1711,7 +1984,8 @@ impl WidgetRuntime {
             }
         }
         // Extra prayer locations: each polls its own runtime, failures stay local.
-        if settings.is_widget_enabled("prayer")
+        if due.contains(PollSource::Prayer)
+            && settings.is_widget_enabled("prayer")
             && let Some(now_sec) = telemetry::now_unix_sec()
         {
             let extras = settings.prayer_extra_locations();
@@ -1771,7 +2045,10 @@ impl WidgetRuntime {
                     .retain(|key, _| wanted.contains(key));
             }
         }
-        if self.prayer_last_key.is_some() && settings.prayer_location().is_none() {
+        if due.contains(PollSource::Prayer)
+            && self.prayer_last_key.is_some()
+            && settings.prayer_location().is_none()
+        {
             let mut guard = self
                 .prayer
                 .lock()
@@ -1782,7 +2059,10 @@ impl WidgetRuntime {
             self.prayer_last_key = None;
             self.pending_prayer_reminder = None;
         }
-        if settings.is_widget_enabled("markets") && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled("markets")
+            && allow_decorative_fetch()
+        {
             let symbols = settings.markets_symbols();
             telemetry::request_markets_refresh(
                 &self.markets,
@@ -1791,27 +2071,29 @@ impl WidgetRuntime {
                 &self.markets_live_update,
             );
         }
-        if settings.is_widget_enabled("bluetoothbattery") {
+        if due.contains(PollSource::Bluetooth) && settings.is_widget_enabled("bluetoothbattery") {
             // Wireless HID/GATT probes can take up to PROVIDER_TIMEOUT (1.2 s), so keep polling
             // strictly off the UI thread. This tick is the single refresh clock: the worker
             // always performs a real poll (the platform aggregate reuse window is bypassed).
             // The poll timestamp is process-wide so two docks do not each poll every interval.
+            // A fully hidden dock shows no chip, so it skips the burst and leaves the
+            // timestamp stale: the reveal tick polls at once, and device changes still
+            // set their pending flag (consumed by the next visible tick).
             let poll_secs = wireless_poll_secs(settings);
             let mut last_poll = self
                 .last_wb_poll
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let periodic_due =
-                last_poll.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(poll_secs));
-            let event_due = last_poll
-                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2))
-                && wireless_battery::take_bluetooth_change_pending();
-            let refresh = if periodic_due {
-                Some(false)
-            } else if event_due {
-                Some(true)
-            } else {
+            let elapsed = last_poll.map(|t| now.saturating_duration_since(t));
+            let refresh = if hidden {
+                // The hidden dock skips the probe burst; the reveal polls immediately.
                 None
+            } else {
+                // A pending device/GATT notification is only consumed once it can act
+                // (the 2 s floor keeps notification bursts from probing continuously).
+                let event_pending = elapsed.is_none_or(|e| e >= Duration::from_secs(2))
+                    && wireless_battery::take_bluetooth_change_pending();
+                wireless_poll_action(elapsed, poll_secs, event_pending)
             };
             if refresh.is_some() {
                 *last_poll = Some(now);
@@ -1845,9 +2127,9 @@ impl WidgetRuntime {
                     }
                     if dev.percent <= threshold {
                         if self.notified_low_bt.insert(dev.id.clone()) {
-                            let msg = loc::t_fmt(
-                                "WirelessBatteryLowToast",
-                                &[&dev.name, &dev.percent.to_string()],
+                            let msg = loc::t(
+                                loc::Key::WirelessBatteryLowToast
+                                    .args(&[&dev.name, &dev.percent.to_string()]),
                             );
                             let _ = toast::show_info_toast(&msg);
                         }
@@ -1857,7 +2139,8 @@ impl WidgetRuntime {
                 }
             }
         }
-        if settings.is_widget_enabled("quicksettings")
+        if due.contains(PollSource::QuickSettings)
+            && settings.is_widget_enabled("quicksettings")
             && self
                 .last_night_light_check
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(2))
@@ -1883,26 +2166,40 @@ impl WidgetRuntime {
             }
             self.radio_loading = false;
         }
-        if settings.is_widget_enabled("battery") {
-            let b = sample_battery();
-            self.battery_charging = b.has_battery && b.charging;
-        } else {
-            self.battery_charging = false;
+        if due.contains(PollSource::Sensors) {
+            if settings.is_widget_enabled("battery") {
+                let b = self.battery_info();
+                self.battery_charging = b.has_battery && b.charging;
+            } else {
+                self.battery_charging = false;
+            }
         }
         for ai in telemetry::AI_PROVIDERS {
-            if settings.is_widget_enabled(ai.id) && allow_remote_fetch() {
+            if due.contains(PollSource::Feeds)
+                && settings.is_widget_enabled(ai.id)
+                && allow_remote_fetch()
+                && startup_phase_open(ai.id, startup_elapsed)
+            {
                 telemetry::refresh_ai_provider(&self.ai_usage, ai.id, false);
-                if !self.has_ai_full_detail(ai.id) && self.ai_full_retry_due(ai.id) {
+                // Full detail is expensive and only consumed by the expanded island card:
+                // keep the cheap summary poll above, fetch the payload while it is shown.
+                if self.ai_full_refresh_wanted(ai.id, now) {
                     self.refresh_ai_full(ai.id);
                 }
             }
         }
         for provider in telemetry::ANALYTICS_PROVIDERS {
-            if settings.is_widget_enabled(provider.id) && allow_remote_fetch() {
+            if due.contains(PollSource::Feeds)
+                && settings.is_widget_enabled(provider.id)
+                && allow_remote_fetch()
+            {
                 self.refresh_analytics_provider(provider.id, settings, false);
             }
         }
-        if settings.is_widget_enabled(telemetry::SOCIAL_YOUTUBE_ID) && allow_remote_fetch() {
+        if due.contains(PollSource::Feeds)
+            && settings.is_widget_enabled(telemetry::SOCIAL_YOUTUBE_ID)
+            && allow_remote_fetch()
+        {
             telemetry::refresh_youtube(&self.social, &settings.youtube_channel_id, false);
         }
         for (platform, handle) in [
@@ -1923,10 +2220,25 @@ impl WidgetRuntime {
                 settings.social_x_handle.as_str(),
             ),
         ] {
-            if settings.is_widget_enabled(platform.widget_id()) && allow_remote_fetch() {
+            if due.contains(PollSource::Feeds)
+                && settings.is_widget_enabled(platform.widget_id())
+                && allow_remote_fetch()
+            {
                 telemetry::refresh_social_follower(&self.social, platform, handle, false);
             }
         }
+        self.advance_poll_deadlines(due, now);
+    }
+
+    /// A dock tick while the dock is fully hidden: timers, reminders, provider
+    /// schedules and the island hand-off keep advancing, but no remote fetch is
+    /// started. The reveal path polls right away instead.
+    pub fn tick_while_hidden(&mut self, settings: &DockSettings) {
+        self.defer_remote_fetch = true;
+        // Same hidden flag as [`Self::tick_hidden`], so probes that only feed
+        // invisible chips are skipped on the production hidden path too.
+        self.tick_inner(settings, true, true);
+        self.defer_remote_fetch = false;
     }
 
     /// Triggers an opt-in background refresh for one Developer analytics widget and wakes
@@ -2020,7 +2332,7 @@ impl WidgetRuntime {
             return code.clone();
         }
         // Cached by `tick` behind the 1 s poll gate; a freshly booted runtime falls back once.
-        let cached = self.poll_snapshot.keyboard_code.clone();
+        let cached = self.poll_snapshot().keyboard_code.clone();
         if cached.is_empty() {
             active_keyboard_code()
         } else {
@@ -2058,7 +2370,7 @@ impl WidgetRuntime {
                     opentaskbar_core::settings::resolve_widget_density(settings, "storage")
                         == WidgetDensityMode::Compact;
                 storage_width_dips_for(
-                    self.poll_snapshot.fixed_drives().len(),
+                    self.poll_snapshot().fixed_drives().len(),
                     primary_only,
                     density_compact,
                 )
@@ -2254,19 +2566,27 @@ impl WidgetRuntime {
         key: &telemetry::PrayerRefreshKey,
     ) -> Arc<Mutex<telemetry::PrayerRuntime>> {
         let fingerprint = key.fingerprint();
-        let mut map = self
+        let existing = self
             .prayer_extra
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.entry(fingerprint)
-            .or_insert_with(|| {
-                let mut runtime = telemetry::PrayerRuntime {
-                    store: telemetry::PrayerStore::PerLocation,
-                    ..telemetry::PrayerRuntime::default()
-                };
-                runtime.load_from_disk(key);
-                Arc::new(Mutex::new(runtime))
-            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&fingerprint)
+            .cloned();
+        if let Some(runtime) = existing {
+            return runtime;
+        }
+        // Load the per-location cache before taking the map lock: every prayer
+        // chip shares this lock and must not wait on file I/O.
+        let mut runtime = telemetry::PrayerRuntime {
+            store: telemetry::PrayerStore::PerLocation,
+            ..telemetry::PrayerRuntime::default()
+        };
+        runtime.load_from_disk(key);
+        self.prayer_extra
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(fingerprint)
+            .or_insert_with(|| Arc::new(Mutex::new(runtime)))
             .clone()
     }
 
@@ -2525,9 +2845,25 @@ impl WidgetRuntime {
         if matches!(
             canonical_id,
             "quicknotes" | "todo" | "filedrop" | "clipboardhistory"
-        ) && let Ok(mut store) = self.local_widget_store.lock()
-        {
-            store.ensure_loaded();
+        ) {
+            self.load_local_widget_store();
+        }
+    }
+
+    /// Loads the local widget store without holding its mutex across the disk
+    /// read: the file is parsed first, then published under a short lock.
+    pub(crate) fn load_local_widget_store(&self) {
+        let Ok(store) = self.local_widget_store.lock() else {
+            return;
+        };
+        if !store.needs_load() {
+            return;
+        }
+        let path = store.path().to_path_buf();
+        drop(store);
+        let outcome = opentaskbar_core::local_widget_data::load_with_stamp(&path);
+        if let Ok(mut store) = self.local_widget_store.lock() {
+            store.publish_load(outcome);
         }
     }
 
@@ -2885,18 +3221,9 @@ impl WidgetRuntime {
     pub fn sample_net_speed(&mut self) {
         let sample = if let Some(shared) = self.net_shared.clone() {
             // Two docks read one sampler: the adapter is sampled at most once per second
-            // and every dock mirrors the same reading.
-            let mut guard = shared
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let sample = guard.sample_shared(Duration::from_secs(1));
-            self.net.rx_bps = guard.rx_bps;
-            self.net.tx_bps = guard.tx_bps;
-            self.net.session_rx = guard.session_rx;
-            self.net.session_tx = guard.session_tx;
-            self.net.adapter_name.clone_from(&guard.adapter_name);
-            drop(guard);
-            sample
+            // and every dock mirrors the same reading. The adapter read runs outside the
+            // shared lock, so a second dock never waits behind `GetIfTable2`.
+            self.net.sample_shared(&shared, Duration::from_secs(1))
         } else {
             self.net.sample()
         };
@@ -2929,8 +3256,12 @@ impl WidgetRuntime {
 
     /// Manual "Refresh": always performs a fresh poll. If a poll is already running, the
     /// forced request is queued and that same worker polls again when it finishes (no
-    /// second thread).
+    /// second thread). The periodic clock restarts here so a device-change poll is not
+    /// followed by the fallback poll moments later.
     pub fn refresh_bluetooth_devices_forced(&self, settings: &DockSettings) {
+        if let Ok(mut last) = self.last_wb_poll.lock() {
+            *last = Some(Instant::now());
+        }
         self.spawn_wireless_refresh(settings, true);
     }
 
@@ -3050,14 +3381,18 @@ impl WidgetRuntime {
                 .is_some_and(|seen| now.saturating_duration_since(seen) < Duration::from_secs(10));
         // TTL gate first: it is a pure read. Checking it after the `swap` leaked
         // `in_flight = true` on the early-return path and wedged the sweep forever.
-        if self
+        let mut last_stats_top = self
             .last_stats_top
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last_stats_top
             .is_some_and(|t| now.duration_since(t) < Self::stats_top_process_interval(watched))
             || self.stats_top_in_flight.swap(true, Ordering::AcqRel)
         {
             return;
         }
-        self.last_stats_top = Some(now);
+        *last_stats_top = Some(now);
+        drop(last_stats_top);
         let shared = Arc::clone(&self.stats_top);
         let shared_cpu = Arc::clone(&self.stats_top_cpu);
         let baseline = Arc::clone(&self.stats_cpu_baseline);
@@ -3067,20 +3402,23 @@ impl WidgetRuntime {
             .spawn(move || {
                 let _flight = BoolFlightGuard { in_flight };
                 let sampled_at = Instant::now();
-                let mut processes = telemetry::sample_processes();
+                // Its own PDH query, so the 1 Hz GPU meter keeps its baseline;
+                // the query primes on first use (one short wait, background thread only).
+                let gpu = telemetry::sample_gpu_per_process();
+                let mut processes = telemetry::sample_processes_with_gpu(gpu.as_ref());
                 let icon = |process: &telemetry::TopProcess| {
                     process.exe_path.as_deref().and_then(|exe| {
                         opentaskbar_platform::icon_cache::extract_process_icon_cached(exe).map(
                             |raw| opentaskbar_ui::flyout::FlyoutIcon {
                                 width: raw.width,
                                 height: raw.height,
-                                bgra: raw.pixels.to_vec(),
+                                bgra: raw.pixels.clone(),
                             },
                         )
                     })
                 };
-                // Rank once using indices into the memory-sorted sample. The first
-                // eight rows also need CPU details even if outside the busiest eight.
+                // Rank once using indices into the memory-sorted sample; every
+                // process keeps its CPU share for the scrollable table.
                 processes.sort_by_key(|p| std::cmp::Reverse(p.bytes));
                 let ranked = baseline.lock().map_or_else(
                     |_| Vec::new(),
@@ -3114,14 +3452,40 @@ impl WidgetRuntime {
                         (process.name.clone(), icon(process), percent)
                     })
                     .collect::<Vec<_>>();
-                // Stored rows are the union of the heaviest (memory) and
-                // busiest (CPU) processes so the flyout table can sort by
-                // either column without a resample; the spec picks the top 8
-                // for the active sort. Icons are extracted only for these.
-                let top = process_row_indices(processes.len(), &ranked)
-                    .map(|(index, percent)| {
-                        let process = &processes[index];
-                        (process.name.clone(), icon(process), process.bytes, percent)
+                // Same ranking for the GPU column; idle processes are left out
+                // so the union stays bounded by the actually busy ones.
+                let mut gpu_ranked: Vec<(usize, f32)> = processes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, process)| {
+                        process
+                            .gpu_percent
+                            .filter(|percent| *percent > 0.0)
+                            .map(|percent| (index, percent))
+                    })
+                    .collect();
+                gpu_ranked.sort_unstable_by(|a, b| {
+                    b.1.total_cmp(&a.1)
+                        .then_with(|| processes[a.0].name.cmp(&processes[b.0].name))
+                });
+                // Every process is kept so the flyout table can scroll through
+                // the full list like Task Manager. Icons stay bounded to the
+                // union of the three rankings because the icon cache is small.
+                let cpu_percent: HashMap<usize, f32> = ranked.iter().copied().collect();
+                let icon_rows: HashSet<usize> =
+                    process_row_indices(processes.len(), &ranked, &gpu_ranked)
+                        .into_iter()
+                        .map(|(index, _)| index)
+                        .collect();
+                let top = processes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, process)| TopProcessRow {
+                        name: process.name.clone(),
+                        icon: icon_rows.contains(&index).then(|| icon(process)).flatten(),
+                        bytes: process.bytes,
+                        cpu_percent: cpu_percent.get(&index).copied(),
+                        gpu_percent: process.gpu_percent,
                     })
                     .collect();
                 if let Ok(mut guard) = shared.lock() {
@@ -3140,7 +3504,10 @@ impl WidgetRuntime {
     /// Explicit invalidation used by the Stats flyout open path and its Refresh button. Live
     /// ticks must never reset the cache - that used to spawn a new thread every second.
     pub fn invalidate_top_processes(&mut self) {
-        self.last_stats_top = None;
+        *self
+            .last_stats_top
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.sample_top_processes_async(Instant::now());
     }
 
@@ -3170,32 +3537,92 @@ impl WidgetRuntime {
     }
 }
 
+/// Union of the heaviest (memory order is the identity order of `processes`),
+/// busiest-CPU and busiest-GPU processes as `(index, CPU percent)` pairs. The
+/// GPU percent is read from the process itself when the row is built.
 fn process_row_indices(
     count: usize,
-    ranked: &[(usize, f32)],
-) -> impl Iterator<Item = (usize, Option<f32>)> {
+    cpu_ranked: &[(usize, f32)],
+    gpu_ranked: &[(usize, f32)],
+) -> Vec<(usize, Option<f32>)> {
     const LIMIT: usize = 8;
-    let mut memory = [None; LIMIT];
-    for &(index, percent) in ranked {
-        if index < LIMIT {
-            memory[index] = Some(percent);
+    let cpu_percent = |index: usize| {
+        cpu_ranked
+            .iter()
+            .find(|(ranked, _)| *ranked == index)
+            .map(|&(_, percent)| percent)
+    };
+    let mut seen = HashSet::with_capacity(LIMIT * 3);
+    let mut rows = Vec::with_capacity(LIMIT * 3);
+    for index in (0..count.min(LIMIT))
+        .chain(cpu_ranked.iter().take(LIMIT).map(|&(index, _)| index))
+        .chain(gpu_ranked.iter().take(LIMIT).map(|&(index, _)| index))
+    {
+        if index < count && seen.insert(index) {
+            rows.push((index, cpu_percent(index)));
         }
     }
-    memory.into_iter().take(count).enumerate().chain(
-        ranked
-            .iter()
-            .take(LIMIT)
-            .filter_map(|&(index, percent)| (index >= LIMIT).then_some((index, Some(percent)))),
-    )
+    rows
+}
+
+/// Window over which the first automatic poll of each network source is spread.
+const STARTUP_PHASE_WINDOW_MS: u64 = 30_000;
+
+/// Deterministic offset of `source` inside the startup window (FNV-1a of its id), so
+/// sources start in a stable but distinct order on every launch.
+#[must_use]
+fn startup_phase_offset_ms(source: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in source.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash % STARTUP_PHASE_WINDOW_MS
+}
+
+/// Whether `source`'s startup phase has elapsed; afterwards its normal interval applies.
+#[must_use]
+fn startup_phase_open(source: &str, elapsed: Duration) -> bool {
+    elapsed.as_millis() >= u128::from(startup_phase_offset_ms(source))
 }
 
 #[cfg(test)]
 mod release_tests {
     use super::*;
+    use crate::poll_deadlines::{PollDeadlines, PollSource};
 
     #[test]
-    fn process_rows_include_both_rankings_without_duplicates() {
-        let ranked = [
+    fn startup_phases_are_deterministic_and_spread_sources() {
+        // Same id, same offset; distinct sources differ.
+        assert_eq!(
+            startup_phase_offset_ms("email"),
+            startup_phase_offset_ms("email")
+        );
+        assert_ne!(
+            startup_phase_offset_ms("email"),
+            startup_phase_offset_ms("githubactivity")
+        );
+        for source in [
+            "email",
+            "currency",
+            "stockmarket",
+            "githubactivity",
+            "claude",
+        ] {
+            let offset = startup_phase_offset_ms(source);
+            assert!(offset < STARTUP_PHASE_WINDOW_MS);
+            // The phase opens exactly when its offset has elapsed.
+            assert!(
+                !startup_phase_open(source, Duration::from_millis(offset.saturating_sub(1)))
+                    || offset == 0
+            );
+            assert!(startup_phase_open(source, Duration::from_millis(offset)));
+        }
+    }
+
+    #[test]
+    fn process_rows_include_every_ranking_without_duplicates() {
+        let cpu = [
             (9, 90.),
             (0, 80.),
             (8, 70.),
@@ -3207,12 +3634,16 @@ mod release_tests {
             (6, 10.),
             (10, 5.),
         ];
-        let rows: Vec<_> = process_row_indices(11, &ranked).collect();
-        assert_eq!(rows.len(), 10);
+        let gpu = [(12, 95.), (9, 40.)];
+        let rows = process_row_indices(13, &cpu, &gpu);
+        assert_eq!(rows.len(), 11);
         assert_eq!(rows[6], (6, Some(10.)));
         assert_eq!(rows[7], (7, None));
-        assert_eq!(&rows[8..], &[(9, Some(90.)), (8, Some(70.))]);
-        assert_eq!(process_row_indices(2, &[]).count(), 2);
+        assert_eq!(&rows[8..10], &[(9, Some(90.)), (8, Some(70.))]);
+        // The GPU-busiest process is kept even though it is outside both
+        // other rankings, and the GPU-only duplicate of CPU-ranked 9 is not.
+        assert_eq!(rows[10], (12, None));
+        assert_eq!(process_row_indices(2, &[], &[]).len(), 2);
     }
 
     /// Runtime with the three cache-bearing widgets enabled and their caches seeded the way a
@@ -3235,13 +3666,46 @@ mod release_tests {
             *cached = Some((7, vec![("Mouse".to_owned(), 55)]));
         }
         if let Ok(mut top) = runtime.stats_top.lock() {
-            top.push(("OpenTaskBar".to_owned(), None, 1024, None));
+            top.push(TopProcessRow {
+                name: "OpenTaskBar".to_owned(),
+                bytes: 1024,
+                ..TopProcessRow::default()
+            });
         }
         runtime.cpu_pct = 42;
         runtime.net_down_history.push_back(1234);
         // First pass only records the enable mask; releasing starts with the next change.
         runtime.release_disabled_widget_state(&settings);
         (runtime, settings)
+    }
+
+    #[test]
+    fn deadline_sync_never_pushes_a_source_past_the_due_check() {
+        let mut runtime = WidgetRuntime::default();
+        let now = Instant::now();
+        runtime.poll_deadlines = PollDeadlines::all_due(now);
+        // A previous tick ran every source and armed its TTL deadline.
+        for source in PollSource::ALL {
+            let at = runtime.next_poll_deadline(source, now);
+            runtime.poll_deadlines.note(source, at);
+        }
+        // The widget timer fires at that deadline; the state-dependent sync
+        // runs before the due check and must not push the deadline out.
+        let fire = now + Duration::from_secs(2);
+        runtime.sync_poll_deadlines(fire);
+        let due = runtime.poll_deadlines.due(fire);
+        assert!(
+            due.contains(PollSource::Weather),
+            "weather polled at its deadline"
+        );
+        assert!(
+            due.contains(PollSource::Bluetooth),
+            "bluetooth polled at its deadline"
+        );
+        assert!(
+            due.contains(PollSource::Sensors),
+            "sensors polled at their deadline"
+        );
     }
 
     #[test]
@@ -3270,6 +3734,9 @@ mod release_tests {
             .insert("old".into(), Arc::default());
         runtime.weather_extra_retry.insert("old".into(), deadline);
         runtime.prayer_extra_retry.insert("old".into(), deadline);
+        // Removing extra locations is a settings reload: it forces one full poll
+        // instead of waiting for the 30 min weather retry deadline.
+        runtime.poll_now();
         runtime.tick(&settings);
         assert_eq!(runtime.weather_extra.lock().unwrap().len(), 0);
         assert_eq!(runtime.prayer_extra.lock().unwrap().len(), 0);
@@ -3407,6 +3874,22 @@ mod release_tests {
     }
 
     #[test]
+    fn runtime_lazy_initializes_stats_uptime() {
+        let runtime = WidgetRuntime::with_settings(&DockSettings::default());
+        assert_eq!(runtime.stats_uptime, "");
+    }
+
+    #[test]
+    fn update_system_uptime_string_reuses_unchanged_buffer() {
+        let mut buf = String::new();
+        assert!(telemetry::update_system_uptime_string(&mut buf));
+        assert_ne!(buf, "");
+        let cap = buf.capacity();
+        assert!(!telemetry::update_system_uptime_string(&mut buf));
+        assert_eq!(buf.capacity(), cap);
+    }
+
+    #[test]
     fn disabling_stats_releases_top_process_rows_and_meters() {
         let (mut runtime, mut settings) = seeded_runtime();
         let pending = Arc::clone(&runtime.stats_top);
@@ -3419,10 +3902,11 @@ mod release_tests {
             Some((Instant::now(), HashMap::from([("busy".into(), 42)])));
         settings.set_widget_enabled("stats", false);
         runtime.release_disabled_widget_state(&settings);
-        pending
-            .lock()
-            .unwrap()
-            .push(("late".into(), None, 128, None));
+        pending.lock().unwrap().push(TopProcessRow {
+            name: "late".into(),
+            bytes: 128,
+            ..TopProcessRow::default()
+        });
         assert_eq!(runtime.stats_top.lock().unwrap().len(), 0);
         assert_eq!(runtime.stats_top_cpu.lock().unwrap().len(), 0);
         assert!(runtime.stats_cpu_baseline.lock().unwrap().is_none());
@@ -3477,5 +3961,77 @@ mod release_tests {
             after_disable,
             WidgetRuntime::widget_toggles_fingerprint(&settings)
         );
+    }
+
+    #[test]
+    fn shared_poll_snapshot_samples_once_for_two_docks() {
+        let settings = DockSettings::default();
+        let mut first = WidgetRuntime::with_shared_telemetry(&settings);
+        let mut second = WidgetRuntime::with_shared_telemetry(&settings);
+        let shared = Arc::clone(&first.poll_snapshot);
+        let stamp = Instant::now();
+        let seeded = WidgetPollSnapshot::with_samples(
+            vec![telemetry::DriveSpace {
+                letter: 'Q',
+                free_gb: 3.0,
+                total_gb: 9.0,
+            }],
+            "ZZ".to_owned(),
+            stamp,
+        );
+        *shared.lock().unwrap() = seeded;
+
+        // Both docks poll inside the TTL: neither resamples, so the seeded reading survives.
+        first.refresh_poll_snapshot(true, true, stamp + Duration::from_millis(100));
+        second.refresh_poll_snapshot(true, true, stamp + Duration::from_millis(200));
+        let letters = |snapshot: &WidgetPollSnapshot| {
+            snapshot
+                .drives
+                .iter()
+                .map(|drive| drive.letter)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(letters(&first.poll_snapshot()), ['Q']);
+        assert_eq!(letters(&second.poll_snapshot()), ['Q']);
+        assert_eq!(second.poll_snapshot().keyboard_code, "ZZ");
+        assert_eq!(shared.lock().unwrap().sampled_at(), Some(stamp));
+
+        // A dock that needs neither input leaves the shared reading intact for the
+        // other dock: the hub is never demand-gated from one dock.
+        second.refresh_poll_snapshot(false, false, stamp + Duration::from_secs(5));
+        assert_eq!(letters(&shared.lock().unwrap()), ['Q']);
+        assert_eq!(letters(&second.poll_snapshot()), ['Q']);
+        assert_eq!(second.poll_snapshot().keyboard_code, "ZZ");
+    }
+
+    #[test]
+    fn shared_top_process_sweep_runs_once_for_two_docks() {
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("stats", true);
+        let mut first = WidgetRuntime::with_shared_telemetry(&settings);
+        let mut second = WidgetRuntime::with_shared_telemetry(&settings);
+        assert!(Arc::ptr_eq(&first.stats_top, &second.stats_top));
+
+        // A sweep claimed by one dock suppresses the other dock's sweep.
+        let stamp = Instant::now();
+        *first.last_stats_top.lock().unwrap() = Some(stamp);
+        first.stats_top_in_flight.store(true, Ordering::Release);
+        second.sample_top_processes_async(stamp + Duration::from_secs(120));
+        assert_eq!(*second.last_stats_top.lock().unwrap(), Some(stamp));
+        assert!(second.stats_top_in_flight.load(Ordering::Acquire));
+        first.stats_top_in_flight.store(false, Ordering::Release);
+
+        // Disabling Stats clears the shared slots in place instead of detaching second.
+        first.release_disabled_widget_state(&settings);
+        first.stats_top.lock().unwrap().push(TopProcessRow {
+            name: "late".to_owned(),
+            bytes: 1,
+            ..TopProcessRow::default()
+        });
+        settings.set_widget_enabled("stats", false);
+        first.release_disabled_widget_state(&settings);
+        assert!(first.stats_top.lock().unwrap().is_empty());
+        assert!(Arc::ptr_eq(&first.stats_top, &second.stats_top));
+        assert!(second.last_stats_top.lock().unwrap().is_none());
     }
 }

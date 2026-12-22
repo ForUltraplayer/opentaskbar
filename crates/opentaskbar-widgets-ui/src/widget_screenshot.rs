@@ -1,6 +1,7 @@
 //! Screenshot widget: direct instant screenshot (no Snipping Tool),
 //! native screen recording, and Windows area snipping.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -86,10 +87,10 @@ pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
     use crate::registry::{HardwareNeed, ShrinkPriority, WidgetDescriptor};
 
     WidgetDescriptor {
-        id: SCREENSHOT_WIDGET_ID,
-        name: "Screenshot",
-        name_key: "WidgetScreenshot",
-        category: "Productivity",
+        id: Cow::Borrowed(SCREENSHOT_WIDGET_ID),
+        name: Cow::Borrowed("Screenshot"),
+        name_key: Cow::Borrowed("WidgetScreenshot"),
+        category: Cow::Borrowed("Productivity"),
         width_dips: 104.0,
         catalog: true,
         dock_descriptor: true,
@@ -158,28 +159,22 @@ pub fn handle_screenshot_flyout_action(action_id: u32) -> bool {
 
 /// Captures the active monitor directly after a brief delay so the flyout is fully dismissed.
 pub fn spawn_instant_screenshot_capture() {
-    std::thread::Builder::new()
-        .name("otb-instant-screenshot".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_millis(120));
-            if let Err(err) = capture_instant_screenshot() {
-                opentaskbar_core::log::error(format!("Instant screenshot failed: {err}"));
-            }
-        })
-        .ok();
+    let _ = opentaskbar_core::threads::spawn_shared(|| {
+        std::thread::sleep(Duration::from_millis(120));
+        if let Err(err) = capture_instant_screenshot() {
+            opentaskbar_core::log::error(format!("Instant screenshot failed: {err}"));
+        }
+    });
 }
 
 /// Captures the active foreground window after a brief delay so the island/flyout settles.
 pub fn spawn_window_screenshot_capture() {
-    std::thread::Builder::new()
-        .name("otb-window-screenshot".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_millis(120));
-            if let Err(err) = capture_foreground_window_screenshot() {
-                opentaskbar_core::log::error(format!("Window screenshot failed: {err}"));
-            }
-        })
-        .ok();
+    let _ = opentaskbar_core::threads::spawn_shared(|| {
+        std::thread::sleep(Duration::from_millis(120));
+        if let Err(err) = capture_foreground_window_screenshot() {
+            opentaskbar_core::log::error(format!("Window screenshot failed: {err}"));
+        }
+    });
 }
 
 /// Captures the foreground window rectangle via GDI, copies to clipboard, and saves to `Pictures\Screenshots`.
@@ -214,15 +209,12 @@ pub fn capture_foreground_window_screenshot() -> Result<Option<PathBuf>, String>
 
 /// Triggers Windows native screen recording (`Win+Shift+R`) after flyout dismissal.
 pub fn spawn_screen_recording() {
-    std::thread::Builder::new()
-        .name("otb-screen-record".into())
-        .spawn(|| {
-            std::thread::sleep(Duration::from_millis(90));
-            if !launch_windows_screen_record() {
-                opentaskbar_core::log::error("Could not start Windows screen recording.");
-            }
-        })
-        .ok();
+    let _ = opentaskbar_core::threads::spawn_shared(|| {
+        std::thread::sleep(Duration::from_millis(90));
+        if !launch_windows_screen_record() {
+            opentaskbar_core::log::error("Could not start Windows screen recording.");
+        }
+    });
 }
 
 /// Sends `Win+Shift+R` via Win32 `SendInput` to open Windows' native screen recorder.

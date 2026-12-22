@@ -1,4 +1,5 @@
 use super::*;
+use opentaskbar_core::local_widget_data::load_from;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,6 +16,84 @@ fn temp_store_path() -> PathBuf {
 }
 
 #[test]
+fn prepared_load_publishes_once_and_never_replaces_newer_state() {
+    let path = temp_store_path();
+    let mut store = LocalWidgetStore::at(path.clone());
+    // The disk read is prepared without mutating the store.
+    let pending = store.prepare_load().expect("an unloaded store has a read");
+    assert!(store.data().is_none());
+    store.publish_load(pending);
+    assert!(store.data().is_some());
+    // Once loaded there is nothing left to read.
+    assert!(store.prepare_load().is_none());
+
+    // A read prepared before a write must not roll the store back to the
+    // on-disk snapshot when it is published afterwards.
+    let mut store = LocalWidgetStore::at(path.clone());
+    let stale = store.prepare_load().expect("unloaded store");
+    store
+        .transact(|data| {
+            data.add_note("Fresh".to_owned(), "Body".to_owned(), 1)?;
+            Ok(())
+        })
+        .expect("note should persist");
+    store.publish_load(stale);
+    let notes = store.data().expect("store stays loaded").notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].title, "Fresh");
+
+    drop(fs::remove_dir_all(
+        path.parent().expect("temporary directory"),
+    ));
+}
+
+#[test]
+fn runtime_store_loader_publishes_a_seeded_store_outside_the_lock() {
+    use crate::WidgetRuntime;
+    let path = temp_store_path();
+    let mut writer = LocalWidgetStore::at(path.clone());
+    writer.ensure_loaded();
+    writer
+        .transact(|data| {
+            data.add_note("Seeded".to_owned(), "Body".to_owned(), 1)?;
+            Ok(())
+        })
+        .expect("seed note");
+    let runtime = WidgetRuntime {
+        local_widget_store: std::sync::Mutex::new(LocalWidgetStore::at(path.clone())),
+        ..Default::default()
+    };
+    runtime.load_local_widget_store();
+    assert_eq!(
+        runtime
+            .local_widget_store
+            .lock()
+            .unwrap()
+            .data()
+            .expect("store loaded")
+            .notes()
+            .len(),
+        1
+    );
+    // Once loaded, another call neither re-reads nor replaces the state.
+    runtime.load_local_widget_store();
+    assert_eq!(
+        runtime
+            .local_widget_store
+            .lock()
+            .unwrap()
+            .data()
+            .unwrap()
+            .notes()
+            .len(),
+        1
+    );
+    drop(fs::remove_dir_all(
+        path.parent().expect("temporary directory"),
+    ));
+}
+
+#[test]
 fn quick_notes_and_todo_specs_show_empty_state_without_sample_records() {
     let path = temp_store_path();
     let mut store = LocalWidgetStore::at(path.clone());
@@ -26,12 +105,12 @@ fn quick_notes_and_todo_specs_show_empty_state_without_sample_records() {
         quick_notes
             .blocks
             .iter()
-            .any(|block| matches!(block, FlyoutBlock::Note(text) if text == &opentaskbar_core::i18n::t("QuickNotesEmpty")))
+            .any(|block| matches!(block, FlyoutBlock::Note(text) if text == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::QuickNotesEmpty)))
     );
     assert!(
         todo.blocks
             .iter()
-            .any(|block| matches!(block, FlyoutBlock::Note(text) if text == &opentaskbar_core::i18n::t("TodoEmpty")))
+            .any(|block| matches!(block, FlyoutBlock::Note(text) if text == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::TodoEmpty)))
     );
     assert!(
         !quick_notes
@@ -81,6 +160,34 @@ fn local_widget_store_publishes_only_after_persistent_write() {
     drop(fs::remove_dir_all(
         path.parent().expect("temporary directory"),
     ));
+}
+
+#[test]
+fn note_draft_save_debounces_on_idle_and_bounds_continuous_typing() {
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let mut save = NoteDraftSave::default();
+    assert!(!save.due(t0), "nothing pending");
+
+    save.mark_dirty(t0);
+    assert!(
+        !save.due(t0 + NoteDraftSave::IDLE / 2),
+        "a change right before the tick keeps the draft pending"
+    );
+    assert!(
+        save.due(t0 + NoteDraftSave::IDLE),
+        "an idle pause persists the draft"
+    );
+
+    // Continuous typing keeps pushing the idle check out, but the maximum
+    // delay still forces a periodic save so a long edit is never unbounded.
+    save.mark_dirty(t0 + Duration::from_millis(900));
+    assert!(!save.due(t0 + Duration::from_millis(1_100)));
+    assert!(save.due(t0 + NoteDraftSave::MAX_DELAY));
+
+    save.saved();
+    assert!(!save.due(t0 + NoteDraftSave::MAX_DELAY * 2));
 }
 
 #[test]
@@ -201,7 +308,7 @@ fn file_drop_specs_use_only_saved_references_and_enforce_configured_limits() {
     let empty = file_drop_spec(&store, &FileDropView::default(), true);
     assert!(empty.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::DropZone { label, .. } if label == &opentaskbar_core::i18n::t("FileDropDropOrChoose")
+        FlyoutBlock::DropZone { label, .. } if label == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::FileDropDropOrChoose)
     )));
     assert!(
         !empty
@@ -255,7 +362,7 @@ fn clipboard_history_requires_consent_and_filters_saved_entries() {
     assert!(paused.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Paragraph(text)
-            if text == &opentaskbar_core::i18n::t("ClipboardConsentQuestion")
+            if text == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::ClipboardConsentQuestion)
     )));
     assert!(paused.blocks.iter().any(|block| matches!(
         block,
@@ -306,7 +413,7 @@ fn clipboard_history_requires_consent_and_filters_saved_entries() {
     assert!(confirm.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text)
-            if text == &opentaskbar_core::i18n::t("ClipboardClearConfirm")
+            if text == opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::ClipboardClearConfirm)
     )));
     assert!(confirm.blocks.iter().any(|block| matches!(
         block,

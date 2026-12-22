@@ -11,7 +11,6 @@
 //! and exponential backoff.
 
 use crate::telemetry::*;
-use opentaskbar_platform::connectivity::SpawnInherited as _;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -522,14 +521,11 @@ pub fn format_market_volume_compact(volume_usd: f64) -> String {
 #[must_use]
 pub fn format_market_delta(change_pct: f64) -> String {
     if !change_pct.is_finite() || change_pct.abs() < 0.05 {
-        loc::t_fmt("Percent", &[&culture_number(0.0, 1)])
+        loc::t(loc::Key::Percent.args(&[&culture_number(0.0, 1)]))
     } else if change_pct > 0.0 {
-        loc::t_fmt(
-            "Percent",
-            &[&format!("+{}", culture_number(change_pct.abs(), 1))],
-        )
+        loc::t(loc::Key::Percent.args(&[&format!("+{}", culture_number(change_pct.abs(), 1))]))
     } else {
-        loc::t_fmt("Percent", &[&culture_number(change_pct, 1)])
+        loc::t(loc::Key::Percent.args(&[&culture_number(change_pct, 1)]))
     }
 }
 
@@ -741,9 +737,9 @@ where
     };
 
     let worker_cache = Arc::clone(cache);
-    let spawned = std::thread::Builder::new()
-        .name("opentaskbar-markets".to_owned())
-        .spawn_inherited(move || {
+    let spawned = spawn_named(
+        "opentaskbar-markets".to_owned(),
+        Box::new(move || {
             let headers = [("Accept", "application/json")];
             let mut rate_limited = false;
             let mut retry_after: Option<u32> = None;
@@ -768,18 +764,31 @@ where
                 .iter()
                 .any(|sym| market_fx_pair(sym).is_some());
             let fx = if needs_fx {
-                match winhttp_json("GET", ER_API_HOST, ER_API_USD_PATH, &headers, None) {
-                    Some((200, body, _)) => parse_er_api_fx(&body),
-                    Some((429, _, ra)) => {
-                        rate_limited = true;
-                        retry_after = retry_after.max(ra);
-                        None
+                if let Some(body) =
+                    crate::telemetry::currency::cached_open_er_body("USD", Instant::now())
+                {
+                    parse_er_api_fx(&body)
+                } else {
+                    match winhttp_json("GET", ER_API_HOST, ER_API_USD_PATH, &headers, None) {
+                        Some((200, body, _)) => {
+                            crate::telemetry::currency::publish_open_er_body(
+                                "USD",
+                                Instant::now(),
+                                &body,
+                            );
+                            parse_er_api_fx(&body)
+                        }
+                        Some((429, _, ra)) => {
+                            rate_limited = true;
+                            retry_after = retry_after.max(ra);
+                            None
+                        }
+                        Some((status, _, ra)) if is_retryable_status(status) => {
+                            retry_after = retry_after.max(ra);
+                            None
+                        }
+                        _ => None,
                     }
-                    Some((status, _, ra)) if is_retryable_status(status) => {
-                        retry_after = retry_after.max(ra);
-                        None
-                    }
-                    _ => None,
                 }
             } else {
                 None
@@ -800,8 +809,9 @@ where
                 );
             }
             on_complete();
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
 
     if !spawned
         && let Ok(mut guard) = cache.lock()

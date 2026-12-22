@@ -1,4 +1,4 @@
-use super::etw::{Direction, Transfer, add_transfer, parse_transfer};
+use super::etw::{Counters, Direction, EVENT_BUFFER, Transfer, add_transfer, parse_transfer};
 use super::*;
 
 fn traffic(pid: u32, received: u64, sent: u64) -> ProcessTraffic {
@@ -176,4 +176,34 @@ fn transfers_accumulate_per_process_and_direction() {
         },
     );
     assert_eq!(counters[&3].0, u64::MAX);
+}
+
+#[test]
+fn buffered_events_are_published_without_loss_or_double_count() {
+    let counters = Counters::default();
+    // Past the ring capacity, so the overflow path (direct lock) runs too.
+    let events = EVENT_BUFFER as u64 + 10;
+    for _ in 0..events {
+        counters.record(Transfer {
+            pid: 7,
+            direction: Direction::Received,
+            bytes: 3,
+        });
+        counters.record(Transfer {
+            pid: 7,
+            direction: Direction::Sent,
+            bytes: 2,
+        });
+    }
+    let published = counters.snapshot();
+    assert_eq!(
+        published,
+        [ProcessTraffic {
+            pid: 7,
+            received: 3 * events,
+            sent: 2 * events,
+        }]
+    );
+    // A second publish sees the same totals: draining is not double counting.
+    assert_eq!(counters.snapshot(), published);
 }

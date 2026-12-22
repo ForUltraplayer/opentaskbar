@@ -71,7 +71,7 @@ fn default_order_is_derived_from_the_registry_catalog() {
     let expected: Vec<&str> = registry::BUILTINS
         .iter()
         .filter(|widget| widget.catalog)
-        .map(|widget| widget.id)
+        .map(|widget| widget.id.as_ref())
         .collect();
     assert_eq!(DEFAULT_WIDGET_ORDER, expected.as_slice());
     assert_eq!(DEFAULT_WIDGET_ORDER.first(), Some(&"clock"));
@@ -406,7 +406,6 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("suspension.rs"),
         // Last: its unit tests would truncate the files after it.
         include_str!("card_kit.rs"),
-        include_str!("motion.rs"),
     );
     let code = src.split("#[cfg(test)]").next().unwrap_or(src);
     assert!(code.contains("open_widget_flyout_on_edge("));
@@ -425,7 +424,7 @@ fn island_flyouts_and_menus_open_below_the_island() {
 fn every_widget_has_an_expanded_detail_card() {
     for widget in registry::BUILTINS.iter().filter(|w| w.catalog) {
         assert!(
-            has_expandable_content(Some(widget.id)),
+            has_expandable_content(Some(widget.id.as_ref())),
             "{} must expand in the island",
             widget.id
         );
@@ -450,7 +449,7 @@ fn island_flyout_dispatch_matches_the_registry_for_all_builtins() {
         // Media intentionally has no flyout; the registry descriptor keeps its
         // catalog metadata, but `widget_has_flyout` gates it off globally.
         assert_eq!(
-            has_real_widget_flyout(widget.id),
+            has_real_widget_flyout(widget.id.as_ref()),
             widget.has_flyout && !widget.id.eq_ignore_ascii_case("media"),
             "{} island flyout gate must follow the registry",
             widget.id
@@ -971,9 +970,9 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     assert_eq!(audio_sys.sliders.len(), 1);
     assert_eq!(audio_sys.sliders[0].kind, SystemSlider::Volume);
 
-    let tile = |label: &str, on: bool| QuickTile {
+    let tile = |label: &'static str, on: bool| QuickTile {
         glyph: "",
-        label: label.into(),
+        label,
         on,
     };
     let quick_card = SystemCard::Quick(QuickCard {
@@ -981,9 +980,9 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
         bluetooth: tile("Bluetooth", true),
         night_light: tile("Night light", false),
         do_not_disturb: tile("Do not disturb", false),
-        brightness_label: "Brightness".into(),
+        brightness_label: "Brightness",
         brightness: Some(72),
-        opacity_label: "Opacity".into(),
+        opacity_label: "Opacity",
         opacity: 96,
     });
     let quick_layout = island_system_detail_layout(
@@ -2602,7 +2601,7 @@ fn island_media_clicks_hit_the_button_that_is_drawn() {
         VK_MEDIA_NEXT_TRACK,
     ];
     for (width, height) in [(200.0, 30.0), (240.0, 38.0), (360.0, 44.0)] {
-        let spans = island_media_button_spans(width, height);
+        let spans = crate::widgets::media_chip_controls(width, height, true).buttons;
         for (zone, (span, command)) in spans.into_iter().zip(commands).enumerate() {
             assert!(span.0 < span.1 && span.1 <= width);
             for x in [span.0 + 0.5, (span.0 + span.1) * 0.5, span.1 - 0.5] {
@@ -2664,7 +2663,11 @@ fn weather_cache_key_follows_the_forecast() {
         cache.forecast_hi_lo_c = vec![(Some(25.0), Some(15.0)); 3];
     }
     let mut model = build_detail_model(&mut runtime, "weather", &detail_inputs(&settings, None));
-    let key = |model: &DetailModel| model.cache_key("weather", 1.0, true, false, None, None, None);
+    let key = |model: &DetailModel| {
+        let mut out = String::new();
+        model.write_cache_key(&mut out, "weather", 1.0, true, false, None, None, None);
+        out
+    };
     let mut seen = vec![key(&model)];
     assert_eq!(seen[0], key(&model));
     type Change = fn(&mut crate::dock::dcomp::IslandWeatherForecastRow);
@@ -2683,6 +2686,26 @@ fn weather_cache_key_follows_the_forecast() {
         assert!(!seen.contains(&next), "stale key {next}");
         seen.push(next);
     }
+}
+
+#[test]
+fn detail_cache_key_reuses_the_caller_buffer() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    let model = build_detail_model(&mut runtime, "weather", &detail_inputs(&settings, None));
+    let write = |out: &mut String| {
+        model.write_cache_key(out, "weather", 1.0, true, false, None, None, None);
+    };
+    let mut out = String::new();
+    write(&mut out);
+    assert_ne!(out, "");
+    let expected = out.clone();
+    // Stale trailing content from a previous, longer key must be cleared.
+    out.push_str("|stale trailing content");
+    let capacity = out.capacity();
+    write(&mut out);
+    assert_eq!(out, expected);
+    assert_eq!(out.capacity(), capacity, "the second key reused the buffer");
 }
 
 #[test]
@@ -2725,46 +2748,6 @@ fn day_drawer_shows_the_newest_notes_and_says_when_more_exist() {
     assert_eq!(texts, ["note 4", "note 3", "note 2"]);
     assert!(heading.ends_with("3/4"), "{heading}");
     let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn dock_markets_card_uses_the_markets_cache_while_the_island_lists_stocks() {
-    let settings = DockSettings::default();
-    let mut runtime = WidgetRuntime::default();
-    let inputs = detail_inputs(&settings, None);
-    let dock = build_dock_detail_model(&mut runtime, "markets", &inputs);
-    let island = build_detail_model(&mut runtime, "markets", &inputs);
-    let tickers = |model: &DetailModel| -> Vec<String> {
-        let rows = model.quotes.as_ref().expect("quote list");
-        rows.iter().map(|row| row.ticker.clone()).collect()
-    };
-    assert!(tickers(&dock).iter().any(|ticker| ticker == "BTC"));
-    assert!(tickers(&island).iter().all(|ticker| ticker != "BTC"));
-}
-
-#[test]
-fn dock_card_backdrop_matches_the_page_and_respects_reduced_motion() {
-    use crate::widgets::media_ambient::AmbientRenderMode;
-    if win32::forced_colors_enabled() {
-        return;
-    }
-    let mut settings = DockSettings {
-        animations_enabled: true,
-        focus_mode: false,
-        ..DockSettings::default()
-    };
-    let mut runtime = WidgetRuntime::default();
-    let moving = card_backdrop(&mut runtime, "clock", &settings, true, true);
-    assert!(moving.palette.is_some());
-    assert!(matches!(moving.scene, Some(AtmosphereScene::Clock { .. })));
-    assert!(matches!(moving.mode, AmbientRenderMode::Animated { .. }));
-    for (animations, os_animations) in [(true, false), (false, true)] {
-        settings.animations_enabled = animations;
-        let still = card_backdrop(&mut runtime, "clock", &settings, true, os_animations);
-        assert!(matches!(still.mode, AmbientRenderMode::Static { .. }));
-    }
-    let plain = card_backdrop(&mut runtime, "gitstatus", &settings, true, true);
-    assert!(plain.palette.is_none() && plain.scene.is_none());
 }
 
 // Relocated from the settings suite (exercises dock-side island
@@ -3238,4 +3221,57 @@ mod suspension_state {
         assert!(discard_suspended_overlays(&mut active, &mut queue, None));
         assert!(queue.is_empty());
     }
+
+    #[test]
+    fn pausable_timers_are_unique_and_exclude_visibility() {
+        let mut seen = std::collections::HashSet::new();
+        for id in PAUSABLE_TIMERS {
+            assert_ne!(id, TIMER_VISIBILITY);
+            assert!(seen.insert(id), "duplicate timer id {id}");
+        }
+        assert_eq!(seen.len(), PAUSABLE_TIMERS.len());
+        for expected in [
+            TIMER_WIDGETS,
+            TIMER_ANIM,
+            TIMER_HIDE_ANIM,
+            TIMER_TRANSITION,
+            TIMER_WAVEFORM,
+            TIMER_ATMOSPHERE,
+            TIMER_HOVER_EXPAND,
+            TIMER_AUTO_CLOSE,
+            TIMER_OVERLAY,
+        ] {
+            assert!(seen.contains(&expected), "missing timer id {expected}");
+        }
+    }
+}
+
+#[test]
+fn visibility_tick_rests_at_the_normal_cadence() {
+    // On screen with nothing pending: the services fallbacks (HUD, toast,
+    // privacy dots) are only observed from this tick, so it keeps 400 ms
+    // instead of a slower idle tier that delayed them by up to a second.
+    assert_eq!(
+        visibility_tick_interval_ms(false, false, false),
+        VISIBILITY_INTERVAL_MS
+    );
+    assert_eq!(VISIBILITY_INTERVAL_MS, 400);
+    const { assert!(VISIBILITY_INTERVAL_MS > VISIBILITY_FAST_INTERVAL_MS) };
+}
+
+#[test]
+fn visibility_tick_stays_fast_while_pointer_or_activity_needs_it() {
+    // Pointer tracking (auto-hide / follow-mouse / edge reveal), an engaged
+    // pointer, expansion, overlay or a running animation keeps the fast cadence.
+    for (pointer_tracking, engaged, animating) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        assert_eq!(
+            visibility_tick_interval_ms(pointer_tracking, engaged, animating),
+            VISIBILITY_FAST_INTERVAL_MS
+        );
+    }
+    assert_eq!(VISIBILITY_FAST_INTERVAL_MS, 120);
 }

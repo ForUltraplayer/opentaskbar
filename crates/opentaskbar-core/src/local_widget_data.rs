@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -476,7 +477,9 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.notes.len() >= MAX_QUICK_NOTES {
             break;
         }
-        let Ok(note) = serde_json::from_value::<QuickNote>(item.clone()) else {
+        // Deserialize from the borrowed `Value` instead of cloning it: the
+        // parsed record owns its strings, the tree entry does not.
+        let Ok(note) = QuickNote::deserialize(item) else {
             continue;
         };
         if note.id == 0
@@ -504,7 +507,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.tasks.len() >= MAX_TODO_TASKS {
             break;
         }
-        let Ok(task) = serde_json::from_value::<TodoTask>(item.clone()) else {
+        let Ok(task) = TodoTask::deserialize(item) else {
             continue;
         };
         if task.id == 0 || !ids.insert(task.id) || validate_title(&task.title).is_err() {
@@ -518,7 +521,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.file_drop_entries.len() >= MAX_FILE_DROP_ITEMS {
             break;
         }
-        let Ok(entry) = serde_json::from_value::<FileDropEntry>(item.clone()) else {
+        let Ok(entry) = FileDropEntry::deserialize(item) else {
             continue;
         };
         if entry.id == 0 || !ids.insert(entry.id) || validate_file_path(&entry.path).is_err() {
@@ -532,7 +535,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.clipboard_history_entries.len() >= MAX_CLIPBOARD_HISTORY_ITEMS {
             break;
         }
-        let Ok(entry) = serde_json::from_value::<ClipboardHistoryEntry>(item.clone()) else {
+        let Ok(entry) = ClipboardHistoryEntry::deserialize(item) else {
             continue;
         };
         if entry.id == 0
@@ -549,7 +552,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
     if let Some(draft) = root
         .get("quick_note_draft")
         .filter(|draft| !draft.is_null())
-        .and_then(|draft| serde_json::from_value::<QuickNoteDraft>(draft.clone()).ok())
+        .and_then(|draft| QuickNoteDraft::deserialize(draft).ok())
         && draft.title.chars().count() <= MAX_TITLE_CHARS
         && draft.body.chars().count() <= MAX_NOTE_BODY_CHARS
         && draft
@@ -575,19 +578,120 @@ pub fn save_to(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     save_to_locked(path, data)
 }
 
-/// Loads the latest data, applies `edit`, and saves — all under the cross-process
+/// Identity of the on-disk widget data file.
+///
+/// A cached in-memory snapshot may only stand in for a re-read while this stamp
+/// still matches the file. Every save replaces the file, so a concurrent
+/// writer's transaction always changes it (length or timestamps, and on top of
+/// that the creation time on Windows / the inode on Unix, which stay distinct
+/// even when a filesystem's timestamp resolution is coarse).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataFileStamp {
+    /// No data file exists; the empty default is the on-disk state.
+    Missing,
+    /// The data file exists with this metadata.
+    Present {
+        len: u64,
+        modified: Option<SystemTime>,
+        #[cfg(windows)]
+        created: Option<SystemTime>,
+        #[cfg(unix)]
+        inode: u64,
+        #[cfg(unix)]
+        changed: (i64, i64),
+    },
+}
+
+impl DataFileStamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self::Present {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(windows)]
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+/// Current stamp of `path`; `Missing` is a normal state, not an error.
+fn data_file_stamp(path: &Path) -> io::Result<DataFileStamp> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(DataFileStamp::of(&metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DataFileStamp::Missing),
+        Err(error) => Err(error),
+    }
+}
+
+/// Loads the data file together with the stamp of the exact version that was read.
+///
+/// `None` means the file changed between the read and the stamp, so the snapshot
+/// cannot be trusted to match the file; the next transaction re-reads instead.
+pub fn load_with_stamp(path: &Path) -> io::Result<(LocalWidgetData, Option<DataFileStamp>)> {
+    let before = data_file_stamp(path)?;
+    let data = load_from(path)?;
+    let after = data_file_stamp(path)?;
+    Ok((data, (before == after).then_some(after)))
+}
+
+/// Loads the latest data, applies `edit`, and saves - all under the cross-process
 /// write lock. This is the lost-update-free counterpart to load-modify-save through a
 /// caller-held snapshot: a concurrent writer's records are re-read before the edit is
 /// applied, never overwritten by a stale copy.
+///
+/// `data`/`stamp` are the caller's cached snapshot and the stamp it was loaded or
+/// saved with. While the stamp matches the file under the lock the snapshot is
+/// edited in place instead of re-reading and re-parsing the whole file; any other
+/// writer's save changes the stamp and still forces a re-read first. Durability is
+/// unchanged: the edited snapshot is written to a temporary file, fsynced and
+/// atomically replaced before this returns. Transactions are deliberately not
+/// coalesced: callers publish their result only after this returns, so delaying the
+/// fsync would break "a committed transaction survives a crash".
 pub fn update_from<T>(
     path: &Path,
+    data: &mut LocalWidgetData,
+    stamp: &mut Option<DataFileStamp>,
     edit: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
 ) -> io::Result<T> {
     let _lock = crate::settings::lock_settings_write(path)?;
-    let mut data = load_from(path)?;
-    let result = edit(&mut data)?;
-    save_to_locked(path, &data)?;
+    let current = data_file_stamp(path)?;
+    if *stamp != Some(current) {
+        let loaded = load_from(path)?;
+        let after = data_file_stamp(path)?;
+        *data = loaded;
+        *stamp = (current == after).then_some(after);
+    }
+    let result = match edit(data) {
+        Ok(result) => result,
+        Err(error) => {
+            restore_snapshot(path, data, stamp);
+            return Err(error);
+        }
+    };
+    if let Err(error) = save_to_locked(path, data) {
+        restore_snapshot(path, data, stamp);
+        return Err(error);
+    }
+    *stamp = Some(data_file_stamp(path)?);
     Ok(result)
+}
+
+/// Replaces a snapshot an edit or save may have changed with the file's content.
+///
+/// The file is the authority. When it cannot be read, the cache is dropped so the
+/// next transaction re-reads (and fails safely) instead of persisting a
+/// half-applied edit.
+fn restore_snapshot(path: &Path, data: &mut LocalWidgetData, stamp: &mut Option<DataFileStamp>) {
+    *stamp = None;
+    if let Ok((fresh, fresh_stamp)) = load_with_stamp(path) {
+        *data = fresh;
+        *stamp = fresh_stamp;
+    }
 }
 
 fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {

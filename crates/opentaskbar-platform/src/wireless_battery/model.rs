@@ -402,7 +402,10 @@ pub const DEVPROP_TYPE_GUID: u32 = 0x0000_000D;
 pub const DEVPROP_TYPE_BOOLEAN: u32 = 0x0000_0011;
 pub const DEVPROP_TYPE_STRING: u32 = 0x0000_0012;
 pub const ERROR_IO_PENDING: u32 = 997;
+pub const ERROR_IO_INCOMPLETE: u32 = 996;
 pub const WAIT_OBJECT_0: u32 = 0;
+pub const WAIT_TIMEOUT: u32 = 258;
+pub const WAIT_FAILED: u32 = u32::MAX;
 pub const HIDP_STATUS_SUCCESS: i32 = 0x0011_0000;
 pub const HIDP_INPUT: u32 = 0;
 pub const HIDP_FEATURE: u32 = 2;
@@ -431,7 +434,15 @@ unsafe extern "system" {
         b_initial_state: i32,
         lp_name: *const u16,
     ) -> Handle;
+    pub fn SetEvent(handle: Handle) -> i32;
+    pub fn ResetEvent(handle: Handle) -> i32;
     pub fn WaitForSingleObject(handle: Handle, dw_milliseconds: u32) -> u32;
+    pub fn WaitForMultipleObjects(
+        n_count: u32,
+        lp_handles: *const Handle,
+        b_wait_all: i32,
+        dw_milliseconds: u32,
+    ) -> u32;
     pub fn CancelIoEx(handle: Handle, lp_overlapped: *const Overlapped) -> i32;
     pub fn GetOverlappedResult(
         handle: Handle,

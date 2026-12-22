@@ -118,12 +118,10 @@ mod dc_renderer {
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-        IDWriteTypography,
+        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_METRICS,
+        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC as WinHdc;
@@ -150,11 +148,17 @@ mod dc_renderer {
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum TextAlign {
+        /// Physical left edge, independent of the UI direction.
         Left,
         Center,
+        /// Physical right edge, independent of the UI direction.
         Right,
+        /// Inline start: left in LTR, right in RTL.
+        Start,
+        /// Inline end: right in LTR, left in RTL.
+        End,
     }
 
     impl TextAlign {
@@ -163,13 +167,46 @@ mod dc_renderer {
                 Self::Left => 0,
                 Self::Center => 1,
                 Self::Right => 2,
+                Self::Start => 3,
+                Self::End => 4,
+            }
+        }
+
+        /// DirectWrite alignment for this request in `direction`.
+        ///
+        /// `LEADING`/`TRAILING` follow the format's reading direction, so
+        /// `Start`/`End` map onto them directly while physical `Left`/`Right`
+        /// swap in RTL.
+        const fn dwrite(
+            self,
+            rtl: bool,
+        ) -> windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT {
+            use windows::Win32::Graphics::DirectWrite::{
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            };
+            match (self, rtl) {
+                (Self::Center, _) => DWRITE_TEXT_ALIGNMENT_CENTER,
+                (Self::Start, _) | (Self::Left, false) | (Self::Right, true) => {
+                    DWRITE_TEXT_ALIGNMENT_LEADING
+                }
+                (Self::End, _) | (Self::Right, false) | (Self::Left, true) => {
+                    DWRITE_TEXT_ALIGNMENT_TRAILING
+                }
             }
         }
     }
 
     static NEXT_TARGET_GEN: AtomicU64 = AtomicU64::new(1);
 
-    type FormatKey = (bool, u16, u16, u8, &'static str, &'static str);
+    type FormatKey = (
+        bool,
+        u16,
+        u16,
+        u8,
+        std::borrow::Cow<'static, str>,
+        &'static str,
+    );
 
     fn wide_text<'a>(text: &str, scratch: &'a mut [u16]) -> std::borrow::Cow<'a, [u16]> {
         // UTF-8 byte length bounds the number of UTF-16 code units.
@@ -305,9 +342,9 @@ mod dc_renderer {
             } else {
                 fonts::scaled_size(size_px).max(9.0)
             };
-            let family = match family_override {
-                Some(family) => family,
-                None if fluent => icons::icon_font_family(),
+            let family: std::borrow::Cow<'static, str> = match family_override {
+                Some(family) => std::borrow::Cow::Borrowed(family),
+                None if fluent => std::borrow::Cow::Borrowed(icons::icon_font_family()),
                 None => fonts::resolved_family(weight.0 as u16),
             };
             let locale = if fluent {
@@ -320,17 +357,18 @@ mod dc_renderer {
                 (eff_size * 2.0).round() as u16,
                 weight.0 as u16,
                 align.code(),
-                family,
+                family.clone(),
                 locale,
             );
             if let Some(fmt) = self.formats.get_mut(&key) {
                 return Some(fmt.clone());
             }
+            let rtl = opentaskbar_core::i18n::direction_for(locale).is_rtl();
             unsafe {
                 let fmt = self
                     .dwrite
                     .CreateTextFormat(
-                        &HSTRING::from(family),
+                        &HSTRING::from(family.as_ref()),
                         None,
                         weight,
                         DWRITE_FONT_STYLE_NORMAL,
@@ -339,10 +377,11 @@ mod dc_renderer {
                         &HSTRING::from(locale),
                     )
                     .ok()?;
-                let _ = fmt.SetTextAlignment(match align {
-                    TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                    TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                    TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                let _ = fmt.SetTextAlignment(align.dwrite(rtl));
+                let _ = fmt.SetReadingDirection(if rtl {
+                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+                } else {
+                    windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
                 });
                 let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -1101,11 +1140,11 @@ mod dc_renderer {
     /// Entry ceiling of the thread-local cover cache. The byte budget below is
     /// the primary bound; this only keeps thousands of tiny covers out of the map.
     const MAX_CACHED_COVERS: usize = 64;
-    /// Byte ceiling of the cover cache: generous enough that the visible rows of
-    /// an open music flyout never evict each other (the historic ceiling was 64
-    /// bitmaps with no byte bound at all), while a session of huge embedded art
-    /// cannot grow it without limit. Cleared entirely on flyout close.
-    const COVER_CACHE_LIMIT: usize = 32 * 1024 * 1024;
+    /// Byte ceiling of the cover cache: 12 MiB holds 12 full 512x512 (or 48 full
+    /// 256x256) album covers simultaneously so visible music flyout rows never
+    /// evict each other, while lowering peak transient cover RAM by 20 MiB from
+    /// the prior 32 MiB ceiling. Cleared entirely on flyout close.
+    const COVER_CACHE_LIMIT: usize = 12 * 1024 * 1024;
 
     /// Fast 64-bit content fingerprint for an icon BGRA buffer (`chunks_exact(8)`).
     fn bgra_content_hash(width: u32, height: u32, bgra: &[u8]) -> u64 {
@@ -1574,6 +1613,26 @@ mod dc_renderer {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn text_alignment_resolves_logical_edges_per_direction() {
+            use windows::Win32::Graphics::DirectWrite::{
+                DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            };
+            assert_eq!(TextAlign::Left.dwrite(false), DWRITE_TEXT_ALIGNMENT_LEADING);
+            assert_eq!(TextAlign::Left.dwrite(true), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            assert_eq!(
+                TextAlign::Right.dwrite(false),
+                DWRITE_TEXT_ALIGNMENT_TRAILING
+            );
+            assert_eq!(TextAlign::Right.dwrite(true), DWRITE_TEXT_ALIGNMENT_LEADING);
+            for rtl in [false, true] {
+                assert_eq!(TextAlign::Start.dwrite(rtl), DWRITE_TEXT_ALIGNMENT_LEADING);
+                assert_eq!(TextAlign::End.dwrite(rtl), DWRITE_TEXT_ALIGNMENT_TRAILING);
+                assert_eq!(TextAlign::Center.dwrite(rtl), DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        }
 
         #[test]
         fn short_and_long_labels_preserve_utf16_units() {

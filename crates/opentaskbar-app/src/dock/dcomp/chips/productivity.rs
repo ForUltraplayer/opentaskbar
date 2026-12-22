@@ -14,7 +14,6 @@ const NOTE_GLYPH: &str = "\u{E70B}";
 const CLIPBOARD_GLYPH: &str = "\u{E8C8}";
 const AWAKE_GLYPH: &str = "\u{EC32}";
 const CHECK_GLYPH: &str = "\u{E73E}";
-const MONO_FAMILY: &str = "Cascadia Mono";
 
 /// Theme colors shared by the compact capsules and expanded cards.
 struct Theme {
@@ -126,7 +125,7 @@ impl Painter<'_> {
     unsafe fn awake_status(&self, r: Rect, active: bool, ends: &str) -> Result<()> {
         let mut label = format!(
             "{}: {}",
-            loc::t("SleepComputer"),
+            loc::t(loc::Key::SleepComputer),
             loc::t(if active {
                 "AwakeSleepBlocked"
             } else {
@@ -165,34 +164,14 @@ impl Painter<'_> {
         )
     }
 
-    /// Single-line monospace format for code-like clips.
-    unsafe fn mono_format(&self, size: f32) -> Result<IDWriteTextFormat> {
-        // SAFETY: plain DirectWrite factory calls on the engine's shared factory.
-        unsafe {
-            let fmt = self.engine.dwrite_factory.CreateTextFormat(
-                &HSTRING::from(MONO_FAMILY),
-                None,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                design::fonts::scaled_size(size).min(size * 1.25),
-                &HSTRING::from(design::fonts::ui_locale().as_str()),
-            )?;
-            fmt.SetTextAlignment(
-                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
-            )?;
-            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-            fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let trimming = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            if let Ok(sign) = self.engine.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
-                let _ = fmt.SetTrimming(&raw const trimming, &sign);
-            }
-            Ok(fmt)
-        }
+    /// Single-line monospace format for code-like clips, reused from the engine cache.
+    fn mono_format(&self, size: f32) -> Result<IDWriteTextFormat> {
+        self.engine.cached_text_format_with_mono(
+            design::fonts::scaled_size(size).min(size * 1.25),
+            false,
+            true,
+            1,
+        )
     }
 
     /// Draws `text` inside `r` with tabular figures, trimmed with an ellipsis.
@@ -696,11 +675,14 @@ impl DcompEngine {
                     }
                 }
                 ProductivityChip::Notes { latest, count } => {
-                    let icon_l = pad;
-                    let text_l = icon_l + 22.0;
+                    let dir = opentaskbar_ui::direction::direction();
+                    let flip = |l: f32, r: f32| {
+                        opentaskbar_ui::direction::mirror_span(dir, 0.0, width, l, r)
+                    };
+                    let (gl, gr) = flip(pad, pad + 16.0);
                     p.glyph(
                         NOTE_GLYPH,
-                        (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                        (gl, cy - 9.0, gr, cy + 9.0),
                         14.5,
                         p.ink.warm,
                         0.96,
@@ -710,36 +692,39 @@ impl DcompEngine {
                     let badge_h = if compact { 18.0 } else { 20.0 };
                     let badge_w = (p.measure(&label, &badge_fmt) + 12.0).max(19.0);
                     let badge_r = width - pad;
-                    let badge = (
-                        badge_r - badge_w,
-                        cy - badge_h * 0.5,
-                        badge_r,
-                        cy + badge_h * 0.5,
-                    );
+                    let (bl, br) = flip(badge_r - badge_w, badge_r);
+                    let badge = (bl, cy - badge_h * 0.5, br, cy + badge_h * 0.5);
                     p.fill(badge, badge_h * 0.5, p.ink.wash(0.09))?;
                     let muted = p.solid(p.ink.secondary, 0.95)?;
                     p.text(&label, &badge_fmt, badge, &muted)?;
+                    let text_l = pad + 22.0;
+                    let (tl, tr) = flip(text_l, (badge_r - badge_w - 7.0).max(text_l + 12.0));
                     p.text(
                         latest,
                         &p.format(12.5, false, 1)?,
-                        (text_l, 0.0, (badge.0 - 7.0).max(text_l + 12.0), height),
+                        (tl, 0.0, tr, height),
                         &primary(0.98)?,
                     )?;
                 }
                 ProductivityChip::Clipboard { latest } => {
-                    let icon_l = pad;
-                    let text_l = icon_l + 22.0;
+                    let dir = opentaskbar_ui::direction::direction();
+                    let flip = |l: f32, r: f32| {
+                        opentaskbar_ui::direction::mirror_span(dir, 0.0, width, l, r)
+                    };
+                    let (gl, gr) = flip(pad, pad + 16.0);
                     p.glyph(
                         CLIPBOARD_GLYPH,
-                        (icon_l, cy - 9.0, icon_l + 16.0, cy + 9.0),
+                        (gl, cy - 9.0, gr, cy + 9.0),
                         14.5,
                         p.ink.secondary,
                         0.96,
                     )?;
+                    let text_l = pad + 22.0;
+                    let (tl, tr) = flip(text_l, (width - pad).max(text_l + 12.0));
                     p.text(
                         latest,
                         &p.mono_format(11.5)?,
-                        (text_l, 0.0, (width - pad).max(text_l + 12.0), height),
+                        (tl, 0.0, tr, height),
                         &primary(0.98)?,
                     )?;
                 }
@@ -958,18 +943,14 @@ impl DcompEngine {
                         } else {
                             p.measure(&note.meta, &meta_fmt) + 12.0
                         };
-                        p.text(
-                            &note.text,
-                            &body,
-                            (r.0 + 8.0, r.1, r.2 - 8.0 - meta_w, r.3),
-                            &primary,
-                        )?;
-                        p.text(
-                            &note.meta,
-                            &meta_fmt,
-                            (r.2 - 8.0 - meta_w, r.1, r.2 - 8.0, r.3),
-                            &muted,
-                        )?;
+                        let dir = opentaskbar_ui::direction::direction();
+                        let span = |l: f32, r_end: f32| {
+                            opentaskbar_ui::direction::mirror_span(dir, r.0, r.2, l, r_end)
+                        };
+                        let (tl, tr) = span(r.0 + 8.0, r.2 - 8.0 - meta_w);
+                        p.text(&note.text, &body, (tl, r.1, tr, r.3), &primary)?;
+                        let (ml, mr) = span(r.2 - 8.0 - meta_w, r.2 - 8.0);
+                        p.text(&note.meta, &meta_fmt, (ml, r.1, mr, r.3), &muted)?;
                     }
                     if notes.is_empty() {
                         p.text(empty, &body, local(layout.headline), &muted)?;
@@ -986,18 +967,28 @@ impl DcompEngine {
                         let label_fmt = p.format(12.0, true, 0)?;
                         let label = format!("{submit} \u{21B5}");
                         let send_w = p.measure(&label, &label_fmt) + 22.0;
-                        let send = (r.2 - 6.0 - send_w, r.1 + 6.0, r.2 - 6.0, r.3 - 6.0);
+                        let dir = opentaskbar_ui::direction::direction();
+                        let (sl, sr) = opentaskbar_ui::direction::mirror_span(
+                            dir,
+                            r.0,
+                            r.2,
+                            r.2 - 6.0 - send_w,
+                            r.2 - 6.0,
+                        );
+                        let send = (sl, r.1 + 6.0, sr, r.3 - 6.0);
                         let accent = p.ink.accent;
                         let alpha = if pressed == Some(index) { 0.82 } else { 1.0 };
                         p.fill(send, 8.0, color_rgba(accent.0, accent.1, accent.2, alpha))?;
                         let white = p.solid((0xff, 0xff, 0xff), 1.0)?;
                         p.text(&label, &label_fmt, send, &white)?;
-                        p.text(
-                            placeholder,
-                            &body,
-                            (r.0 + 12.0, r.1, send.0 - 8.0, r.3),
-                            &muted,
-                        )?;
+                        let (pl, pr) = opentaskbar_ui::direction::mirror_span(
+                            dir,
+                            r.0,
+                            r.2,
+                            r.0 + 12.0,
+                            r.2 - 6.0 - send_w - 8.0,
+                        );
+                        p.text(placeholder, &body, (pl, r.1, pr, r.3), &muted)?;
                     }
                 }
                 ProductivityDetail::Clipboard {

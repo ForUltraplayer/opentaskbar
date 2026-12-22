@@ -966,13 +966,12 @@ impl PreviewPopup {
         set_dwm_u32(self.hwnd, DWMWA_BORDER_COLOR, gdi_rgb(pal.border_rgb));
         // Resolve the DPI of the monitor the cards will appear on *before* sizing
         // them: the popup HWND may still sit on another display from its last show.
-        let (work, monitor_dpi) =
-            crate::ui::flyout::monitor_work_area_at(anchor_center_x_px, anchor_bottom_y_px);
-        self.dpi = monitor_dpi
-            .filter(|d| d.is_finite() && *d > 0.0)
-            .unwrap_or_else(|| win32::dpi_scale(self.hwnd as usize))
-            .max(0.5);
-        let dpi = self.dpi;
+        let (work, dpi) = crate::ui::flyout::monitor_work_area_and_dpi(
+            anchor_center_x_px,
+            anchor_bottom_y_px,
+            || win32::dpi_scale(self.hwnd as usize),
+        );
+        self.dpi = dpi;
 
         let header_h = (HEADER_H_DIPS * dpi).round() as i32;
         let gap = (CARD_GAP_DIPS * dpi).round() as i32;
@@ -1025,8 +1024,10 @@ impl PreviewPopup {
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
 
+        let dir = opentaskbar_ui::direction::direction();
         for (i, item) in items.iter().take(count).enumerate() {
-            let left = pad + (i as i32) * (card_w + gap);
+            let vis_i = opentaskbar_ui::direction::grid_col(dir, i, count);
+            let left = pad + (vis_i as i32) * (card_w + gap);
             let top = pad;
             let card_rect = RECT {
                 left,
@@ -1034,8 +1035,15 @@ impl PreviewPopup {
                 right: left + card_w,
                 bottom: top + card_h,
             };
-            let close_right = (card_rect.right - inner_pad).max(card_rect.left);
-            let close_left = (close_right - close_sz).max(card_rect.left);
+            let base_close_right = (card_rect.right - inner_pad).max(card_rect.left);
+            let base_close_left = (base_close_right - close_sz).max(card_rect.left);
+            let (close_left, close_right) = opentaskbar_ui::direction::mirror_span_i32(
+                dir,
+                card_rect.left,
+                card_rect.right,
+                base_close_left,
+                base_close_right,
+            );
             let close_rect = RECT {
                 left: close_left,
                 top: card_rect.top + (header_h - close_sz) / 2,
@@ -1159,7 +1167,9 @@ impl PreviewPopup {
 
                     if card.thumb == 0 {
                         d2d.draw_text(
-                            &opentaskbar_core::i18n::t("PreviewUnavailable"),
+                            opentaskbar_core::i18n::t(
+                                opentaskbar_core::i18n::Key::PreviewUnavailable,
+                            ),
                             d2d_rect(
                                 card.card_rect.left as f32 + inner_pad,
                                 card.card_rect.top as f32 + header_h,
@@ -1176,17 +1186,29 @@ impl PreviewPopup {
 
                     // Window title.
                     if !card.item.title.is_empty() {
+                        let (title_left, title_right) =
+                            if opentaskbar_ui::direction::direction().is_rtl() {
+                                (
+                                    card.close_rect.right as f32 + 4.0 * dpi,
+                                    card.card_rect.right as f32 - inner_pad,
+                                )
+                            } else {
+                                (
+                                    card.card_rect.left as f32 + inner_pad,
+                                    card.close_rect.left as f32 - 4.0 * dpi,
+                                )
+                            };
                         d2d.draw_text(
                             &card.item.title,
                             d2d_rect(
-                                card.card_rect.left as f32 + inner_pad,
+                                title_left,
                                 card.card_rect.top as f32,
-                                card.close_rect.left as f32 - 4.0 * dpi,
+                                title_right,
                                 card.card_rect.top as f32 + header_h,
                             ),
                             12.0 * dpi,
                             DWRITE_FONT_WEIGHT_MEDIUM,
-                            TextAlign::Left,
+                            TextAlign::Start,
                             d2d_rgba(pal.text_primary, 1.0),
                             false,
                         );
@@ -1347,12 +1369,13 @@ impl PreviewPopup {
             // Some windows expose a standard accessibility close action even
             // when posting WM_CLOSE fails. Keep provider calls off the UI thread.
             if target.is_current() {
-                let error_message = opentaskbar_core::i18n::t("ErrorAppGracefulClose");
+                let error_message =
+                    opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::ErrorAppGracefulClose);
                 if let Err(error) = std::thread::Builder::new()
                     .name("preview-window-close".into())
                     .spawn(move || {
                         if !close_window_via_uia(target.hwnd, target.pid) && target.is_current() {
-                            super::tray::show_action_error(0, &error_message);
+                            super::tray::show_action_error(0, error_message);
                         }
                     })
                 {
@@ -1361,7 +1384,9 @@ impl PreviewPopup {
                     ));
                     super::tray::show_action_error(
                         0,
-                        &opentaskbar_core::i18n::t("ErrorAppGracefulClose"),
+                        opentaskbar_core::i18n::t(
+                            opentaskbar_core::i18n::Key::ErrorAppGracefulClose,
+                        ),
                     );
                 }
             }

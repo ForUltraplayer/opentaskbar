@@ -34,18 +34,6 @@ const HIDPP_ERR_OUT_OF_RANGE: u8 = 0x04;
 const HIDPP_ERR_UNKNOWN_DEVICE: u8 = 0x08;
 const HIDPP_ERR_RESOURCE_OFFLINE: u8 = 0x09;
 
-const WAIT_TIMEOUT: u32 = 0x0000_0102;
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn WaitForMultipleObjects(
-        n_count: u32,
-        lp_handles: *const Handle,
-        b_wait_all: i32,
-        dw_milliseconds: u32,
-    ) -> u32;
-}
-
 /// Solaar 13-point Li-ion discharge voltage curve (`mV`, `%`), descending by voltage.
 pub const LOGITECH_VOLTAGE_TABLE: [(i32, i32); 13] = [
     (4186, 100),
@@ -421,21 +409,10 @@ pub fn hidpp_parse_device_type(
 // UAF-safe dual-handle overlapped I/O (Bug L1)
 // ---------------------------------------------------------------------------
 
-struct OverlappedReadOp {
-    overlapped: Overlapped,
-    buffer: Box<[u8]>,
-    event: Handle,
-}
-
-impl Drop for OverlappedReadOp {
-    fn drop(&mut self) {
-        // SAFETY: `event` was created by `start_pending_read` and belongs solely to this op.
-        unsafe { CloseHandle(self.event) };
-    }
-}
+type OverlappedReadOp = PendingIoOperation;
 
 struct PendingSlot {
-    handle: Handle,
+    handle: OwnedHandle,
     len: usize,
     op: Option<Box<OverlappedReadOp>>,
     rearms: u8,
@@ -447,23 +424,14 @@ enum StartReadResult {
     Failed,
 }
 
-fn start_pending_read(handle: Handle, length: usize) -> StartReadResult {
-    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-    if invalid(event) {
+fn start_pending_read(handle: &OwnedHandle, length: usize) -> StartReadResult {
+    let Some(mut op) = new_pending_io_operation(handle, length) else {
         return StartReadResult::Failed;
-    }
-    // SAFETY: zero-initialized Overlapped with a valid manual-reset event handle.
-    let mut overlapped: Overlapped = unsafe { std::mem::zeroed() };
-    overlapped.h_event = event;
-    let mut op = Box::new(OverlappedReadOp {
-        overlapped,
-        buffer: vec![0u8; length].into_boxed_slice(),
-        event,
-    });
+    };
     let ptr = op.buffer.as_mut_ptr();
     let ok = unsafe {
         ReadFile(
-            handle,
+            handle.raw(),
             ptr,
             length as u32,
             std::ptr::null_mut(),
@@ -472,11 +440,20 @@ fn start_pending_read(handle: Handle, length: usize) -> StartReadResult {
     } != 0;
     if ok {
         let mut transferred = 0u32;
-        if unsafe { GetOverlappedResult(handle, &raw const op.overlapped, &raw mut transferred, 0) }
-            != 0
-        {
+        let completed = unsafe {
+            GetOverlappedResult(
+                handle.raw(),
+                &raw const op.overlapped,
+                &raw mut transferred,
+                0,
+            )
+        } != 0;
+        if completed {
             let count = (transferred as usize).min(length);
             return StartReadResult::Ready(op.buffer[..count].to_vec());
+        }
+        if unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+            PendingIoReaper::enqueue(op);
         }
         return StartReadResult::Failed;
     }
@@ -487,18 +464,28 @@ fn start_pending_read(handle: Handle, length: usize) -> StartReadResult {
     }
 }
 
-fn cancel_and_drain(handle: Handle, op: Box<OverlappedReadOp>) {
-    let _ = unsafe { CancelIoEx(handle, &raw const op.overlapped) };
+fn cancel_and_drain(handle: &OwnedHandle, op: Box<OverlappedReadOp>) {
+    let _ = unsafe { CancelIoEx(handle.raw(), &raw const op.overlapped) };
     let drained = unsafe { WaitForSingleObject(op.event, 250) } == WAIT_OBJECT_0;
     if drained {
         let mut transferred = 0u32;
-        let _ = unsafe {
-            GetOverlappedResult(handle, &raw const op.overlapped, &raw mut transferred, 0)
-        };
-        drop(op);
+        let completed = unsafe {
+            GetOverlappedResult(
+                handle.raw(),
+                &raw const op.overlapped,
+                &raw mut transferred,
+                0,
+            )
+        } != 0;
+        if !completed && unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+            PendingIoReaper::enqueue(op);
+        } else {
+            drop(op);
+        }
     } else {
-        // IRP never signalled; leak the heap box so the kernel cannot touch freed memory.
-        let _ = Box::leak(op);
+        // Cancellation is not a completion guarantee. Keep the complete
+        // operation alive until the kernel reports a terminal result.
+        PendingIoReaper::enqueue(op);
     }
 }
 
@@ -564,7 +551,7 @@ impl HidppIo for DualHidppChannel {
         let mut slots = Vec::with_capacity(2);
         if let Some(long) = &self.long {
             slots.push(PendingSlot {
-                handle: long.handle.raw(),
+                handle: long.handle.clone(),
                 len: HIDPP_LONG_LEN,
                 op: None,
                 rearms: 0,
@@ -572,7 +559,7 @@ impl HidppIo for DualHidppChannel {
         }
         if let Some(short) = &self.short {
             slots.push(PendingSlot {
-                handle: short.handle.raw(),
+                handle: short.handle.clone(),
                 len: HIDPP_SHORT_LEN,
                 op: None,
                 rearms: 0,
@@ -585,7 +572,7 @@ impl HidppIo for DualHidppChannel {
             for slot in &mut slots {
                 while slot.op.is_none() && slot.rearms < 16 {
                     slot.rearms += 1;
-                    match start_pending_read(slot.handle, slot.len) {
+                    match start_pending_read(&slot.handle, slot.len) {
                         StartReadResult::Ready(pkt) => {
                             if validator(&pkt) {
                                 matched = Some(pkt);
@@ -635,7 +622,7 @@ impl HidppIo for DualHidppChannel {
                 let mut transferred = 0u32;
                 let ok = unsafe {
                     GetOverlappedResult(
-                        slot.handle,
+                        slot.handle.raw(),
                         &raw const op.overlapped,
                         &raw mut transferred,
                         0,
@@ -648,13 +635,19 @@ impl HidppIo for DualHidppChannel {
                         matched = Some(pkt);
                         break 'outer;
                     }
+                } else if unsafe { GetLastError() } == ERROR_IO_INCOMPLETE {
+                    // A signalled event should normally be terminal, but do
+                    // not drop the operation if the kernel still reports it
+                    // incomplete. The shared reaper owns it until terminal.
+                    PendingIoReaper::enqueue(op);
+                    slot.rearms = 16;
                 }
             }
         }
 
         for slot in slots {
             if let Some(op) = slot.op {
-                cancel_and_drain(slot.handle, op);
+                cancel_and_drain(&slot.handle, op);
             }
         }
         matched
