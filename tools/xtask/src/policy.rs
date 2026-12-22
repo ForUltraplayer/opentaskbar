@@ -110,6 +110,39 @@ fn check_source_rules(sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
     }
 }
 
+/// Settings controls and the group editor resolve colours through their theme.
+/// Palette construction and theme editing remain outside this presentation check.
+fn check_settings_colors(root: &Path, errors: &mut Vec<String>) {
+    let settings = root.join("crates/opentaskbar-settings/src");
+    let mut files = Vec::new();
+    for directory in ["components", "group_editor"] {
+        crate::sources::rust_files(&settings.join(directory), &mut files, errors);
+    }
+    for file in files {
+        let source = match fs::read_to_string(&file) {
+            Ok(source) => source,
+            Err(error) => {
+                errors.push(format!("Cannot read {}: {error}", file.display()));
+                continue;
+            }
+        };
+        for (index, line) in source.lines().enumerate() {
+            if has_literal_ui_color(line) {
+                errors.push(format!(
+                    "{}:{}: use a theme role for UI colours",
+                    file.display(),
+                    index + 1
+                ));
+            }
+        }
+    }
+}
+
+fn has_literal_ui_color(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//") && (line.contains("rgba(0x") || line.contains("rgb(0x"))
+}
+
 /// Shell-interception primitives that Microsoft Store builds must not contain.
 const STORE_FORBIDDEN_TRAY_APIS: [&str; 6] = [
     "ChangeWindowMessageFilterEx",
@@ -659,6 +692,7 @@ pub(crate) fn run_with_sources(
     let root = repo_root();
     check_flags(&root, &mut errors)?;
     check_source_rules(sources, &mut errors);
+    check_settings_colors(&root, &mut errors);
     check_store_tray_isolation(&root, &mut errors)?;
     let (lifecycle_gates, pending_approval_gates) =
         check_feature_parity(&root, sources, &mut errors);
@@ -666,7 +700,7 @@ pub(crate) fn run_with_sources(
     crate::notice::check(&root, &mut errors);
     if errors.is_empty() {
         Ok(format!(
-            "Policy gate OK: flag assets, logging, path contract and Store tray isolation; \
+            "Policy gate OK: flag assets, logging, path contract, Settings colours and Store tray isolation; \
              feature parity gate OK ({lifecycle_gates} lifecycle-differentiated gates, \
              {pending_approval_gates} PENDING_APPROVAL blockers tracked, none approved); \
              store compliance gate OK (manifest, licenses, privacy, inventories); \
@@ -680,6 +714,14 @@ pub(crate) fn run_with_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_color_rule_distinguishes_theme_roles_and_comments() {
+        assert!(has_literal_ui_color(".bg(rgba(0x1234_56ff))"));
+        assert!(has_literal_ui_color(".text_color(rgb(0x123456))"));
+        assert!(!has_literal_ui_color(".bg(rgba(theme.surface))"));
+        assert!(!has_literal_ui_color("// Example: rgba(0x123456ff)"));
+    }
 
     #[test]
     fn captured_sources_are_checked_and_test_directories_are_excluded_from_parity() {
