@@ -1899,13 +1899,6 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                         );
                     }
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                    opentaskbar_core::log::result(
-                        "WinKeyStartToggle",
-                        "swallowed-keyup",
-                        posted,
-                        posted,
-                        &[("monitor", format!("{:#x}", buffered.monitor))],
-                    );
                     return 1;
                 }
                 WinTapAction::PassUpAfterInject => {
@@ -1922,7 +1915,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     // *after* the up (SendInput never intersperses pending
                     // input) and strand Win logically down. Replay a complete
                     // tap instead and own the physical up.
-                    opentaskbar_core::log::info(
+                    opentaskbar_core::log::debug(
                         "Win tap debounce rejected; replaying a complete synthetic tap.",
                     );
                     inject_win_tap(buffered.vk_code as u16);
