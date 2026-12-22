@@ -7,6 +7,7 @@ use opentaskbar_core::settings::{
     AutoHideMode, DISPLAY_DOCK_SCALE_RANGE, DockEdge, DockHeightMode, DockShellStyle,
     DockWidthMode, MonitorDockMode, SurfaceBackground,
 };
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{
     Button, ButtonSize, ButtonVariant as PlainButtonVariant, Card, Orientation, SegmentedControl,
     Separator,
@@ -86,7 +87,7 @@ pub(crate) fn island_presets(
         theme.tokens.spacing_unit = 3.0;
         theme.tokens.radius_sm = CONTROL_RADIUS;
         theme.tokens.radius_md = CONTROL_RADIUS + 2.0;
-        theme.tokens.typography.size_base = fonts::scaled_size(12.0);
+        theme.tokens.typography.size_base = fonts::scaled_role_size(TypeRole::Caption);
         theme.colors.surface = paint(t.accent);
         theme.colors.foreground = paint(t.accent_fg);
         let ring = if t.focus_visible {
@@ -159,7 +160,7 @@ pub(crate) fn island_presets(
                     .h_auto()
                     .px(9.0)
                     .py(6.0)
-                    .font_size(fonts::scaled_size(12.0))
+                    .font_size(fonts::scaled_role_size(TypeRole::Caption))
                     .border_width(0.0),
             )
             .disabled(!enabled)
@@ -1609,7 +1610,7 @@ impl SettingsView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                             .text_color(rgba(t.text_secondary))
                             .child(if single_monitor {
                                 loc::t(loc::Key::DisplaySingleMonitorHint)
@@ -1769,7 +1770,7 @@ impl SettingsView {
                         .w_full()
                         .px(px(ROW_INSET))
                         .py(px(10.0))
-                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t(
                             loc::Key::DisplayDisconnectedNote.arg(&disconnected_name),
@@ -2183,7 +2184,7 @@ impl SettingsView {
                             .px(px(10.0))
                             .py(px(5.0))
                             .rounded(px(CONTROL_RADIUS))
-                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
                             .font_weight(if active {
                                 gpui::FontWeight::SEMIBOLD
                             } else {
