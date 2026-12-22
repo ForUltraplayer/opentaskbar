@@ -5271,6 +5271,23 @@ fn custom_magnification_overrides_the_preset_and_may_exceed_it() {
 }
 
 #[test]
+fn extreme_magnify_size_values_stay_in_range() {
+    let settings = DockSettings::default();
+    for percent in [i32::MIN, -100, 0, 100, 101, 200, i32::MAX] {
+        let animations = IconAnimationSettings {
+            magnify_size: Some(percent),
+            ..IconAnimationSettings::default()
+        };
+        let peak = profile_peak_with_animations(&settings, &animations);
+        assert!(peak.is_finite(), "{percent} -> {peak}");
+        assert!(
+            (0.0..=(MAX_FISHEYE_SCALE - 1.0)).contains(&peak),
+            "{percent} -> {peak}"
+        );
+    }
+}
+
+#[test]
 fn animation_edits_apply_live_and_survive_the_settings_file() {
     use opentaskbar_core::settings::{VanishEffect, load_from, save_to};
 
