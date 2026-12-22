@@ -17,6 +17,7 @@
 )]
 
 use opentaskbar_design::d2d::d2d_color_channels as rgba_f;
+use opentaskbar_design::tokens::TypeRole;
 use opentaskbar_platform::win32_helpers::{pt_in_rect, set_dwm_u32, set_window_long_ptr};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
