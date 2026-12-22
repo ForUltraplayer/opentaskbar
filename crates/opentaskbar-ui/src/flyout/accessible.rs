@@ -4,7 +4,10 @@
 //! cells, header and button actions, app-group tiles and title, folder-stack
 //! rows) get a real `BUTTON` child window carrying that name, so assistive
 //! technology sees a named, invokable control at the right place. Tray list
-//! rows (`AppRow`) still get no element. The children paint nothing and are
+//! exposes named children for `tray` (including `AppRow` entries and their
+//! pin/stop/close actions), `screen_time_panel`, `power_mode_panel`,
+//! `wireless_battery_panel`, `stack:*`, `AppTileGrid`, and `EditableTitle`.
+//! The children paint nothing and are
 //! transparent to hit-testing: the flyout keeps all drawing, pointer and
 //! keyboard handling.
 use super::model::{FlyoutTargetKey, flyout_target_id, flyout_target_key};
@@ -178,14 +181,14 @@ fn tray_row_accessible_name(spec: &FlyoutSpec, id: u32) -> Option<Cow<'_, str>> 
         }
         let key = if *pin_id == id {
             Some(if *pinned {
-                "UnpinTrayIcon"
+                loc::Key::UnpinTrayIcon
             } else {
-                "PinTrayIcon"
+                loc::Key::PinTrayIcon
             })
         } else if *stop_id == Some(id) {
-            Some("Terminate")
+            Some(loc::Key::Terminate)
         } else if *close_id == Some(id) {
-            Some("CloseWindow")
+            Some(loc::Key::CloseWindow)
         } else {
             None
         };

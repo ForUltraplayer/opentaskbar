@@ -245,8 +245,8 @@ impl DcompEngine {
         // when the UI font, scale or language direction changes.
         let shared = shared_text()?;
         let dwrite_factory = shared.factory.clone();
-        let tooltip_format = shared.tooltip.clone();
-        let fallback_format = shared.fallback.clone();
+        let tooltip_format = RefCell::new(shared.tooltip.clone());
+        let fallback_format = RefCell::new(shared.fallback.clone());
         let tnum_typo = shared.tnum.clone();
         let stroke_props = D2D1_STROKE_STYLE_PROPERTIES1 {
             startCap: D2D1_CAP_STYLE_ROUND,
@@ -733,9 +733,12 @@ impl DcompEngine {
         clear_shared_text_caches();
         self.chip_text_layouts.borrow_mut().clear();
         self.tooltip_layouts.borrow_mut().clear();
-        // The tooltip and fallback formats are shared per thread, so a runtime
-        // language switch refreshes the base direction of the one object every
-        // engine sees instead of leaving them shaped for the previous language.
+        // Refresh cached DirectWrite formats so runtime font family, size and
+        // locale direction changes apply immediately to tooltips and fallbacks.
+        if let Ok(shared) = shared_text() {
+            *self.tooltip_format.borrow_mut() = shared.tooltip.clone();
+            *self.fallback_format.borrow_mut() = shared.fallback.clone();
+        }
         let reading = if opentaskbar_core::i18n::direction().is_rtl() {
             windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
         } else {
@@ -744,8 +747,8 @@ impl DcompEngine {
         // SAFETY: both formats are owned by this engine and only mutated on the
         // UI thread between draws.
         unsafe {
-            let _ = self.tooltip_format.SetReadingDirection(reading);
-            let _ = self.fallback_format.SetReadingDirection(reading);
+            let _ = self.tooltip_format.borrow().SetReadingDirection(reading);
+            let _ = self.fallback_format.borrow().SetReadingDirection(reading);
         }
     }
 

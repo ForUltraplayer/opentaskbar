@@ -144,13 +144,14 @@ impl Palette {
         let overlay = |alpha: u8| packed(p.text_primary, alpha);
 
         let accent = Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
-        let on_accent = accent.best_foreground(None, 4.5);
+        let preferred_accent_text = opentaskbar_design::active_accent_text();
+        let on_accent = accent.best_foreground(preferred_accent_text, 4.5);
         let selected = Rgba::from_rgb(p.selected_fill.0, p.selected_fill.1, p.selected_fill.2);
         let selected_hover = selected.mix(
             Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),
             0.08,
         );
-        Palette {
+        let mut palette = Palette {
             text: packed(p.text_primary, 0xff),
             muted: packed(p.text_secondary, 0xff),
             placeholder: packed(p.text_secondary, 0xff),
@@ -181,6 +182,32 @@ impl Palette {
             shadow_far: 0x0000_0066,
             shadow_near: 0x0000_0033,
             scrollbar: packed(p.text_secondary, if is_dark { 0x99 } else { 0xbb }),
+        };
+        if let Some((foreground, background)) =
+            opentaskbar_platform::win32_helpers::forced_window_colors()
+        {
+            let fg = packed(foreground, 0xff);
+            let bg = packed(background, 0xff);
+            palette.text = fg;
+            palette.muted = fg;
+            palette.placeholder = fg;
+            palette.accent = fg;
+            palette.on_accent = bg;
+            palette.line = fg;
+            palette.field = bg;
+            palette.surface = bg;
+            palette.footer = bg;
+            palette.hover = bg;
+            palette.dialog_border = fg;
+            palette.selected_bg = bg;
+            palette.selected_hover = bg;
+            palette.check_fg = bg;
+            palette.danger = fg;
+            palette.error = fg;
+            palette.disabled_bg = bg;
+            palette.disabled_fg = fg;
+            palette.scrollbar = fg;
         }
+        palette
     }
 }

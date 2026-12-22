@@ -697,8 +697,8 @@ pub struct DcompEngine {
     pub(crate) d2d_factory: ID2D1Factory1,
     pub(crate) _d2d_device: ID2D1Device,
     pub(crate) dwrite_factory: IDWriteFactory,
-    pub(crate) tooltip_format: IDWriteTextFormat,
-    pub(crate) fallback_format: IDWriteTextFormat,
+    pub(crate) tooltip_format: RefCell<IDWriteTextFormat>,
+    pub(crate) fallback_format: RefCell<IDWriteTextFormat>,
     /// Cached DirectWrite layouts keyed by format identity then text. Cleared with the
     /// formats so a font/size/locale change can never reuse a stale layout.
     pub(crate) chip_text_layouts: RefCell<ChipTextLayoutCache>,
