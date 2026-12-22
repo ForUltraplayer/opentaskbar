@@ -814,6 +814,10 @@ impl ComPtr {
             )
         };
         if hr < 0 {
+            // COM contract: the out pointer is null on failure. Release a
+            // non-null pointer anyway so a non-conforming callee cannot leak
+            // the reference it stored. `release` ignores null.
+            release(raw);
             return Err(hr);
         }
         if raw.is_null() {
