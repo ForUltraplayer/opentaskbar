@@ -489,10 +489,18 @@ wide surfaces. Specialized media, clock, weather and developer layouts use the
 available host height, including the maximized state. Artwork retains its size
 limit. The existing Island host owns expansion, dismissal and the spring state.
 
-The generic and media action accessibility bridge uses the displayed action's
+The generic, media and system action accessibility bridge uses the displayed action's
 localized label and the same action index as pointer and keyboard dispatch.
 Changing the page or action retires its accessibility token. Specialized
-controls require their own action identities before they can join the bridge.
+controls require their own action identities before they can join the bridge. System
+sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
+values, and Home and End select the minimum and maximum. Horizontal keys follow
+the layout direction. Slider value announcements still require an accessibility
+range control and Windows screen-reader verification.
+
+Settings search highlights both inline and stacked rows. The Group Editor reduces
+its grid to two or one columns when the available width cannot fit three usable
+tiles. Keyboard grid navigation uses the same column count.
 
 The Direct2D comparison test uses the production detail painter. Run
 `cargo test --locked -p opentaskbar-app export_island_detail_candidates --quiet -- --ignored`
