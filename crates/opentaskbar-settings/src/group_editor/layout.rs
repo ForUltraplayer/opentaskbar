@@ -40,21 +40,17 @@ pub(crate) fn dialog_width(area_width: f32) -> f32 {
     DIALOG_MAX_WIDTH.min(area_width * 0.96).max(0.0)
 }
 
-/// Grid columns for a dialog `width` wide (prototype breakpoints).
+/// Grid columns that fit the minimum useful tile width inside the dialog.
 pub(crate) fn grid_columns(width: f32) -> usize {
-    let two_columns = PAD * 2.0 + MIN_TILE_WIDTH * 2.0 + TILE_GAP;
-    let three_columns = PAD * 2.0 + MIN_TILE_WIDTH * 3.0 + TILE_GAP * 2.0;
-    if !width.is_finite() || width < two_columns {
-        1
-    } else if width < three_columns {
-        2
-    } else if width < 450.0 {
-        3
-    } else if width < 620.0 {
-        4
-    } else {
-        5
+    if !width.is_finite() {
+        return 1;
     }
+    (2..=5)
+        .rev()
+        .find(|&columns| {
+            width >= PAD * 2.0 + MIN_TILE_WIDTH * columns as f32 + TILE_GAP * (columns - 1) as f32
+        })
+        .unwrap_or(1)
 }
 
 /// Whether the work area is short enough for the compact layout.
