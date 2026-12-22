@@ -421,7 +421,10 @@ impl LiveTrayStore {
     ///   entries when tooltip, icon, or state changes.
     /// - `NIM_DELETE`: removes any matching entry by GUID or `(hwnd, uid)`.
     /// - `NIM_SETVERSION`: updates the protocol version of an existing icon.
-    pub fn apply(&mut self, event: ParsedTrayEvent, pid: u32, exe_path: String) {
+    ///
+    /// Returns whether the stored registration or observed pin keys changed.
+    pub fn apply(&mut self, event: ParsedTrayEvent, pid: u32, exe_path: String) -> bool {
+        let mut changed = false;
         let key = if let Some(ref guid) = event.guid {
             LiveTrayKey::Guid(guid.clone())
         } else {
@@ -430,13 +433,18 @@ impl LiveTrayStore {
 
         if matches!(event.message, NIM_ADD | NIM_MODIFY | NIM_DELETE) {
             if !exe_path.is_empty() {
-                self.observed
+                changed |= self
+                    .observed
                     .insert(tray_host::pin_key(None, Some(&exe_path), None));
-                self.observed
-                    .insert(tray_host::pin_key(None, Some(&exe_path), Some(event.uid)));
+                changed |= self.observed.insert(tray_host::pin_key(
+                    None,
+                    Some(&exe_path),
+                    Some(event.uid),
+                ));
             }
             if let Some(guid) = event.guid.as_deref() {
-                self.observed
+                changed |= self
+                    .observed
                     .insert(tray_host::pin_key(Some(guid), None, None));
             }
         }
@@ -445,6 +453,7 @@ impl LiveTrayStore {
             NIM_DELETE if self.icons.remove(&key).is_none() => {
                 // Fallback: an icon may be deleted by GUID after being added
                 // with (hwnd, uid) or vice versa.
+                let before = self.icons.len();
                 self.icons.retain(|_, icon| {
                     let same_guid = event
                         .guid
@@ -454,15 +463,18 @@ impl LiveTrayStore {
                         event.hwnd != 0 && icon.hwnd == event.hwnd && icon.uid == event.uid;
                     !(same_guid || same_hwnd_uid)
                 });
+                changed |= before != self.icons.len();
             }
-            NIM_DELETE => {}
+            NIM_DELETE => changed = true,
             NIM_SETVERSION => {
                 if let Some(version) = event.version {
                     if let Some(icon) = self.icons.get_mut(&key) {
+                        changed |= icon.version != Some(version);
                         icon.version = Some(version);
                     } else if event.hwnd != 0 {
                         for icon in self.icons.values_mut() {
                             if icon.hwnd == event.hwnd && icon.uid == event.uid {
+                                changed |= icon.version != Some(version);
                                 icon.version = Some(version);
                                 break;
                             }
@@ -472,7 +484,7 @@ impl LiveTrayStore {
             }
             NIM_ADD | NIM_MODIFY => {
                 if event.hwnd == 0 && event.guid.is_none() {
-                    return;
+                    return changed;
                 }
                 // If an icon was previously tracked under `(hwnd, uid)` and now
                 // carries a GUID, migrate it cleanly rather than duplicating it.
@@ -485,6 +497,7 @@ impl LiveTrayStore {
                 {
                     old.guid = Some(guid.clone());
                     self.icons.insert(key.clone(), old);
+                    changed = true;
                 }
 
                 // Bound the table: at the cap, evict a hidden (orphan-prone)
@@ -499,25 +512,30 @@ impl LiveTrayStore {
                     match evictable {
                         Some(existing_key) => {
                             self.icons.remove(&existing_key);
+                            changed = true;
                         }
-                        None => return,
+                        None => return changed,
                     }
                 }
-                let entry = self.icons.entry(key).or_insert_with(|| LiveTrayIcon {
-                    hwnd: event.hwnd,
-                    uid: event.uid,
-                    guid: event.guid.clone(),
-                    callback_message: 0,
-                    version: None,
-                    tooltip: String::new(),
-                    image: None,
-                    hidden: false,
-                    pid,
-                    exe_path: exe_path.clone(),
+                let entry = self.icons.entry(key).or_insert_with(|| {
+                    changed = true;
+                    LiveTrayIcon {
+                        hwnd: event.hwnd,
+                        uid: event.uid,
+                        guid: event.guid.clone(),
+                        callback_message: 0,
+                        version: None,
+                        tooltip: String::new(),
+                        image: None,
+                        hidden: false,
+                        pid,
+                        exe_path: exe_path.clone(),
+                    }
                 });
                 // NIM_SETVERSION applies to the current registration. An add
                 // starts with the legacy default until its new version arrives.
                 if event.message == NIM_ADD {
+                    changed = true;
                     entry.version = Some(0);
                     entry.callback_message = 0;
                     entry.image = None;
@@ -526,37 +544,47 @@ impl LiveTrayStore {
                 }
 
                 if event.hwnd != 0 {
+                    changed |= entry.hwnd != event.hwnd;
                     entry.hwnd = event.hwnd;
                 }
                 if event.uid != 0 || entry.uid == 0 {
+                    changed |= entry.uid != event.uid;
                     entry.uid = event.uid;
                 }
                 if let Some(guid) = event.guid {
+                    changed |= entry.guid.as_ref() != Some(&guid);
                     entry.guid = Some(guid);
                 }
                 if let Some(cb) = event.callback_message {
+                    changed |= entry.callback_message != cb;
                     entry.callback_message = cb;
                 }
                 if let Some(image) = event.image
                     && entry.image.as_ref() != Some(&image)
                 {
+                    changed = true;
                     entry.image = Some(image);
                 }
                 if let Some(tip) = event.tooltip {
+                    changed |= entry.tooltip != tip;
                     entry.tooltip = tip;
                 }
                 if let Some(hidden) = event.hidden {
+                    changed |= entry.hidden != hidden;
                     entry.hidden = hidden;
                 }
                 if pid != 0 {
+                    changed |= entry.pid != pid;
                     entry.pid = pid;
                 }
                 if !exe_path.is_empty() {
+                    changed |= entry.exe_path != exe_path;
                     entry.exe_path = exe_path;
                 }
             }
             _ => {}
         }
+        changed
     }
 
     /// Copies the identity of every tracked icon so liveness validation can

@@ -700,11 +700,13 @@ unsafe extern "system" fn spy_wnd_proc(
                     if result == 0 {
                         return 0;
                     }
-                    store()
+                    let changed = store()
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .apply(event, pid, exe_path);
-                    notify_updates();
+                    if changed {
+                        notify_updates();
+                    }
                 }
                 return result as LRESULT;
             }

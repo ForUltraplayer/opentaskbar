@@ -772,3 +772,46 @@ fn startup_wait_ends_on_readiness_budget_or_stop() {
         false
     ));
 }
+
+#[test]
+fn updates_report_only_changed_registration_fields_and_pixels() {
+    let mut store = LiveTrayStore::default();
+    let event = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            flags: NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_STATE,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 42,
+            callback_message: 0x8001,
+            tooltip: Some("status"),
+            state: Some((0, NIS_HIDDEN)),
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    let image = |pixel| crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([pixel, 0, 0, 255]),
+    };
+    let mut add = event(NIM_ADD);
+    add.image = Some(image(12));
+    assert!(store.apply(add, 1234, String::new()));
+
+    let mut same = event(NIM_MODIFY);
+    same.image = Some(image(12));
+    assert!(!store.apply(same, 1234, String::new()));
+
+    let mut different = event(NIM_MODIFY);
+    different.image = Some(image(34));
+    assert!(store.apply(different, 1234, String::new()));
+    let mut tooltip = event(NIM_MODIFY);
+    tooltip.tooltip = Some("new status".into());
+    assert!(store.apply(tooltip, 1234, String::new()));
+    let mut hidden = event(NIM_MODIFY);
+    hidden.hidden = Some(true);
+    assert!(store.apply(hidden, 1234, String::new()));
+    assert!(store.apply(event(NIM_DELETE), 1234, String::new()));
+    assert!(!store.apply(event(NIM_DELETE), 1234, String::new()));
+}
