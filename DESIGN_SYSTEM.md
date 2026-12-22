@@ -491,9 +491,9 @@ limit. The existing Island host owns expansion, dismissal and the spring state.
 Maximized system statistics, wireless and storage cards use additional space
 for rows and tiles up to their bounded presentation sizes.
 
-The generic, media and system action accessibility bridge uses the displayed action's
+The generic, media, system and Keep Awake action accessibility bridge uses the displayed action's
 localized label and the same action index as pointer and keyboard dispatch.
-Changing the page or action retires its accessibility token. Specialized
+Changing the page or action retires its accessibility token. Remaining specialized
 controls require their own action identities before they can join the bridge. System
 sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
 values, and Home and End select the minimum and maximum. Horizontal keys follow
