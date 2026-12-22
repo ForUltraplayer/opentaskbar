@@ -41,7 +41,7 @@ used as decoration instead of meaning.
 | Shared FPS / refresh-rate capping (`target_fps_for_hz`, consumed by Dock and Dynamic Island) | `crates/opentaskbar-app/src/dock/metrics.rs` |
 | Dynamic Island single view mode (`IslandViewMode`, `derive_view_mode`) | `crates/opentaskbar-app/src/dock/dynamic_island/model.rs` |
 | Dynamic Island UIA/MSAA bridge (pooled child `BUTTON`s driven by `view_mode()`) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
-| Localization catalogs (25 build-time compiled OTL3 catalogs in `catalogs.bin`, typed `Key` enum) | `crates/opentaskbar-core/src/i18n.rs` |
+| Localization catalogs (25 build-time compiled OTL4 catalogs in `catalogs.bin`, typed `Key` enum) | `crates/opentaskbar-core/src/i18n.rs` |
 | Windows accent/neutral palette layer | `crates/opentaskbar-design/src/windows_palette.rs` |
 | Theme layers, snapshot, surface roles, transition engine | `crates/opentaskbar-design/src/theme.rs` |
 | Theme pack discovery, install, import/export | `crates/opentaskbar-design/src/theme_packs.rs` |

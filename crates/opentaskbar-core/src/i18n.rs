@@ -1,10 +1,12 @@
-//! Embedded UI localization catalogs — Engine V3 (`OTL3`, unified `t()` API).
+//! Embedded UI localization catalogs — Engine V4 (`OTL4`, unified `t()` API).
 //!
 //! Canonical JSON files live in `crates/opentaskbar-core/locales` and are
-//! compiled at build time (`build.rs`) into one exact- and suffix-deduplicated,
-//! immutable binary table (`catalogs.bin`, magic `OTL3`) embedded in read-only
-//! executable memory (`.rdata`), including packed `u32` entry descriptors,
-//! deduplicated compile-time positional format bytecode, and a typed [`Key`] enum.
+//! compiled at build time (`build.rs`) into a compact binary table
+//! (`catalogs.bin`, magic `OTL4`) embedded in read-only executable memory
+//! (`.rdata`). The default locale (`en-US`) remains uncompressed for zero
+//! startup allocation and zero-cost fallback; every other locale and the
+//! string-key lookup blob are independently Deflate-compressed and inflated
+//! lazily on first access into bounded `OnceLock` slots.
 //!
 //! Public translation lookup and formatting converge on a single entry point:
 //! [`t`]. It accepts typed [`Key`] values, borrowed string keys (`&str`),
@@ -12,11 +14,16 @@
 //! ([`translation_bundle!`]), explicit locale overrides, positional/named
 //! formatting descriptors, and CLDR plural queries.
 //!
-//! Simple static lookups perform zero JSON parsing, zero decompression, zero
-//! locking, and zero heap allocation. Active locale index, writing direction,
-//! and invalidation generation are packed in a single `AtomicU64`.
+//! Default-locale lookups perform zero JSON parsing, zero decompression, zero
+//! locking, and zero heap allocation. Non-default locales inflate once on first
+//! use and then serve O(1) borrowed `&'static str` slices. Active locale
+//! index, writing direction, and invalidation generation are packed in a single
+//! `AtomicU64`.
 
+use flate2::read::DeflateDecoder;
 use std::borrow::Cow;
+use std::io::Read as _;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[allow(clippy::unreadable_literal)]
@@ -244,8 +251,20 @@ pub fn locale_generation() -> u32 {
     ((LOCALE_STATE.load(Ordering::Acquire) >> 16) & GEN_MASK) as u32
 }
 
-/// Embedded immutable catalog table (`catalogs.bin`, magic `OTL3`).
+/// Embedded immutable catalog table (`catalogs.bin`, magic `OTL4`).
 static CATALOG_BIN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/catalogs.bin"));
+
+const MAX_LOCALE_RAW_LEN: usize = 256 * 1024;
+const MAX_KEYS_RAW_LEN: usize = 256 * 1024;
+
+struct LoadedLocale {
+    raw: Box<[u8]>,
+    entries: Box<[u32]>,
+}
+
+static LOCALE_SLOTS: [OnceLock<Option<LoadedLocale>>; NUM_LANGS] =
+    [const { OnceLock::new() }; NUM_LANGS];
+static KEYS_BLOB: OnceLock<Option<Box<[u8]>>> = OnceLock::new();
 
 #[inline]
 fn read_u16_le(bytes: &[u8], pos: usize) -> Option<u16> {
@@ -267,8 +286,9 @@ struct TableHeader {
     num_keys: usize,
     full_keys_pos: usize,
     leaf_keys_pos: usize,
-    keys_blob_pos: usize,
-    keys_blob_len: usize,
+    keys_comp_pos: usize,
+    keys_comp_len: usize,
+    keys_raw_len: usize,
     num_fmt_keys: usize,
     fmt_key_map_pos: usize,
     fmt_entries_pos: usize,
@@ -281,8 +301,9 @@ const TABLE_HEADER: TableHeader = TableHeader {
     num_keys: generated::NUM_KEYS,
     full_keys_pos: generated::FULL_KEYS_POS,
     leaf_keys_pos: generated::LEAF_KEYS_POS,
-    keys_blob_pos: generated::KEYS_BLOB_POS,
-    keys_blob_len: generated::KEYS_BLOB_LEN,
+    keys_comp_pos: generated::KEYS_COMP_POS,
+    keys_comp_len: generated::KEYS_COMP_LEN,
+    keys_raw_len: generated::KEYS_RAW_LEN,
     num_fmt_keys: generated::NUM_FMT_KEYS,
     fmt_key_map_pos: generated::FMT_KEY_MAP_POS,
     fmt_entries_pos: generated::FMT_ENTRIES_POS,
@@ -291,20 +312,27 @@ const TABLE_HEADER: TableHeader = TableHeader {
 
 const _: () = {
     assert!(CATALOG_BIN.len() == generated::CATALOG_BIN_LEN);
-    assert!(CATALOG_BIN.len() >= 52);
+    assert!(CATALOG_BIN.len() >= 64);
     assert!(CATALOG_BIN[0] == b'O');
     assert!(CATALOG_BIN[1] == b'T');
     assert!(CATALOG_BIN[2] == b'L');
-    assert!(CATALOG_BIN[3] == b'3');
-    assert!(generated::ENTRIES_POS >= 52);
+    assert!(CATALOG_BIN[3] == b'4');
+    assert!(generated::LOCALE_DIR_POS >= 64);
     assert!(
-        generated::ENTRIES_POS + generated::NUM_LANGS * generated::NUM_KEYS * 4
-            <= generated::VALUES_BLOB_POS
+        generated::LOCALE_DIR_POS + generated::NUM_LANGS * 12 <= generated::DEFAULT_ENTRIES_POS
     );
-    assert!(generated::VALUES_BLOB_POS + generated::VALUES_BLOB_LEN <= generated::FULL_KEYS_POS);
+    assert!(
+        generated::DEFAULT_ENTRIES_POS + generated::NUM_KEYS * 4 <= generated::DEFAULT_VALUES_POS
+    );
+    assert!(
+        generated::DEFAULT_VALUES_POS + generated::DEFAULT_VALUES_LEN
+            <= generated::LOCALE_BLOBS_POS
+    );
+    assert!(generated::LOCALE_BLOBS_POS + generated::LOCALE_BLOBS_LEN <= generated::FULL_KEYS_POS);
     assert!(generated::FULL_KEYS_POS + generated::NUM_KEYS * 8 <= generated::LEAF_KEYS_POS);
-    assert!(generated::LEAF_KEYS_POS + generated::NUM_KEYS * 8 <= generated::KEYS_BLOB_POS);
-    assert!(generated::KEYS_BLOB_POS + generated::KEYS_BLOB_LEN <= generated::FMT_KEY_MAP_POS);
+    assert!(generated::LEAF_KEYS_POS + generated::NUM_KEYS * 8 <= generated::KEYS_COMP_POS);
+    assert!(generated::KEYS_COMP_POS + generated::KEYS_COMP_LEN <= generated::FMT_KEY_MAP_POS);
+    assert!(generated::KEYS_RAW_LEN <= MAX_KEYS_RAW_LEN);
     assert!(generated::FMT_KEY_MAP_POS + generated::NUM_FMT_KEYS * 2 <= generated::FMT_ENTRIES_POS);
     assert!(
         generated::FMT_ENTRIES_POS + generated::NUM_FMT_KEYS * generated::NUM_LANGS * 4
@@ -318,29 +346,117 @@ const fn table_header() -> Option<TableHeader> {
     Some(TABLE_HEADER)
 }
 
-/// Returns the borrowed UTF-8 value for `(locale_idx, key_id)` directly from `.rdata`
-/// via one packed `u32` entry read.
+fn decode_bounded_deflate(
+    compressed: &[u8],
+    expected_raw_len: usize,
+    max_raw_len: usize,
+) -> Option<Box<[u8]>> {
+    if expected_raw_len > max_raw_len {
+        return None;
+    }
+    let limit = u64::try_from(expected_raw_len).ok()?.checked_add(1)?;
+    let mut decoder = DeflateDecoder::new(compressed).take(limit);
+    let mut raw = Vec::with_capacity(expected_raw_len);
+    decoder.read_to_end(&mut raw).ok()?;
+    if raw.len() != expected_raw_len {
+        return None;
+    }
+    Some(raw.into_boxed_slice())
+}
+
+fn parse_locale_entries(raw: &[u8], num_keys: usize) -> Option<Box<[u32]>> {
+    if raw.last() != Some(&0) {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(num_keys);
+    let mut start = 0usize;
+    for (idx, &byte) in raw.iter().enumerate() {
+        if byte != 0 {
+            continue;
+        }
+        let len = idx.checked_sub(start)?;
+        if len > VALUE_LEN_MASK as usize || start >= (1usize << (32 - VALUE_LEN_BITS)) {
+            return None;
+        }
+        std::str::from_utf8(raw.get(start..idx)?).ok()?;
+        entries.push(((start as u32) << VALUE_LEN_BITS) | (len as u32));
+        start = idx.checked_add(1)?;
+    }
+    if entries.len() != num_keys || start != raw.len() {
+        return None;
+    }
+    Some(entries.into_boxed_slice())
+}
+
+fn decode_locale(locale_idx: usize) -> Option<LoadedLocale> {
+    let dir_pos = generated::LOCALE_DIR_POS.checked_add(locale_idx.checked_mul(12)?)?;
+    let comp_off = read_u32_le(CATALOG_BIN, dir_pos)? as usize;
+    let comp_len = read_u32_le(CATALOG_BIN, dir_pos.checked_add(4)?)? as usize;
+    let raw_len = read_u32_le(CATALOG_BIN, dir_pos.checked_add(8)?)? as usize;
+    if comp_len == 0 || !(generated::NUM_KEYS..=MAX_LOCALE_RAW_LEN).contains(&raw_len) {
+        return None;
+    }
+    let rel_end = comp_off.checked_add(comp_len)?;
+    if rel_end > generated::LOCALE_BLOBS_LEN {
+        return None;
+    }
+    let abs_start = generated::LOCALE_BLOBS_POS.checked_add(comp_off)?;
+    let abs_end = generated::LOCALE_BLOBS_POS.checked_add(rel_end)?;
+    let compressed = CATALOG_BIN.get(abs_start..abs_end)?;
+    let raw = decode_bounded_deflate(compressed, raw_len, MAX_LOCALE_RAW_LEN)?;
+    let entries = parse_locale_entries(&raw, generated::NUM_KEYS)?;
+    Some(LoadedLocale { raw, entries })
+}
+
+#[inline]
+fn keys_blob() -> Option<&'static [u8]> {
+    KEYS_BLOB
+        .get_or_init(|| {
+            let hdr = table_header()?;
+            let comp_end = hdr.keys_comp_pos.checked_add(hdr.keys_comp_len)?;
+            let compressed = CATALOG_BIN.get(hdr.keys_comp_pos..comp_end)?;
+            decode_bounded_deflate(compressed, hdr.keys_raw_len, MAX_KEYS_RAW_LEN)
+        })
+        .as_deref()
+}
+
+/// Returns the borrowed UTF-8 value for `(locale_idx, key_id)`.
+///
+/// The default locale (`en-US`) reads straight from `.rdata`; non-default
+/// locales inflate once lazily into their dedicated `OnceLock` slot.
 #[inline]
 fn value_at(locale_idx: usize, key_id: usize) -> Option<&'static str> {
     if locale_idx >= generated::NUM_LANGS || key_id >= generated::NUM_KEYS {
         return None;
     }
-    let entry_pos = generated::ENTRIES_POS + (locale_idx * generated::NUM_KEYS + key_id) * 4;
-    let packed = read_u32_le(CATALOG_BIN, entry_pos)?;
+    if locale_idx == generated::DEFAULT_LOCALE_INDEX {
+        let entry_pos = generated::DEFAULT_ENTRIES_POS + key_id * 4;
+        let packed = read_u32_le(CATALOG_BIN, entry_pos)?;
+        let off = (packed >> VALUE_LEN_BITS) as usize;
+        let len = (packed & VALUE_LEN_MASK) as usize;
+        let end = off.checked_add(len)?;
+        if end > generated::DEFAULT_VALUES_LEN {
+            return None;
+        }
+        let blob_start = generated::DEFAULT_VALUES_POS + off;
+        let blob_end = generated::DEFAULT_VALUES_POS + end;
+        let slice = CATALOG_BIN.get(blob_start..blob_end)?;
+        return std::str::from_utf8(slice).ok();
+    }
+    let loaded = LOCALE_SLOTS
+        .get(locale_idx)?
+        .get_or_init(|| decode_locale(locale_idx))
+        .as_ref()?;
+    let packed = *loaded.entries.get(key_id)?;
     let off = (packed >> VALUE_LEN_BITS) as usize;
     let len = (packed & VALUE_LEN_MASK) as usize;
     let end = off.checked_add(len)?;
-    if end > generated::VALUES_BLOB_LEN {
-        return None;
-    }
-    let blob_start = generated::VALUES_BLOB_POS + off;
-    let blob_end = generated::VALUES_BLOB_POS + end;
-    let slice = CATALOG_BIN.get(blob_start..blob_end)?;
+    let slice = loaded.raw.get(off..end)?;
     std::str::from_utf8(slice).ok()
 }
 
 /// Finds the compiled positional format bytecode slice `(op_start, op_len)`
-/// for `(locale_idx, key_id)`, if present in `OTL3`.
+/// for `(locale_idx, key_id)`, if present in `OTL4`.
 #[inline]
 fn compiled_fmt_range(locale_idx: usize, key_id: usize) -> Option<(usize, usize, usize)> {
     let hdr = table_header()?;
@@ -380,7 +496,7 @@ fn compiled_fmt_range(locale_idx: usize, key_id: usize) -> Option<(usize, usize,
     }
 }
 
-/// Executes compiled `OTL3` positional bytecode directly into `out` (zero parsing).
+/// Executes compiled `OTL4` positional bytecode directly into `out` (zero parsing).
 fn execute_compiled_fmt(
     out: &mut String,
     template: &str,
@@ -466,7 +582,7 @@ fn execute_compiled_fmt(
     true
 }
 
-/// Executes compiled `OTL3` named bytecode directly into `out` (zero parsing, zero HashMap).
+/// Executes compiled `OTL4` named bytecode directly into `out` (zero parsing, zero HashMap).
 fn execute_compiled_named_fmt(
     out: &mut String,
     template: &str,
@@ -575,11 +691,10 @@ fn find_key_in_table(
     None
 }
 
-/// Zero-allocation lookup of either `"category.Key"` or legacy flat `"Key"`.
+/// Lazy-inflated lookup of either `"category.Key"` or legacy flat `"Key"`.
 fn resolve_key_id(key: &str) -> Option<usize> {
     let hdr = table_header()?;
-    let keys_end = hdr.keys_blob_pos.checked_add(hdr.keys_blob_len)?;
-    let keys_blob = CATALOG_BIN.get(hdr.keys_blob_pos..keys_end)?;
+    let keys_blob = keys_blob()?;
     let query = key.as_bytes();
     if key.contains('.') {
         find_key_in_table(hdr.full_keys_pos, hdr.num_keys, keys_blob, query)
@@ -962,6 +1077,13 @@ pub(crate) fn lookup_static_id_in_snapshot(
 }
 
 #[inline]
+fn value_with_locale(locale_idx: usize, key_id: usize) -> Option<(usize, &'static str)> {
+    value_at(locale_idx, key_id)
+        .map(|text| (locale_idx, text))
+        .or_else(|| value_at(DEFAULT_LOCALE_INDEX, key_id).map(|text| (DEFAULT_LOCALE_INDEX, text)))
+}
+
+#[inline]
 pub(crate) fn format_id_with_template_into(
     out: &mut String,
     snap: LocaleSnapshot,
@@ -974,16 +1096,12 @@ pub(crate) fn format_id_with_template_into(
         out.push_str(template);
         return;
     }
-    if let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(snap.locale.index(), key_id) {
-        let start_len = out.len();
-        if execute_compiled_fmt(out, template, ops_pos, op_start, op_len, args, isolate) {
-            return;
-        }
-        out.truncate(start_len);
-    } else if let Some((ops_pos, op_start, op_len)) =
-        compiled_fmt_range(DEFAULT_LOCALE_INDEX, key_id)
-        && value_at(snap.locale.index(), key_id).is_none()
-    {
+    let effective_locale = if value_at(snap.locale.index(), key_id).is_some() {
+        snap.locale.index()
+    } else {
+        DEFAULT_LOCALE_INDEX
+    };
+    if let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(effective_locale, key_id) {
         let start_len = out.len();
         if execute_compiled_fmt(out, template, ops_pos, op_start, op_len, args, isolate) {
             return;
@@ -1011,23 +1129,20 @@ fn lookup_str_snap(snap: LocaleSnapshot, key: &str) -> &str {
 
 #[inline]
 fn format_id_into(out: &mut String, snap: LocaleSnapshot, key_id: usize, args: &[&str]) {
-    let template = lookup_by_id(snap.locale, key_id);
+    let Some((effective_locale, template)) = value_with_locale(snap.locale.index(), key_id) else {
+        return;
+    };
     if args.is_empty() {
         out.push_str(template);
         return;
     }
     let isolate = snap.direction.is_rtl() || args.iter().any(|a| contains_rtl_strong(a));
-    if let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(snap.locale.index(), key_id) {
+    if let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(effective_locale, key_id) {
+        let start_len = out.len();
         if execute_compiled_fmt(out, template, ops_pos, op_start, op_len, args, isolate) {
             return;
         }
-        out.clear();
-    } else if let Some((ops_pos, op_start, op_len)) =
-        compiled_fmt_range(DEFAULT_LOCALE_INDEX, key_id)
-        && value_at(snap.locale.index(), key_id).is_none()
-        && execute_compiled_fmt(out, template, ops_pos, op_start, op_len, args, isolate)
-    {
-        return;
+        out.truncate(start_len);
     }
     substitute_placeholders_into(out, template, args, isolate);
 }
@@ -1063,7 +1178,7 @@ pub trait TranslationQuery: private::Sealed {
 /// - `t("Save")` / `t(dyn_key.as_str())` -> `&str` (zero allocation)
 /// - `t([Key::SettingsTitle, Key::Save, Key::Cancel])` -> `[&'static str; 3]` (one snapshot)
 /// - `t(Key::Save.locale("ar"))` -> `&'static str` (explicit locale, zero allocation)
-/// - `t(Key::Welcome.arg("Ali"))` -> `String` (compiled `OTL3` bytecode)
+/// - `t(Key::Welcome.arg("Ali"))` -> `String` (compiled `OTL4` bytecode)
 /// - `t(Key::Apps.count(5))` -> `String` (CLDR plural + locale-aware integer)
 /// - `t(MyBundle)` -> component bundle resolved from a single snapshot
 #[inline]
@@ -1329,7 +1444,7 @@ impl<'a> SingleArgQuery<'a, '_> {
         }
     }
 
-    /// Formats directly into `out` using compiled `OTL3` bytecode when available.
+    /// Formats directly into `out` using compiled `OTL4` bytecode when available.
     #[inline]
     pub fn write_into(self, out: &mut String) {
         let snap = self
@@ -1377,7 +1492,7 @@ impl<'a> ArgsQuery<'a, '_> {
         }
     }
 
-    /// Formats directly into `out` using compiled `OTL3` bytecode when available.
+    /// Formats directly into `out` using compiled `OTL4` bytecode when available.
     #[inline]
     pub fn write_into(self, out: &mut String) {
         let snap = self
@@ -1424,18 +1539,25 @@ impl<'a> NamedQuery<'a, '_> {
     }
 
     #[inline]
-    pub fn write_into(self, out: &mut String) {
-        let snap = self
-            .locale
-            .map_or_else(LocaleSnapshot::current, LocaleSnapshot::for_culture);
-        let (key_id, template) = match self.key {
-            QueryKey::Typed(key) => (Some(key.id()), lookup_by_id(snap.locale, key.id())),
-            QueryKey::Dynamic(key) => (resolve_key_id(key), lookup_str_snap(snap, key)),
+    fn write_into_snapshot(self, snap: LocaleSnapshot, out: &mut String) {
+        let (effective_key, template) = match self.key {
+            QueryKey::Typed(key) => {
+                let id = key.id();
+                value_with_locale(snap.locale.index(), id)
+                    .map_or((None, ""), |(loc, text)| (Some((loc, id)), text))
+            }
+            QueryKey::Dynamic(key) => match resolve_key_id(key) {
+                Some(id) => value_with_locale(snap.locale.index(), id)
+                    .map_or((None, key), |(loc, text)| (Some((loc, id)), text)),
+                None => (None, key),
+            },
         };
         let isolate = snap.direction.is_rtl() || contains_rtl_strong(self.pair.1);
-        if let Some(id) = key_id
-            && let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(snap.locale.index(), id)
-            && execute_compiled_named_fmt(
+        if let Some((loc, id)) = effective_key
+            && let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(loc, id)
+        {
+            let start_len = out.len();
+            if execute_compiled_named_fmt(
                 out,
                 template,
                 ops_pos,
@@ -1443,11 +1565,20 @@ impl<'a> NamedQuery<'a, '_> {
                 op_len,
                 &[self.pair],
                 isolate,
-            )
-        {
-            return;
+            ) {
+                return;
+            }
+            out.truncate(start_len);
         }
         substitute_named_into(out, template, &[self.pair], isolate);
+    }
+
+    #[inline]
+    pub fn write_into(self, out: &mut String) {
+        let snap = self
+            .locale
+            .map_or_else(LocaleSnapshot::current, LocaleSnapshot::for_culture);
+        self.write_into_snapshot(snap, out);
     }
 }
 
@@ -1457,27 +1588,8 @@ impl TranslationQuery for NamedQuery<'_, '_> {
     #[inline]
     fn resolve(self, snap: LocaleSnapshot) -> String {
         let snap = self.locale.map_or(snap, LocaleSnapshot::for_culture);
-        let (key_id, template) = match self.key {
-            QueryKey::Typed(key) => (Some(key.id()), lookup_by_id(snap.locale, key.id())),
-            QueryKey::Dynamic(key) => (resolve_key_id(key), lookup_str_snap(snap, key)),
-        };
-        let isolate = snap.direction.is_rtl() || contains_rtl_strong(self.pair.1);
         let mut out = String::new();
-        if let Some(id) = key_id
-            && let Some((ops_pos, op_start, op_len)) = compiled_fmt_range(snap.locale.index(), id)
-            && execute_compiled_named_fmt(
-                &mut out,
-                template,
-                ops_pos,
-                op_start,
-                op_len,
-                &[self.pair],
-                isolate,
-            )
-        {
-            return out;
-        }
-        substitute_named_into(&mut out, template, &[self.pair], isolate);
+        self.write_into_snapshot(snap, &mut out);
         out
     }
 }
@@ -1539,8 +1651,7 @@ impl TranslationQuery for PluralQuery<'_> {
 /// Returns the `leaf` key name for `key_id` (used only by typed plural base keys).
 fn key_name(key_id: usize) -> Option<&'static str> {
     let hdr = table_header()?;
-    let keys_end = hdr.keys_blob_pos.checked_add(hdr.keys_blob_len)?;
-    let keys_blob = CATALOG_BIN.get(hdr.keys_blob_pos..keys_end)?;
+    let keys_blob = keys_blob()?;
     for i in 0..hdr.num_keys {
         let rec = hdr.leaf_keys_pos.checked_add(i.checked_mul(8)?)?;
         if usize::from(read_u16_le(CATALOG_BIN, rec.checked_add(6)?)?) == key_id {
@@ -1800,10 +1911,7 @@ pub fn keys(culture: &str) -> Vec<String> {
     let Some(hdr) = table_header() else {
         return Vec::new();
     };
-    let Some(keys_end) = hdr.keys_blob_pos.checked_add(hdr.keys_blob_len) else {
-        return Vec::new();
-    };
-    let Some(keys_blob) = CATALOG_BIN.get(hdr.keys_blob_pos..keys_end) else {
+    let Some(keys_blob) = keys_blob() else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(hdr.num_keys);

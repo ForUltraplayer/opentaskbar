@@ -2094,6 +2094,7 @@ dependencies = [
 name = "opentaskbar-core"
 version = "0.3.6-stable"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
  "unicode-bidi",

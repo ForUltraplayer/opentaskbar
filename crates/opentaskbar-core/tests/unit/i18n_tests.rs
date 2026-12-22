@@ -634,7 +634,7 @@ fn engine_v2_typed_borrowed_and_atomic_state_contracts() {
 
 #[test]
 fn l10n_engine_v2_rejects_broken_c1_controls_after_catalog_remediation() {
-    let hdr = table_header().expect("valid OTL3 header");
+    let hdr = table_header().expect("valid OTL4 header");
     let mut offenders = Vec::new();
     for (idx, (tag, _)) in LANGUAGES.iter().enumerate() {
         for key_id in 0..hdr.num_keys {
@@ -718,4 +718,35 @@ fn arabic_period_days_and_sticky_note_base_fallback() {
     // never to `StickyNoteCountOne` ("1 note").
     assert_eq!(t("StickyNoteCount".locale("en-US").count(1)), "1 note");
     assert_eq!(t("StickyNoteCount".locale("en-US").count(5)), "5 notes");
+}
+
+#[test]
+fn otl4_default_locale_stays_uncompressed_and_bounds_reject_corruption() {
+    assert_eq!(
+        value_at(DEFAULT_LOCALE_INDEX, Key::Settings.id()),
+        Some("Settings")
+    );
+    // Default locale (`en-US`) reads straight from `.rdata` and must never inflate its slot.
+    assert!(LOCALE_SLOTS[DEFAULT_LOCALE_INDEX].get().is_none());
+
+    // Bounded Deflate rejects oversize, truncated, length-mismatch and garbage streams.
+    assert!(decode_bounded_deflate(&[0xFF, 0xFF], 8, 64).is_none());
+    assert!(decode_bounded_deflate(&[], 16, 8).is_none());
+
+    // Locale entry parsing rejects missing trailing NUL, wrong key count and invalid UTF-8.
+    assert!(parse_locale_entries(b"abc", 1).is_none());
+    assert!(parse_locale_entries(b"a\0b\0", 1).is_none());
+    assert!(parse_locale_entries(b"a\0", 2).is_none());
+    assert!(parse_locale_entries(&[0xFF, 0x00], 1).is_none());
+    let valid = parse_locale_entries(b"alpha\0beta\0", 2).expect("valid NUL table");
+    assert_eq!(valid.len(), 2);
+
+    // Every embedded catalog must inflate cleanly and yield valid UTF-8 for every key.
+    for lang_idx in 0..NUM_LANGS {
+        for key_id in 0..NUM_KEYS {
+            let val = value_at(lang_idx, key_id);
+            assert!(val.is_some(), "lang={lang_idx} key={key_id} missing");
+        }
+    }
+    assert_eq!(tr("tr-TR", "Settings"), "Ayarlar");
 }
