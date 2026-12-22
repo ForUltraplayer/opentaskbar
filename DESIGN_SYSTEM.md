@@ -40,7 +40,7 @@ used as decoration instead of meaning.
 | Core closed-form spring motion engine (`MotionChannel`, `MotionPreset`, `Curve`) | `crates/opentaskbar-ui/src/motion.rs` |
 | Shared FPS / refresh-rate capping (`target_fps_for_hz`, consumed by Dock and Dynamic Island) | `crates/opentaskbar-app/src/dock/metrics.rs` |
 | Dynamic Island single view mode (`IslandViewMode`, `derive_view_mode`) | `crates/opentaskbar-app/src/dock/dynamic_island/model.rs` |
-| Dynamic Island UIA/MSAA bridge (bounded native button and trackbar pool for supported controls) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
+| Dynamic Island UIA/MSAA bridge (bounded native button, edit and trackbar pool for supported controls) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
 | Localization catalogs (25 lazy `Arc<Catalog>` locales, `substitute_placeholders`) | `crates/opentaskbar-core/src/i18n.rs` |
 | Windows accent/neutral palette layer | `crates/opentaskbar-design/src/windows_palette.rs` |
 | Theme layers, snapshot, surface roles, transition engine | `crates/opentaskbar-design/src/theme.rs` |
@@ -399,10 +399,13 @@ mapping. Keyboard focus has its own visible outline, including on selected days.
 Changing the month
 retires the old day tokens. The notes drawer exposes close, edit-focus, save and
 delete actions. Delete tokens identify the underlying note, so replacing a note
-cannot redirect a queued action. The edit-focus action activates the painted
-input; its text editing remains on the Island window and needs screen-reader
-verification. The clock gear and weather refresh action also use the native
-action bridge. Other specialized card controls still need accessibility coverage.
+cannot redirect a queued action. The note input exposes a native edit control
+with a localized label and a value pattern. Its value is synchronized with the
+painted draft, with the same character limit as keyboard entry. A Windows UI
+Automation test verifies the control type, name and value change. Screen-reader
+editing and focus still require live verification. The clock gear and weather
+refresh action also use the native action bridge. Other specialized card controls
+still need accessibility coverage.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
 edit mode also require further native accessibility verification and coverage.
 Windows screen-reader behavior requires a live test.
