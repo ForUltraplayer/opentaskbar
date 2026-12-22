@@ -14,6 +14,14 @@ use std::time::SystemTime;
 use crate::poll_deadlines::{PollDue, PollSource};
 use crate::*;
 
+// The process GPU column is only displayed in the open Stats flyout.
+pub(super) fn sample_process_gpu_if_visible(
+    flyout_open: bool,
+    sample: impl FnOnce() -> Option<HashMap<u32, f32>>,
+) -> Option<HashMap<u32, f32>> {
+    flyout_open.then(sample).flatten()
+}
+
 /// Builds the current chip spec of a widget id (see
 /// [`WidgetRuntime::background_refresh`]).
 pub type ChipSpecSource<'a> = dyn Fn(&str) -> WidgetChipSpec + 'a;
@@ -3375,7 +3383,8 @@ impl WidgetRuntime {
     /// running.
     pub fn sample_top_processes_async(&mut self, now: Instant) {
         // The expanded island Stats card refreshes like an open flyout while it is shown.
-        let watched = self.stats_flyout_open()
+        let flyout_open = self.stats_flyout_open();
+        let watched = flyout_open
             || self
                 .stats_island_seen
                 .is_some_and(|seen| now.saturating_duration_since(seen) < Duration::from_secs(10));
@@ -3404,7 +3413,8 @@ impl WidgetRuntime {
                 let sampled_at = Instant::now();
                 // Its own PDH query, so the 1 Hz GPU meter keeps its baseline;
                 // the query primes on first use (one short wait, background thread only).
-                let gpu = telemetry::sample_gpu_per_process();
+                let gpu =
+                    sample_process_gpu_if_visible(flyout_open, telemetry::sample_gpu_per_process);
                 let mut processes = telemetry::sample_processes_with_gpu(gpu.as_ref());
                 let icon = |process: &telemetry::TopProcess| {
                     process.exe_path.as_deref().and_then(|exe| {
