@@ -815,3 +815,23 @@ fn updates_report_only_changed_registration_fields_and_pixels() {
     assert!(store.apply(event(NIM_DELETE), 1234, String::new()));
     assert!(!store.apply(event(NIM_DELETE), 1234, String::new()));
 }
+
+#[test]
+fn changing_a_sender_path_records_the_new_pin_keys() {
+    let mut store = LiveTrayStore::default();
+    let event = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 7,
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    assert!(store.apply(event(NIM_ADD), 1234, r"C:\Apps\First.exe".into()));
+    assert!(!store.apply(event(NIM_MODIFY), 1234, r"C:\Apps\First.exe".into()));
+    assert!(store.apply(event(NIM_MODIFY), 5678, r"C:\Apps\Second.exe".into()));
+    let keys = store.observed_pin_keys();
+    assert!(keys.contains(r"path:c:\apps\first.exe|7"));
+    assert!(keys.contains(r"path:c:\apps\second.exe|7"));
+}

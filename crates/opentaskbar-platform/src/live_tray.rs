@@ -431,7 +431,13 @@ impl LiveTrayStore {
             LiveTrayKey::HwndUid(event.hwnd, event.uid)
         };
 
-        if matches!(event.message, NIM_ADD | NIM_MODIFY | NIM_DELETE) {
+        // An existing registration already recorded these pin keys. Rebuilding
+        // them for each animation frame allocates and normalizes the same path.
+        let known_pin_keys = event.message == NIM_MODIFY
+            && self.icons.get(&key).is_some_and(|icon| {
+                icon.uid == event.uid && icon.exe_path == exe_path && icon.guid == event.guid
+            });
+        if !known_pin_keys && matches!(event.message, NIM_ADD | NIM_MODIFY | NIM_DELETE) {
             if !exe_path.is_empty() {
                 changed |= self
                     .observed
