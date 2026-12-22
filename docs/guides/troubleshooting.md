@@ -4,28 +4,29 @@ This guide covers common issues when installing or running OpenTaskbar on Window
 
 ## Windows Taskbar Does Not Reappear
 
-OpenTaskbar records the native Windows taskbar state in a recovery journal before hiding it and restores it automatically on exit or crash via its embedded watchdog.
+OpenTaskbar records the native Windows taskbar state in a recovery journal before hiding it and attempts to restore it automatically on exit or crash via its embedded watchdog. Automatic recovery is not guaranteed in every failure scenario (for example, after an Explorer hang or unexpected shell state).
 
 If the native taskbar stays hidden or visually blank after an exit:
 
-1. Replay the recovery journal manually:
+1. Replay the recovery journal manually in PowerShell from the folder containing the OpenTaskbar executable:
    ```powershell
-   OpenTaskbar.exe --restore
+   .\OpenTaskBar.exe --restore
    ```
-2. If the taskbar strip still appears blank (for example, after an Explorer hang), restart Windows Explorer from **Task Manager** (`explorer.exe`).
+   If the executable is located in another folder, provide the full path (for example, `& "C:\path\to\OpenTaskBar.exe" --restore`).
+2. If the taskbar strip still appears blank, restart Windows Explorer from **Task Manager** (`explorer.exe`). Note that restarting Explorer will briefly close the desktop shell and may close or refresh open File Explorer windows.
 3. To keep the native Windows taskbar visible while still using the dock, disable taskbar replacement in Settings (`ReplaceWindowsTaskbar`).
 
 ## Settings Window or Dock Fails to Render Properly
 
-If you hit GPU driver glitches, blank windows, or rendering issues:
+If you hit GPU driver glitches, blank windows, or rendering issues, run the following commands in PowerShell from the folder containing the OpenTaskbar executable (or use the full path if it is in another directory):
 
 - Launch with software rendering to isolate GPU-specific problems:
   ```powershell
-  OpenTaskbar.exe --software-render
+  .\OpenTaskBar.exe --software-render
   ```
-- To open only the Settings window without starting the dock:
+- Open only the Settings window without starting the dock:
   ```powershell
-  OpenTaskbar.exe --settings
+  .\OpenTaskBar.exe --settings
   ```
 
 If software rendering avoids the issue, include your GPU model, driver version, monitor count, resolution, and DPI scaling when reporting the bug.
