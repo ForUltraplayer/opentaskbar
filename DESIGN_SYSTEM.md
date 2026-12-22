@@ -498,9 +498,12 @@ controls require their own action identities before they can join the bridge. Sy
 sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
 values, and Home and End select the minimum and maximum. Horizontal keys follow
 the layout direction. Visible system sliders are mirrored as native trackbars
-with their actual value ranges. Model updates synchronize the trackbar without
-forwarding another change. Accessible changes are applied only while the token
-still identifies a visible slider. Windows screen-reader behavior requires live verification.
+with preceding localized labels. Windows UI Automation exposes a normalized
+range from 0 to 100, including for the opacity slider whose application range
+is 20 to 100 percent. Model updates synchronize the trackbar without forwarding
+another change. Accessible changes are applied only while the token still
+identifies a visible slider. A Windows UI Automation test verifies the name,
+range and value change. Screen-reader behavior still requires live verification.
 
 Settings search highlights both inline and stacked rows. The Group Editor reduces
 its grid to two or one columns when the available width cannot fit three usable

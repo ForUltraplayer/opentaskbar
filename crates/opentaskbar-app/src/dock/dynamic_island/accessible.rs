@@ -104,6 +104,7 @@ pub(crate) struct AccessibleElement<'a> {
     pub(crate) checked: Option<bool>,
     value: Option<u8>,
     pub(crate) rect: (i32, i32, i32, i32),
+    label_rect: Option<(i32, i32, i32, i32)>,
     detail: Option<DetailIdentity<'a>>,
 }
 
@@ -170,6 +171,7 @@ impl AccessibleElement<'_> {
         checked: None,
         value: None,
         rect: (0, 0, 1, 1),
+        label_rect: None,
         detail: None,
     };
 
@@ -193,10 +195,17 @@ struct Item {
     value: Option<u8>,
     rect: (i32, i32, i32, i32),
     hwnd: usize,
+    slider_label: Option<SliderLabel>,
     /// Part of the currently painted control set.
     wanted: bool,
     /// Last `ShowWindow` state applied to the child.
     visible: bool,
+}
+
+#[derive(Debug)]
+struct SliderLabel {
+    hwnd: usize,
+    rect: (i32, i32, i32, i32),
 }
 
 impl Item {
@@ -211,18 +220,51 @@ impl Item {
         // Child creation notifies the parent synchronously; the guard keeps the
         // island's window procedure from re-entering while its state is borrowed.
         let guard = IslandWndProcGuard::try_enter();
+        if slider.is_some() {
+            let init = INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_BAR_CLASSES,
+            };
+            // SAFETY: the initialization structure remains live for the call.
+            if unsafe { InitCommonControlsEx(&raw const init) } == 0 {
+                return None;
+            }
+        }
+        // Windows derives a trackbar's UIA name from the preceding static label.
+        // Create it first so its position in the dialog order matches the control.
+        let slider_label = if slider.is_some() {
+            let rect = element.label_rect?;
+            let class = wide("STATIC");
+            // SAFETY: the strings and parent remain live throughout creation.
+            let label = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    WS_CHILD,
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
+                    hwnd,
+                    std::ptr::null_mut(),
+                    GetModuleHandleW(std::ptr::null()),
+                    std::ptr::null(),
+                )
+            };
+            if label.is_null() {
+                return None;
+            }
+            Some(SliderLabel {
+                hwnd: label as usize,
+                rect,
+            })
+        } else {
+            None
+        };
         // SAFETY: standard child-window creation under this thread's island window;
         // both strings are NUL-terminated and outlive the call.
         let child = unsafe {
-            if slider.is_some() {
-                let init = INITCOMMONCONTROLSEX {
-                    dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-                    dwICC: ICC_BAR_CLASSES,
-                };
-                if InitCommonControlsEx(&raw const init) == 0 {
-                    return None;
-                }
-            }
             CreateWindowExW(
                 0,
                 if slider.is_some() {
@@ -251,6 +293,9 @@ impl Item {
         };
         drop(guard);
         if child.is_null() {
+            if let Some(label) = slider_label {
+                destroy_child(label.hwnd as HWND);
+            }
             return None;
         }
         if let Some((kind, value)) = slider {
@@ -264,7 +309,21 @@ impl Item {
         };
         if unsafe { SetWindowSubclass(child, Some(proc), 1, element.token) } == 0 {
             destroy_child(child);
+            if let Some(label) = slider_label {
+                destroy_child(label.hwnd as HWND);
+            }
             return None;
+        }
+        if let Some(label) = &slider_label {
+            // SAFETY: the label is a live child and paints nothing of its own.
+            if unsafe {
+                SetWindowSubclass(label.hwnd as HWND, Some(element_proc), 1, element.token)
+            } == 0
+            {
+                destroy_child(child);
+                destroy_child(label.hwnd as HWND);
+                return None;
+            }
         }
         let item = Self {
             token: element.token,
@@ -279,6 +338,7 @@ impl Item {
             value: element.value,
             rect: element.rect,
             hwnd: child as usize,
+            slider_label,
             wanted: true,
             visible: false,
         };
@@ -306,6 +366,26 @@ impl Item {
             // `text` is NUL-terminated for the duration of the call.
             unsafe {
                 SetWindowTextW(self.hwnd as HWND, text.as_ptr());
+                if let Some(label) = &self.slider_label {
+                    SetWindowTextW(label.hwnd as HWND, text.as_ptr());
+                }
+            }
+        }
+        if let (Some(label), Some(rect)) = (&mut self.slider_label, element.label_rect)
+            && label.rect != rect
+        {
+            label.rect = rect;
+            // SAFETY: the label is a live child of the island window.
+            unsafe {
+                SetWindowPos(
+                    label.hwnd as HWND,
+                    std::ptr::null_mut(),
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
         }
         if self.checked != element.checked {
@@ -359,7 +439,20 @@ impl Item {
         // SAFETY: `self.hwnd` is a live child of this thread's island window;
         // `SW_SHOWNA` never activates the no-activate island.
         unsafe {
+            if visible && let Some(label) = &self.slider_label {
+                ShowWindow(label.hwnd as HWND, SW_SHOWNA);
+            }
             ShowWindow(self.hwnd as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
+            if !visible && let Some(label) = &self.slider_label {
+                ShowWindow(label.hwnd as HWND, SW_HIDE);
+            }
+        }
+    }
+
+    fn destroy(&self) {
+        destroy_child(self.hwnd as HWND);
+        if let Some(label) = &self.slider_label {
+            destroy_child(label.hwnd as HWND);
         }
     }
 }
@@ -456,7 +549,7 @@ impl AccessibleElements {
             }
             let present = elements.iter().any(|element| item.matches(element));
             if !present {
-                destroy_child(item.hwnd as HWND);
+                item.destroy();
             }
             present
         });
@@ -521,7 +614,7 @@ impl AccessibleElements {
     /// Destroys every child window (island teardown).
     pub(crate) fn clear(&mut self) {
         for item in self.items.drain(..) {
-            destroy_child(item.hwnd as HWND);
+            item.destroy();
         }
     }
 
@@ -533,7 +626,7 @@ impl AccessibleElements {
         }
         if let Some(index) = self.items.iter().position(|item| !item.wanted) {
             let item = self.items.swap_remove(index);
-            destroy_child(item.hwnd as HWND);
+            item.destroy();
         }
     }
 
@@ -599,6 +692,7 @@ impl DynamicIslandWindow {
                     checked: None,
                     value: None,
                     rect: self.client_rect_px(rect),
+                    label_rect: None,
                     detail: Some(DetailIdentity {
                         page,
                         action,
@@ -631,6 +725,7 @@ impl DynamicIslandWindow {
                     checked,
                     value: None,
                     rect: self.client_rect_px(rect),
+                    label_rect: None,
                     detail: Some(DetailIdentity {
                         page,
                         action,
@@ -667,11 +762,12 @@ impl DynamicIslandWindow {
                     checked: None,
                     value: Some(value),
                     rect: self.client_rect_px((
-                        slider.label.0.min(slider.track.0),
-                        slider.label.1.min(slider.track.1),
-                        slider.label.2.max(slider.track.2),
-                        slider.label.3.max(slider.track.3),
+                        slider.track.0 - 4.0,
+                        slider.track.1 - 4.0,
+                        slider.track.2 + 4.0,
+                        slider.track.3 + 4.0,
                     )),
+                    label_rect: Some(self.client_rect_px(slider.label)),
                     detail: Some(DetailIdentity {
                         page,
                         action,
@@ -703,6 +799,7 @@ impl DynamicIslandWindow {
                     checked,
                     value: None,
                     rect: self.client_rect_px(rect),
+                    label_rect: None,
                     detail: None,
                 };
                 count += 1;
@@ -937,6 +1034,137 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an interactive Windows UI Automation session"]
+    fn native_slider_uia_range_and_value_change() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HWND as AutomationHwnd;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationRangeValuePattern, UIA_RangeValuePatternId,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+            WS_POPUP,
+        };
+
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                destroy_child(self.0);
+            }
+        }
+
+        let class = wide("STATIC");
+        // SAFETY: the off-screen parent belongs to this test thread and is released by `Parent`.
+        let parent = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP | windows_sys::Win32::UI::WindowsAndMessaging::WS_VISIBLE,
+                -30000,
+                -30000,
+                100,
+                30,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let parent = Parent(parent);
+        let element = AccessibleElement {
+            token: 0x1_0000,
+            target: AccessibleTarget::Slider(SystemSlider::Opacity),
+            name: AccessibleName::Detail,
+            checked: None,
+            value: Some(40),
+            rect: (0, 0, 100, 24),
+            label_rect: Some((0, 0, 100, 10)),
+            detail: Some(DetailIdentity {
+                page: "quicksettings",
+                action: "opacity_slider",
+                label: "Opacity",
+            }),
+        };
+        let mut item = Item::create(parent.0, &element).expect("create native trackbar");
+        item.apply_visible(true);
+        let child = item.hwnd;
+        let (sender, receiver) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // SAFETY: this test worker owns its COM apartment. All interfaces are
+            // released before uninitializing it, and the parent remains alive.
+            let result = unsafe {
+                let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+                let result = (|| -> windows::core::Result<_> {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                    let element = automation.ElementFromHandle(AutomationHwnd(child as _))?;
+                    let range: IUIAutomationRangeValuePattern =
+                        element.GetCurrentPatternAs(UIA_RangeValuePatternId)?;
+                    let values = (
+                        element.CurrentName()?.to_string(),
+                        range.CurrentMinimum()?,
+                        range.CurrentMaximum()?,
+                        range.CurrentValue()?,
+                    );
+                    range.SetValue(75.0)?;
+                    Ok(values)
+                })();
+                if initialized {
+                    CoUninitialize();
+                }
+                result
+            };
+            let _ = sender.send(result);
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut forwarded = Vec::new();
+        let result = loop {
+            // SAFETY: the test thread pumps its own window messages while UIA
+            // calls the native provider on the worker thread.
+            unsafe {
+                let mut message = std::mem::MaybeUninit::<MSG>::uninit();
+                while PeekMessageW(message.as_mut_ptr(), std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0
+                {
+                    let message = message.assume_init_read();
+                    if message.message == WM_APP_ISLAND_ACCESSIBLE_VALUE {
+                        forwarded.push((message.wParam, message.lParam));
+                    } else {
+                        TranslateMessage(&raw const message);
+                        DispatchMessageW(&raw const message);
+                    }
+                }
+            }
+            match receiver.try_recv() {
+                Ok(result) => break result,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    panic!("UIA worker exited without a result")
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    assert!(Instant::now() < deadline, "UIA provider timed out");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        worker.join().expect("UIA worker");
+        // The Windows trackbar provider exposes its range as a normalized percentage.
+        assert_eq!(
+            result.expect("native UIA range pattern"),
+            ("Opacity".to_owned(), 0.0, 100.0, 25.0)
+        );
+        assert!(
+            forwarded.contains(&(element.token, 80)),
+            "UIA change was not forwarded"
+        );
+    }
+
+    #[test]
     fn native_slider_forwards_external_changes_without_echoing_synchronization() {
         use windows_sys::Win32::UI::Controls::{TBM_GETRANGEMAX, TBM_GETRANGEMIN};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -997,6 +1225,7 @@ mod tests {
             checked: None,
             value: Some(40),
             rect: (0, 0, 100, 24),
+            label_rect: Some((0, 0, 100, 10)),
             detail: Some(DetailIdentity {
                 page: "quicksettings",
                 action: "opacity_slider",
@@ -1101,6 +1330,7 @@ mod tests {
             value: None,
             rect: (0, 0, 1, 1),
             hwnd: 0,
+            slider_label: None,
             wanted: false,
             visible: false,
         };
@@ -1111,6 +1341,7 @@ mod tests {
             checked: None,
             value: None,
             rect: (0, 0, 1, 1),
+            label_rect: None,
             detail: Some(DetailIdentity {
                 page: "audio",
                 action: "mute",
