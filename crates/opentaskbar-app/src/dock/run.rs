@@ -1095,7 +1095,9 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
         return;
     }
     let sig = hotkey_signature(hwnd as usize, settings);
-    LAST_HOTKEY_SIGNATURE.with(|slot| *slot.borrow_mut() = Some(sig));
+    // A failed registration must not be cached as done, or the binding is
+    // never retried after the conflicting application releases it.
+    let mut registration_failed = false;
     unsafe {
         let launcher = settings.launcher_binding();
         let dock = settings.dock_binding();
@@ -1114,6 +1116,7 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(HOTKEY_LAUNCHER_ID);
             }
@@ -1134,6 +1137,7 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(HOTKEY_DOCK_ID);
             }
@@ -1159,12 +1163,16 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(id);
                 taken.push(binding);
             }
         }
     }
+    LAST_HOTKEY_SIGNATURE.with(|slot| {
+        *slot.borrow_mut() = (!registration_failed).then_some(sig);
+    });
 }
 
 /// Localized string with an English fallback while a catalog lacks the key.
