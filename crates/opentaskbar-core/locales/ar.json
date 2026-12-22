@@ -1,6 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "إظهار سطح المكتب على كل الشاشات",
+        "ShowDesktopMode": "إجراء Win + D",
+        "SettingDescShowDesktopMode": "اختر ما يفعله الضغط على Win + D. يحتفظ الإعداد الافتراضي بسلوك Windows لإظهار سطح المكتب.",
+        "ShowDesktopModeWindowsDefault": "إعداد Windows الافتراضي",
+        "ShowDesktopModeMonitorUnderCursor": "الشاشة تحت المؤشر",
+        "ShowDesktopModeActiveWindowMonitor": "شاشة النافذة النشطة",
         "SettingDescReplaceWindowsTaskbar": "إخفاء شريط مهام Windows أثناء تشغيل OpenTaskbar. تُطبَّق التغييرات بعد إعادة تشغيل OpenTaskbar.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "استخدام تراكب مستوى الصوت في الجزيرة الديناميكية عند الضغط على مفاتيح مستوى الصوت.",
         "SettingDescTrayPinsInFlyoutOnly": "تظهر تطبيقات الخلفية المثبّتة في أعلى قائمة تطبيقات الخلفية بدلاً من شريط المهام.",

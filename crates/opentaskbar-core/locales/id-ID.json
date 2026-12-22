@@ -1,6 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "Tampilkan desktop di semua layar",
+        "ShowDesktopMode": "Aksi Win + D",
+        "SettingDescShowDesktopMode": "Pilih apa yang dilakukan Win + D. Default mempertahankan perilaku Tampilkan Desktop Windows.",
+        "ShowDesktopModeWindowsDefault": "Default Windows",
+        "ShowDesktopModeMonitorUnderCursor": "Monitor di bawah kursor",
+        "ShowDesktopModeActiveWindowMonitor": "Monitor jendela aktif",
         "SettingDescReplaceWindowsTaskbar": "Sembunyikan bilah tugas Windows selama OpenTaskbar berjalan. Perubahan berlaku setelah Anda memulai ulang OpenTaskbar.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "Gunakan overlay volume Dynamic Island saat Anda menekan tombol volume.",
         "SettingDescTrayPinsInFlyoutOnly": "Aplikasi latar belakang yang disematkan muncul di bagian atas menu aplikasi latar belakang, bukan di bilah tugas.",

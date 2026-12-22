@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Mostra il desktop su tutti gli schermi",
+    "ShowDesktopMode": "Azione di Win + D",
+    "SettingDescShowDesktopMode": "Scegli cosa fa Win + D. L'impostazione predefinita mantiene il comportamento di Windows (Mostra desktop).",
+    "ShowDesktopModeWindowsDefault": "Predefinito di Windows",
+    "ShowDesktopModeMonitorUnderCursor": "Schermo sotto il cursore",
+    "ShowDesktopModeActiveWindowMonitor": "Schermo della finestra attiva",
     "SettingDescReplaceWindowsTaskbar": "Nasconde la barra delle applicazioni di Windows mentre OpenTaskbar è in esecuzione. Le modifiche si applicano al riavvio di OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Mostra l’indicatore del volume di Dynamic Island quando premi i tasti del volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Le app in background fissate compaiono in cima al menu delle app in background invece che sulla barra delle applicazioni.",

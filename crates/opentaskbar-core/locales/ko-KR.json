@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "모든 화면에서 바탕 화면 표시",
+    "ShowDesktopMode": "Win + D 동작",
+    "SettingDescShowDesktopMode": "Win + D를 눌렀을 때 할 동작을 선택합니다. 기본값은 Windows의 바탕 화면 보기 동작을 유지합니다.",
+    "ShowDesktopModeWindowsDefault": "Windows 기본값",
+    "ShowDesktopModeMonitorUnderCursor": "커서 아래 모니터",
+    "ShowDesktopModeActiveWindowMonitor": "활성 창의 모니터",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar가 실행되는 동안 Windows 작업 표시줄을 숨깁니다. 변경 사항은 OpenTaskbar를 다시 시작한 후 적용됩니다.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "볼륨 키를 누를 때 Dynamic Island의 볼륨 표시를 사용합니다.",
     "SettingDescTrayPinsInFlyoutOnly": "고정한 백그라운드 앱을 작업 표시줄 대신 백그라운드 앱 메뉴 맨 위에 표시합니다.",

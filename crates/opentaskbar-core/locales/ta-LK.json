@@ -1,6 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "எல்லா திரைகளிலும் டெஸ்க்டாப்பைக் காட்டு",
+        "ShowDesktopMode": "Win + D செயல்",
+        "SettingDescShowDesktopMode": "Win + D அழுத்தும்போது என்ன நடக்க வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும். இயல்புநிலை Windows இன் டெஸ்க்டாப் காட்டு நடத்தையை வைத்திருக்கும்.",
+        "ShowDesktopModeWindowsDefault": "Windows இயல்புநிலை",
+        "ShowDesktopModeMonitorUnderCursor": "கர்சர் கீழ் உள்ள திரை",
+        "ShowDesktopModeActiveWindowMonitor": "செயலில் உள்ள சாளரத்தின் திரை",
         "SettingDescReplaceWindowsTaskbar": "OpenTaskbar இயங்கும்போது Windows பணிப்பட்டியை மறை. OpenTaskbar ஐ மீண்டும் தொடங்கிய பிறகு மாற்றங்கள் நடைமுறைக்கு வரும்.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "ஒலியளவு விசைகளை அழுத்தும்போது Dynamic Island ஒலியளவு மேலடுக்கைப் பயன்படுத்து.",
         "SettingDescTrayPinsInFlyoutOnly": "பின்னிய பின்னணி செயலிகள் பணிப்பட்டியில் அல்லாமல் பின்னணி செயலிகள் மெனுவின் மேலே தோன்றும்.",

@@ -419,6 +419,47 @@ pub enum MiddleClickAction {
     Unknown,
 }
 
+/// What `Win+D` does. The native, global Windows Show Desktop is preserved
+/// unless the user explicitly opts into a per-monitor behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShowDesktopMode {
+    /// Leave the shortcut to Windows (global Show Desktop).
+    #[default]
+    WindowsDefault,
+    /// Minimize/restore only the monitor under the pointer.
+    MonitorUnderCursor,
+    /// Minimize/restore only the monitor of the active window, falling back to
+    /// the monitor under the pointer when no eligible window is active.
+    ActiveWindowMonitor,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ShowDesktopMode {
+    /// Picker order.
+    pub const ALL: [Self; 3] = [
+        Self::WindowsDefault,
+        Self::MonitorUnderCursor,
+        Self::ActiveWindowMonitor,
+    ];
+
+    #[must_use]
+    pub const fn locale_key(self) -> &'static str {
+        match self {
+            Self::WindowsDefault | Self::Unknown => "ShowDesktopModeWindowsDefault",
+            Self::MonitorUnderCursor => "ShowDesktopModeMonitorUnderCursor",
+            Self::ActiveWindowMonitor => "ShowDesktopModeActiveWindowMonitor",
+        }
+    }
+
+    /// Whether OpenTaskbar's keyboard hook owns `Win+D` in this mode.
+    #[must_use]
+    pub const fn intercepts_win_d(self) -> bool {
+        matches!(self, Self::MonitorUnderCursor | Self::ActiveWindowMonitor)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FisheyeIntensity {
     Low,
@@ -1305,6 +1346,9 @@ pub struct DockSettings {
     /// The default keeps the operation local to the dock that was clicked.
     #[serde(default)]
     pub show_desktop_all_monitors: bool,
+    /// What `Win+D` does. The default preserves the native Windows behavior.
+    #[serde(default)]
+    pub show_desktop_mode: ShowDesktopMode,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
     pub current_desktop_only: bool,
@@ -1692,6 +1736,7 @@ impl Default for DockSettings {
             show_on_all_monitors: true,
             show_desktop_button: true,
             show_desktop_all_monitors: false,
+            show_desktop_mode: ShowDesktopMode::WindowsDefault,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
             current_desktop_only: false,

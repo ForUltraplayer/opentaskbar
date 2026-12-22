@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Afficher le Bureau sur tous les écrans",
+    "ShowDesktopMode": "Action de Win + D",
+    "SettingDescShowDesktopMode": "Choisissez l'effet de Win + D. Par défaut, le comportement de Windows (Afficher le Bureau) est conservé.",
+    "ShowDesktopModeWindowsDefault": "Par défaut de Windows",
+    "ShowDesktopModeMonitorUnderCursor": "Écran sous le curseur",
+    "ShowDesktopModeActiveWindowMonitor": "Écran de la fenêtre active",
     "SettingDescReplaceWindowsTaskbar": "Masque la barre des tâches Windows pendant l’exécution d’OpenTaskbar. Les modifications prennent effet au redémarrage d’OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Affiche l’indicateur de volume de Dynamic Island lorsque vous appuyez sur les touches de volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Les applications d’arrière-plan épinglées apparaissent en haut du menu des applications d’arrière-plan au lieu de la barre des tâches.",

@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "在所有屏幕上显示桌面",
+    "ShowDesktopMode": "Win + D 操作",
+    "SettingDescShowDesktopMode": "选择按下 Win + D 时的行为。默认保留 Windows 显示桌面的行为。",
+    "ShowDesktopModeWindowsDefault": "Windows 默认",
+    "ShowDesktopModeMonitorUnderCursor": "光标所在屏幕",
+    "ShowDesktopModeActiveWindowMonitor": "活动窗口所在屏幕",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar 运行时隐藏 Windows 任务栏。更改将在重新启动 OpenTaskbar 后生效。",
     "SettingDescDynamicIslandReplaceVolumeOsd": "按下音量键时，显示 Dynamic Island 的音量浮层。",
     "SettingDescTrayPinsInFlyoutOnly": "固定的后台应用显示在后台应用菜单顶部，而不是任务栏上。",
