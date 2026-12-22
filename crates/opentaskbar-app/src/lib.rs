@@ -415,6 +415,72 @@ fn acquire_after_logon_readiness<T>(
     acquire().ok_or(StartupAcquireError::AlreadyRunning)
 }
 
+/// How a manual `--restore` left the running dock.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreHandoff {
+    /// No dock held the session mutex.
+    NoDock,
+    /// A dock was asked to quit and released the session mutex.
+    DockStopped,
+    /// A dock still holds the session mutex (unreachable or did not exit).
+    DockRunning,
+}
+
+/// Bounded wait for a dock that accepted the quit command.
+#[cfg(windows)]
+const RESTORE_DOCK_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(windows)]
+const RESTORE_DOCK_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Whether a manual `--restore` still has to replay the journal after the
+/// optional dock handoff.
+///
+/// A dock that stopped cleanly already verified its own restore and cleared
+/// the journal; replaying again would only rebroadcast `TaskbarCreated`. When
+/// no dock is running this is the only restore, and when a dock refused to
+/// stop the replay is still the best emergency effort (it may fight the dock,
+/// exactly as before this handoff existed).
+#[cfg(windows)]
+#[must_use]
+const fn restore_replays_journal(handoff: RestoreHandoff, journal_pending: bool) -> bool {
+    match handoff {
+        RestoreHandoff::NoDock | RestoreHandoff::DockRunning => true,
+        RestoreHandoff::DockStopped => journal_pending,
+    }
+}
+
+/// Hands `--restore` to a running dock before touching the shell state.
+///
+/// `--restore` does not acquire the single-instance mutex, so it used to run
+/// its journal replay in a second process while the dock kept replacing the
+/// taskbar, kept its input hooks installed and immediately re-hid what the
+/// replay had just shown. Asking the dock to quit makes the command mean what
+/// its users (and the issue report) expect: restore and exit.
+#[cfg(windows)]
+fn stop_running_dock_for_restore() -> RestoreHandoff {
+    use opentaskbar_core::single_instance::{MUTEX_NAME, SingleInstance};
+    // A free name means no dock owns the session; release it immediately.
+    if let Some(lease) = SingleInstance::acquire(MUTEX_NAME) {
+        drop(lease);
+        return RestoreHandoff::NoDock;
+    }
+    if !platform::command_bridge::send_command_to_running_dock(
+        &opentaskbar_core::external_command::ExternalCommand::Quit,
+    ) {
+        return RestoreHandoff::DockRunning;
+    }
+    let deadline = std::time::Instant::now() + RESTORE_DOCK_EXIT_WAIT;
+    while std::time::Instant::now() < deadline {
+        if let Some(lease) = SingleInstance::acquire(MUTEX_NAME) {
+            drop(lease);
+            return RestoreHandoff::DockStopped;
+        }
+        std::thread::sleep(RESTORE_DOCK_EXIT_POLL);
+    }
+    RestoreHandoff::DockRunning
+}
+
 /// Runs the elevated network monitor helper or its setup when `args` ask for
 /// either; returns the process exit code, or `None` for every other mode.
 #[cfg(windows)]
@@ -592,7 +658,18 @@ pub fn run() {
             return;
         }
         if args.iter().any(|a| a == "--restore") {
-            opentaskbar_shell::taskbar::restore_from_journal();
+            // A live dock owns the taskbar replacement and its input hooks;
+            // replaying the journal underneath it would be undone by its next
+            // hide pass and would leave the hooks installed. Hand it the quit
+            // command first, exactly like the in-app "Restore taskbar" action.
+            let handoff = stop_running_dock_for_restore();
+            let journal_pending = opentaskbar_shell::journal::has_pending();
+            opentaskbar_core::log::info(format!(
+                "Manual restore: dock handoff {handoff:?}, journal pending {journal_pending}."
+            ));
+            if restore_replays_journal(handoff, journal_pending) {
+                opentaskbar_shell::taskbar::restore_from_journal();
+            }
             return;
         }
         if let Some(code) = run_net_monitor_mode(&args) {
@@ -994,5 +1071,30 @@ mod startup_order_tests {
             acquire_after_logon_readiness(true, || true, || None);
 
         assert_eq!(result, Err(StartupAcquireError::AlreadyRunning));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod restore_handoff_tests {
+    use super::{RestoreHandoff, restore_replays_journal};
+
+    #[test]
+    fn no_running_dock_always_replays_the_journal() {
+        assert!(restore_replays_journal(RestoreHandoff::NoDock, false));
+        assert!(restore_replays_journal(RestoreHandoff::NoDock, true));
+    }
+
+    #[test]
+    fn a_stopped_dock_is_not_restored_twice_unless_recovery_is_pending() {
+        // The clean exit already verified the restore and cleared the journal.
+        assert!(!restore_replays_journal(RestoreHandoff::DockStopped, false));
+        // An unverified restore keeps the journal: the manual pass is the net.
+        assert!(restore_replays_journal(RestoreHandoff::DockStopped, true));
+    }
+
+    #[test]
+    fn a_dock_that_kept_running_still_gets_the_emergency_restore() {
+        assert!(restore_replays_journal(RestoreHandoff::DockRunning, false));
+        assert!(restore_replays_journal(RestoreHandoff::DockRunning, true));
     }
 }
