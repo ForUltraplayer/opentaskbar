@@ -359,9 +359,17 @@ fn island_pointer_input_does_not_move_or_save_window_position() {
     );
 }
 
+// Test modules in one file must not hide production code in the next file.
+fn island_production_sources(sources: &[&str]) -> String {
+    sources
+        .iter()
+        .map(|source| source.split("#[cfg(test)]").next().unwrap_or(source))
+        .collect()
+}
+
 #[test]
 fn position_window_is_the_single_placement_source() {
-    let src = concat!(
+    let code = island_production_sources(&[
         include_str!("accessible.rs"),
         include_str!("atmosphere.rs"),
         include_str!("geometry.rs"),
@@ -369,8 +377,7 @@ fn position_window_is_the_single_placement_source() {
         include_str!("input/pointer.rs"),
         include_str!("tooltip.rs"),
         include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
-    );
-    let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+    ]);
     let body = code
         .split("pub(crate) fn position_window(&mut self)")
         .nth(1)
@@ -391,7 +398,7 @@ fn position_window_is_the_single_placement_source() {
 
 #[test]
 fn island_flyouts_and_menus_open_below_the_island() {
-    let src = concat!(
+    let code = island_production_sources(&[
         include_str!("accessible.rs"),
         include_str!("atmosphere.rs"),
         include_str!("geometry.rs"),
@@ -408,10 +415,8 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("../dynamic_island.rs"),
         include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("suspension.rs"),
-        // Last: its unit tests would truncate the files after it.
         include_str!("card_kit.rs"),
-    );
-    let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+    ]);
     assert!(code.contains("open_widget_flyout_on_edge("));
     assert!(code.contains("crate::ui::flyout::FlyoutEdge::Top"));
     assert!(code.contains("crate::ui::menu::MenuEdge::Top"));
