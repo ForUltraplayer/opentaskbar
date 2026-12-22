@@ -60,6 +60,10 @@ impl DynamicIslandWindow {
             && self.current_presentation() == Presentation::Full
             && self.hovered_action != overlay_button
             && let Some(index) = self.hovered_action
+            && self
+                .detail_layout
+                .as_ref()
+                .is_some_and(|layout| index < layout.buttons.len())
         {
             self.accessible
                 .announce_focus(self.hwnd as HWND, AccessibleTarget::Detail(index));
@@ -104,6 +108,11 @@ impl DynamicIslandWindow {
                 let maximize = self.view_mode() != IslandViewMode::Maximized;
                 self.set_maximized(maximize);
             }
+            return;
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.adjust_focused_system_slider(vk)
+        {
             return;
         }
         match self.current_presentation() {
@@ -151,10 +160,13 @@ impl DynamicIslandWindow {
                         self.set_current_page(last, true);
                     }
                 } else if vk == VK_TAB {
-                    let detail_btn_count = self
-                        .detail_layout
-                        .as_ref()
-                        .map_or(0, |layout| layout.buttons.len());
+                    let detail_btn_count = self.detail_layout.as_ref().map_or(0, |layout| {
+                        layout.buttons.len()
+                            + layout
+                                .system
+                                .as_ref()
+                                .map_or(0, |system| system.sliders.len())
+                    });
                     if self.island.expanded && detail_btn_count > 0 {
                         self.hovered_action =
                             island_key_cycle_index(self.hovered_action, detail_btn_count, shift);
@@ -173,6 +185,9 @@ impl DynamicIslandWindow {
                         self.move_page(if shift { -1 } else { 1 });
                     }
                 } else if vk == VK_RETURN || vk == VK_SPACE {
+                    if self.focused_system_slider().is_some() {
+                        return;
+                    }
                     let detail_btn_count = self
                         .detail_layout
                         .as_ref()

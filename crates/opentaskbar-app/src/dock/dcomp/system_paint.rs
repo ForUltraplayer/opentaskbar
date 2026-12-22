@@ -345,7 +345,7 @@ impl DcompEngine {
                             0.9,
                         )?;
                     }
-                    for slider in &sys.sliders {
+                    for (index, slider) in sys.sliders.iter().enumerate() {
                         let value = if audio.muted { 0 } else { audio.volume };
                         ink.text(&audio.volume_label, 13.0, false, 1, slider.label, fg, 0.98)?;
                         ink.text(
@@ -358,6 +358,9 @@ impl DcompEngine {
                             0.98,
                         )?;
                         paint_thumb_slider(&ink, slider.track, value as f32 / 100.0, accent)?;
+                        if hovered(layout.buttons.len() + index) {
+                            ink.outline(slider.track, 10.0, accent, 1.0)?;
+                        }
                     }
                 }
                 SystemCard::Quick(quick) => {
@@ -440,7 +443,7 @@ impl DcompEngine {
                             0.98,
                         )?;
                     }
-                    for slider in &sys.sliders {
+                    for (index, slider) in sys.sliders.iter().enumerate() {
                         let (label, value, ratio, glyph_s) = match slider.kind {
                             SystemSlider::Brightness => {
                                 let value = quick.brightness.unwrap_or(0);
@@ -469,6 +472,9 @@ impl DcompEngine {
                             0.98,
                         )?;
                         paint_pill_slider(&ink, slider.track, ratio, glyph_s)?;
+                        if hovered(layout.buttons.len() + index) {
+                            ink.outline(slider.track, 10.0, accent, 1.0)?;
+                        }
                     }
                 }
                 SystemCard::Timer { clock, countdown } => {
