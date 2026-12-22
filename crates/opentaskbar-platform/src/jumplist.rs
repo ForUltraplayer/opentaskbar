@@ -1105,6 +1105,26 @@ fn resolve_text(text: String) -> String {
 // Property store helpers
 // ---------------------------------------------------------------------------
 
+/// Maps the result of an `IPropertyStore::GetValue` call and clears the
+/// returned `PROPVARIANT` exactly once, including when `GetValue` fails.
+/// The COM contract leaves the variant empty on failure, but a non-conforming
+/// store could still have written contents; clearing them costs nothing.
+fn take_prop_variant<T>(
+    get_value_result: i32,
+    value: &mut PropVariant,
+    map: impl FnOnce(&PropVariant) -> Option<T>,
+) -> Option<T> {
+    let result = if get_value_result < 0 {
+        None
+    } else {
+        map(value)
+    };
+    // SAFETY: `value` was zero-initialized before `GetValue` and is cleared
+    // exactly once here; `PropVariantClear` resets it to `VT_EMPTY`.
+    let _ = unsafe { PropVariantClear(value) };
+    result
+}
+
 /// SAFETY: COM STA is initialized and `store` is a live IPropertyStore.
 unsafe fn read_prop_string(store: &ComPtr, key: &PropertyKey) -> Option<String> {
     let get_value: unsafe extern "system" fn(
@@ -1113,18 +1133,15 @@ unsafe fn read_prop_string(store: &ComPtr, key: &PropertyKey) -> Option<String> 
         *mut PropVariant,
     ) -> i32 = unsafe { com_method(store.as_ptr(), 5) };
     let mut value: PropVariant = unsafe { zeroed() };
-    // SAFETY: `value` is correctly laid out and cleared below.
-    if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
-        return None;
-    }
-    let result = if value.vt == VT_LPWSTR || value.vt == VT_BSTR {
-        Some(from_wide(value.data[0] as *const u16))
-    } else {
-        None
-    };
-    // SAFETY: PROPVARIANT was zero-initialized before the call.
-    let _ = unsafe { PropVariantClear(&mut value) };
-    result
+    // SAFETY: `value` is correctly laid out and cleared by `take_prop_variant`.
+    let hr = unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) };
+    take_prop_variant(hr, &mut value, |value| {
+        if value.vt == VT_LPWSTR || value.vt == VT_BSTR {
+            Some(from_wide(value.data[0] as *const u16))
+        } else {
+            None
+        }
+    })
 }
 
 /// SAFETY: COM STA is initialized and `store` is a live IPropertyStore.
@@ -1135,14 +1152,37 @@ unsafe fn read_prop_bool(store: &ComPtr, key: &PropertyKey) -> Option<bool> {
         *mut PropVariant,
     ) -> i32 = unsafe { com_method(store.as_ptr(), 5) };
     let mut value: PropVariant = unsafe { zeroed() };
-    // SAFETY: `value` is correctly laid out and cleared below.
-    if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
-        return None;
+    // SAFETY: `value` is correctly laid out and cleared by `take_prop_variant`.
+    let hr = unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) };
+    take_prop_variant(hr, &mut value, |value| {
+        Some(value.vt == VT_BOOL && (value.data[0] as u16 as i16) != 0)
+    })
+}
+
+#[cfg(test)]
+mod prop_variant_tests {
+    use super::*;
+
+    #[test]
+    fn failed_get_value_still_clears_the_variant() {
+        // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
+        let mut value: PropVariant = unsafe { zeroed() };
+        value.vt = VT_BOOL;
+        let mapped = take_prop_variant(E_FAIL, &mut value, |_| Some(1));
+        assert_eq!(mapped, None);
+        // PropVariantClear resets vt to VT_EMPTY (0), proving it ran.
+        assert_eq!(value.vt, 0);
     }
-    let result = value.vt == VT_BOOL && (value.data[0] as u16 as i16) != 0;
-    // SAFETY: PROPVARIANT was zero-initialized before the call.
-    let _ = unsafe { PropVariantClear(&mut value) };
-    Some(result)
+
+    #[test]
+    fn successful_get_value_maps_and_clears_the_variant() {
+        // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
+        let mut value: PropVariant = unsafe { zeroed() };
+        value.vt = VT_BOOL;
+        let mapped = take_prop_variant(0, &mut value, |value| Some(value.vt == VT_BOOL));
+        assert_eq!(mapped, Some(true));
+        assert_eq!(value.vt, 0);
+    }
 }
 
 // ---------------------------------------------------------------------------
