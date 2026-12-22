@@ -791,6 +791,28 @@ fn read_bounded_utf8<R: Read>(reader: R, max_bytes: u64) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+fn is_plain_directory(entry: &std::fs::DirEntry) -> bool {
+    let Ok(ft) = entry.file_type() else {
+        return false;
+    };
+    if !ft.is_dir() || ft.is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            return false;
+        };
+        // `FileType::is_symlink()` returns false for NTFS directory junctions.
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn reload() -> usize {
     if user_widgets_untrusted() {
         // Do not even enumerate the user-writable folder: names and manifests
@@ -825,11 +847,7 @@ pub fn reload() -> usize {
                 continue;
             };
             // Do not follow symlinks or junctions into folders outside the widget root.
-            if entry
-                .file_type()
-                .ok()
-                .is_none_or(|ft| !ft.is_dir() || ft.is_symlink())
-            {
+            if !is_plain_directory(&entry) {
                 continue;
             }
             let dir = entry.path();

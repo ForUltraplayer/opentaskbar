@@ -11,8 +11,8 @@ If `VIRUSTOTAL_API_KEY` is not set, the deployer writes a skip notice to `$GITHU
 
 ## Automatic Post-Release Deployment
 
-- **Release pipeline (`release.yml`)**: After the `publish` job uploads the 9 public release assets (8 packages + `checksums.txt`), the post-publish `virustotal` job calls `.github/workflows/virustotal.yml` with `fail_on_error: false` and `secrets: inherit`. Network or quota errors emit warnings without failing the release.
-- **Published release trigger**: `virustotal.yml` also listens to `release: [published]` so releases published outside `GITHUB_TOKEN` (for example via the web UI or a PAT) are scanned automatically.
+- **Release pipeline (`release.yml`)**: After the `publish` job uploads the 9 public release assets (8 packages + `checksums.txt`), the post-publish `virustotal` job calls `.github/workflows/virustotal.yml` with `fail_on_error: false`; `virustotal.yml` reads `VIRUSTOTAL_API_KEY` from its `release` environment without `secrets: inherit` shadowing. Network or quota errors emit warnings without failing the release.
+- **Trigger scope**: `virustotal.yml` runs via `workflow_call` from `release.yml` and manually via `workflow_dispatch`; it omits `on: release: published` to avoid duplicate sequential scans per release.
 - **Public asset invariant**: Scan reports (`virustotal-report.json` and `virustotal-report.md`) are uploaded only as a 90-day GitHub Actions artifact (`virustotal-report-<tag>`), never attached to the GitHub Release, preserving the 9-public-asset contract enforced by `release.yml`.
 - **Idempotent release notes**: When `update_release_notes` is enabled, the script replaces only the block between `<!-- virustotal:start -->` and `<!-- virustotal:end -->` (or appends it if absent), leaving all other release notes untouched.
 

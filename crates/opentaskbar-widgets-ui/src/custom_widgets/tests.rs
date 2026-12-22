@@ -1041,3 +1041,34 @@ fn widget_toggle_allowlist_blocks_sensitive_settings() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn plain_directory_rejects_windows_ntfs_junction() {
+    let root = TestDir::new(&unique_test_tag("junction-root"));
+    let target = TestDir::new(&unique_test_tag("junction-target"));
+    let real_dir = root.path().join("real");
+    std::fs::create_dir(&real_dir).expect("create real dir");
+    let junction = root.path().join("link");
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(target.path())
+        .status()
+        .expect("run mklink /J");
+    assert!(status.success(), "mklink /J failed: {status}");
+
+    let mut seen_real = false;
+    let mut seen_link = false;
+    for entry in std::fs::read_dir(root.path()).expect("read root") {
+        let entry = entry.expect("dir entry");
+        match entry.file_name().to_str() {
+            Some("real") => seen_real = is_plain_directory(&entry),
+            Some("link") => seen_link = is_plain_directory(&entry),
+            _ => {}
+        }
+    }
+    assert!(seen_real, "real directory must be accepted");
+    assert!(!seen_link, "NTFS junction must be rejected");
+    let _ = std::fs::remove_dir(&junction);
+}
