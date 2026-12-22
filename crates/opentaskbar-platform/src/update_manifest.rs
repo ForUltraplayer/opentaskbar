@@ -6,8 +6,9 @@
 //! the updater integration: Ed25519 verification and `InstallRequest`
 //! construction are deliberately not part of this slice.
 // The manifest core is not consumed by the updater yet; the unit tests below
-// are its only users until the verification slice wires it in. Const
-// qualification is likewise decided at integration time.
+// are its only users until the verification slice wires it in (and removes
+// this allow). Const qualification is deferred for the same reason: it is
+// decided against the final integration, not this isolated slice.
 #![allow(dead_code, clippy::missing_const_for_fn)]
 
 use crate::update::{REPOSITORY, ReleaseChannel, Version};
@@ -31,6 +32,7 @@ const MAX_APP_EXE_BYTES: u64 = 128 * 1024 * 1024;
 const MIN_APP_EXE_BYTES: u64 = 1_000_000;
 const SHA256_BYTES: usize = 32;
 const SIGNATURE_BYTES: usize = 64;
+const PUBLIC_KEY_BYTES: usize = 32;
 
 /// Fixed v1 field order of the JSON wire format.
 const FIELD_ORDER: [&str; 14] = [
@@ -91,6 +93,8 @@ pub enum ManifestError {
     InvalidSequence,
     /// `signature` is not a 64-byte lowercase hex string.
     InvalidSignature,
+    /// Canonical encoding rejected a field.
+    Canonical(CanonicalError),
 }
 
 /// Rejection reason for fields that cannot be canonically encoded.
@@ -104,6 +108,12 @@ pub enum CanonicalError {
     NonAscii(&'static str),
     /// A field length does not fit the `u16` prefix.
     LengthOverflow(&'static str),
+}
+
+impl From<CanonicalError> for ManifestError {
+    fn from(error: CanonicalError) -> Self {
+        Self::Canonical(error)
+    }
 }
 
 /// Release channel carried by a manifest.
@@ -204,6 +214,10 @@ const fn channel_class(channel: ReleaseChannel) -> ManifestChannel {
 /// Fields are private: a value can only be produced through
 /// [`ManifestFields::new`], so the canonical encoder and the future verifier
 /// never see unchecked data.
+///
+/// `schema_version`, `repository` and `artifact_type` are v1 constants, not
+/// per-manifest state: the parser accepts only their v1 values and the
+/// canonical encoder writes them. A future schema version extends this type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestFields {
     key_id: String,
@@ -275,6 +289,56 @@ impl ManifestFields {
             release_sequence: draft.release_sequence,
         })
     }
+
+    /// Key id that selected the trusted public key.
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    /// Release channel class of the signed tag.
+    pub fn channel(&self) -> ManifestChannel {
+        self.channel
+    }
+
+    /// Signed release tag (the single source of truth for the version).
+    pub fn release_tag(&self) -> &str {
+        &self.release_tag
+    }
+
+    /// Numeric four-part projection of [`Self::release_tag`].
+    pub fn version(&self) -> [u32; 4] {
+        self.version
+    }
+
+    /// Target architecture.
+    pub fn architecture(&self) -> Architecture {
+        self.architecture
+    }
+
+    /// Signed payload asset name.
+    pub fn asset_name(&self) -> &str {
+        &self.asset_name
+    }
+
+    /// Signed payload size in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Raw SHA-256 of the payload.
+    pub fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    /// Lowest client version accepted for this release (compared padded).
+    pub fn minimum_client(&self) -> [u32; 4] {
+        self.minimum_client
+    }
+
+    /// Global release sequence of the signed tag.
+    pub fn release_sequence(&self) -> u64 {
+        self.release_sequence
+    }
 }
 
 /// Parses a release tag with the same rules as the updater: `v` prefix,
@@ -313,17 +377,20 @@ pub fn parse(bytes: &[u8]) -> Result<(ManifestFields, [u8; 64]), ManifestError> 
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Err(ManifestError::Malformed);
     }
+    // The wire contract is UTF-8, so invalid bytes are malformed up front;
+    // the cursor separately restricts strings to printable ASCII.
     if std::str::from_utf8(bytes).is_err() {
         return Err(ManifestError::Malformed);
     }
     Cursor::new(bytes).manifest()
 }
 
-/// Encodes the signed fields into the positional, length-prefixed byte string
-/// that Ed25519 signs, prefixed with [`MANIFEST_DOMAIN`].
+/// Encodes the signed fields into the **complete** Ed25519 message:
+/// [`MANIFEST_DOMAIN`] followed by the positional, length-prefixed encoding.
 ///
+/// Returns `DOMAIN || fields`; callers must not prepend the domain again.
 /// Lengths and ASCII are re-validated here; there is no silent truncation.
-pub fn canonical_bytes(fields: &ManifestFields) -> Result<Vec<u8>, CanonicalError> {
+pub fn canonical_bytes(fields: &ManifestFields) -> Result<Vec<u8>, ManifestError> {
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(MANIFEST_DOMAIN);
     out.extend_from_slice(&SCHEMA_VERSION.to_le_bytes());
@@ -674,9 +741,15 @@ pub struct TrustedKey {
     pub max_sequence: Option<u64>,
 }
 
+/// Rejection reason for a runtime public key hex string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidKeyHex;
+
 impl TrustedKey {
-    /// Builds a trusted key, parsing the public key hex at compile time when
-    /// used in a const context.
+    /// Compile-time constructor for the embedded keyring: the public key hex
+    /// is parsed during const evaluation, so invalid input fails the build.
+    ///
+    /// Runtime callers must use [`TrustedKey::try_new`].
     pub const fn new(
         key_id: &'static str,
         public_key_hex: &'static str,
@@ -689,6 +762,23 @@ impl TrustedKey {
             status,
             max_sequence,
         }
+    }
+
+    /// Runtime constructor for injected keyrings; invalid hex is an error,
+    /// never a panic.
+    pub fn try_new(
+        key_id: &'static str,
+        public_key_hex: &'static str,
+        status: KeyStatus,
+        max_sequence: Option<u64>,
+    ) -> Result<Self, InvalidKeyHex> {
+        let public_key = parse_hex::<PUBLIC_KEY_BYTES>(public_key_hex).ok_or(InvalidKeyHex)?;
+        Ok(Self {
+            key_id,
+            public_key,
+            status,
+            max_sequence,
+        })
     }
 }
 
@@ -712,20 +802,28 @@ pub fn usable(key: &TrustedKey, sequence: u64) -> bool {
 /// Why a manifest key id could not be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRejection {
+    /// No trusted key carries the manifest key id.
     Unknown,
+    /// The key is retired and the manifest sequence is past its maximum.
     Retired,
+    /// The key is revoked.
     Revoked,
+    /// The keyring violates the trusted-key invariants (e.g. duplicate ids).
+    InvalidKeyring,
 }
 
 /// Finds `key_id` in `keyring` and applies the [`usable`] sequence predicate.
 ///
-/// Duplicate key ids are rejected by [`keyring_is_valid`] for the production
-/// keyring at compile time; injected keyrings must be validated the same way.
+/// The keyring is validated first: duplicate or inconsistent entries fail
+/// closed instead of silently selecting the first record.
 pub fn find_key<'a>(
     keyring: &'a [TrustedKey],
     key_id: &str,
     sequence: u64,
 ) -> Result<&'a TrustedKey, KeyRejection> {
+    if !keyring_is_valid(keyring) {
+        return Err(KeyRejection::InvalidKeyring);
+    }
     let Some(key) = keyring.iter().find(|key| key.key_id == key_id) else {
         return Err(KeyRejection::Unknown);
     };
@@ -778,15 +876,15 @@ const fn str_eq(left: &str, right: &str) -> bool {
     true
 }
 
-const fn parse_public_key_hex(hex: &str) -> [u8; 32] {
+const fn parse_public_key_hex(hex: &str) -> [u8; PUBLIC_KEY_BYTES] {
     let bytes = hex.as_bytes();
     assert!(
-        bytes.len() == 64,
+        bytes.len() == PUBLIC_KEY_BYTES * 2,
         "trusted public key must be 64 lowercase hex characters"
     );
-    let mut key = [0u8; 32];
+    let mut key = [0u8; PUBLIC_KEY_BYTES];
     let mut index = 0;
-    while index < 32 {
+    while index < PUBLIC_KEY_BYTES {
         let high = hex_nibble(bytes[index * 2]);
         let low = hex_nibble(bytes[index * 2 + 1]);
         assert!(
@@ -838,6 +936,13 @@ mod tests {
         assert_eq!(parse(json.as_bytes()).unwrap_err(), expected);
     }
 
+    fn decode_hex(value: &str) -> Vec<u8> {
+        assert!(value.len().is_multiple_of(2), "odd hex length");
+        (0..value.len() / 2)
+            .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap())
+            .collect()
+    }
+
     fn expected_canonical() -> Vec<u8> {
         let mut expected = Vec::new();
         expected.extend_from_slice(b"OpenTaskbar-Update-Manifest\0");
@@ -879,10 +984,88 @@ mod tests {
     }
 
     #[test]
+    fn canonical_bytes_includes_domain_exactly_once() {
+        let fields = ManifestFields::new(fixture_draft()).unwrap();
+        let encoded = canonical_bytes(&fields).unwrap();
+        assert!(encoded.starts_with(MANIFEST_DOMAIN));
+        let occurrences = encoded
+            .windows(MANIFEST_DOMAIN.len())
+            .filter(|window| *window == MANIFEST_DOMAIN)
+            .count();
+        assert_eq!(occurrences, 1);
+    }
+
+    #[test]
+    fn accessors_expose_validated_fields() {
+        let fields = ManifestFields::new(fixture_draft()).unwrap();
+        assert_eq!(fields.key_id(), "ot-test-1");
+        assert_eq!(fields.channel(), ManifestChannel::Stable);
+        assert_eq!(fields.release_tag(), "v0.3.6-stable");
+        assert_eq!(fields.version(), [0, 3, 6, 0]);
+        assert_eq!(fields.architecture(), Architecture::X64);
+        assert_eq!(fields.asset_name(), "OpenTaskbar-x64.exe");
+        assert_eq!(fields.size(), 12_345_678);
+        assert_eq!(fields.sha256(), [0xAB; SHA256_BYTES]);
+        assert_eq!(fields.minimum_client(), [0, 3, 6, 0]);
+        assert_eq!(fields.release_sequence(), 42);
+    }
+
+    #[test]
     fn parse_accepts_valid_manifest() {
         let (fields, signature) = parse(valid_json().as_bytes()).unwrap();
         assert_eq!(fields, ManifestFields::new(fixture_draft()).unwrap());
         assert_eq!(signature, [0xCD; SIGNATURE_BYTES]);
+    }
+
+    #[test]
+    fn golden_vectors_roundtrip_and_match_canonical_bytes() {
+        let vectors = [
+            (
+                "stable-x64",
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/testdata/update-manifest-v1/stable-x64.json"
+                )),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/testdata/update-manifest-v1/stable-x64.hex"
+                )),
+            ),
+            (
+                "dev-x86",
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/testdata/update-manifest-v1/dev-x86.json"
+                )),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/testdata/update-manifest-v1/dev-x86.hex"
+                )),
+            ),
+            (
+                "maximal-prerelease-x64",
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/testdata/update-manifest-v1/maximal-prerelease-x64.json"
+                )),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/testdata/update-manifest-v1/maximal-prerelease-x64.hex"
+                )),
+            ),
+        ];
+        for (name, json, expected_hex) in vectors {
+            let expected = decode_hex(expected_hex.trim());
+            let (fields, signature) =
+                parse(json.as_bytes()).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            let canonical = canonical_bytes(&fields).unwrap();
+            assert_eq!(canonical, expected, "{name}");
+            // parse -> canonicalize -> reparse must be stable.
+            let (reparsed, re_signature) = parse(json.as_bytes()).unwrap();
+            assert_eq!(reparsed, fields, "{name}");
+            assert_eq!(re_signature, signature, "{name}");
+            assert_eq!(canonical_bytes(&reparsed).unwrap(), canonical, "{name}");
+        }
     }
 
     #[test]
@@ -978,6 +1161,134 @@ mod tests {
     fn parse_rejects_wrong_repository() {
         let json = valid_json().replace("alztrk/opentaskbar", "alztrk/evil");
         assert_rejected(&json, ManifestError::InvalidRepository);
+    }
+
+    #[test]
+    fn parse_rejects_non_object_and_empty_input() {
+        for input in ["", "[]", "null", "{}"] {
+            assert!(parse(input.as_bytes()).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn parse_rejects_unsupported_schema() {
+        let json = valid_json().replace("\"schema_version\":1", "\"schema_version\":2");
+        assert_rejected(&json, ManifestError::UnsupportedSchema);
+    }
+
+    #[test]
+    fn parse_rejects_invalid_architecture_artifact_and_channel() {
+        let json = valid_json().replace("\"architecture\":\"x64\"", "\"architecture\":\"arm64\"");
+        assert_rejected(&json, ManifestError::InvalidArchitecture);
+        let json =
+            valid_json().replace("\"artifact_type\":\"app-exe\"", "\"artifact_type\":\"msi\"");
+        assert_rejected(&json, ManifestError::InvalidArtifactType);
+        let json = valid_json().replace("\"channel\":\"stable\"", "\"channel\":\"beta\"");
+        assert_rejected(&json, ManifestError::InvalidChannel);
+    }
+
+    #[test]
+    fn parse_rejects_invalid_signature_hex() {
+        let json = valid_json().replacen("\"signature\":\"cd", "\"signature\":\"CD", 1);
+        assert_rejected(&json, ManifestError::InvalidSignature);
+
+        let signature = "cd".repeat(SIGNATURE_BYTES);
+        let short = "cd".repeat(SIGNATURE_BYTES - 1);
+        let json = valid_json().replace(signature.as_str(), short.as_str());
+        assert_rejected(&json, ManifestError::InvalidSignature);
+    }
+
+    #[test]
+    fn parse_rejects_non_canonical_numbers() {
+        for value in ["01", "-1", "1.5", "1e3"] {
+            let json = valid_json().replace("\"size\":12345678", &format!("\"size\":{value}"));
+            assert!(parse(json.as_bytes()).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn parse_rejects_numeric_overflow() {
+        let json = valid_json().replace("\"size\":12345678", "\"size\":18446744073709551616");
+        assert_rejected(&json, ManifestError::InvalidSize);
+        let json = valid_json().replace(
+            "\"release_sequence\":42",
+            "\"release_sequence\":18446744073709551616",
+        );
+        assert_rejected(&json, ManifestError::InvalidSequence);
+        let json = valid_json().replace("\"version\":[0,3,6,0]", "\"version\":[0,3,6,4294967296]");
+        assert_rejected(&json, ManifestError::InvalidVersion);
+    }
+
+    #[test]
+    fn parse_rejects_zero_digest_zero_sequence_and_newer_minimum_client() {
+        let zero_digest = "00".repeat(SHA256_BYTES);
+        let json = valid_json().replace(TEST_SHA256_HEX, zero_digest.as_str());
+        assert_rejected(&json, ManifestError::InvalidDigest);
+        let json = valid_json().replace("\"release_sequence\":42", "\"release_sequence\":0");
+        assert_rejected(&json, ManifestError::InvalidSequence);
+        let json = valid_json().replace(
+            "\"minimum_client\":[0,3,6,0]",
+            "\"minimum_client\":[0,3,7,0]",
+        );
+        assert_rejected(&json, ManifestError::InvalidMinimumClient);
+    }
+
+    #[test]
+    fn parse_rejects_duplicate_key_id() {
+        let json = valid_json().replace(
+            "\"key_id\":\"ot-test-1\",",
+            "\"key_id\":\"ot-test-1\",\"key_id\":\"ot-test-2\",",
+        );
+        assert_rejected(&json, ManifestError::DuplicateField);
+    }
+
+    #[test]
+    fn parse_rejects_garbage_after_signature() {
+        let mut json = valid_json();
+        assert_eq!(json.pop(), Some('}'));
+        json.push_str(",\"extra\":1}");
+        assert_rejected(&json, ManifestError::Malformed);
+    }
+
+    #[test]
+    fn parse_accepts_x86_and_non_stable_channels() {
+        let x86 = valid_json()
+            .replace("\"architecture\":\"x64\"", "\"architecture\":\"x86\"")
+            .replace("OpenTaskbar-x64.exe", "OpenTaskbar-x86.exe");
+        assert!(parse(x86.as_bytes()).is_ok());
+
+        for (channel, tag) in [
+            ("dev", "v0.3.6-dev"),
+            ("prerelease", "v0.3.6-beta.1"),
+            ("commit", "v0.3.6-deadbeef"),
+        ] {
+            let json = valid_json()
+                .replace(
+                    "\"channel\":\"stable\"",
+                    &format!("\"channel\":\"{channel}\""),
+                )
+                .replace(
+                    "\"release_tag\":\"v0.3.6-stable\"",
+                    &format!("\"release_tag\":\"{tag}\""),
+                );
+            assert!(parse(json.as_bytes()).is_ok(), "{channel}");
+        }
+    }
+
+    #[test]
+    fn size_boundaries() {
+        for (size, accepted) in [
+            (MIN_APP_EXE_BYTES, true),
+            (MIN_APP_EXE_BYTES - 1, false),
+            (MAX_APP_EXE_BYTES, true),
+            (MAX_APP_EXE_BYTES + 1, false),
+        ] {
+            let draft = ManifestFieldsDraft {
+                size,
+                ..fixture_draft()
+            };
+            assert_eq!(ManifestFields::new(draft).is_ok(), accepted, "{size}");
+        }
     }
 
     #[test]
@@ -1123,16 +1434,57 @@ mod tests {
 
     #[test]
     fn trusted_key_parses_public_key_hex() {
-        let key = TrustedKey::new(
+        let key = TrustedKey::try_new(
             "ot-test",
             "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
             KeyStatus::Active,
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(key.public_key[0], 0x00);
         assert_eq!(key.public_key[1], 0x11);
         assert_eq!(key.public_key[16], 0x00);
         assert_eq!(key.public_key[31], 0xFF);
+    }
+
+    #[test]
+    fn trusted_key_try_new_rejects_invalid_hex() {
+        assert_eq!(
+            TrustedKey::try_new("ot-test", "zz", KeyStatus::Active, None).unwrap_err(),
+            InvalidKeyHex
+        );
+        assert_eq!(
+            TrustedKey::try_new(
+                "ot-test",
+                "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB",
+                KeyStatus::Active,
+                None,
+            )
+            .unwrap_err(),
+            InvalidKeyHex
+        );
+    }
+
+    const CONST_TRUSTED_KEY: TrustedKey = TrustedKey::new(
+        "ot-const",
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        KeyStatus::Active,
+        None,
+    );
+
+    #[test]
+    fn trusted_key_new_parses_in_const_context() {
+        assert_eq!(CONST_TRUSTED_KEY.public_key[0], 0x00);
+        assert_eq!(CONST_TRUSTED_KEY.public_key[31], 0xFF);
+    }
+
+    #[test]
+    fn canonical_errors_convert_to_manifest_errors() {
+        let canonical = CanonicalError::FieldTooLong("asset_name");
+        assert_eq!(
+            ManifestError::from(canonical),
+            ManifestError::Canonical(canonical)
+        );
     }
 
     #[test]
@@ -1170,6 +1522,18 @@ mod tests {
         assert_eq!(
             find_key(&keys, "ot-missing", 0).unwrap_err(),
             KeyRejection::Unknown
+        );
+    }
+
+    #[test]
+    fn find_key_rejects_invalid_keyring() {
+        let duplicate = [
+            trusted("ot-key", KeyStatus::Active, None),
+            trusted("ot-key", KeyStatus::Active, None),
+        ];
+        assert_eq!(
+            find_key(&duplicate, "ot-key", 0).unwrap_err(),
+            KeyRejection::InvalidKeyring
         );
     }
 
