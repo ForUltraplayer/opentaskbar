@@ -13,9 +13,9 @@ use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, BM_SETCHECK, EVENT_OBJECT_FOCUS, EVENT_OBJECT_STATECHANGE, GetParent, OBJID_CLIENT,
-    PostMessageW, SW_HIDE, SW_SHOWNA, SetWindowTextW, ShowWindow, WM_APP, WM_ERASEBKGND,
-    WM_NCHITTEST, WM_PAINT, WS_CHILD,
+    BM_CLICK, BM_SETCHECK, BS_AUTOCHECKBOX, EVENT_OBJECT_FOCUS, EVENT_OBJECT_STATECHANGE,
+    GetParent, OBJID_CLIENT, PostMessageW, SW_HIDE, SW_SHOWNA, SetWindowTextW, ShowWindow, WM_APP,
+    WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WS_CHILD,
 };
 
 /// Posted to the island when assistive technology invokes an element; `wparam` is the
@@ -114,6 +114,42 @@ fn detail_action_identity(
     }
 }
 
+fn awake_action_identity(
+    detail: &widgets::island_productivity::ProductivityDetail,
+    index: usize,
+) -> Option<(&str, &str, Option<bool>)> {
+    use widgets::island_productivity::ProductivityDetail;
+    let ProductivityDetail::Awake {
+        active,
+        presets,
+        keep_display_label,
+        keep_display,
+        ..
+    } = detail
+    else {
+        return None;
+    };
+    if index == 0 {
+        return Some((
+            "awake_toggle",
+            loc::t(if *active {
+                loc::Key::AwakeTurnOff
+            } else {
+                loc::Key::AwakeStayAwake
+            }),
+            Some(*active),
+        ));
+    }
+    if let Some(preset) = presets.get(index - 1) {
+        return Some(("awake_preset", &preset.label, Some(preset.selected)));
+    }
+    (index == presets.len() + 1).then_some((
+        "awake_keep_display",
+        keep_display_label.as_str(),
+        Some(*keep_display),
+    ))
+}
+
 impl AccessibleElement<'_> {
     const EMPTY: Self = Self {
         token: 0,
@@ -163,7 +199,12 @@ impl Item {
                 0,
                 class.as_ptr(),
                 text.as_ptr(),
-                WS_CHILD,
+                WS_CHILD
+                    | if element.checked.is_some() {
+                        BS_AUTOCHECKBOX as u32
+                    } else {
+                        0
+                    },
                 element.rect.0,
                 element.rect.1,
                 element.rect.2,
@@ -464,6 +505,37 @@ impl DynamicIslandWindow {
                 count += 1;
             }
         }
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
+            && let (Some(page), Some(spec), Some(layout)) = (
+                self.detail_page_id.as_deref(),
+                self.detail_spec.as_ref(),
+                self.detail_layout.as_ref(),
+            )
+            && let Some(detail) = spec.productivity.as_ref()
+        {
+            for (index, &rect) in layout.buttons.iter().enumerate() {
+                let Some((action, label, checked)) = awake_action_identity(detail, index) else {
+                    break;
+                };
+                let Some(slot) = elements.get_mut(count) else {
+                    break;
+                };
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::Detail(index),
+                    name: AccessibleName::Detail,
+                    checked,
+                    rect: self.client_rect_px(rect),
+                    detail: Some(DetailIdentity {
+                        page,
+                        action,
+                        label,
+                    }),
+                };
+                count += 1;
+            }
+        }
         let shown = self.hide_progress <= 0.001;
         self.accessible
             .sync(self.hwnd as HWND, &elements[..count], shown);
@@ -641,6 +713,37 @@ unsafe extern "system" fn element_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn awake_controls_expose_their_labels_and_checked_state() {
+        use widgets::island_productivity::{AwakePreset, ProductivityDetail};
+
+        let detail = ProductivityDetail::Awake {
+            countdown: String::new(),
+            active: true,
+            ends: String::new(),
+            presets: vec![AwakePreset {
+                minutes: 30,
+                label: "30 min".into(),
+                selected: true,
+            }],
+            keep_display_label: "Keep display on".into(),
+            keep_display: false,
+        };
+        assert_eq!(
+            awake_action_identity(&detail, 0).map(|v| v.2),
+            Some(Some(true))
+        );
+        assert_eq!(
+            awake_action_identity(&detail, 1),
+            Some(("awake_preset", "30 min", Some(true)))
+        );
+        assert_eq!(
+            awake_action_identity(&detail, 2),
+            Some(("awake_keep_display", "Keep display on", Some(false)))
+        );
+        assert_eq!(awake_action_identity(&detail, 3), None);
+    }
 
     #[test]
     fn system_actions_keep_their_identity_after_the_third_button() {
