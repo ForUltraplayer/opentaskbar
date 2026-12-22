@@ -114,14 +114,22 @@ fn setting_row_labels(
     labels
 }
 
+fn search_highlight_marker(theme: &UiTheme) -> Div {
+    div()
+        .w(px(3.0))
+        .h(px(18.0))
+        .rounded(px(2.0))
+        .bg(rgba(theme.accent))
+        .flex_shrink_0()
+}
+
 /// Builds the one setting row used by every Settings page (see
 /// `SettingsView::setting_row`, the page-facing entry point; this builder stays internal
 /// to the components layer).
 ///
 /// `id` is the stable id shared with the Settings search catalog: with `Some(id)` the row
-/// carries the element id plus the scroll `anchor`, and when `highlighted` is true the
-/// inline layout gets a tinted background plus a left accent bar. The stacked layout
-/// historically has no highlight treatment and keeps its exact previous visuals.
+/// carries the element id plus the scroll `anchor`. Both layouts show the search
+/// highlight with a tinted background and an accent marker at the start of the row.
 #[allow(clippy::too_many_arguments)]
 pub fn build_setting_row(
     theme: &UiTheme,
@@ -196,14 +204,9 @@ pub fn build_setting_row_with_icon(
                 .py(px(13.0));
 
             if highlighted {
-                row = row.bg(rgba(theme.accent_soft)).child(
-                    div()
-                        .w(px(3.0))
-                        .h(px(18.0))
-                        .rounded(px(2.0))
-                        .bg(rgba(theme.accent))
-                        .flex_shrink_0(),
-                );
+                row = row
+                    .bg(rgba(theme.accent_soft))
+                    .child(search_highlight_marker(theme));
             }
 
             row.child(left).child(
@@ -233,6 +236,9 @@ pub fn build_setting_row_with_icon(
                     gpui::Styled::flex_row_reverse,
                 )
                 .gap(px(10.0));
+            if highlighted {
+                header = header.child(search_highlight_marker(theme));
+            }
             if let Some(slot) = setting_icon_slot(theme, icon, icon_tooltip, true) {
                 header = header.child(slot);
             }
@@ -246,6 +252,7 @@ pub fn build_setting_row_with_icon(
                 .gap(px(spacing::LG))
                 .px(px(ROW_INSET))
                 .py(px(13.0))
+                .when(highlighted, |row| row.bg(rgba(theme.accent_soft)))
                 .child(header)
                 .child(div().w_full().min_w_0().child(control))
         }
