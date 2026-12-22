@@ -6,12 +6,15 @@
 //! hundred lines. Every record is one `EVENT InputTrace action=...` line in
 //! the shared log, next to the per-Dock state it was recorded with.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetForegroundWindow, GetWindowLongPtrW, WM_APP, WindowFromPoint,
@@ -312,5 +315,296 @@ fn log_dock_states(current: Option<&crate::dock::DockState>) {
                 ),
             ],
         );
+    }
+}
+
+// ---- Opt-in hook latency histogram -----------------------------------------
+//
+// Measures how long each low-level hook callback takes and how long the event
+// sat in the queue before the callback ran. Only durations and counts are kept
+// - never the key, the text or any other event content. Disabled unless
+// `OPENTASKBAR_INPUT_TRACE` is set, and then it costs two `Instant::now` calls
+// and a few relaxed atomics per event with no allocation and no logging.
+// The summary is written once per hook-thread lifetime, never per key.
+
+/// Upper bounds of the callback-duration buckets, in microseconds. A sample
+/// lands in the first bucket whose bound is >= the sample; the last bucket
+/// collects everything above the final bound.
+const HOOK_LATENCY_BOUNDS_US: [u64; 15] = [
+    25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000,
+    1_000_000,
+];
+
+/// Upper bounds of the queue-delay buckets, in milliseconds. `GetTickCount`
+/// and the hook event time share the same millisecond base.
+const QUEUE_DELAY_BOUNDS_MS: [u64; 11] = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1_000, 5_000];
+
+/// The low-level hooks that are measured, each with its own histogram pair.
+#[derive(Clone, Copy)]
+pub(crate) enum HookKind {
+    Keyboard,
+    Escape,
+    MouseWheel,
+    EdgeReveal,
+}
+
+impl HookKind {
+    const ALL: [Self; 4] = [
+        Self::Keyboard,
+        Self::Escape,
+        Self::MouseWheel,
+        Self::EdgeReveal,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Keyboard => 0,
+            Self::Escape => 1,
+            Self::MouseWheel => 2,
+            Self::EdgeReveal => 3,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "keyboard",
+            Self::Escape => "escape",
+            Self::MouseWheel => "mouse-wheel",
+            Self::EdgeReveal => "edge-reveal",
+        }
+    }
+}
+
+/// One fixed histogram: an atomic counter per bucket plus the exact maximum.
+/// Recording is lock-free and allocation-free, so it is safe in a hook.
+struct Histogram<const N: usize> {
+    buckets: [AtomicU64; N],
+    max: AtomicU64,
+}
+
+impl<const N: usize> Histogram<N> {
+    const fn new() -> Self {
+        Self {
+            buckets: [const { AtomicU64::new(0) }; N],
+            max: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self, value: u64, bounds: &[u64]) {
+        let index = bounds.partition_point(|&bound| bound < value);
+        if let Some(bucket) = self.buckets.get(index) {
+            bucket.fetch_add(1, Ordering::Relaxed);
+        }
+        self.max.fetch_max(value, Ordering::Relaxed);
+    }
+
+    /// Takes the counts and resets the histogram, so repeated flushes never
+    /// count the same sample twice.
+    fn take(&self) -> (Vec<u64>, u64) {
+        let counts = self
+            .buckets
+            .iter()
+            .map(|bucket| bucket.swap(0, Ordering::Relaxed))
+            .collect();
+        (counts, self.max.swap(0, Ordering::Relaxed))
+    }
+}
+
+static HOOK_LATENCY: [Histogram<16>; 4] = [const { Histogram::new() }; 4];
+static QUEUE_DELAY: [Histogram<12>; 4] = [const { Histogram::new() }; 4];
+
+/// Bucket-resolved percentiles: each value is the upper bound of the bucket
+/// that holds the nearest-rank sample, so it is an upper estimate, not an exact
+/// sample. The overflow bucket reports the exact recorded maximum.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LatencySummary {
+    count: u64,
+    p50: u64,
+    p95: u64,
+    p99: u64,
+    max: u64,
+}
+
+fn summarize(bounds: &[u64], counts: &[u64], max: u64) -> LatencySummary {
+    let count: u64 = counts.iter().sum();
+    if count == 0 {
+        return LatencySummary::default();
+    }
+    let percentile = |pct: u64| -> u64 {
+        let rank = (count * pct).div_ceil(100).max(1);
+        let mut seen = 0u64;
+        for (index, &bucket) in counts.iter().enumerate() {
+            seen += bucket;
+            if seen >= rank {
+                return bounds.get(index).copied().unwrap_or(max);
+            }
+        }
+        max
+    };
+    LatencySummary {
+        count,
+        p50: percentile(50),
+        p95: percentile(95),
+        p99: percentile(99),
+        max,
+    }
+}
+
+/// Times one low-level hook callback. Dropping the guard records the duration
+/// (and, when the event timestamp was noted, the queue delay). Construction is
+/// free when tracing is disabled.
+pub(crate) struct HookLatency {
+    kind: usize,
+    started: Option<Instant>,
+    event_time: Cell<u32>,
+}
+
+pub(crate) fn hook_latency(kind: HookKind) -> HookLatency {
+    HookLatency {
+        kind: kind.index(),
+        started: enabled().then(Instant::now),
+        event_time: Cell::new(0),
+    }
+}
+
+impl HookLatency {
+    /// Remembers the hook event timestamp (`KBDLLHOOKSTRUCT::time` /
+    /// `MSLLHOOKSTRUCT::time`) for the queue-delay sample. Only the timestamp
+    /// is kept - never the key or any event content.
+    pub(crate) fn note_event_time(&self, time: u32) {
+        if self.started.is_some() {
+            self.event_time.set(time);
+        }
+    }
+}
+
+impl Drop for HookLatency {
+    fn drop(&mut self) {
+        let Some(started) = self.started else {
+            return;
+        };
+        let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        HOOK_LATENCY[self.kind].record(elapsed_us, &HOOK_LATENCY_BOUNDS_US);
+        let event_time = self.event_time.get();
+        if event_time != 0 {
+            // SAFETY: GetTickCount reads a global counter; no pointers.
+            let now = unsafe { GetTickCount() };
+            let delay_ms = u64::from(now.wrapping_sub(event_time));
+            QUEUE_DELAY[self.kind].record(delay_ms, &QUEUE_DELAY_BOUNDS_MS);
+        }
+    }
+}
+
+/// Writes one summary line per measured hook and resets the histograms. Called
+/// once when the hook thread stops, never from a hook callback.
+pub(crate) fn flush_hook_latency() {
+    if !enabled() {
+        return;
+    }
+    for kind in HookKind::ALL {
+        let (counts, max) = HOOK_LATENCY[kind.index()].take();
+        let summary = summarize(&HOOK_LATENCY_BOUNDS_US, &counts, max);
+        if summary.count != 0 {
+            event(
+                "hook-latency",
+                &[
+                    ("hook", kind.label().to_owned()),
+                    ("count", summary.count.to_string()),
+                    ("p50_us", summary.p50.to_string()),
+                    ("p95_us", summary.p95.to_string()),
+                    ("p99_us", summary.p99.to_string()),
+                    ("max_us", summary.max.to_string()),
+                ],
+            );
+        }
+        let (counts, max) = QUEUE_DELAY[kind.index()].take();
+        let summary = summarize(&QUEUE_DELAY_BOUNDS_MS, &counts, max);
+        if summary.count != 0 {
+            event(
+                "hook-queue-delay",
+                &[
+                    ("hook", kind.label().to_owned()),
+                    ("count", summary.count.to_string()),
+                    ("p50_ms", summary.p50.to_string()),
+                    ("p95_ms", summary.p95.to_string()),
+                    ("p99_ms", summary.p99.to_string()),
+                    ("max_ms", summary.max.to_string()),
+                ],
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod latency_tests {
+    use super::{
+        HOOK_LATENCY_BOUNDS_US, Histogram, LatencySummary, QUEUE_DELAY_BOUNDS_MS, summarize,
+    };
+
+    fn record_all(histogram: &Histogram<16>, bounds: &[u64], samples: &[u64]) {
+        for &sample in samples {
+            histogram.record(sample, bounds);
+        }
+    }
+
+    #[test]
+    fn empty_histogram_summarizes_to_zero() {
+        let histogram = Histogram::<16>::new();
+        let (counts, max) = histogram.take();
+        assert_eq!(
+            summarize(&HOOK_LATENCY_BOUNDS_US, &counts, max),
+            LatencySummary::default()
+        );
+    }
+
+    #[test]
+    fn nearest_rank_percentiles_use_the_bucket_upper_bound() {
+        // 100 samples: 60 at 30 us, 30 at 80 us, 9 at 200 us, 1 at 700 us.
+        let histogram = Histogram::<16>::new();
+        let samples: Vec<u64> = std::iter::repeat_n(30, 60)
+            .chain(std::iter::repeat_n(80, 30))
+            .chain(std::iter::repeat_n(200, 9))
+            .chain(std::iter::repeat_n(700, 1))
+            .collect();
+        record_all(&histogram, &HOOK_LATENCY_BOUNDS_US, &samples);
+        let (counts, max) = histogram.take();
+        let summary = summarize(&HOOK_LATENCY_BOUNDS_US, &counts, max);
+        assert_eq!(
+            summary,
+            LatencySummary {
+                count: 100,
+                p50: 50,
+                p95: 250,
+                p99: 250,
+                max: 700,
+            }
+        );
+    }
+
+    #[test]
+    fn overflow_bucket_reports_the_exact_maximum() {
+        let histogram = Histogram::<16>::new();
+        record_all(&histogram, &HOOK_LATENCY_BOUNDS_US, &[2_000_000]);
+        let (counts, max) = histogram.take();
+        let summary = summarize(&HOOK_LATENCY_BOUNDS_US, &counts, max);
+        assert_eq!(summary.count, 1);
+        assert_eq!(summary.p99, 2_000_000);
+        assert_eq!(summary.max, 2_000_000);
+    }
+
+    #[test]
+    fn queue_delay_buckets_are_milliseconds() {
+        let histogram = Histogram::<12>::new();
+        histogram.record(0, &QUEUE_DELAY_BOUNDS_MS);
+        histogram.record(3, &QUEUE_DELAY_BOUNDS_MS);
+        histogram.record(9_000, &QUEUE_DELAY_BOUNDS_MS);
+        let (counts, max) = histogram.take();
+        let summary = summarize(&QUEUE_DELAY_BOUNDS_MS, &counts, max);
+        assert_eq!(summary.count, 3);
+        // The median sample (3 ms) falls in the (2, 5] bucket.
+        assert_eq!(summary.p50, 5);
+        // The 9 s sample overflows the last bound and reports the exact max.
+        assert_eq!(summary.p99, 9_000);
+        assert_eq!(summary.max, 9_000);
     }
 }

@@ -1454,6 +1454,7 @@ pub unsafe extern "system" fn escape_cancel_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::Escape);
     let msg = wparam as u32;
     if code < 0
         || lparam == 0
@@ -1462,6 +1463,7 @@ pub unsafe extern "system" fn escape_cancel_hook(
         return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
     }
     let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
+    latency.note_event_time(info.time);
     if matches!(msg, WM_KEYUP | WM_SYSKEYUP) {
         // A completed press ends the burst; the next Escape is a fresh tap even if
         // a dock rebuild left a stale `Instant` behind.
@@ -1691,12 +1693,14 @@ fn mask_consumed_win_combo() {
 /// Detects standalone Windows-key taps (debounced), `Win+1..9` dock slot shortcuts,
 /// and hardware volume keys (when Dynamic Island replaces Windows's volume OSD).
 pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::Keyboard);
     let msg = wparam as u32;
     if code >= 0
         && lparam != 0
         && matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
     {
         let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
+        latency.note_event_time(info.time);
         let injected = is_injected_key_event(info.flags);
         let is_key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
         if !is_key_down && !injected {
@@ -2355,10 +2359,12 @@ pub unsafe extern "system" fn mouse_wheel_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::MouseWheel);
     let msg = wparam as u32;
     if code >= 0 && lparam != 0 {
         // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT for this callback.
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        latency.note_event_time(info.time);
         if matches!(
             msg,
             windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN
@@ -2419,6 +2425,7 @@ pub unsafe extern "system" fn edge_reveal_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::EdgeReveal);
     let msg = wparam as u32;
     // No hidden dock => no reveal work, and a 1000 Hz mouse must not flood the UI
     // thread with messages while a hidden dock is waiting at the screen edge.
@@ -2439,6 +2446,7 @@ pub unsafe extern "system" fn edge_reveal_hook(
         });
         if due {
             let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            latency.note_event_time(info.time);
             let point = layout::pack_cursor_point(info.pt.x, info.pt.y);
             if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
                 for &hwnd in list.iter() {
@@ -2451,6 +2459,8 @@ pub unsafe extern "system" fn edge_reveal_hook(
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
+
+const HOOK_THREAD_STOP_WARN: Duration = Duration::from_millis(250);
 
 struct DockHookThread {
     thread_id: u32,
@@ -2573,6 +2583,9 @@ impl DockHookThread {
                     if !edge_hook.is_null() {
                         let _ = UnhookWindowsHookEx(edge_hook);
                     }
+                    // One bounded summary per hook-thread lifetime; the
+                    // histograms are per-process atomics and never log per key.
+                    super::input_trace::flush_hook_latency();
                 }
             })
             .ok()?;
@@ -2590,6 +2603,7 @@ impl DockHookThread {
 impl Drop for DockHookThread {
     fn drop(&mut self) {
         HOOK_THREAD_ID.store(0, Ordering::Release);
+        let stop_started = Instant::now();
         // SAFETY: `thread_id` is a live Win32 thread with a message queue.
         unsafe {
             let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
@@ -2601,6 +2615,16 @@ impl Drop for DockHookThread {
         }
         if let Some(join) = self.join.take() {
             let _ = join.join();
+        }
+        // A hook callback that blocks (cross-process call, disk I/O, injected
+        // input) delays every keystroke in the session until this thread
+        // returns. Log a slow stop once so the shutdown log distinguishes it
+        // from ordinary teardown; the exit deadline still bounds the wait.
+        if stop_started.elapsed() >= HOOK_THREAD_STOP_WARN {
+            opentaskbar_core::log::warn(format!(
+                "Dock input hook thread took {} ms to stop; a blocked hook callback delays system-wide input.",
+                stop_started.elapsed().as_millis()
+            ));
         }
     }
 }
