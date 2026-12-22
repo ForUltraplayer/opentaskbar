@@ -227,10 +227,17 @@ enum MediaWorkerOp {
     Seek(f64),
 }
 
+struct MediaQueue {
+    commands: std::collections::VecDeque<(u16, MediaCommand)>,
+    pending_seek: Option<f64>,
+}
+
 struct MediaWorker {
-    queue: std::sync::Mutex<Option<MediaWorkerOp>>,
+    queue: std::sync::Mutex<MediaQueue>,
     wake: std::sync::Condvar,
 }
+
+const MAX_PENDING_MEDIA_COMMANDS: usize = 8;
 
 fn media_worker() -> Option<&'static std::sync::Arc<MediaWorker>> {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -238,7 +245,10 @@ fn media_worker() -> Option<&'static std::sync::Arc<MediaWorker>> {
     WORKER
         .get_or_init(|| {
             let state = Arc::new(MediaWorker {
-                queue: Mutex::new(None),
+                queue: Mutex::new(MediaQueue {
+                    commands: std::collections::VecDeque::new(),
+                    pending_seek: None,
+                }),
                 wake: Condvar::new(),
             });
             let bg = Arc::clone(&state);
@@ -252,22 +262,27 @@ fn media_worker() -> Option<&'static std::sync::Arc<MediaWorker>> {
                                 .queue
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            while guard.is_none() {
+                            while guard.commands.is_empty() && guard.pending_seek.is_none() {
                                 guard = bg
                                     .wake
                                     .wait(guard)
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                             }
-                            guard.take()
+                            if let Some((vk, command)) = guard.commands.pop_front() {
+                                MediaWorkerOp::Command { vk, command }
+                            } else if let Some(target_secs) = guard.pending_seek.take() {
+                                MediaWorkerOp::Seek(target_secs)
+                            } else {
+                                continue;
+                            }
                         };
                         match op {
-                            Some(MediaWorkerOp::Command { vk, command }) => {
+                            MediaWorkerOp::Command { vk, command } => {
                                 dispatch_media_command(vk, command);
                             }
-                            Some(MediaWorkerOp::Seek(target_secs)) => {
+                            MediaWorkerOp::Seek(target_secs) => {
                                 let _ = media_seek_secs(target_secs);
                             }
-                            None => {}
                         }
                     }
                 })
@@ -311,7 +326,10 @@ pub fn send_media_vk(vk: u16) {
             .queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(MediaWorkerOp::Command { vk, command });
+        if guard.commands.len() >= MAX_PENDING_MEDIA_COMMANDS {
+            guard.commands.pop_front();
+        }
+        guard.commands.push_back((vk, command));
         drop(guard);
         worker.wake.notify_one();
     } else {
@@ -417,7 +435,7 @@ pub fn request_media_seek(target_secs: f64) -> bool {
         .queue
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = Some(MediaWorkerOp::Seek(target_secs));
+    guard.pending_seek = Some(target_secs);
     drop(guard);
     worker.wake.notify_one();
     true

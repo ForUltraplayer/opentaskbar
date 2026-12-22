@@ -1745,16 +1745,7 @@ fn run_request(sidecar: &Arc<Sidecar>, id: String, spec: CustomWidgetSpec, kind:
     sidecar.active_token.store(0, Ordering::Release);
     match kind {
         RequestKind::Poll => {
-            if let Some(reply) = apply_reply(&id, reply, sidecar, generation)
-                && reply.get("flyout").is_some()
-            {
-                let mut snapshot = write_recover(&sidecar.snapshot);
-                if sidecar.generation.load(Ordering::Acquire) == generation
-                    && let Some(flyout) = snapshot.flyout.as_mut()
-                {
-                    sanitize_flyout_images(flyout, &spec.root);
-                }
-            }
+            apply_reply_in_root(&id, reply, sidecar, generation, Some(&spec.root));
         }
         RequestKind::Click(_) => {
             // A late reply from a killed worker must not trigger an action either.
@@ -1958,9 +1949,20 @@ fn sanitize_flyout_images(flyout: &mut FlyoutSpec, root: &Path) {
     for block in &mut flyout.blocks {
         if let FlyoutBlock::Image { path, .. } = block
             && let Some(raw) = path.as_deref()
-            && in_root_file(root, Path::new(raw)).is_none()
         {
-            *path = None;
+            let candidate = {
+                let p = Path::new(raw);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    root.join(p)
+                }
+            };
+            if let Some(canonical) = in_root_file(root, &candidate) {
+                *path = Some(canonical.to_string_lossy().into_owned());
+            } else {
+                *path = None;
+            }
         }
     }
 }
@@ -2003,14 +2005,16 @@ fn details_from_value(value: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn apply_reply(
+fn apply_reply_in_root(
     _id: &str,
     reply: Result<Value, String>,
     sidecar: &Sidecar,
     generation: u64,
+    root: Option<&Path>,
 ) -> Option<Value> {
     // A reply from a killed worker (timeout / manifest change / removal) must never
-    // overwrite a newer snapshot or reset its failure counter.
+    // overwrite a newer snapshot or reset its failure counter. Sanitize image paths
+    // before publishing the snapshot under this same write lock (no TOCTOU window).
     let mut snapshot = write_recover(&sidecar.snapshot);
     if sidecar.generation.load(Ordering::Acquire) != generation {
         return None;
@@ -2019,7 +2023,19 @@ fn apply_reply(
         Ok(value) => {
             sidecar.failures.store(0, Ordering::Relaxed);
             snapshot.chip = chip_from_value(&value);
-            snapshot.flyout = flyout_from_value(&value);
+            let mut flyout = flyout_from_value(&value);
+            if let Some(flyout_mut) = flyout.as_mut() {
+                if let Some(root) = root {
+                    sanitize_flyout_images(flyout_mut, root);
+                } else {
+                    for block in &mut flyout_mut.blocks {
+                        if let FlyoutBlock::Image { path, .. } = block {
+                            *path = None;
+                        }
+                    }
+                }
+            }
+            snapshot.flyout = flyout;
             snapshot.details = details_from_value(&value);
             snapshot.error = None;
             snapshot.at = Some(Instant::now());
@@ -2032,6 +2048,16 @@ fn apply_reply(
             None
         }
     }
+}
+
+#[cfg(test)]
+fn apply_reply(
+    id: &str,
+    reply: Result<Value, String>,
+    sidecar: &Sidecar,
+    generation: u64,
+) -> Option<Value> {
+    apply_reply_in_root(id, reply, sidecar, generation, None)
 }
 
 fn backoff(failures: u32) -> Duration {

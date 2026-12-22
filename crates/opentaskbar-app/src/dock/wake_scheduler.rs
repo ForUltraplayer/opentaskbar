@@ -128,7 +128,11 @@ impl WakeScheduler {
     }
 
     pub(crate) fn cancel(&mut self, source: WakeSource) {
+        let before = self.entries.len();
         self.entries.retain(|wake| wake.source != source);
+        if self.entries.len() != before {
+            self.armed = None;
+        }
     }
 
     pub(crate) fn cancel_all(&mut self) {
@@ -157,9 +161,8 @@ impl WakeScheduler {
         else {
             return batch;
         };
-        if index == 0 {
-            self.armed = None;
-        }
+        // Invalidate the cached OS arm unconditionally whenever an entry is consumed.
+        self.armed = None;
         let earliest = self.entries.remove(index);
         batch.insert(earliest.source);
         self.entries.retain(|wake| {

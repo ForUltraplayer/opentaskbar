@@ -401,12 +401,19 @@ unsafe extern "system" fn window_move_hook(
     if WINDOW_MOVE_PENDING.swap(true, Ordering::AcqRel) {
         return;
     }
+    let mut delivered = false;
     DOCK_HWNDS.with(|list| {
         for &dock in list.borrow().iter() {
             // SAFETY: the posted message contains no borrowed pointers.
-            unsafe { PostMessageW(dock as HWND, WM_APP_WINDOW_MOVED, 0, 0) };
+            if unsafe { PostMessageW(dock as HWND, WM_APP_WINDOW_MOVED, 0, 0) } != 0 {
+                delivered = true;
+            }
         }
     });
+    if !delivered {
+        // Never leave the latch stuck when no dock received the message.
+        WINDOW_MOVE_PENDING.store(false, Ordering::Release);
+    }
 }
 
 fn install_window_move_hook() -> HANDLE {
