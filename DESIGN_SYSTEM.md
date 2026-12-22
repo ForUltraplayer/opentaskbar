@@ -40,7 +40,7 @@ used as decoration instead of meaning.
 | Core closed-form spring motion engine (`MotionChannel`, `MotionPreset`, `Curve`) | `crates/opentaskbar-ui/src/motion.rs` |
 | Shared FPS / refresh-rate capping (`target_fps_for_hz`, consumed by Dock and Dynamic Island) | `crates/opentaskbar-app/src/dock/metrics.rs` |
 | Dynamic Island single view mode (`IslandViewMode`, `derive_view_mode`) | `crates/opentaskbar-app/src/dock/dynamic_island/model.rs` |
-| Dynamic Island UIA/MSAA bridge (bounded child `BUTTON` pool for header, overlay and supported detail actions) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
+| Dynamic Island UIA/MSAA bridge (bounded native button and trackbar pool for supported controls) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
 | Localization catalogs (25 lazy `Arc<Catalog>` locales, `substitute_placeholders`) | `crates/opentaskbar-core/src/i18n.rs` |
 | Windows accent/neutral palette layer | `crates/opentaskbar-design/src/windows_palette.rs` |
 | Theme layers, snapshot, surface roles, transition engine | `crates/opentaskbar-design/src/theme.rs` |
@@ -389,8 +389,8 @@ The Island exposes header and overlay controls and the actions of generic and
 media detail cards through child buttons. Each detail action receives a token
 for its page and action lifetime. Removing the action retires the token so a
 queued invocation cannot activate a replacement. Keyboard traversal announces
-the focused action through the same bridge. Specialized card controls,
-including system sliders and calendar cells, still need accessibility coverage.
+the focused action through the same bridge. System sliders use native trackbars.
+Other specialized card controls, including calendar cells, still need accessibility coverage.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
 edit mode also require further native accessibility verification and coverage.
 Windows screen-reader behavior requires a live test.
@@ -497,8 +497,10 @@ Changing the page or action retires its accessibility token. Remaining specializ
 controls require their own action identities before they can join the bridge. System
 sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
 values, and Home and End select the minimum and maximum. Horizontal keys follow
-the layout direction. Slider value announcements still require an accessibility
-range control and Windows screen-reader verification.
+the layout direction. Visible system sliders are mirrored as native trackbars
+with their actual value ranges. Model updates synchronize the trackbar without
+forwarding another change. Accessible changes are applied only while the token
+still identifies a visible slider. Windows screen-reader behavior requires live verification.
 
 Settings search highlights both inline and stacked rows. The Group Editor reduces
 its grid to two or one columns when the available width cannot fit three usable

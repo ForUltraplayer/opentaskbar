@@ -2,28 +2,38 @@
 //!
 //! The island paints everything into a DirectComposition visual tree, so assistive
 //! technology would otherwise see only an empty top-level window. Every visible island
-//! control gets a transparent child `BUTTON` window carrying its localized name and
-//! forwarding invocation back to the island. Children are pooled by stable token and
+//! control gets a transparent native button or trackbar carrying its localized name and
+//! forwarding input back to the island. Children are pooled by stable token and
 //! only touched when their name or rectangle changed; they paint nothing and are
 //! transparent to hit-testing, so the island keeps all drawing, pointer and keyboard
 //! handling.
 use crate::dock::dynamic_island::*;
+use crate::widgets::island_system::SystemSlider;
 use opentaskbar_core::{i18n as loc, wide};
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
+use windows_sys::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TBM_SETPOS, TBM_SETPOSNOTIFY,
+    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_NOTICKS, TRACKBAR_CLASSW,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BM_SETCHECK, BS_AUTOCHECKBOX, EVENT_OBJECT_FOCUS, EVENT_OBJECT_STATECHANGE,
-    GetParent, OBJID_CLIENT, PostMessageW, SW_HIDE, SW_SHOWNA, SetWindowTextW, ShowWindow, WM_APP,
-    WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WS_CHILD,
+    EVENT_OBJECT_VALUECHANGE, GetParent, OBJID_CLIENT, PostMessageW, SW_HIDE, SW_SHOWNA,
+    SetWindowTextW, ShowWindow, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_NCHITTEST, WM_PAINT, WM_USER,
+    WS_CHILD,
 };
 
 /// Posted to the island when assistive technology invokes an element; `wparam` is the
 /// element's stable token.
 pub(crate) const WM_APP_ISLAND_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0B;
+pub(crate) const WM_APP_ISLAND_ACCESSIBLE_VALUE: u32 = WM_APP + 0x0C;
+const WM_SYNC_SLIDER_VALUE: u32 = WM_APP + 0x0D;
+// TBM_GETPOS is defined as WM_USER in Commctrl.h.
+const TBM_GET_POSITION: u32 = WM_USER;
 
-/// Four header controls, nine page dots, and up to six system actions.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 19;
+/// Four header controls, nine page dots, six system actions and two sliders.
+pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 21;
 
 /// What an element activates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +41,7 @@ pub(crate) enum AccessibleTarget {
     Header(IslandButton),
     Overlay(IslandOverlayButton),
     Detail(usize),
+    Slider(SystemSlider),
 }
 
 /// Stable token of `target`. Tokens never change meaning, so a queued invocation
@@ -46,7 +57,7 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
         },
         AccessibleTarget::Overlay(IslandOverlayButton::Dismiss) => 5,
         // Detail tokens are allocated per action lifetime and never reused.
-        AccessibleTarget::Detail(_) => 0,
+        AccessibleTarget::Detail(_) | AccessibleTarget::Slider(_) => 0,
     }
 }
 
@@ -91,6 +102,7 @@ pub(crate) struct AccessibleElement<'a> {
     pub(crate) target: AccessibleTarget,
     pub(crate) name: AccessibleName,
     pub(crate) checked: Option<bool>,
+    value: Option<u8>,
     pub(crate) rect: (i32, i32, i32, i32),
     detail: Option<DetailIdentity<'a>>,
 }
@@ -156,6 +168,7 @@ impl AccessibleElement<'_> {
         target: AccessibleTarget::Header(IslandButton::Expand),
         name: AccessibleName::Expand,
         checked: None,
+        value: None,
         rect: (0, 0, 1, 1),
         detail: None,
     };
@@ -177,6 +190,7 @@ struct Item {
     detail_label: Option<String>,
     locale_gen: u32,
     checked: Option<bool>,
+    value: Option<u8>,
     rect: (i32, i32, i32, i32),
     hwnd: usize,
     /// Part of the currently painted control set.
@@ -189,18 +203,38 @@ impl Item {
     fn create(hwnd: HWND, element: &AccessibleElement) -> Option<Self> {
         let class = wide("BUTTON");
         let text = wide(&element.text());
+        let slider = match (element.target, element.value) {
+            (AccessibleTarget::Slider(kind), Some(value)) => Some((kind, value)),
+            (AccessibleTarget::Slider(_), None) => return None,
+            _ => None,
+        };
         // Child creation notifies the parent synchronously; the guard keeps the
         // island's window procedure from re-entering while its state is borrowed.
         let guard = IslandWndProcGuard::try_enter();
         // SAFETY: standard child-window creation under this thread's island window;
         // both strings are NUL-terminated and outlive the call.
         let child = unsafe {
+            if slider.is_some() {
+                let init = INITCOMMONCONTROLSEX {
+                    dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                    dwICC: ICC_BAR_CLASSES,
+                };
+                if InitCommonControlsEx(&raw const init) == 0 {
+                    return None;
+                }
+            }
             CreateWindowExW(
                 0,
-                class.as_ptr(),
+                if slider.is_some() {
+                    TRACKBAR_CLASSW
+                } else {
+                    class.as_ptr()
+                },
                 text.as_ptr(),
                 WS_CHILD
-                    | if element.checked.is_some() {
+                    | if slider.is_some() {
+                        TBS_NOTICKS
+                    } else if element.checked.is_some() {
                         BS_AUTOCHECKBOX as u32
                     } else {
                         0
@@ -219,8 +253,16 @@ impl Item {
         if child.is_null() {
             return None;
         }
+        if let Some((kind, value)) = slider {
+            send_slider_range(child, kind, value);
+        }
         // SAFETY: `child` is a live child of this thread's island window.
-        if unsafe { SetWindowSubclass(child, Some(element_proc), 1, element.token) } == 0 {
+        let proc = if slider.is_some() {
+            slider_proc
+        } else {
+            element_proc
+        };
+        if unsafe { SetWindowSubclass(child, Some(proc), 1, element.token) } == 0 {
             destroy_child(child);
             return None;
         }
@@ -234,6 +276,7 @@ impl Item {
             detail_label: element.detail.map(|d| d.label.to_owned()),
             locale_gen: loc::locale_generation(),
             checked: None,
+            value: element.value,
             rect: element.rect,
             hwnd: child as usize,
             wanted: true,
@@ -269,6 +312,25 @@ impl Item {
             self.checked = element.checked;
             if let Some(checked) = element.checked {
                 apply_checked(self.hwnd as HWND, checked, self.visible);
+            }
+        }
+        if self.value != element.value {
+            self.value = element.value;
+            if let Some(value) = element.value {
+                // SAFETY: this is the live trackbar for this item. The private message
+                // updates the native value without forwarding it as user input.
+                unsafe {
+                    let child = self.hwnd as HWND;
+                    windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
+                        child,
+                        WM_SYNC_SLIDER_VALUE,
+                        0,
+                        isize::from(value),
+                    );
+                    if self.visible {
+                        NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, child, OBJID_CLIENT, 0);
+                    }
+                }
             }
         }
         if self.rect != element.rect {
@@ -316,6 +378,46 @@ fn apply_checked(child: HWND, checked: bool, announce: bool) {
         if announce {
             NotifyWinEvent(EVENT_OBJECT_STATECHANGE, child, OBJID_CLIENT, 0);
         }
+    }
+}
+
+fn slider_minimum(kind: SystemSlider) -> u8 {
+    match kind {
+        SystemSlider::Opacity => {
+            widgets::island_system::opacity_percent(widgets::island_system::MIN_ISLAND_OPACITY)
+        }
+        SystemSlider::Volume | SystemSlider::Brightness => 0,
+    }
+}
+
+fn slider_identity(
+    kind: SystemSlider,
+    card: &widgets::island_system::SystemCard,
+) -> Option<(&'static str, &str, u8)> {
+    use widgets::island_system::SystemCard;
+    let value = slider_value(kind, card)?;
+    let (id, label) = match (kind, card) {
+        (SystemSlider::Volume, SystemCard::Audio(audio)) => {
+            ("volume_slider", audio.volume_label.as_str())
+        }
+        (SystemSlider::Brightness, SystemCard::Quick(quick)) => {
+            ("brightness_slider", quick.brightness_label)
+        }
+        (SystemSlider::Opacity, SystemCard::Quick(quick)) => {
+            ("opacity_slider", quick.opacity_label)
+        }
+        _ => return None,
+    };
+    Some((id, label, value))
+}
+
+fn send_slider_range(child: HWND, kind: SystemSlider, value: u8) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+    // SAFETY: `child` is a newly created trackbar owned by this thread.
+    unsafe {
+        SendMessageW(child, TBM_SETRANGEMIN, 0, isize::from(slider_minimum(kind)));
+        SendMessageW(child, TBM_SETRANGEMAX, 0, 100);
+        SendMessageW(child, TBM_SETPOS, 0, isize::from(value));
     }
 }
 
@@ -495,6 +597,7 @@ impl DynamicIslandWindow {
                     target: AccessibleTarget::Detail(index),
                     name: AccessibleName::Detail,
                     checked: None,
+                    value: None,
                     rect: self.client_rect_px(rect),
                     detail: Some(DetailIdentity {
                         page,
@@ -526,7 +629,49 @@ impl DynamicIslandWindow {
                     target: AccessibleTarget::Detail(index),
                     name: AccessibleName::Detail,
                     checked,
+                    value: None,
                     rect: self.client_rect_px(rect),
+                    detail: Some(DetailIdentity {
+                        page,
+                        action,
+                        label,
+                    }),
+                };
+                count += 1;
+            }
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
+            && let (Some(page), Some(layout), Some((_, _, card))) = (
+                self.detail_page_id.as_deref(),
+                self.detail_layout
+                    .as_ref()
+                    .and_then(|layout| layout.system.as_ref()),
+                self.system_card.as_ref().filter(|(id, _, _)| {
+                    self.current_widget_id()
+                        .is_some_and(|current| current == id)
+                }),
+            )
+        {
+            for slider in &layout.sliders {
+                let Some((action, label, value)) = slider_identity(slider.kind, card) else {
+                    continue;
+                };
+                let Some(slot) = elements.get_mut(count) else {
+                    break;
+                };
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::Slider(slider.kind),
+                    name: AccessibleName::Detail,
+                    checked: None,
+                    value: Some(value),
+                    rect: self.client_rect_px((
+                        slider.label.0.min(slider.track.0),
+                        slider.label.1.min(slider.track.1),
+                        slider.label.2.max(slider.track.2),
+                        slider.label.3.max(slider.track.3),
+                    )),
                     detail: Some(DetailIdentity {
                         page,
                         action,
@@ -556,6 +701,7 @@ impl DynamicIslandWindow {
                     target,
                     name,
                     checked,
+                    value: None,
                     rect: self.client_rect_px(rect),
                     detail: None,
                 };
@@ -680,6 +826,82 @@ impl DynamicIslandWindow {
                     self.dispatch_detail_button(index);
                 }
             }
+            AccessibleTarget::Slider(_) => {}
+        }
+    }
+
+    /// Applies an accessible trackbar change only while that control is still visible.
+    pub(crate) fn set_accessible_slider(&mut self, token: usize, value: isize) {
+        if is_modal_flyout_active()
+            || self.current_presentation() != Presentation::Full
+            || !self.island.expanded
+        {
+            return;
+        }
+        let Some(AccessibleTarget::Slider(kind)) = self.accessible.target(token) else {
+            return;
+        };
+        let Ok(value) = u8::try_from(value) else {
+            return;
+        };
+        if !(slider_minimum(kind)..=100).contains(&value) {
+            return;
+        }
+        // The native control has already moved. Track that value so the next
+        // synchronization can restore the model's value if the change fails.
+        if let Some(item) = self
+            .accessible
+            .items
+            .iter_mut()
+            .find(|item| item.token == token)
+        {
+            item.value = Some(value);
+        }
+        let Some((_, _, card)) = self.active_system_card() else {
+            return;
+        };
+        if slider_value(kind, card).is_some_and(|current| current != value) {
+            self.apply_system_slider(kind, slider_ratio(kind, value));
+            if kind == SystemSlider::Opacity {
+                self.save_and_broadcast();
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn slider_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    token: usize,
+) -> LRESULT {
+    // SAFETY: the subclass is attached to a live trackbar on the island's UI thread.
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                ValidateRect(hwnd, std::ptr::null());
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            WM_SYNC_SLIDER_VALUE => DefSubclassProc(hwnd, TBM_SETPOS, 0, lparam),
+            TBM_SETPOS | TBM_SETPOSNOTIFY | WM_KEYDOWN => {
+                let before = DefSubclassProc(hwnd, TBM_GET_POSITION, 0, 0);
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let after = DefSubclassProc(hwnd, TBM_GET_POSITION, 0, 0);
+                if after != before {
+                    PostMessageW(
+                        GetParent(hwnd),
+                        WM_APP_ISLAND_ACCESSIBLE_VALUE,
+                        token,
+                        after,
+                    );
+                }
+                result
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
         }
     }
 }
@@ -713,6 +935,99 @@ unsafe extern "system" fn element_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_slider_forwards_external_changes_without_echoing_synchronization() {
+        use windows_sys::Win32::UI::Controls::{TBM_GETRANGEMAX, TBM_GETRANGEMIN};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
+        };
+
+        struct Parent(HWND);
+        impl Drop for Parent {
+            fn drop(&mut self) {
+                destroy_child(self.0);
+            }
+        }
+
+        fn take_message(parent: HWND) -> Option<(usize, isize)> {
+            let mut message = std::mem::MaybeUninit::<MSG>::uninit();
+            // SAFETY: PeekMessageW initializes `message` when it returns nonzero.
+            unsafe {
+                if PeekMessageW(
+                    message.as_mut_ptr(),
+                    parent,
+                    WM_APP_ISLAND_ACCESSIBLE_VALUE,
+                    WM_APP_ISLAND_ACCESSIBLE_VALUE,
+                    PM_REMOVE,
+                ) == 0
+                {
+                    return None;
+                }
+                let message = message.assume_init();
+                Some((message.wParam, message.lParam))
+            }
+        }
+
+        let class = wide("STATIC");
+        // SAFETY: the class name is NUL-terminated. The hidden test window has no
+        // shell integration and is destroyed by `Parent` on every exit path.
+        let parent = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                30,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        };
+        assert!(!parent.is_null());
+        let parent = Parent(parent);
+        let element = AccessibleElement {
+            token: 0x1_0000,
+            target: AccessibleTarget::Slider(SystemSlider::Opacity),
+            name: AccessibleName::Detail,
+            checked: None,
+            value: Some(40),
+            rect: (0, 0, 100, 24),
+            detail: Some(DetailIdentity {
+                page: "quicksettings",
+                action: "opacity_slider",
+                label: "Opacity",
+            }),
+        };
+        let mut item = Item::create(parent.0, &element).expect("create native trackbar");
+        let child = item.hwnd as HWND;
+        // SAFETY: `child` is a live trackbar owned by the hidden test parent.
+        unsafe {
+            assert_eq!(SendMessageW(child, TBM_GETRANGEMIN, 0, 0), 20);
+            assert_eq!(SendMessageW(child, TBM_GETRANGEMAX, 0, 0), 100);
+            assert_eq!(SendMessageW(child, TBM_GET_POSITION, 0, 0), 40);
+        }
+        item.update(&AccessibleElement {
+            value: Some(60),
+            ..element
+        });
+        assert_eq!(take_message(parent.0), None);
+        // SAFETY: the same live trackbar receives the external value change.
+        unsafe {
+            assert_eq!(SendMessageW(child, TBM_GET_POSITION, 0, 0), 60);
+            SendMessageW(child, TBM_SETPOS, 0, 75);
+        }
+        assert_eq!(take_message(parent.0), Some((element.token, 75)));
+        // SAFETY: setting an unchanged value must not enqueue another change.
+        unsafe {
+            SendMessageW(child, TBM_SETPOS, 0, 75);
+        }
+        assert_eq!(take_message(parent.0), None);
+    }
 
     #[test]
     fn awake_controls_expose_their_labels_and_checked_state() {
@@ -783,6 +1098,7 @@ mod tests {
             detail_label: Some("Mute".into()),
             locale_gen: 0,
             checked: None,
+            value: None,
             rect: (0, 0, 1, 1),
             hwnd: 0,
             wanted: false,
@@ -793,6 +1109,7 @@ mod tests {
             target: AccessibleTarget::Detail(0),
             name: AccessibleName::Detail,
             checked: None,
+            value: None,
             rect: (0, 0, 1, 1),
             detail: Some(DetailIdentity {
                 page: "audio",

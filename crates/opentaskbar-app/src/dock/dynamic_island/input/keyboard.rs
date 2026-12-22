@@ -59,6 +59,14 @@ impl DynamicIslandWindow {
         if self.island.expanded
             && self.current_presentation() == Presentation::Full
             && self.hovered_action != overlay_button
+            && let Some(kind) = self.focused_system_slider()
+        {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::Slider(kind));
+        }
+        if self.island.expanded
+            && self.current_presentation() == Presentation::Full
+            && self.hovered_action != overlay_button
             && let Some(index) = self.hovered_action
             && self
                 .detail_layout
@@ -597,6 +605,10 @@ pub unsafe extern "system" fn island_wnd_proc(
         }
         WM_APP_ISLAND_ACCESSIBLE_INVOKE => {
             state.invoke_accessible(wparam);
+            0
+        }
+        WM_APP_ISLAND_ACCESSIBLE_VALUE => {
+            state.set_accessible_slider(wparam, lparam);
             0
         }
         WM_KILLFOCUS => {

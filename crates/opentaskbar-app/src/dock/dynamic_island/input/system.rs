@@ -34,10 +34,29 @@ pub(crate) fn slider_percent(kind: SystemSlider, ratio: f32) -> u8 {
 }
 
 /// Converts a displayed percentage to the track's normalized position.
-fn slider_ratio(kind: SystemSlider, percent: u8) -> f32 {
+pub(crate) fn slider_ratio(kind: SystemSlider, percent: u8) -> f32 {
     match kind {
-        SystemSlider::Opacity => ((f32::from(percent) - 20.0) / 80.0).clamp(0.0, 1.0),
+        SystemSlider::Opacity => {
+            let minimum = f32::from(island_system::opacity_percent(
+                island_system::MIN_ISLAND_OPACITY,
+            ));
+            ((f32::from(percent) - minimum) / (100.0 - minimum)).clamp(0.0, 1.0)
+        }
         SystemSlider::Volume | SystemSlider::Brightness => f32::from(percent) / 100.0,
+    }
+}
+
+/// The value currently presented by the card, including muted audio.
+pub(crate) fn slider_value(kind: SystemSlider, card: &island_system::SystemCard) -> Option<u8> {
+    match (kind, card) {
+        (SystemSlider::Volume, island_system::SystemCard::Audio(audio)) => Some(if audio.muted {
+            0
+        } else {
+            audio.volume.min(100) as u8
+        }),
+        (SystemSlider::Brightness, island_system::SystemCard::Quick(quick)) => quick.brightness,
+        (SystemSlider::Opacity, island_system::SystemCard::Quick(quick)) => Some(quick.opacity),
+        _ => None,
     }
 }
 
@@ -93,22 +112,8 @@ impl DynamicIslandWindow {
         let Some((_, _, card)) = self.active_system_card() else {
             return false;
         };
-        let current = match (kind, card) {
-            (SystemSlider::Volume, island_system::SystemCard::Audio(audio)) => {
-                if audio.muted {
-                    0
-                } else {
-                    audio.volume.min(100) as u8
-                }
-            }
-            (SystemSlider::Brightness, island_system::SystemCard::Quick(quick)) => {
-                let Some(value) = quick.brightness else {
-                    return false;
-                };
-                value
-            }
-            (SystemSlider::Opacity, island_system::SystemCard::Quick(quick)) => quick.opacity,
-            _ => return false,
+        let Some(current) = slider_value(kind, card) else {
+            return false;
         };
         let rtl = opentaskbar_ui::direction::direction().is_rtl();
         let Some(next) = slider_key_percent(current, key, rtl) else {
