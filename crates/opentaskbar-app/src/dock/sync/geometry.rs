@@ -374,11 +374,6 @@ impl DockState {
             return false;
         }
         let now = Instant::now();
-        let tracked = if animate_closes {
-            self.running_windows.clone()
-        } else {
-            Vec::new()
-        };
         // The UI thread never runs EnumWindows/OpenProcess. It only drains a
         // worker reply and starts one throttled request when none is in flight.
         let mut snapshot_received = false;
@@ -438,11 +433,14 @@ impl DockState {
         }
         // Never feed a monitor-filtered projection back into snapshot stabilization.
         // A moved window must remain available to every dock's scope calculation.
-        self.running_windows = dock_windows_for_monitor(
-            &self.window_inventory,
-            &self.settings,
-            self.monitor.handle,
-            self.all_monitors.len(),
+        let tracked = std::mem::replace(
+            &mut self.running_windows,
+            dock_windows_for_monitor(
+                &self.window_inventory,
+                &self.settings,
+                self.monitor.handle,
+                self.all_monitors.len(),
+            ),
         );
         if self.settings.current_desktop_only {
             let snapshot = &self.window_snapshot_previous;
