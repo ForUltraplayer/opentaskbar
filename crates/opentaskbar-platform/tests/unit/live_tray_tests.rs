@@ -720,12 +720,32 @@ fn failed_update_posts_prune_only_the_attempted_subscription() {
 }
 
 #[test]
-fn a_repeated_modify_with_the_same_hicon_cannot_change_artwork() {
-    assert!(!tray_icon_may_have_changed(NIM_MODIFY, 42, Some(42)));
-    assert!(tray_icon_may_have_changed(NIM_MODIFY, 43, Some(42)));
-    assert!(tray_icon_may_have_changed(NIM_MODIFY, 42, None));
-    // An add always starts a new registration, even with a recycled handle.
-    assert!(tray_icon_may_have_changed(NIM_ADD, 42, Some(42)));
+fn a_reused_hicon_can_publish_different_pixels() {
+    let mut store = LiveTrayStore::default();
+    let packet = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            flags: NIF_ICON,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 42,
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    let image = |pixel| crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([pixel, 0, 0, 255]),
+    };
+    let mut add = packet(NIM_ADD);
+    add.image = Some(image(12));
+    store.apply(add, 1234, String::new());
+    let mut modify = packet(NIM_MODIFY);
+    assert_eq!(modify.icon_handle, Some(42));
+    modify.image = Some(image(34));
+    store.apply(modify, 1234, String::new());
+    assert_eq!(store.visible_icons()[0].image, Some(image(34)));
 }
 
 #[test]

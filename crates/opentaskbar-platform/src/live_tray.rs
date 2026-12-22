@@ -241,13 +241,6 @@ pub struct ParsedTrayEvent {
     pub guid: Option<String>,
 }
 
-/// Whether a tray notification can carry new artwork. A `NIM_MODIFY` that
-/// repeats the `HICON` decoded last time cannot: the application's icon handle
-/// is unchanged, so the pixels behind it are the same ones already retained.
-fn tray_icon_may_have_changed(message: u32, handle: usize, last_decoded: Option<usize>) -> bool {
-    message != NIM_MODIFY || last_decoded != Some(handle)
-}
-
 /// Outcome of sending a native tray context menu trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayContextMenuResult {
