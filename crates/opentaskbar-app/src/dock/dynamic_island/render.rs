@@ -2077,7 +2077,10 @@ impl DynamicIslandWindow {
             allow_open_full: true,
             copied_clip: self.copied_clip.map(|(entry, _)| entry),
             media_scrub_ratio: self.media_scrub_ratio,
-            hovered_media_bar: self.hovered_media_bar,
+            hovered_media_bar: self.hovered_media_bar
+                || self.detail_layout.as_ref().is_some_and(|layout| {
+                    layout.media.is_some() && self.hovered_action == Some(layout.buttons.len())
+                }),
             clock: ClockDetailInputs {
                 selected_day: self.clock_selected_day,
                 note_draft: &self.clock_note_draft,

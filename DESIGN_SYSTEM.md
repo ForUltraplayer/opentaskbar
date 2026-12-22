@@ -389,7 +389,8 @@ The Island exposes header and overlay controls and the actions of generic and
 media detail cards through child buttons. Each detail action receives a token
 for its page and action lifetime. Removing the action retires the token so a
 queued invocation cannot activate a replacement. Keyboard traversal announces
-the focused action through the same bridge. System sliders use native trackbars.
+the focused action through the same bridge. System sliders and the seekable
+media timeline use native trackbars.
 Other specialized card controls, including calendar cells, still need accessibility coverage.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
 edit mode also require further native accessibility verification and coverage.
@@ -504,6 +505,9 @@ is 20 to 100 percent. Model updates synchronize the trackbar without forwarding
 another change. Accessible changes are applied only while the token still
 identifies a visible slider. A Windows UI Automation test verifies the name,
 range and value change. Screen-reader behavior still requires live verification.
+The media timeline participates in keyboard traversal when its current timeline
+is ready and seeking is supported. Changing the session, source, title or artist
+retires its token so a queued change cannot seek a replacement track.
 
 Settings search highlights both inline and stacked rows. The Group Editor reduces
 its grid to two or one columns when the available width cannot fit three usable

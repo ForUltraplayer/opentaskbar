@@ -154,7 +154,11 @@ impl DynamicIslandWindow {
     pub(crate) fn can_scrub_media(&mut self) -> bool {
         let snap = self.runtime.get().media_snapshot();
         let dur = snap.effective_duration_secs_f64();
-        !snap.title.is_empty() && snap.can_seek && dur.is_finite() && dur > 0.0
+        !snap.title.is_empty()
+            && snap.can_seek
+            && snap.timeline_status.is_ready()
+            && dur.is_finite()
+            && dur > 0.0
     }
 
     /// Click target for the expanded Media card's timeline bar, returning the
@@ -182,7 +186,12 @@ impl DynamicIslandWindow {
     pub(crate) fn seek_media_to_ratio(&mut self, ratio: f32) {
         let snap = self.runtime.get().media_snapshot();
         let dur = snap.effective_duration_secs_f64();
-        if snap.title.is_empty() || !snap.can_seek || !dur.is_finite() || dur <= 0.0 {
+        if snap.title.is_empty()
+            || !snap.can_seek
+            || !snap.timeline_status.is_ready()
+            || !dur.is_finite()
+            || dur <= 0.0
+        {
             return;
         }
         let target_secs = (f64::from(ratio.clamp(0.0, 1.0)) * dur).clamp(0.0, dur);

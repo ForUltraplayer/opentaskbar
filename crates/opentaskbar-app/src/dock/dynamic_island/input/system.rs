@@ -60,7 +60,7 @@ pub(crate) fn slider_value(kind: SystemSlider, card: &island_system::SystemCard)
     }
 }
 
-fn slider_key_percent(current: u8, key: u16, rtl: bool) -> Option<u8> {
+pub(crate) fn slider_key_percent(current: u8, key: u16, rtl: bool) -> Option<u8> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
     };

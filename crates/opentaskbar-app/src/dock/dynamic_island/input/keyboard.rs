@@ -64,6 +64,10 @@ impl DynamicIslandWindow {
             self.accessible
                 .announce_focus(self.hwnd as HWND, AccessibleTarget::Slider(kind));
         }
+        if self.hovered_action != overlay_button && self.focused_media_seek().is_some() {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::MediaSeek);
+        }
         if self.island.expanded
             && self.current_presentation() == Presentation::Full
             && self.hovered_action != overlay_button
@@ -119,7 +123,7 @@ impl DynamicIslandWindow {
             return;
         }
         if self.current_presentation() == Presentation::Full
-            && self.adjust_focused_system_slider(vk)
+            && (self.adjust_focused_system_slider(vk) || self.adjust_focused_media_seek(vk))
         {
             return;
         }
@@ -175,6 +179,8 @@ impl DynamicIslandWindow {
                                 .as_ref()
                                 .map_or(0, |system| system.sliders.len())
                     });
+                    let detail_btn_count =
+                        detail_btn_count + usize::from(self.media_seek_value().is_some());
                     if self.island.expanded && detail_btn_count > 0 {
                         self.hovered_action =
                             island_key_cycle_index(self.hovered_action, detail_btn_count, shift);
@@ -193,7 +199,8 @@ impl DynamicIslandWindow {
                         self.move_page(if shift { -1 } else { 1 });
                     }
                 } else if vk == VK_RETURN || vk == VK_SPACE {
-                    if self.focused_system_slider().is_some() {
+                    if self.focused_system_slider().is_some() || self.focused_media_seek().is_some()
+                    {
                         return;
                     }
                     let detail_btn_count = self
@@ -212,6 +219,30 @@ impl DynamicIslandWindow {
                 }
             }
         }
+    }
+
+    fn focused_media_seek(&mut self) -> Option<u8> {
+        let layout = self.detail_layout.as_ref()?;
+        layout.media.as_ref()?;
+        if self.hovered_action != Some(layout.buttons.len()) {
+            return None;
+        }
+        self.media_seek_value()
+    }
+
+    fn adjust_focused_media_seek(&mut self, key: u16) -> bool {
+        let Some(current) = self.focused_media_seek() else {
+            return false;
+        };
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
+        let Some(next) = super::system::slider_key_percent(current, key, rtl) else {
+            return false;
+        };
+        if next != current {
+            self.seek_media_to_ratio(f32::from(next) / 100.0);
+            self.render_all();
+        }
+        true
     }
 
     pub(crate) fn overlay_button_count(&self) -> usize {

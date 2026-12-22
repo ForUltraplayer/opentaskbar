@@ -42,6 +42,7 @@ pub(crate) enum AccessibleTarget {
     Overlay(IslandOverlayButton),
     Detail(usize),
     Slider(SystemSlider),
+    MediaSeek,
 }
 
 /// Stable token of `target`. Tokens never change meaning, so a queued invocation
@@ -57,7 +58,9 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
         },
         AccessibleTarget::Overlay(IslandOverlayButton::Dismiss) => 5,
         // Detail tokens are allocated per action lifetime and never reused.
-        AccessibleTarget::Detail(_) | AccessibleTarget::Slider(_) => 0,
+        AccessibleTarget::Detail(_) | AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek => {
+            0
+        }
     }
 }
 
@@ -213,8 +216,10 @@ impl Item {
         let class = wide("BUTTON");
         let text = wide(&element.text());
         let slider = match (element.target, element.value) {
-            (AccessibleTarget::Slider(kind), Some(value)) => Some((kind, value)),
-            (AccessibleTarget::Slider(_), None) => return None,
+            (target @ (AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek), Some(value)) => {
+                Some((target, value))
+            }
+            (AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek, None) => return None,
             _ => None,
         };
         // Child creation notifies the parent synchronously; the guard keeps the
@@ -474,12 +479,12 @@ fn apply_checked(child: HWND, checked: bool, announce: bool) {
     }
 }
 
-fn slider_minimum(kind: SystemSlider) -> u8 {
-    match kind {
-        SystemSlider::Opacity => {
+fn slider_minimum(target: AccessibleTarget) -> u8 {
+    match target {
+        AccessibleTarget::Slider(SystemSlider::Opacity) => {
             widgets::island_system::opacity_percent(widgets::island_system::MIN_ISLAND_OPACITY)
         }
-        SystemSlider::Volume | SystemSlider::Brightness => 0,
+        _ => 0,
     }
 }
 
@@ -504,11 +509,28 @@ fn slider_identity(
     Some((id, label, value))
 }
 
-fn send_slider_range(child: HWND, kind: SystemSlider, value: u8) {
+fn media_seek_percent(title: &str, can_seek: bool, position: f64, duration: f64) -> Option<u8> {
+    if title.is_empty()
+        || !can_seek
+        || !position.is_finite()
+        || !duration.is_finite()
+        || duration <= 0.0
+    {
+        return None;
+    }
+    Some(((position / duration).clamp(0.0, 1.0) * 100.0).round() as u8)
+}
+
+fn send_slider_range(child: HWND, target: AccessibleTarget, value: u8) {
     use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
     // SAFETY: `child` is a newly created trackbar owned by this thread.
     unsafe {
-        SendMessageW(child, TBM_SETRANGEMIN, 0, isize::from(slider_minimum(kind)));
+        SendMessageW(
+            child,
+            TBM_SETRANGEMIN,
+            0,
+            isize::from(slider_minimum(target)),
+        );
         SendMessageW(child, TBM_SETRANGEMAX, 0, 100);
         SendMessageW(child, TBM_SETPOS, 0, isize::from(value));
     }
@@ -652,6 +674,23 @@ impl Item {
 }
 
 impl DynamicIslandWindow {
+    pub(crate) fn media_seek_value(&mut self) -> Option<u8> {
+        if self.current_presentation() != Presentation::Full || !self.media_detail_expanded() {
+            return None;
+        }
+        let bar = self.detail_layout.as_ref()?.media.as_ref()?.progress_bar;
+        if bar.2 - bar.0 <= 1.0 {
+            return None;
+        }
+        let snap = self.runtime.get().media_snapshot();
+        media_seek_percent(
+            &snap.title,
+            snap.can_seek && snap.timeline_status.is_ready(),
+            snap.effective_position_secs_f64(),
+            snap.effective_duration_secs_f64(),
+        )
+    }
+
     /// Mirrors the currently painted controls into the accessible child windows.
     /// Called from the paint path so both always share one geometry snapshot.
     pub(crate) fn sync_accessible(&mut self) {
@@ -775,6 +814,49 @@ impl DynamicIslandWindow {
                     }),
                 };
                 count += 1;
+            }
+        }
+        if self.current_presentation() == Presentation::Full
+            && self.media_detail_expanded()
+            && let Some(layout) = self
+                .detail_layout
+                .as_ref()
+                .and_then(|layout| layout.media.as_ref())
+        {
+            let bar = layout.progress_bar;
+            let label = layout.position_label;
+            let snap = self.runtime.get().media_snapshot();
+            let identity = snap.session_identity();
+            if bar.2 - bar.0 > 1.0
+                && let Some(value) = media_seek_percent(
+                    &snap.title,
+                    snap.can_seek && snap.timeline_status.is_ready(),
+                    snap.effective_position_secs_f64(),
+                    snap.effective_duration_secs_f64(),
+                )
+                && let Some(slot) = elements.get_mut(count)
+            {
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::MediaSeek,
+                    name: AccessibleName::Detail,
+                    checked: None,
+                    value: Some(value),
+                    rect: self.client_rect_px((bar.0 - 4.0, bar.1 - 8.0, bar.2 + 4.0, bar.3 + 8.0)),
+                    label_rect: Some(self.client_rect_px(label)),
+                    detail: Some(DetailIdentity {
+                        page: &identity,
+                        action: "media_seek",
+                        label: loc::t(loc::Key::TodoProgress),
+                    }),
+                };
+                // The snapshot's strings must remain live until the pool has copied them.
+                self.accessible.sync(
+                    self.hwnd as HWND,
+                    &elements[..=count],
+                    self.hide_progress <= 0.001,
+                );
+                return;
             }
         }
         let shown = self.hide_progress <= 0.001;
@@ -923,7 +1005,7 @@ impl DynamicIslandWindow {
                     self.dispatch_detail_button(index);
                 }
             }
-            AccessibleTarget::Slider(_) => {}
+            AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek => {}
         }
     }
 
@@ -935,17 +1017,23 @@ impl DynamicIslandWindow {
         {
             return;
         }
-        let Some(AccessibleTarget::Slider(kind)) = self.accessible.target(token) else {
+        let Some(target) = self.accessible.target(token) else {
             return;
         };
+        if !matches!(
+            target,
+            AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek
+        ) {
+            return;
+        }
         let Ok(value) = u8::try_from(value) else {
             return;
         };
-        if !(slider_minimum(kind)..=100).contains(&value) {
+        if !(slider_minimum(target)..=100).contains(&value) {
             return;
         }
-        // The native control has already moved. Track that value so the next
-        // synchronization can restore the model's value if the change fails.
+        // Record the native value even if the model rejects it, so the next
+        // synchronization restores the model's value.
         if let Some(item) = self
             .accessible
             .items
@@ -954,6 +1042,43 @@ impl DynamicIslandWindow {
         {
             item.value = Some(value);
         }
+        if target == AccessibleTarget::MediaSeek {
+            if !self.media_detail_expanded()
+                || self
+                    .detail_layout
+                    .as_ref()
+                    .and_then(|layout| layout.media.as_ref())
+                    .is_none()
+            {
+                return;
+            }
+            let snap = self.runtime.get().media_snapshot();
+            let identity = snap.session_identity();
+            let matches_track = self.accessible.items.iter().any(|item| {
+                item.token == token
+                    && item
+                        .detail
+                        .as_ref()
+                        .is_some_and(|(track, action)| track == &identity && action == "media_seek")
+            });
+            if !matches_track
+                || media_seek_percent(
+                    &snap.title,
+                    snap.can_seek && snap.timeline_status.is_ready(),
+                    snap.effective_position_secs_f64(),
+                    snap.effective_duration_secs_f64(),
+                )
+                .is_none()
+            {
+                return;
+            }
+            self.seek_media_to_ratio(f32::from(value) / 100.0);
+            self.render_all();
+            return;
+        }
+        let AccessibleTarget::Slider(kind) = target else {
+            return;
+        };
         let Some((_, _, card)) = self.active_system_card() else {
             return;
         };
@@ -1034,8 +1159,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn media_seek_requires_a_track_and_a_valid_seekable_timeline() {
+        assert_eq!(media_seek_percent("Track", true, 25.0, 100.0), Some(25));
+        assert_eq!(media_seek_percent("Track", true, 110.0, 100.0), Some(100));
+        assert_eq!(media_seek_percent("Track", true, -1.0, 100.0), Some(0));
+        assert_eq!(media_seek_percent("", true, 25.0, 100.0), None);
+        assert_eq!(media_seek_percent("Track", false, 25.0, 100.0), None);
+        assert_eq!(media_seek_percent("Track", true, 25.0, 0.0), None);
+        assert_eq!(media_seek_percent("Track", true, f64::NAN, 100.0), None);
+        assert_eq!(media_seek_percent("Track", true, 25.0, f64::INFINITY), None);
+    }
+
+    #[test]
     #[ignore = "requires an interactive Windows UI Automation session"]
     fn native_slider_uia_range_and_value_change() {
+        check_native_slider_uia(
+            AccessibleTarget::Slider(SystemSlider::Opacity),
+            "Opacity",
+            25.0,
+            80,
+        );
+        check_native_slider_uia(AccessibleTarget::MediaSeek, "Progress", 40.0, 75);
+    }
+
+    fn check_native_slider_uia(
+        target: AccessibleTarget,
+        label: &'static str,
+        initial: f64,
+        changed: isize,
+    ) {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::HWND as AutomationHwnd;
@@ -1080,7 +1232,7 @@ mod tests {
         let parent = Parent(parent);
         let element = AccessibleElement {
             token: 0x1_0000,
-            target: AccessibleTarget::Slider(SystemSlider::Opacity),
+            target,
             name: AccessibleName::Detail,
             checked: None,
             value: Some(40),
@@ -1089,7 +1241,7 @@ mod tests {
             detail: Some(DetailIdentity {
                 page: "quicksettings",
                 action: "opacity_slider",
-                label: "Opacity",
+                label,
             }),
         };
         let mut item = Item::create(parent.0, &element).expect("create native trackbar");
@@ -1156,10 +1308,10 @@ mod tests {
         // The Windows trackbar provider exposes its range as a normalized percentage.
         assert_eq!(
             result.expect("native UIA range pattern"),
-            ("Opacity".to_owned(), 0.0, 100.0, 25.0)
+            (label.to_owned(), 0.0, 100.0, initial)
         );
         assert!(
-            forwarded.contains(&(element.token, 80)),
+            forwarded.contains(&(element.token, changed)),
             "UIA change was not forwarded"
         );
     }
