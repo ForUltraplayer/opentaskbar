@@ -237,16 +237,7 @@ impl Com {
         let mut out: ComPtr = ptr::null_mut();
         // SAFETY: `self.0` is live and `out` receives one reference on success.
         let hr = unsafe { (vtable::<UnknownVtbl>(self.0).query_interface)(self.0, iid, &mut out) };
-        if hr < 0 {
-            // COM contract: `out` is null on failure. Release a non-null
-            // pointer anyway so a non-conforming implementation cannot leak it.
-            if !out.is_null() {
-                // SAFETY: a non-null `out` is a live COM reference.
-                unsafe { (vtable::<UnknownVtbl>(out).release)(out) };
-            }
-            return None;
-        }
-        Self::from_ptr(out)
+        take_com_out(hr, &mut out)
     }
 }
 
@@ -259,6 +250,24 @@ impl Drop for Com {
             }
         }
     }
+}
+
+/// Converts a COM out-parameter into an owned `Com`.
+///
+/// The COM contract leaves `out` null on failure, but a non-conforming
+/// implementation could still have written a reference. Release it so it
+/// cannot leak, and neutralize `out` in every case so the same reference is
+/// never released twice.
+fn take_com_out(hr: i32, out: &mut ComPtr) -> Option<Com> {
+    let ptr = std::mem::replace(out, ptr::null_mut());
+    if hr < 0 {
+        if !ptr.is_null() {
+            // SAFETY: a non-null COM out-parameter holds one live reference.
+            unsafe { (vtable::<UnknownVtbl>(ptr).release)(ptr) };
+        }
+        return None;
+    }
+    Com::from_ptr(ptr)
 }
 
 /// Owns `IUIAutomation` created by `CUIAutomation`.
@@ -277,11 +286,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 {
-            Com::from_ptr(out).map(Self)
-        } else {
-            None
-        }
+        take_com_out(hr, &mut out).map(Self)
     }
 
     /// `IUIAutomation::GetRootElement` (slot 5) — the desktop root element.
@@ -291,7 +296,7 @@ impl Automation {
         let hr = unsafe {
             (vtable::<AutomationVtbl>(self.0.as_ptr()).get_root_element)(self.0.as_ptr(), &mut out)
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     #[allow(clippy::not_unsafe_ptr_arg_deref)] // `hwnd` is an opaque Win32 handle, not a Rust pointer.
@@ -305,7 +310,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     pub fn property_condition_i32(&self, property_id: i32, value: i32) -> Option<Com> {
@@ -319,7 +324,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     pub fn property_condition_text(&self, property_id: i32, value: &str) -> Option<Com> {
@@ -334,7 +339,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 }
 
@@ -357,7 +362,7 @@ impl Element {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     pub fn current_name(&self) -> Option<String> {

@@ -1161,27 +1161,121 @@ unsafe fn read_prop_bool(store: &ComPtr, key: &PropertyKey) -> Option<bool> {
 
 #[cfg(test)]
 mod prop_variant_tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::mem::zeroed;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use windows::core::{BSTR, GUID};
+
     use super::*;
 
-    #[test]
-    fn failed_get_value_still_clears_the_variant() {
+    const VT_UNKNOWN: u16 = 13;
+
+    /// Builds a `VT_BSTR` variant that owns `text`, returning the variant and
+    /// the raw BSTR pointer so tests can verify the payload they handed over.
+    fn owned_bstr_variant(text: &str) -> (PropVariant, *const u16) {
+        let raw = BSTR::from(text).into_raw();
         // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
         let mut value: PropVariant = unsafe { zeroed() };
-        value.vt = VT_BOOL;
-        let mapped = take_prop_variant(E_FAIL, &mut value, |_| Some(1));
+        value.vt = VT_BSTR;
+        value.data[0] = raw as usize as u64;
+        (value, raw)
+    }
+
+    #[test]
+    fn failed_get_value_clears_the_variant_without_mapping() {
+        let (mut value, raw) = owned_bstr_variant("synthetic payload");
+        let mapped_called = Cell::new(false);
+        let mapped = take_prop_variant(E_FAIL, &mut value, |value| {
+            mapped_called.set(true);
+            assert_eq!(value.vt, VT_BSTR);
+            assert_eq!(value.data[0], raw as usize as u64);
+            Some(1)
+        });
+        assert!(!mapped_called.get());
         assert_eq!(mapped, None);
-        // PropVariantClear resets vt to VT_EMPTY (0), proving it ran.
+        // PropVariantClear resets vt to VT_EMPTY (0), proving it ran, and frees
+        // the owned BSTR.
         assert_eq!(value.vt, 0);
     }
 
     #[test]
     fn successful_get_value_maps_and_clears_the_variant() {
+        let (mut value, raw) = owned_bstr_variant("synthetic payload");
+        let mapped = take_prop_variant(0, &mut value, |value| {
+            assert_eq!(value.vt, VT_BSTR);
+            assert_eq!(value.data[0], raw as usize as u64);
+            Some(from_wide(value.data[0] as *const u16))
+        });
+        assert_eq!(mapped.as_deref(), Some("synthetic payload"));
+        assert_eq!(value.vt, 0);
+    }
+
+    // A minimal COM object whose Release is observable. A VT_UNKNOWN payload is
+    // an owned reference, so the release count distinguishes a leaked reference
+    // (0), a correct clear (1) and a double release (2).
+    #[repr(C)]
+    struct FakeUnknown {
+        vtable: *const FakeVtbl,
+    }
+
+    #[repr(C)]
+    struct FakeVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn query_interface(
+        _this: *mut c_void,
+        _iid: *const GUID,
+        _out: *mut *mut c_void,
+    ) -> i32 {
+        E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn add_ref(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn release(_this: *mut c_void) -> u32 {
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    static FAKE_VTBL: FakeVtbl = FakeVtbl {
+        query_interface,
+        add_ref,
+        release,
+    };
+
+    fn unknown_variant(fake: &FakeUnknown) -> PropVariant {
         // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
         let mut value: PropVariant = unsafe { zeroed() };
-        value.vt = VT_BOOL;
-        let mapped = take_prop_variant(0, &mut value, |value| Some(value.vt == VT_BOOL));
-        assert_eq!(mapped, Some(true));
+        value.vt = VT_UNKNOWN;
+        value.data[0] = (fake as *const FakeUnknown) as usize as u64;
+        value
+    }
+
+    #[test]
+    fn clear_releases_an_owned_interface_exactly_once() {
+        let fake = FakeUnknown { vtable: &FAKE_VTBL };
+
+        RELEASES.store(0, Ordering::SeqCst);
+        let mut value = unknown_variant(&fake);
+        assert_eq!(take_prop_variant(0, &mut value, |_| Some(())), Some(()));
         assert_eq!(value.vt, 0);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+
+        RELEASES.store(0, Ordering::SeqCst);
+        let mut value = unknown_variant(&fake);
+        assert_eq!(take_prop_variant(E_FAIL, &mut value, |_| Some(())), None);
+        assert_eq!(value.vt, 0);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
     }
 }
 

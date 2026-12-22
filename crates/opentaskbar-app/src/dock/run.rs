@@ -159,7 +159,10 @@ pub(crate) fn acknowledge_update_startup() {
         let signalled = SetEvent(handle) != 0;
         // This process owns the inherited handle whether or not the signal
         // succeeded; leaving it open would leak it for the process lifetime.
-        // Closing an invalid handle fails harmlessly.
+        // CloseHandle normally returns an error for an invalid handle, but a
+        // debugger can surface that failure as an exception for an invalid or
+        // pseudo handle, so a malformed --update-ack can still interrupt the
+        // process under a debugger.
         let _ = CloseHandle(handle);
         if !signalled {
             opentaskbar_core::log::warn("Could not acknowledge update startup.");
