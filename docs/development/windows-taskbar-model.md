@@ -4,7 +4,7 @@
 > Audit "hangi senaryoları test etmeliyiz?" sorusunu cevaplar; bu döküman "Windows gerçekte nasıl çalışıyor ve
 > Rust uygulaması hangi mekanizmalara dayanıyor?" sorusunu cevaplar.
 >
-> Uygulama Rust-only'dır: kök workspace `Cargo.toml` + `crates/{opentaskbar-core,opentaskbar-shell,opentaskbar-app}`.
+> Uygulama Rust-only'dır: kök workspace `Cargo.toml` + `crates/{opentaskbar-core,opentaskbar-design,opentaskbar-shell,opentaskbar-settings,opentaskbar-ui,opentaskbar-widgets-ui,opentaskbar-platform,opentaskbar-widgets,opentaskbar-app}` + `tools/xtask`.
 > Kaynaklar en sonda listelenmiştir. Belgelenmemiş davranışlar (`SetWindowBand`, `SHELLTRAYDATA` ofsetleri,
 > Win11 `TaskbarCreated` değişimi) her Windows sürüm yükseltmesinde yeniden doğrulanmalıdır.
 
@@ -90,7 +90,7 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 
 | Windows mekanizması | Rust koddaki yeri | Davranış |
 | :--- | :--- | :--- |
-| Komut satırı modları | `crates/opentaskbar-app/src/lib.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`; tek örnek kilidi |
+| Komut satırı modları | `crates/opentaskbar-app/src/lib.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`, `--uninstall-cleanup`, `--read-jumplist`; tek örnek kilidi |
 | Görev çubuğu gizle/restore, AppBar | `crates/opentaskbar-shell/src/taskbar.rs`, `appbar.rs` | `SHAppBarMessage` state/reservation; geçerli recovery journal'ı yazılamazsa native taskbar değiştirilmez; state doğrulanmadan AppBar kaydı yok; geçici Explorer yanıtsızlığında oturum silahlı kalır ve sınırlı reconcile yeniden dener; dock yüksekliği `0` ise native taskbar'a dokunulmaz |
 | Kurtarma journal'ı | `crates/opentaskbar-shell/src/journal.rs` | `taskbar-state.txt`, yalnızca `ABS_AUTOHIDE \| ABS_ALWAYSONTOP` bitleri, bozuk/eski değer reddi, atomic `*.tmp` yazımı |
 | Flyout journal'ı | `crates/opentaskbar-shell/src/flyout_journal.rs`, `flyout_reposition.rs`, `flyout_writer.rs` | Start/Search/Control Center konumları, generation counter, HWND/PID doğrulaması, `native_flyout_reposition` tek anahtarı |
@@ -98,7 +98,7 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 | Shell oturumu / `TaskbarCreated` | `crates/opentaskbar-shell/src/session.rs` | Kayıtlı mesaj, `wParam` kaynak etiketi (self/restore), idempotent yeniden kurulum |
 | Pencere takibi ve kuralları | `crates/opentaskbar-shell/src/tracker.rs`, `window_rules.rs` | Taskbar düğmesi olan gerçek uygulama pencereleri, cloak/hidden/sahip filtreleri |
 | Auto-hide / fullscreen | `crates/opentaskbar-app/src/dock/{mod,autohide,shell_buttons,messages,run}.rs`, `dock/layout.rs`, `platform/win32.rs` | Per-monitör 500 ms fullscreen taraması, shell overlay filtresi, flyout açıkken görünür kalma |
-| DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `widgets/` | Fisheye, sürükle-bırak, 26 katalog widget'ı, on-demand GPUI Settings penceresi |
+| DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `crates/opentaskbar-widgets-ui/src/` | Fisheye, sürükle-bırak, 62 katalog widget'ı, on-demand GPUI Settings penceresi |
 | Paylaşılan veri | `crates/opentaskbar-core/src/paths.rs` | `%LOCALAPPDATA%\OpenTaskbar`: `settings.json`, `widget-data.json`, `log.txt`, `Themes\`, `secrets\`, journal'lar |
 | Deterministik kontroller | `crates/opentaskbar-core/tests/` | `shell_recovery.rs`, `production_seams.rs`, `i18n_parity.rs`, `dock_layout_extra.rs`, diğer sözleşme testleri |
 
@@ -108,7 +108,7 @@ kendi yayınladığın kabuk mesajını etiketle, ve tüm restore yollarını te
 
 ### Popup konumlandırması
 
-`opentaskbar-core/src/placement.rs` fiziksel ekran piksellerinde çalışan saf yerleşim hesabıdır.
+`crates/opentaskbar-core/src/placement.rs` fiziksel ekran piksellerinde çalışan saf yerleşim hesabıdır.
 Dock kenarından popup'ın açılacağı tarafı türetir; hizalamayı popup'ın diğer ekseninde uygular ve
 anchor monitörünün `rcWork` alanına sığdırır. Uygulama flyout'ları, bağlam menüleri, alt menüler ve
 shell flyout'ları bu hesabı kullanır. Yeni bir dock yönelimi gerçek anchor dikdörtgenini sağladığı
@@ -234,18 +234,18 @@ cargo test --workspace
 cargo check --workspace
 
 cargo xtask gate locale
-cargo xtask gate version --tag v0.3.5-dev
+cargo xtask gate version --tag v0.3.6-stable
 ```
 
 | Kontrol | Ne doğrular |
 | :--- | :--- |
 | `crates/opentaskbar-core/tests/shell_recovery.rs` | Journal satır ayrıştırma, retry/backoff, watchdog argümanları, `finally` modifier semantiği, 3 denemeli restore doğrulaması |
 | `crates/opentaskbar-core/tests/dock_layout_extra.rs` | Yay fiziği, raised-cosine falloff, overlap guard, gap/height çözümü, sabitlenmiş grup sırası |
-| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 25 × 1968 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
+| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 25 × 2084 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
 | `crates/opentaskbar-shell/src/journal.rs` (unit) | Bozuk/eski journal, `*.tmp` atomic yazım, desteklenen bit maskesi |
 | `crates/opentaskbar-shell/src/watchdog.rs` (unit) | `--watchdog` argümanı, heartbeat token'ı, clean-exit sinyali |
-| `cargo xtask gate locale` | 25 × 1968 Rust anahtarı, gerekli sözleşme anahtarları |
-| `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.5` ↔ MSIX `0.3.5.0` |
+| `cargo xtask gate locale` | 25 × 2084 Rust anahtarı, gerekli sözleşme anahtarları |
+| `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.6` ↔ MSIX `0.3.6.0` |
 
 ### Canlı smoke kontrol listesi
 

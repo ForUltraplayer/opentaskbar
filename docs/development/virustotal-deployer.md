@@ -22,7 +22,7 @@ Only the repository owner may dispatch `VirusTotal Deployer` manually from **Act
 
 | Input | Default | Purpose |
 | :--- | :--- | :--- |
-| `tag_name` | _(blank)_ | Specific release tag to scan (for example `v0.3.5-stable`). Leave blank to scan the latest published release. |
+| `tag_name` | _(blank)_ | Specific release tag to scan (for example `v0.3.6-stable`). Leave blank to scan the latest published release. |
 | `force_rescan` | `false` | Call `POST /api/v3/files/{sha256}/analyse` on files already known to VirusTotal instead of reusing cached `last_analysis_stats`. |
 | `wait_for_analysis` | `true` | Poll `GET /api/v3/analyses/{id}` (up to 300 s per asset) until each scan completes before writing the report. |
 | `update_release_notes` | `true` | Merge the VirusTotal Markdown table into the target GitHub Release body. |
