@@ -871,7 +871,11 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                 );
             }
             if !posted {
-                log::warn("Alt+Tab navigation could not be queued.");
+                // Nothing was queued: do not consume the press (and its
+                // key-up). Let the native switcher handle this Tab instead of
+                // silently losing it.
+                log::warn("Alt+Tab navigation could not be queued; passing Tab to Windows.");
+                return unsafe { CallNextHookEx(null_mut(), code, msg, data) };
             }
             CONSUMED_TAB_DOWN.with(|slot| slot.set(slot.get() | tab_source));
             return 1;
