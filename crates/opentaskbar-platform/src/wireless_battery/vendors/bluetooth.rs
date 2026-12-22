@@ -1426,6 +1426,16 @@ fn is_root_bluetooth_dev_node(instance: &str) -> bool {
     (upper.starts_with("BTHENUM\\DEV_") || upper.starts_with("BTHLE\\DEV_")) && !upper.contains('{')
 }
 
+fn needs_bluetooth_description(friendly: Option<&str>) -> bool {
+    let Some(friendly) = friendly else {
+        return true;
+    };
+    let cleaned = crate::wireless_vendors_ext::clean_bluetooth_device_name(friendly);
+    cleaned.is_empty()
+        || crate::wireless_vendors_ext::is_generic_bluetooth_node_name(friendly)
+        || crate::wireless_vendors_ext::is_generic_bluetooth_node_name(&cleaned)
+}
+
 // ---------------------------------------------------------------------------
 // Container-aware Bluetooth PnP + AEP topology
 // ---------------------------------------------------------------------------
@@ -1768,7 +1778,11 @@ pub fn collect_bluetooth_topology(cancel: &AtomicBool) -> Option<BtTopology> {
             .filter(|c| !c.eq_ignore_ascii_case(LOCAL_MACHINE_CONTAINER));
         let connected = setupdi_prop_is_connected(set, &devinfo);
         let friendly = setupdi_prop_string(set, &devinfo, &DEVPKEY_DEVICE_FRIENDLY_NAME);
-        let desc = setupdi_prop_string(set, &devinfo, &DEVPKEY_DEVICE_DESC);
+        // A usable friendly name already wins over this node's description.
+        // Generic names still need the description for container-name resolution.
+        let desc = needs_bluetooth_description(friendly.as_deref())
+            .then(|| setupdi_prop_string(set, &devinfo, &DEVPKEY_DEVICE_DESC))
+            .flatten();
         let address = bt_address_from_instance(&instance).or_else(|| {
             setupdi_prop_string(set, &devinfo, &DEVPKEY_BLUETOOTH_DEVICE_ADDRESS)
                 .and_then(|s| parse_bt_address_str(&s))
@@ -1777,11 +1791,11 @@ pub fn collect_bluetooth_topology(cancel: &AtomicBool) -> Option<BtTopology> {
             setupdi_prop_u32(set, &devinfo, &DEVPKEY_BLUETOOTH_CLASS_OF_DEVICE).filter(|&v| v != 0);
         let class_guid = setupdi_prop_guid(set, &devinfo, &DEVPKEY_DEVICE_CLASS_GUID);
         let (vid, pid) = setupdi_prop_u16(set, &devinfo, &DEVPKEY_BLUETOOTH_VENDOR_ID)
-            .zip(setupdi_prop_u16(
-                set,
-                &devinfo,
-                &DEVPKEY_BLUETOOTH_PRODUCT_ID,
-            ))
+            .filter(|&vendor| vendor != 0)
+            .and_then(|vendor| {
+                setupdi_prop_u16(set, &devinfo, &DEVPKEY_BLUETOOTH_PRODUCT_ID)
+                    .map(|product| (vendor, product))
+            })
             .filter(|&(v, p)| v != 0 && p != 0)
             .or_else(|| parse_vid_pid_from_instance(&instance))
             .unwrap_or((0, 0));
@@ -2443,6 +2457,18 @@ mod topology_tests {
             .container_connected
             .insert("11111111-2222-3333-4444-555555555555".to_owned(), false);
         assert_eq!(offline.connected(&offline_node), Some(false));
+    }
+
+    #[test]
+    fn bluetooth_description_is_read_for_missing_or_generic_friendly_names() {
+        assert!(needs_bluetooth_description(None));
+        assert!(needs_bluetooth_description(Some("  ")));
+        assert!(needs_bluetooth_description(Some(
+            "Bluetooth Hands-Free Audio"
+        )));
+        assert!(!needs_bluetooth_description(Some(
+            "Studio Headset Pro Stereo"
+        )));
     }
 
     #[test]
