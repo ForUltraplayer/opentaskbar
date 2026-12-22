@@ -254,8 +254,8 @@ pub const CURRENT_VERSION: &str = env!("OT_RELEASE_VERSION");
 pub const DISPLAY_VERSION: &str = env!("OT_DISPLAY_VERSION");
 #[cfg(not(feature = "store"))]
 const MAX_METADATA_BYTES: usize = 512 * 1024;
-#[cfg(not(feature = "store"))]
-const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
+/// Payload download limit, shared with the signed manifest's `size` bound.
+pub(crate) const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -316,9 +316,12 @@ fn select_asset<'a>(assets: &'a [Value], architecture: &str, tag: &str) -> Optio
     })
 }
 
-fn valid_tag(tag: &str) -> bool {
+/// Maximum accepted release tag length, shared with the signed manifest.
+pub(crate) const MAX_TAG_BYTES: usize = 128;
+
+pub(crate) fn valid_tag(tag: &str) -> bool {
     !tag.is_empty()
-        && tag.len() <= 128
+        && tag.len() <= MAX_TAG_BYTES
         && tag.starts_with('v')
         && tag
             .bytes()
