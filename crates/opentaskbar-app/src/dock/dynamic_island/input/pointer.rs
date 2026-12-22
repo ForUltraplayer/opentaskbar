@@ -1579,7 +1579,7 @@ impl DynamicIslandWindow {
         }) else {
             return;
         };
-        if ch.is_control() || self.clock_note_draft.chars().count() >= 120 {
+        if ch.is_control() || self.clock_note_draft.chars().count() >= CLOCK_NOTE_MAX_CHARS {
             return;
         }
         self.clock_note_draft.push(ch);

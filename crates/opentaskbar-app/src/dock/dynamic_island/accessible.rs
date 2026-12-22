@@ -2,7 +2,7 @@
 //!
 //! The island paints everything into a DirectComposition visual tree, so assistive
 //! technology would otherwise see only an empty top-level window. Every visible island
-//! control gets a transparent native button or trackbar carrying its localized name and
+//! control gets a transparent native control carrying its localized name and
 //! forwarding input back to the island. Children are pooled by stable token and
 //! only touched when their name or rectangle changed; they paint nothing and are
 //! transparent to hit-testing, so the island keeps all drawing, pointer and keyboard
@@ -20,8 +20,8 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, BM_SETCHECK, BS_AUTOCHECKBOX, EVENT_OBJECT_FOCUS, EVENT_OBJECT_STATECHANGE,
     EVENT_OBJECT_VALUECHANGE, GetParent, OBJID_CLIENT, PostMessageW, SW_HIDE, SW_SHOWNA,
-    SetWindowTextW, ShowWindow, WM_APP, WM_ERASEBKGND, WM_KEYDOWN, WM_NCHITTEST, WM_PAINT, WM_USER,
-    WS_CHILD,
+    SetWindowTextW, ShowWindow, WM_APP, WM_CHAR, WM_CLEAR, WM_CUT, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_NCHITTEST, WM_PAINT, WM_PASTE, WM_SETFOCUS, WM_SETTEXT, WM_UNDO, WM_USER, WS_CHILD,
 };
 
 /// Posted to the island when assistive technology invokes an element; `wparam` is the
@@ -29,6 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub(crate) const WM_APP_ISLAND_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0B;
 pub(crate) const WM_APP_ISLAND_ACCESSIBLE_VALUE: u32 = WM_APP + 0x0C;
 const WM_SYNC_SLIDER_VALUE: u32 = WM_APP + 0x0D;
+pub(crate) const WM_APP_ISLAND_ACCESSIBLE_NOTE: u32 = WM_APP + 0x0E;
+const WM_SYNC_NOTE_TEXT: u32 = WM_APP + 0x0F;
 // TBM_GETPOS is defined as WM_USER in Commctrl.h.
 const TBM_GET_POSITION: u32 = WM_USER;
 
@@ -223,9 +225,10 @@ struct Item {
     locale_gen: u32,
     checked: Option<bool>,
     value: Option<u8>,
+    note_text: Option<String>,
     rect: (i32, i32, i32, i32),
     hwnd: usize,
-    slider_label: Option<SliderLabel>,
+    native_label: Option<NativeLabel>,
     /// Part of the currently painted control set.
     wanted: bool,
     /// Last `ShowWindow` state applied to the child.
@@ -233,7 +236,7 @@ struct Item {
 }
 
 #[derive(Debug)]
-struct SliderLabel {
+struct NativeLabel {
     hwnd: usize,
     rect: (i32, i32, i32, i32),
 }
@@ -241,6 +244,10 @@ struct SliderLabel {
 impl Item {
     fn create(hwnd: HWND, element: &AccessibleElement) -> Option<Self> {
         let class = wide("BUTTON");
+        let note = matches!(
+            element.target,
+            AccessibleTarget::ClockDrawer(_, AccessibleClockAction::Input)
+        );
         let text = wide(&element.text());
         let slider = match (element.target, element.value) {
             (target @ (AccessibleTarget::Slider(_) | AccessibleTarget::MediaSeek), Some(value)) => {
@@ -262,10 +269,14 @@ impl Item {
                 return None;
             }
         }
-        // Windows derives a trackbar's UIA name from the preceding static label.
+        // Windows derives the edit or trackbar's UIA name from the preceding static label.
         // Create it first so its position in the dialog order matches the control.
-        let slider_label = if slider.is_some() {
-            let rect = element.label_rect?;
+        let native_label = if slider.is_some() || note {
+            let rect = if note {
+                element.rect
+            } else {
+                element.label_rect?
+            };
             let class = wide("STATIC");
             // SAFETY: the strings and parent remain live throughout creation.
             let label = unsafe {
@@ -287,7 +298,7 @@ impl Item {
             if label.is_null() {
                 return None;
             }
-            Some(SliderLabel {
+            Some(NativeLabel {
                 hwnd: label as usize,
                 rect,
             })
@@ -296,17 +307,26 @@ impl Item {
         };
         // SAFETY: standard child-window creation under this thread's island window;
         // both strings are NUL-terminated and outlive the call.
+        let edit_class = wide("EDIT");
         let child = unsafe {
             CreateWindowExW(
                 0,
-                if slider.is_some() {
+                if note {
+                    edit_class.as_ptr()
+                } else if slider.is_some() {
                     TRACKBAR_CLASSW
                 } else {
                     class.as_ptr()
                 },
-                text.as_ptr(),
+                if note {
+                    std::ptr::null()
+                } else {
+                    text.as_ptr()
+                },
                 WS_CHILD
-                    | if slider.is_some() {
+                    | if note {
+                        windows_sys::Win32::UI::WindowsAndMessaging::ES_AUTOHSCROLL as u32
+                    } else if slider.is_some() {
                         TBS_NOTICKS
                     } else if element.checked.is_some() {
                         BS_AUTOCHECKBOX as u32
@@ -325,7 +345,7 @@ impl Item {
         };
         drop(guard);
         if child.is_null() {
-            if let Some(label) = slider_label {
+            if let Some(label) = native_label {
                 destroy_child(label.hwnd as HWND);
             }
             return None;
@@ -334,19 +354,21 @@ impl Item {
             send_slider_range(child, kind, value);
         }
         // SAFETY: `child` is a live child of this thread's island window.
-        let proc = if slider.is_some() {
+        let proc = if note {
+            note_proc
+        } else if slider.is_some() {
             slider_proc
         } else {
             element_proc
         };
         if unsafe { SetWindowSubclass(child, Some(proc), 1, element.token) } == 0 {
             destroy_child(child);
-            if let Some(label) = slider_label {
+            if let Some(label) = native_label {
                 destroy_child(label.hwnd as HWND);
             }
             return None;
         }
-        if let Some(label) = &slider_label {
+        if let Some(label) = &native_label {
             // SAFETY: the label is a live child and paints nothing of its own.
             if unsafe {
                 SetWindowSubclass(label.hwnd as HWND, Some(element_proc), 1, element.token)
@@ -368,9 +390,10 @@ impl Item {
             locale_gen: loc::locale_generation(),
             checked: None,
             value: element.value,
+            note_text: None,
             rect: element.rect,
             hwnd: child as usize,
-            slider_label,
+            native_label,
             wanted: true,
             visible: false,
         };
@@ -397,13 +420,18 @@ impl Item {
             // SAFETY: `self.hwnd` is a live child of this thread's island window and
             // `text` is NUL-terminated for the duration of the call.
             unsafe {
-                SetWindowTextW(self.hwnd as HWND, text.as_ptr());
-                if let Some(label) = &self.slider_label {
+                if !matches!(
+                    self.target,
+                    AccessibleTarget::ClockDrawer(_, AccessibleClockAction::Input)
+                ) {
+                    SetWindowTextW(self.hwnd as HWND, text.as_ptr());
+                }
+                if let Some(label) = &self.native_label {
                     SetWindowTextW(label.hwnd as HWND, text.as_ptr());
                 }
             }
         }
-        if let (Some(label), Some(rect)) = (&mut self.slider_label, element.label_rect)
+        if let (Some(label), Some(rect)) = (&mut self.native_label, element.label_rect)
             && label.rect != rect
         {
             label.rect = rect;
@@ -471,11 +499,11 @@ impl Item {
         // SAFETY: `self.hwnd` is a live child of this thread's island window;
         // `SW_SHOWNA` never activates the no-activate island.
         unsafe {
-            if visible && let Some(label) = &self.slider_label {
+            if visible && let Some(label) = &self.native_label {
                 ShowWindow(label.hwnd as HWND, SW_SHOWNA);
             }
             ShowWindow(self.hwnd as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
-            if !visible && let Some(label) = &self.slider_label {
+            if !visible && let Some(label) = &self.native_label {
                 ShowWindow(label.hwnd as HWND, SW_HIDE);
             }
         }
@@ -483,7 +511,7 @@ impl Item {
 
     fn destroy(&self) {
         destroy_child(self.hwnd as HWND);
-        if let Some(label) = &self.slider_label {
+        if let Some(label) = &self.native_label {
             destroy_child(label.hwnd as HWND);
         }
     }
@@ -581,6 +609,65 @@ pub(crate) struct AccessibleElements {
 }
 
 impl AccessibleElements {
+    fn sync_clock_note(&mut self, text: &str) {
+        for item in &mut self.items {
+            if !item.wanted
+                || !matches!(
+                    item.target,
+                    AccessibleTarget::ClockDrawer(_, AccessibleClockAction::Input)
+                )
+                || item.note_text.as_deref() == Some(text)
+            {
+                continue;
+            }
+            let wide_text = wide(text);
+            // SAFETY: the private message synchronously copies the NUL-terminated
+            // text into this thread's edit control without reporting a user edit.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
+                    item.hwnd as HWND,
+                    WM_SYNC_NOTE_TEXT,
+                    0,
+                    wide_text.as_ptr() as isize,
+                );
+                if item.visible {
+                    NotifyWinEvent(EVENT_OBJECT_VALUECHANGE, item.hwnd as HWND, OBJID_CLIENT, 0);
+                }
+            }
+            item.note_text = Some(text.to_owned());
+        }
+    }
+
+    fn take_clock_note(&mut self, token: usize) -> Option<String> {
+        let item = self.items.iter_mut().find(|item| {
+            item.token == token
+                && item.visible
+                && matches!(
+                    item.target,
+                    AccessibleTarget::ClockDrawer(_, AccessibleClockAction::Input)
+                )
+        })?;
+        // Bound the UTF-16 read to the maximum number of scalar values accepted
+        // by the note editor, including surrogate pairs and the terminator.
+        let mut buffer = [0_u16; CLOCK_NOTE_MAX_CHARS * 2 + 1];
+        // SAFETY: the buffer is writable and the child belongs to this UI thread.
+        let length = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+                item.hwnd as HWND,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
+        let text = String::from_utf16_lossy(&buffer[..length as usize]);
+        item.note_text = None;
+        Some(
+            text.chars()
+                .filter(|ch| !ch.is_control())
+                .take(CLOCK_NOTE_MAX_CHARS)
+                .collect(),
+        )
+    }
+
     /// Brings the pool in line with `elements`. Does nothing, and allocates nothing,
     /// while names, positions and visibility are unchanged.
     pub(crate) fn sync(&mut self, hwnd: HWND, elements: &[AccessibleElement], shown: bool) {
@@ -857,7 +944,8 @@ impl DynamicIslandWindow {
                     checked: None,
                     value: None,
                     rect: self.client_rect_px(rect),
-                    label_rect: None,
+                    label_rect: (action == AccessibleClockAction::Input)
+                        .then_some(self.client_rect_px(rect)),
                     detail: None,
                 };
                 count += 1;
@@ -1023,6 +1111,7 @@ impl DynamicIslandWindow {
         let shown = self.hide_progress <= 0.001;
         self.accessible
             .sync(self.hwnd as HWND, &elements[..count], shown);
+        self.accessible.sync_clock_note(&self.clock_note_draft);
     }
 
     fn collect_accessible_elements(
@@ -1208,6 +1297,28 @@ impl DynamicIslandWindow {
         }
     }
 
+    /// Applies a native edit value only to the currently visible drawer.
+    pub(crate) fn set_accessible_note(&mut self, token: usize) {
+        if is_modal_flyout_active()
+            || self.current_presentation() != Presentation::Full
+            || !self.island.expanded
+        {
+            return;
+        }
+        let Some(AccessibleTarget::ClockDrawer(day, AccessibleClockAction::Input)) =
+            self.accessible.target(token)
+        else {
+            return;
+        };
+        if self.clock_selected_day != Some(day) {
+            return;
+        }
+        if let Some(text) = self.accessible.take_clock_note(token) {
+            self.clock_note_draft = text;
+            self.render_all();
+        }
+    }
+
     /// Applies an accessible trackbar change only while that control is still visible.
     pub(crate) fn set_accessible_slider(&mut self, token: usize, value: isize) {
         if is_modal_flyout_active()
@@ -1327,6 +1438,45 @@ unsafe extern "system" fn slider_proc(
     }
 }
 
+unsafe extern "system" fn note_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    token: usize,
+) -> LRESULT {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB};
+
+    // SAFETY: the subclass belongs to this thread's live edit control.
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                ValidateRect(hwnd, std::ptr::null());
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            WM_SYNC_NOTE_TEXT => DefSubclassProc(hwnd, WM_SETTEXT, 0, lparam),
+            WM_SETFOCUS => {
+                PostMessageW(GetParent(hwnd), WM_APP_ISLAND_ACCESSIBLE_INVOKE, token, 0);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_KEYDOWN if matches!(wparam as u16, VK_ESCAPE | VK_RETURN | VK_TAB) => {
+                PostMessageW(GetParent(hwnd), WM_KEYDOWN, wparam, lparam);
+                0
+            }
+            WM_CHAR if matches!(wparam as u16, VK_ESCAPE | VK_RETURN | VK_TAB) => 0,
+            WM_SETTEXT | WM_CHAR | WM_CLEAR | WM_CUT | WM_PASTE | WM_UNDO => {
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                PostMessageW(GetParent(hwnd), WM_APP_ISLAND_ACCESSIBLE_NOTE, token, 0);
+                result
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 unsafe extern "system" fn element_proc(
     hwnd: HWND,
     msg: u32,
@@ -1358,7 +1508,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calendar_controls_keep_tokens_until_the_date_disappears() {
+    fn clock_controls_keep_tokens_and_synchronize_note_values() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             BM_GETCHECK, CreateWindowExW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WS_POPUP,
         };
@@ -1449,6 +1599,42 @@ mod tests {
                 .target,
             AccessibleTarget::ClockDrawer((2026, 1, 12), AccessibleClockAction::Delete(43))
         );
+        let input = AccessibleElement {
+            target: AccessibleTarget::ClockDrawer((2026, 1, 12), AccessibleClockAction::Input),
+            name: AccessibleName::ClockInput,
+            ..date(1, false)
+        };
+        controls.sync(parent.0, &[input], true);
+        let input_item = controls.items.first().expect("note input");
+        let input_token = input_item.token;
+        let input_hwnd = input_item.hwnd as HWND;
+        controls.sync_clock_note("Initial note");
+        // SAFETY: the test owns the edit and the UTF-16 strings remain live for each call.
+        unsafe {
+            let text = wide(&"ğ".repeat(CLOCK_NOTE_MAX_CHARS + 5));
+            SetWindowTextW(input_hwnd, text.as_ptr());
+            let mut message = std::mem::MaybeUninit::<MSG>::uninit();
+            assert_ne!(
+                PeekMessageW(
+                    message.as_mut_ptr(),
+                    parent.0,
+                    WM_APP_ISLAND_ACCESSIBLE_NOTE,
+                    WM_APP_ISLAND_ACCESSIBLE_NOTE,
+                    PM_REMOVE,
+                ),
+                0
+            );
+            assert_eq!(message.assume_init().wParam, input_token);
+        }
+        let text = controls.take_clock_note(input_token).expect("current note");
+        assert_eq!(text, "ğ".repeat(CLOCK_NOTE_MAX_CHARS));
+        controls.sync_clock_note(&text);
+        assert_eq!(
+            controls.take_clock_note(input_token).as_deref(),
+            Some(text.as_str())
+        );
+        controls.sync(parent.0, &[date(1, false)], true);
+        assert_eq!(controls.take_clock_note(input_token), None);
         for item in controls.items.drain(..) {
             item.destroy();
         }
@@ -1466,7 +1652,8 @@ mod tests {
         };
         use windows::Win32::UI::Accessibility::{
             CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-            UIA_InvokePatternId, UIA_TogglePatternId,
+            IUIAutomationValuePattern, UIA_EditControlTypeId, UIA_InvokePatternId,
+            UIA_TogglePatternId, UIA_ValuePatternId,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -1517,12 +1704,36 @@ mod tests {
             rect: (50, 0, 80, 24),
             ..day
         };
-        let expected = (day.text().into_owned(), add.text().into_owned());
+        let input = AccessibleElement {
+            token: 0x1_0002,
+            target: AccessibleTarget::ClockDrawer((2026, 12, 12), AccessibleClockAction::Input),
+            name: AccessibleName::ClockInput,
+            rect: (140, 0, 60, 24),
+            label_rect: Some((140, 0, 60, 24)),
+            ..day
+        };
+        let expected = (
+            day.text().into_owned(),
+            add.text().into_owned(),
+            input.text().into_owned(),
+        );
         let mut day_item = Item::create(parent.0, &day).expect("calendar day");
         let mut add_item = Item::create(parent.0, &add).expect("save button");
+        let mut input_item = Item::create(parent.0, &input).expect("note input");
         day_item.apply_visible(true);
         add_item.apply_visible(true);
-        let handles = (day_item.hwnd, add_item.hwnd);
+        input_item.apply_visible(true);
+        let initial = wide("Initial note");
+        // SAFETY: the private message copies the live string into the test edit.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
+                input_item.hwnd as HWND,
+                WM_SYNC_NOTE_TEXT,
+                0,
+                initial.as_ptr() as isize,
+            );
+        }
+        let handles = (day_item.hwnd, add_item.hwnd, input_item.hwnd);
         let (sender, receiver) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             // SAFETY: this worker owns its COM apartment and the parent remains alive.
@@ -1533,10 +1744,17 @@ mod tests {
                         CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
                     let day = automation.ElementFromHandle(AutomationHwnd(handles.0 as _))?;
                     let add = automation.ElementFromHandle(AutomationHwnd(handles.1 as _))?;
+                    let input = automation.ElementFromHandle(AutomationHwnd(handles.2 as _))?;
                     let names = (
                         day.CurrentName()?.to_string(),
                         add.CurrentName()?.to_string(),
+                        input.CurrentName()?.to_string(),
                     );
+                    assert_eq!(input.CurrentControlType()?, UIA_EditControlTypeId);
+                    let value: IUIAutomationValuePattern =
+                        input.GetCurrentPatternAs(UIA_ValuePatternId)?;
+                    assert_eq!(value.CurrentValue()?.to_string(), "Initial note");
+                    value.SetValue(&windows::core::BSTR::from("Updated note"))?;
                     let toggle: IUIAutomationTogglePattern =
                         day.GetCurrentPatternAs(UIA_TogglePatternId)?;
                     let invoke: IUIAutomationInvokePattern =
@@ -1561,8 +1779,11 @@ mod tests {
                 while PeekMessageW(message.as_mut_ptr(), std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0
                 {
                     let message = message.assume_init_read();
-                    if message.message == WM_APP_ISLAND_ACCESSIBLE_INVOKE {
-                        forwarded.push(message.wParam);
+                    if matches!(
+                        message.message,
+                        WM_APP_ISLAND_ACCESSIBLE_INVOKE | WM_APP_ISLAND_ACCESSIBLE_NOTE
+                    ) {
+                        forwarded.push((message.message, message.wParam));
                     } else {
                         TranslateMessage(&raw const message);
                         DispatchMessageW(&raw const message);
@@ -1582,10 +1803,20 @@ mod tests {
         };
         worker.join().expect("UIA worker");
         assert_eq!(result.expect("native UIA patterns"), expected);
-        assert!(forwarded.contains(&day.token));
-        assert!(forwarded.contains(&add.token));
+        assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_INVOKE, day.token)));
+        assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_INVOKE, add.token)));
+        assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_NOTE, input.token)));
+        let mut controls = AccessibleElements {
+            items: vec![input_item],
+            ..AccessibleElements::default()
+        };
+        assert_eq!(
+            controls.take_clock_note(input.token).as_deref(),
+            Some("Updated note")
+        );
         day_item.destroy();
         add_item.destroy();
+        controls.clear();
     }
 
     #[test]
@@ -1910,9 +2141,10 @@ mod tests {
             locale_gen: 0,
             checked: None,
             value: None,
+            note_text: None,
             rect: (0, 0, 1, 1),
             hwnd: 0,
-            slider_label: None,
+            native_label: None,
             wanted: false,
             visible: false,
         };

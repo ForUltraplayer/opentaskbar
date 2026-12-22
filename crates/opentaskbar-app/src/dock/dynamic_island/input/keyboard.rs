@@ -804,6 +804,10 @@ pub unsafe extern "system" fn island_wnd_proc(
             state.set_accessible_slider(wparam, lparam);
             0
         }
+        WM_APP_ISLAND_ACCESSIBLE_NOTE => {
+            state.set_accessible_note(wparam);
+            0
+        }
         WM_KILLFOCUS => {
             if state.clock_note_input_focused {
                 state.set_clock_note_input_focused(false);

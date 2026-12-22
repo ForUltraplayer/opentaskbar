@@ -1,6 +1,8 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::struct_excessive_bools)]
 use crate::dock::dynamic_island::*;
+
+pub(crate) const CLOCK_NOTE_MAX_CHARS: usize = 120;
 pub use opentaskbar_platform::monitors::{
     resolve_dynamic_island_displays, resolve_effective_dynamic_island_displays,
     resolve_island_target_monitor,
