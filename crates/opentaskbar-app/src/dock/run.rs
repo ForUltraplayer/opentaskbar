@@ -1202,6 +1202,26 @@ static DOCK_UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 const WM_HOOK_SYNC_KEYBOARD: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 1;
 const WM_HOOK_SYNC_ESCAPE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 2;
+const WM_HOOK_RESET_INPUT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 3;
+
+/// Drops the hook thread's per-key state after a secure-desktop transition.
+/// Key-ups are lost across lock/unlock, so a buffered Win press or an owned
+/// synthetic Win down must not survive into the next session. A normal
+/// settings sync deliberately keeps this state (see [`reset_win_key_hook_state`]).
+pub fn reset_input_state_after_session() {
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: `tid` is the live `DockHookThread` message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_HOOK_RESET_INPUT,
+                0,
+                0,
+            );
+        }
+    }
+}
 
 /// Installs or removes the global `WH_KEYBOARD_LL` hook on the dedicated
 /// [`DockHookThread`].
@@ -1474,6 +1494,7 @@ fn reset_win_key_hook_state() {
     WIN_KEY_ALONE.with(|flag| flag.set(false));
     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
     WIN_SLOT_KEY_LATCH.with(|latch| latch.set(0));
+    WIN_KEY_DOWN_MONITOR.with(|monitor| monitor.set(0));
     // A buffered press whose keyup will now pass unanswered must not leak into
     // the next press after the hook is reinstalled.
     BUFFERED_WIN_KEY.with(|slot| slot.set(None));
@@ -2270,6 +2291,11 @@ impl DockHookThread {
                     HOOK_THREAD_ID.store(tid, Ordering::Release);
                     let _ = tx.send(Some(tid));
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_RESET_INPUT {
+                            reset_win_key_hook_state();
+                            LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
+                            continue;
+                        }
                         if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_KEYBOARD {
                             let enabled = msg.wParam != 0;
                             if enabled {

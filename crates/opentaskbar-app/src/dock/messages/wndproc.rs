@@ -1506,6 +1506,10 @@ unsafe extern "system" fn dock_wnd_proc(
                 // A keyup lost across the secure desktop can leave a synthetic
                 // modifier held down; release before the session is suspended.
                 opentaskbar_shell::taskbar::release_held_keys();
+                // Same for this process's hook bookkeeping and Alt+Tab
+                // gesture: the physical key-ups never arrive while locked.
+                crate::dock::run::reset_input_state_after_session();
+                crate::dock::alt_tab_3d::disable();
                 state.update_suspension_state(true, state.display_off);
             }
             if matches!(
@@ -1521,6 +1525,8 @@ unsafe extern "system" fn dock_wnd_proc(
                 // re-register both hotkeys and resync the cached state.
                 crate::platform::shell_shortcuts_ex::release_stuck_modifiers();
                 opentaskbar_shell::taskbar::release_held_keys();
+                // The switcher was dropped on lock; recreate it if enabled.
+                crate::dock::alt_tab_3d::apply_settings(&state.settings);
                 if !state.is_secondary {
                     register_global_hotkeys(hwnd, &state.settings);
                 }

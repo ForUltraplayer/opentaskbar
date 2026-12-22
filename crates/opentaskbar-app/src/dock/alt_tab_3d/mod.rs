@@ -427,7 +427,9 @@ fn unhook(handle: HHOOK) {
     }
 }
 
-fn disable() {
+/// Drops the switcher session, hook and overlay. Also used by the dock on
+/// session lock, where the Alt key-up is lost across the secure desktop.
+pub(super) fn disable() {
     TARGET_HWND.store(0, Ordering::Release);
     ACTIVE.store(0, Ordering::Release);
     trace::end_gesture();
