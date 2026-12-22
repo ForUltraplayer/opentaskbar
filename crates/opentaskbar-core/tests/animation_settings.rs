@@ -47,6 +47,17 @@ fn out_of_range_values_are_clamped_not_rejected() {
 }
 
 #[test]
+fn loading_clamps_icon_animation_limits_once() {
+    let raw = br#"{"IconAnimations":{"MagnifySize":5000,"PressDepth":-4}}"#;
+    let loaded = opentaskbar_core::settings::parse_settings_json(raw).expect("settings");
+    assert_eq!(
+        loaded.icon_animations.magnify_size,
+        Some(animation_limits::MAGNIFY_SIZE.1)
+    );
+    assert_eq!(loaded.icon_animations.press_depth, 0);
+}
+
+#[test]
 fn changing_effect_keeps_strength_in_its_range() {
     let mut event = EventAnimation::new(IconEffect::Hop, 600, 1);
     event.strength = 55;

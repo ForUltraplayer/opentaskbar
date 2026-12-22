@@ -1425,6 +1425,10 @@ pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
     settings.normalize_markets_fields();
     settings.normalize_crypto_fields();
     settings.normalize_period_progress_fields();
+    // Icon animation numbers are clamped at the single loading boundary: even
+    // a consumer that forgets `.sanitized()` cannot reopen the magnification
+    // panic window (#653 MAG-002).
+    settings.icon_animations = settings.icon_animations.sanitized();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);
