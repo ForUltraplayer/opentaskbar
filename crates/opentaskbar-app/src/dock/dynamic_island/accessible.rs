@@ -216,8 +216,25 @@ fn pack7_action_identity<'a>(
             }
             None
         }
-        // FileDrop actions use list positions, which can refer to another file after a reorder.
-        IslandPack7Detail::FileDrop(_) => return None,
+        IslandPack7Detail::FileDrop(files) => {
+            match index {
+                0 if action.id == "clear" && !files.files.is_empty() => {}
+                1 if action.id == "open_flyout" => {}
+                2.. => {
+                    let tile = files.files.get((index - 2) / 2)?;
+                    let prefix = if index.is_multiple_of(2) {
+                        "remove_id:"
+                    } else {
+                        "copy_id:"
+                    };
+                    if action.id.strip_prefix(prefix)?.parse::<u64>().ok()? != tile.id {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            None
+        }
     };
     Some((&action.id, &action.label, checked))
 }
@@ -1352,6 +1369,21 @@ impl DynamicIslandWindow {
             }
             AccessibleTarget::Detail(index) => {
                 if self.current_presentation() == Presentation::Full && self.island.expanded {
+                    if self.detail_pack7.is_some()
+                        && !self.accessible.items.iter().any(|item| {
+                            item.token == token
+                                && item.detail.as_ref().is_some_and(|(page, action)| {
+                                    self.detail_page_id.as_ref() == Some(page)
+                                        && self
+                                            .detail_spec
+                                            .as_ref()
+                                            .and_then(|spec| spec.actions.get(index))
+                                            .is_some_and(|current| &current.id == action)
+                                })
+                        })
+                    {
+                        return;
+                    }
                     self.dispatch_detail_button(index);
                 }
             }
@@ -1687,6 +1719,55 @@ mod tests {
             pack7_action_identity(&screenshot, &[action("open_folder", "Folder")], 0),
             None
         );
+    }
+
+    #[test]
+    fn file_drop_controls_require_the_current_reference_id() {
+        use widgets::{IslandFileDropDetail, IslandFileTile, IslandPack7Detail};
+
+        let tile = |id, index| IslandFileTile {
+            id,
+            index,
+            thumbnail: None,
+            name: "File".into(),
+            size_label: String::new(),
+            ext_badge: String::new(),
+            badge_rgb: (0, 0, 0),
+        };
+        let files = |files| {
+            IslandPack7Detail::FileDrop(IslandFileDropDetail {
+                title: "File Drop",
+                count_label: String::new(),
+                clear_label: "Clear",
+                drop_hint: "Drop",
+                empty_label: "Empty",
+                files,
+            })
+        };
+        let action = |id: &str| widgets::IslandDetailAction {
+            id: id.to_owned(),
+            label: "File".into(),
+            primary: false,
+        };
+        let actions = [
+            action("clear"),
+            action("open_flyout"),
+            action("remove_id:42"),
+            action("copy_id:42"),
+        ];
+        let current = files(vec![tile(42, 0)]);
+        assert_eq!(
+            pack7_action_identity(&current, &actions, 2),
+            Some(("remove_id:42", "File", None))
+        );
+        assert_eq!(
+            pack7_action_identity(&current, &actions, 3),
+            Some(("copy_id:42", "File", None))
+        );
+        let reordered = files(vec![tile(43, 0), tile(42, 1)]);
+        assert_eq!(pack7_action_identity(&reordered, &actions, 2), None);
+        assert_eq!(pack7_action_identity(&reordered, &actions, 3), None);
+        assert_eq!(pack7_action_identity(&files(Vec::new()), &actions, 0), None);
     }
 
     #[test]
