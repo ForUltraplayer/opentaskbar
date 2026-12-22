@@ -158,3 +158,19 @@ fn text_pairs_stay_readable_in_both_palettes() {
         assert!(contrast(palette.danger, palette.footer) >= 4.5);
     }
 }
+
+#[test]
+fn forced_colors_preserve_text_and_selection_contrast() {
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    let palette = Palette::for_dark(true);
+    for (foreground, background) in [((255, 255, 255), (0, 0, 0)), ((0, 0, 0), (255, 255, 255))] {
+        let forced = palette.with_forced_colors(foreground, background);
+        assert!(contrast(forced.text, forced.surface) >= 4.5);
+        assert!(contrast(forced.muted, forced.field) >= 4.5);
+        assert!(contrast(forced.text, forced.selected_bg) >= 4.5);
+        assert!(contrast(forced.check_fg, forced.accent) >= 4.5);
+        assert_eq!(forced.tile_top, 0);
+        assert_eq!(forced.shadow_far, 0);
+        assert_eq!(forced.dialog_border, forced.text);
+    }
+}

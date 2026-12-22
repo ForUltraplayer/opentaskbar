@@ -187,6 +187,7 @@ fn input_theme(palette: &Palette, is_dark: bool) -> plainui::theme::Theme {
     colors.muted_foreground = hsla(palette.placeholder);
     colors.selection = hsla((palette.accent & 0xffff_ff00) | 0x55);
     colors.primary = hsla(palette.accent);
+    colors.primary_foreground = hsla(palette.on_accent);
     theme
 }
 

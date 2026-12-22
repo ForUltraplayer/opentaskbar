@@ -150,7 +150,7 @@ impl Palette {
             Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),
             0.08,
         );
-        Palette {
+        let palette = Palette {
             text: packed(p.text_primary, 0xff),
             muted: packed(p.text_secondary, 0xff),
             placeholder: packed(p.text_secondary, 0xff),
@@ -181,6 +181,50 @@ impl Palette {
             shadow_far: 0x0000_0066,
             shadow_near: 0x0000_0033,
             scrollbar: packed(p.text_secondary, if is_dark { 0x99 } else { 0xbb }),
+        };
+        match opentaskbar_platform::win32_helpers::forced_window_colors() {
+            Some((foreground, background)) => palette.with_forced_colors(foreground, background),
+            None => palette,
+        }
+    }
+
+    /// Keep the editor's text and selection indicators visible in Windows contrast themes.
+    pub(crate) fn with_forced_colors(
+        self,
+        foreground: (u8, u8, u8),
+        background: (u8, u8, u8),
+    ) -> Self {
+        let pack = |(r, g, b): (u8, u8, u8)| {
+            (u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | 0xff
+        };
+        let (ink, canvas) = (pack(foreground), pack(background));
+        Self {
+            text: ink,
+            muted: ink,
+            placeholder: ink,
+            accent: ink,
+            on_accent: canvas,
+            line: ink,
+            field: canvas,
+            surface: canvas,
+            footer: canvas,
+            hover: canvas,
+            dialog_border: ink,
+            selected_bg: canvas,
+            selected_hover: canvas,
+            check_fg: canvas,
+            danger: ink,
+            error: ink,
+            disabled_bg: canvas,
+            disabled_fg: ink,
+            tile_border: ink,
+            tile_top: 0,
+            tile_bottom: 0,
+            tool_bg: canvas,
+            action_bg: canvas,
+            shadow_far: 0,
+            shadow_near: 0,
+            scrollbar: ink,
         }
     }
 }
