@@ -281,6 +281,79 @@ fn settle_recheck_is_bounded_by_attempts_and_budget() {
         Some(true)
     }));
     assert_eq!(observed, 0);
+
+    // A 1 ms budget with a 1 s interval: the sleep is clamped and the
+    // post-sleep check stops the loop before any sample. `thread::sleep`
+    // sleeps at least the requested time, so this is deterministic.
+    let mut late_samples = 0;
+    assert!(!verify_settled(
+        RESTORE_SETTLE_ATTEMPTS,
+        Duration::from_secs(1),
+        Instant::now() + Duration::from_millis(1),
+        || {
+            late_samples += 1;
+            Some(true)
+        }
+    ));
+    assert_eq!(late_samples, 0);
+}
+
+#[test]
+fn settle_sleep_is_clamped_to_the_remaining_budget() {
+    use std::time::{Duration, Instant};
+    let base = Instant::now();
+    let deadline = base + Duration::from_millis(100);
+    let interval = Duration::from_millis(60);
+    assert_eq!(
+        settle_sleep_remaining(base, deadline, interval),
+        Some(interval)
+    );
+    assert_eq!(
+        settle_sleep_remaining(base + Duration::from_millis(80), deadline, interval),
+        Some(Duration::from_millis(20))
+    );
+    assert_eq!(settle_sleep_remaining(deadline, deadline, interval), None);
+    assert_eq!(
+        settle_sleep_remaining(deadline + Duration::from_millis(1), deadline, interval),
+        None
+    );
+}
+
+#[test]
+fn restore_commit_keeps_the_journal_and_watchdog_on_ambiguity() {
+    let no_commit = RestoreCommit {
+        clear_journal: false,
+        authorize_exit: false,
+    };
+    // A restore that is not verified/settled must not touch either authority.
+    assert_eq!(restore_commit(false, false, true), no_commit);
+    assert_eq!(restore_commit(false, true, true), no_commit);
+    // Settled, not shutting down: the journal may go and exit is authorized.
+    assert_eq!(
+        restore_commit(true, false, true),
+        RestoreCommit {
+            clear_journal: true,
+            authorize_exit: true,
+        }
+    );
+    // Final shutdown keeps the journal for the watchdog but authorizes exit.
+    assert_eq!(
+        restore_commit(true, true, true),
+        RestoreCommit {
+            clear_journal: false,
+            authorize_exit: true,
+        }
+    );
+    // Failed flyout restore: the journal may clear but no exit authority.
+    assert_eq!(
+        restore_commit(true, false, false),
+        RestoreCommit {
+            clear_journal: true,
+            authorize_exit: false,
+        }
+    );
+    // Shutdown without flyouts: nothing to authorize.
+    assert_eq!(restore_commit(true, true, false), no_commit);
 }
 
 #[test]

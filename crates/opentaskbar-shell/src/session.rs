@@ -45,7 +45,8 @@ pub const HIDE_RETRY_SETTLE_SLEEP_MS: u64 = 60;
 /// requiring [`RESTORE_REQUIRED_CLEAN_PASSES`] consecutive clean samples.
 pub const RESTORE_SETTLE_ATTEMPTS: u32 = 3;
 /// Total budget for the settle re-check. One sample can block up to ~900 ms in
-/// the XAML UIA path, so the deadline is only checked between samples.
+/// the XAML UIA path, so the deadline bounds sleeps and sample starts, not a
+/// sample already in flight.
 pub const RESTORE_SETTLE_BUDGET_MS: u64 = 1500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +255,20 @@ pub const fn restore_observation(visible: bool, consecutive: u32) -> (u32, bool)
     (next, next >= RESTORE_REQUIRED_CLEAN_PASSES)
 }
 
+/// Sleep before the next settle sample, clamped to the remaining budget.
+///
+/// `None` means the budget is already spent, so no new sample may start. The
+/// deadline bounds sleeps and sample starts; a sample already running can
+/// still overshoot it by its own cost (up to ~900 ms in the XAML UIA path).
+#[must_use]
+fn settle_sleep_remaining(now: Instant, deadline: Instant, interval: Duration) -> Option<Duration> {
+    let remaining = deadline.checked_duration_since(now)?;
+    if remaining.is_zero() {
+        return None;
+    }
+    Some(interval.min(remaining))
+}
+
 /// Bounded, reveal-free settle re-check after [`verify_restored_with`] has
 /// reported success.
 ///
@@ -263,7 +278,8 @@ pub const fn restore_observation(visible: bool, consecutive: u32) -> (u32, bool)
 /// one after the final reveal) and a non-clean sample resets the streak.
 /// `observe` returns `None` when the tray lease died, which counts as
 /// non-clean. Stops on two consecutive clean samples or once `deadline` has
-/// passed; nothing is slept after the final sample.
+/// passed. Sleeps are clamped to the remaining budget and a sample never
+/// starts after the deadline; nothing is slept after the final sample.
 pub fn verify_settled(
     attempts: u32,
     interval: Duration,
@@ -273,10 +289,15 @@ pub fn verify_settled(
     let total = attempts.max(1);
     let mut consecutive = 0u32;
     for _ in 0..total {
+        let Some(sleep_for) = settle_sleep_remaining(Instant::now(), deadline, interval) else {
+            return false;
+        };
+        thread::sleep(sleep_for);
+        // The budget may have expired while sleeping: starting an observation
+        // now would overshoot it by the observation's full cost.
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(interval);
         let (next, settled) = restore_observation(observe() == Some(true), consecutive);
         consecutive = next;
         if settled {
@@ -284,6 +305,29 @@ pub fn verify_settled(
         }
     }
     false
+}
+
+/// What a restore pass may do to the recovery journal and the watchdog after
+/// its observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestoreCommit {
+    pub clear_journal: bool,
+    pub authorize_exit: bool,
+}
+
+/// Journal/clean-exit policy: only a restored pass may clear the journal
+/// (unless this is the final shutdown, which leaves it to the watchdog) and
+/// authorize the watchdog exit.
+#[must_use]
+pub const fn restore_commit(
+    restored: bool,
+    shutdown: bool,
+    flyouts_restored: bool,
+) -> RestoreCommit {
+    RestoreCommit {
+        clear_journal: restored && !shutdown,
+        authorize_exit: restored && flyouts_restored,
+    }
 }
 
 /// Reveals the primary tray and asks for verification in one bounded pass.

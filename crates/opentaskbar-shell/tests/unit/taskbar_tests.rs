@@ -242,7 +242,7 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
         .expect("unstable diagnostic");
     let clear = body.find("journal::clear()").expect("journal clear");
     let authorize = body
-        .find("LAST_RESTORE_VERIFIED.store(flyouts_restored")
+        .find("LAST_RESTORE_VERIFIED.store(true")
         .expect("clean/final exit authorization");
     assert!(settle < unstable);
     assert!(
@@ -253,6 +253,10 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
         unstable < authorize,
         "ambiguity must not authorize the watchdog clean/final exit"
     );
+    assert!(
+        body[unstable..clear].contains("return;"),
+        "the ambiguity branch must return before the journal is cleared"
+    );
 
     // The settle gate re-observes without revealing and re-checks presented state.
     let settle_end = body.find("if !settled").expect("settle failure branch");
@@ -261,6 +265,14 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
     assert!(!gate.contains("primary_content(&lease, content)"));
     assert!(gate.contains("tray_is_presented(&lease)"));
     assert!(gate.contains("content_is_restored(content, Some(bits))"));
+    assert!(
+        !gate.contains("ShowWindow") && !gate.contains("SetWindowPos"),
+        "the settle gate must only observe, never reveal"
+    );
+    // The commit policy itself is table-tested in session_tests; the restore
+    // path must consume it instead of open-coding journal/exit decisions.
+    assert!(body.contains("restore_commit("));
+    assert!(body.contains("verified && settled"));
 }
 
 #[test]

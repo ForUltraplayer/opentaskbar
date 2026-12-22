@@ -622,8 +622,9 @@ pub fn restore_from_journal() {
 
 pub(crate) fn restore_from_journal_owned() {
     LAST_RESTORE_VERIFIED.store(false, Ordering::SeqCst);
-    // `ms = 0` hid how long a restore really takes; the settle re-check below
-    // is part of this measurement and the shutdown budget is judged on it.
+    // `ms = 0` hid how long the restore took. This measures the pass up to the
+    // verified gate; the settle re-check is logged separately (Restore/Settled
+    // or Restore/Unstable).
     let started = Instant::now();
     let can_commit = session::replacement_workers_stopped();
     let appbar_removed = unregister_appbar();
@@ -724,7 +725,7 @@ pub(crate) fn restore_from_journal_owned() {
         verified,
         ms = log::elapsed_ms(started),
         content = content,
-        visible = final_content.map_or_else(|| "none".to_owned(), |bits| bits.to_string()),
+        visible = visible_bits(final_content),
     );
     // Always publish the post-restore numbers: a verified restore can still be
     // followed by a wrong work area, and the old verified-only log made that
@@ -745,7 +746,10 @@ pub(crate) fn restore_from_journal_owned() {
     // are kept.
     let settle_started = Instant::now();
     let mut last_visible: Option<u32> = None;
+    let mut last_presented = false;
+    let mut cause = "no-lease";
     let settled = native_tray::try_acquire().is_some_and(|lease| {
+        cause = "budget-expired";
         session::verify_settled(
             session::RESTORE_SETTLE_ATTEMPTS,
             Duration::from_millis(session::HIDE_RETRY_SETTLE_SLEEP_MS),
@@ -753,29 +757,57 @@ pub(crate) fn restore_from_journal_owned() {
             || {
                 if !lease.is_valid_primary() {
                     last_visible = None;
+                    last_presented = false;
+                    cause = "lease-dead";
                     return None;
                 }
                 last_visible = native_tray::primary_content(&lease, 0);
-                last_visible.map(|bits| {
-                    native_tray::tray_is_presented(&lease)
-                        && native_tray::content_is_restored(content, Some(bits))
-                })
+                last_presented = native_tray::tray_is_presented(&lease);
+                let Some(bits) = last_visible else {
+                    cause = "content-query-failed";
+                    return None;
+                };
+                if !last_presented {
+                    cause = "not-presented";
+                    return Some(false);
+                }
+                if !native_tray::content_is_restored(content, Some(bits)) {
+                    cause = "content-mismatch";
+                    return Some(false);
+                }
+                Some(true)
             },
         )
     });
+    let commit = session::restore_commit(
+        verified && settled,
+        session::shutdown_started(),
+        flyouts_restored,
+    );
     if !settled {
         opentaskbar_core::shell_event!(
             "Restore/Unstable",
+            cause = cause,
             content = content,
-            visible = last_visible.map_or_else(|| "none".to_owned(), |bits| bits.to_string()),
+            visible = visible_bits(last_visible),
+            presented = last_presented,
             ms = log::elapsed_ms(settle_started),
         );
         log::warn(
             "Restore did not settle; keeping the recovery journal and the watchdog authority.",
         );
+        // Deliberately no `TaskbarCreated` broadcast: it can churn the very
+        // content that just failed to settle. The next successful restore or
+        // the watchdog broadcasts after its own verification.
         return;
     }
-    if !session::shutdown_started() {
+    opentaskbar_core::shell_event!(
+        "Restore/Settled",
+        visible = visible_bits(last_visible),
+        presented = last_presented,
+        ms = log::elapsed_ms(settle_started),
+    );
+    if commit.clear_journal {
         if let Err(error) = journal::clear() {
             log::warn(format!(
                 "Could not clear the taskbar recovery journal: {error}"
@@ -786,8 +818,15 @@ pub(crate) fn restore_from_journal_owned() {
     }
     // Final shutdown leaves the journal for the watchdog to verify again
     // after the process exits and queued shell messages have had time to run.
-    LAST_RESTORE_VERIFIED.store(flyouts_restored, Ordering::SeqCst);
+    if commit.authorize_exit {
+        LAST_RESTORE_VERIFIED.store(true, Ordering::SeqCst);
+    }
     broadcast_taskbar_created("restore");
+}
+
+/// Formats observed content bits for telemetry; `none` means no observation.
+fn visible_bits(visible: Option<u32>) -> String {
+    visible.map_or_else(|| "none".to_owned(), |bits| format!("{bits}"))
 }
 
 fn broadcast_taskbar_created(source: &str) {
