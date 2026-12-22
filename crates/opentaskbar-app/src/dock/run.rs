@@ -1611,25 +1611,23 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             if replacement_enabled {
                 monitor = foreground_monitor_or_cursor_fallback();
                 let (left, top, right, bottom) = monitors::start_button_anchor_for_monitor(monitor);
-                let applied = monitors::anchor_is_valid((left, top, right, bottom))
-                    && opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
+                // The hook runs under LowLevelHooksTimeout: no per-key logging.
+                // A valid cached canvas that cannot be moved is the only
+                // actionable failure, and it is rare enough to log.
+                if monitors::anchor_is_valid((left, top, right, bottom))
+                    && !opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
                         opentaskbar_shell::flyout_reposition::Anchor {
                             left,
                             top,
                             right,
                             bottom,
                         },
-                    );
-                opentaskbar_core::log::result(
-                    "WinKeyPreposition",
-                    "keydown",
-                    applied,
-                    applied,
-                    &[
-                        ("monitor", format!("{monitor:#x}")),
-                        ("anchor", format!("{left},{top}-{right},{bottom}")),
-                    ],
-                );
+                    )
+                {
+                    opentaskbar_core::log::warn(format!(
+                        "WinKeyPreposition could not move the cached Start canvas (monitor={monitor:#x})"
+                    ));
+                }
             }
             // Same conditions under which the alone-tap keyup used to be
             // swallowed for the dock toggle (replacement + flyout + a dock

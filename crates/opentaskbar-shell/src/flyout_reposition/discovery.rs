@@ -22,7 +22,8 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GetAncestor,
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN, SetWindowPos,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_ASYNCWINDOWPOS, SetWindowPos,
 };
 
 use super::model::{
@@ -467,6 +468,27 @@ pub(crate) fn apply_position(hwnd: usize, x: i32, y: i32) -> bool {
     }
     // SAFETY: position-only update with no resize, Z-order or focus change.
     unsafe { SetWindowPos(hwnd as HWND, std::ptr::null_mut(), x, y, 0, 0, SWP_FLAGS) == TRUE }
+}
+
+/// Position-only move that hands the request to the target thread instead of
+/// waiting for it. Used from the low-level keyboard hook, which must return
+/// within `LowLevelHooksTimeout` even when the Start host is busy.
+pub(crate) fn apply_position_async(hwnd: usize, x: i32, y: i32) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: position-only update; ASYNC never blocks on the target thread.
+    unsafe {
+        SetWindowPos(
+            hwnd as HWND,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_FLAGS | SWP_ASYNCWINDOWPOS,
+        ) == TRUE
+    }
 }
 /// Picks the largest live window (the reference `OrderByDescending(area).First()`).
 pub(crate) fn largest_window(candidates: Vec<usize>) -> Option<usize> {
