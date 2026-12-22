@@ -646,30 +646,39 @@ pub(crate) fn restore_from_journal_owned() {
         log::warn("Cannot determine the taskbar state during restore.");
         return;
     };
+    let restore_t0 = Instant::now();
     let saved_content = journal::read_content();
     let content = saved_content.unwrap_or(0);
+    // When no content mask was recorded (older journal or missing file), still
+    // try revealing classic taskbar children that belong to the verified tray.
+    let reveal_mask = saved_content.unwrap_or(
+        native_tray::START_CONTENT
+            | native_tray::TASK_LIST_CONTENT
+            | native_tray::TASK_BAND_CONTENT,
+    );
     // Keep the whole lease (HWND + PID + class), not just the HWND: between
     // rounds Explorer may destroy its tray and the OS recycle the handle to
     // an unrelated visible window, whose visibility must never authorize
     // deleting the journal or signalling the watchdog clean exit.
-    let verified = match native_tray::try_acquire() {
-        None => false,
+    let (ok, verified) = match native_tray::try_acquire() {
+        None => (false, false),
         Some(lease) => {
             let tray = lease.hwnd as HWND;
             // Mirror `watchdog.c` RestoreNativeTaskbars: at most 3 rounds of
-            // ABM_SETSTATE + SW_SHOW + SetWindowPos, requiring two consecutive visible
-            // observations. There is NO sleep after the final round.
+            // ABM_SETSTATE + SW_SHOW + SetWindowPos, requiring two consecutive
+            // visible observations of both the tray and its recorded children.
+            // There is NO sleep after the final round.
             let mut state_verified = false;
             let visible_verified =
-                session::verify_restored_with(lease, session::RESTORE_ATTEMPTS, || {
+                session::verify_restored_content_with(lease, session::RESTORE_ATTEMPTS, || {
                     if !lease.is_valid_primary() {
                         state_verified = false;
-                        return;
+                        return false;
                     }
                     state_verified = set_taskbar_state(prev);
                     if !lease.is_valid_primary() {
                         state_verified = false;
-                        return;
+                        return false;
                     }
                     // SAFETY: restoring Explorer's primary taskbar window with SWP_SHOWWINDOW | SWP_FRAMECHANGED.
                     unsafe {
@@ -690,22 +699,20 @@ pub(crate) fn restore_from_journal_owned() {
                         );
                     }
                     set_secondary_trays_visible(true);
-                    let _ = native_tray::primary_content(&lease, content);
+                    let observed = native_tray::primary_content(&lease, reveal_mask);
+                    native_tray::content_is_restored(content, observed)
                 });
-            appbar_removed
+            let ok = appbar_removed && state_verified && visible_verified;
+            let verified = ok
                 && can_commit
                 && session::replacement_workers_stopped()
-                && visible_verified
-                && state_verified
                 && (saved_content.is_some() || !journal::has_pending())
-                && lease.is_valid_primary()
-                && native_tray::content_is_restored(
-                    content,
-                    native_tray::primary_content(&lease, 0),
-                )
+                && lease.is_valid_primary();
+            (ok, verified)
         }
     };
-    opentaskbar_core::shell_result!("Restore", "Journal", true, verified, ms = 0);
+    let elapsed_ms = restore_t0.elapsed().as_millis();
+    opentaskbar_core::shell_result!("Restore", "Journal", ok, verified, ms = elapsed_ms);
     // Always publish the post-restore numbers: a verified restore can still be
     // followed by a wrong work area, and the old verified-only log made that
     // look healthy. This stays diagnostic - other AppBars may legitimately

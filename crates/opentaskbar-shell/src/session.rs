@@ -257,10 +257,10 @@ pub const fn restore_observation(visible: bool, consecutive: u32) -> (u32, bool)
 /// destroyed and the HWND recycled mid-restore, visibility of whatever now
 /// lives at that address proves nothing about the real taskbar, so the pass
 /// fails immediately and the caller keeps its journal/watchdog recovery.
-pub fn verify_restored_with(
+pub(crate) fn verify_restored_content_with(
     tray: native_tray::TaskbarLease,
     attempts: u32,
-    mut restore_once: impl FnMut(),
+    mut restore_and_check: impl FnMut() -> bool,
 ) -> bool {
     let tray_hwnd = tray.hwnd as HWND;
     let total = attempts.max(1);
@@ -269,7 +269,7 @@ pub fn verify_restored_with(
         if !tray.is_valid_primary() {
             return false;
         }
-        restore_once();
+        let content_ok = restore_and_check();
         if !tray.is_valid_primary() {
             return false;
         }
@@ -307,7 +307,7 @@ pub fn verify_restored_with(
         let secondaries_ok = presented_secondaries >= expected;
         // SAFETY: checking the window we just revealed; `tray_is_presented`
         // also rejects a cloaked or off-monitor taskbar.
-        let visible = secondaries_ok && native_tray::tray_is_presented(&tray);
+        let visible = content_ok && secondaries_ok && native_tray::tray_is_presented(&tray);
         let (next, verified) = restore_observation(visible, consecutive);
         consecutive = next;
         if verified {
@@ -320,6 +320,19 @@ pub fn verify_restored_with(
         }
     }
     false
+}
+
+/// Verifies that Explorer's taskbar really came back. Two consecutive visible
+/// observations are required before the caller may clear the journal.
+pub fn verify_restored_with(
+    tray: native_tray::TaskbarLease,
+    attempts: u32,
+    mut restore_once: impl FnMut(),
+) -> bool {
+    verify_restored_content_with(tray, attempts, || {
+        restore_once();
+        true
+    })
 }
 
 /// Verifies that Explorer's taskbar really came back. Two consecutive visible
