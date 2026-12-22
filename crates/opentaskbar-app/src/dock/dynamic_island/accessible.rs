@@ -22,15 +22,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// element's stable token.
 pub(crate) const WM_APP_ISLAND_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0B;
 
-/// Bounded pool size: four header controls, nine visible page dots and one overlay
-/// button can be exposed at once.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 14;
+/// Four header controls, nine page dots, and up to four detail actions.
+pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 18;
 
 /// What an element activates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccessibleTarget {
     Header(IslandButton),
     Overlay(IslandOverlayButton),
+    Detail(usize),
 }
 
 /// Stable token of `target`. Tokens never change meaning, so a queued invocation
@@ -45,6 +45,8 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
             IslandButton::Dot(page) => 0x100 + page as usize,
         },
         AccessibleTarget::Overlay(IslandOverlayButton::Dismiss) => 5,
+        // Detail tokens are allocated per action lifetime and never reused.
+        AccessibleTarget::Detail(_) => 0,
     }
 }
 
@@ -59,6 +61,7 @@ pub(crate) enum AccessibleName {
     Next,
     Page { index: usize, count: usize },
     Dismiss,
+    Detail,
 }
 
 impl AccessibleName {
@@ -76,28 +79,45 @@ impl AccessibleName {
                 Cow::Owned(loc::t(loc::Key::WindowPickerPage.args(&[&page, &pages])))
             }
             Self::Dismiss => Cow::Borrowed(loc::t(loc::Key::Close)),
+            Self::Detail => Cow::Borrowed(""),
         }
     }
 }
 
 /// One control the island currently paints, in client pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AccessibleElement {
+pub(crate) struct AccessibleElement<'a> {
     pub(crate) token: usize,
     pub(crate) target: AccessibleTarget,
     pub(crate) name: AccessibleName,
     pub(crate) checked: Option<bool>,
     pub(crate) rect: (i32, i32, i32, i32),
+    detail: Option<DetailIdentity<'a>>,
 }
 
-impl AccessibleElement {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DetailIdentity<'a> {
+    page: &'a str,
+    action: &'a str,
+    label: &'a str,
+}
+
+impl AccessibleElement<'_> {
     const EMPTY: Self = Self {
         token: 0,
         target: AccessibleTarget::Header(IslandButton::Expand),
         name: AccessibleName::Expand,
         checked: None,
         rect: (0, 0, 1, 1),
+        detail: None,
     };
+
+    fn text(&self) -> std::borrow::Cow<'static, str> {
+        match self.detail {
+            Some(detail) => detail.label.to_owned().into(),
+            None => self.name.text(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -105,6 +125,8 @@ struct Item {
     token: usize,
     target: AccessibleTarget,
     name: AccessibleName,
+    detail: Option<(String, String)>,
+    detail_label: Option<String>,
     locale_gen: u32,
     checked: Option<bool>,
     rect: (i32, i32, i32, i32),
@@ -118,7 +140,7 @@ struct Item {
 impl Item {
     fn create(hwnd: HWND, element: &AccessibleElement) -> Option<Self> {
         let class = wide("BUTTON");
-        let text = wide(&element.name.text());
+        let text = wide(&element.text());
         // Child creation notifies the parent synchronously; the guard keeps the
         // island's window procedure from re-entering while its state is borrowed.
         let guard = IslandWndProcGuard::try_enter();
@@ -153,6 +175,10 @@ impl Item {
             token: element.token,
             target: element.target,
             name: element.name,
+            detail: element
+                .detail
+                .map(|d| (d.page.to_owned(), d.action.to_owned())),
+            detail_label: element.detail.map(|d| d.label.to_owned()),
             locale_gen: loc::locale_generation(),
             checked: None,
             rect: element.rect,
@@ -172,10 +198,14 @@ impl Item {
     fn update(&mut self, element: &AccessibleElement) {
         self.target = element.target;
         let locale_gen = loc::locale_generation();
-        if self.name != element.name || self.locale_gen != locale_gen {
+        if self.name != element.name
+            || self.locale_gen != locale_gen
+            || self.detail_label.as_deref() != element.detail.map(|d| d.label)
+        {
             self.name = element.name;
             self.locale_gen = locale_gen;
-            let text = wide(&self.name.text());
+            self.detail_label = element.detail.map(|d| d.label.to_owned());
+            let text = wide(&element.text());
             // SAFETY: `self.hwnd` is a live child of this thread's island window and
             // `text` is NUL-terminated for the duration of the call.
             unsafe {
@@ -250,6 +280,7 @@ fn destroy_child(child: HWND) {
 #[derive(Debug, Default)]
 pub(crate) struct AccessibleElements {
     items: Vec<Item>,
+    next_detail_token: usize,
 }
 
 impl AccessibleElements {
@@ -262,17 +293,32 @@ impl AccessibleElements {
         for item in &mut self.items {
             item.wanted = false;
         }
-        for element in elements {
-            if let Some(item) = self
-                .items
-                .iter_mut()
-                .find(|item| item.token == element.token)
-            {
+        // Retire detail buttons when their page or action disappears. A queued
+        // invocation for an old token must never activate a replacement action.
+        self.items.retain(|item| {
+            if item.detail.is_none() {
+                return true;
+            }
+            let present = elements.iter().any(|element| item.matches(element));
+            if !present {
+                destroy_child(item.hwnd as HWND);
+            }
+            present
+        });
+        for &element in elements {
+            if let Some(item) = self.items.iter_mut().find(|item| item.matches(&element)) {
                 item.wanted = true;
-                item.update(element);
+                item.update(&element);
             } else {
                 self.reserve();
-                if let Some(item) = Item::create(hwnd, element) {
+                let mut element = element;
+                if element.detail.is_some() {
+                    let Some(token) = self.allocate_detail_token() else {
+                        continue;
+                    };
+                    element.token = token;
+                }
+                if let Some(item) = Item::create(hwnd, &element) {
                     self.items.push(item);
                 }
             }
@@ -304,11 +350,10 @@ impl AccessibleElements {
         if hwnd.is_null() {
             return;
         }
-        let token = target_token(target);
         let Some(item) = self
             .items
             .iter()
-            .find(|item| item.token == token && item.visible)
+            .find(|item| item.target == target && item.visible)
         else {
             return;
         };
@@ -336,6 +381,26 @@ impl AccessibleElements {
             destroy_child(item.hwnd as HWND);
         }
     }
+
+    fn allocate_detail_token(&mut self) -> Option<usize> {
+        let token = self.next_detail_token.max(0x1_0000);
+        self.next_detail_token = token.checked_add(1)?;
+        Some(token)
+    }
+}
+
+impl Item {
+    fn matches(&self, element: &AccessibleElement<'_>) -> bool {
+        match element.detail {
+            Some(detail) => {
+                self.target == element.target
+                    && self.detail.as_ref().is_some_and(|(page, action)| {
+                        page == detail.page && action == detail.action
+                    })
+            }
+            None => self.detail.is_none() && self.token == element.token,
+        }
+    }
 }
 
 impl DynamicIslandWindow {
@@ -348,7 +413,46 @@ impl DynamicIslandWindow {
             return;
         }
         let mut elements = [AccessibleElement::EMPTY; MAX_ACCESSIBLE_ELEMENTS];
-        let count = self.collect_accessible_elements(&mut elements);
+        let mut count = self.collect_accessible_elements(&mut elements);
+        if self.current_presentation() == Presentation::Full
+            && self.island.expanded
+            && let (Some(page), Some(spec), Some(layout)) = (
+                self.detail_page_id.as_deref(),
+                self.detail_spec.as_ref(),
+                self.detail_layout.as_ref(),
+            )
+            && spec.productivity.is_none()
+            && spec.dev.is_none()
+            && spec.live.is_none()
+            && layout.clock.is_none()
+            && layout.weather.is_none()
+            && layout.system.is_none()
+            && layout.pack7.is_none()
+            && layout.notch_stats.is_none()
+        {
+            for (index, &rect) in layout.buttons.iter().enumerate() {
+                let (action, label) = match spec.actions.get(index).filter(|_| index < 3) {
+                    Some(action) => (action.id.as_str(), action.label.as_ref()),
+                    None => ("open_flyout", loc::t(loc::Key::WidgetOpenDetails)),
+                };
+                let Some(slot) = elements.get_mut(count) else {
+                    break;
+                };
+                *slot = AccessibleElement {
+                    token: 0,
+                    target: AccessibleTarget::Detail(index),
+                    name: AccessibleName::Detail,
+                    checked: None,
+                    rect: self.client_rect_px(rect),
+                    detail: Some(DetailIdentity {
+                        page,
+                        action,
+                        label,
+                    }),
+                };
+                count += 1;
+            }
+        }
         let shown = self.hide_progress <= 0.001;
         self.accessible
             .sync(self.hwnd as HWND, &elements[..count], shown);
@@ -356,7 +460,7 @@ impl DynamicIslandWindow {
 
     fn collect_accessible_elements(
         &self,
-        out: &mut [AccessibleElement; MAX_ACCESSIBLE_ELEMENTS],
+        out: &mut [AccessibleElement<'_>; MAX_ACCESSIBLE_ELEMENTS],
     ) -> usize {
         let mut count = 0;
         let mut push = |target: AccessibleTarget,
@@ -370,6 +474,7 @@ impl DynamicIslandWindow {
                     name,
                     checked,
                     rect: self.client_rect_px(rect),
+                    detail: None,
                 };
                 count += 1;
             }
@@ -487,6 +592,11 @@ impl DynamicIslandWindow {
                     self.dispatch_overlay_button(button);
                 }
             }
+            AccessibleTarget::Detail(index) => {
+                if self.current_presentation() == Presentation::Full && self.island.expanded {
+                    self.dispatch_detail_button(index);
+                }
+            }
         }
     }
 }
@@ -514,5 +624,65 @@ unsafe extern "system" fn element_proc(
             }
             _ => DefSubclassProc(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_tokens_are_never_reused_or_confused_with_header_tokens() {
+        let mut elements = AccessibleElements::default();
+        let first = elements.allocate_detail_token().unwrap();
+        let second = elements.allocate_detail_token().unwrap();
+        assert!(first > 0x100 + usize::from(u8::MAX));
+        assert!(second > first);
+        elements.next_detail_token = usize::MAX;
+        assert_eq!(elements.allocate_detail_token(), None);
+    }
+
+    #[test]
+    fn detail_identity_changes_with_page_or_action() {
+        let item = Item {
+            token: 0x1_0000,
+            target: AccessibleTarget::Detail(0),
+            name: AccessibleName::Detail,
+            detail: Some(("audio".into(), "mute".into())),
+            detail_label: Some("Mute".into()),
+            locale_gen: 0,
+            checked: None,
+            rect: (0, 0, 1, 1),
+            hwnd: 0,
+            wanted: false,
+            visible: false,
+        };
+        let element = AccessibleElement {
+            token: 0,
+            target: AccessibleTarget::Detail(0),
+            name: AccessibleName::Detail,
+            checked: None,
+            rect: (0, 0, 1, 1),
+            detail: Some(DetailIdentity {
+                page: "audio",
+                action: "mute",
+                label: "Unmute",
+            }),
+        };
+        assert!(item.matches(&element));
+        assert!(!item.matches(&AccessibleElement {
+            detail: Some(DetailIdentity {
+                page: "video",
+                ..element.detail.unwrap()
+            }),
+            ..element
+        }));
+        assert!(!item.matches(&AccessibleElement {
+            detail: Some(DetailIdentity {
+                action: "volume",
+                ..element.detail.unwrap()
+            }),
+            ..element
+        }));
     }
 }

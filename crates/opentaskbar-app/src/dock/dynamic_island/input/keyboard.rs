@@ -56,6 +56,14 @@ impl DynamicIslandWindow {
             self.accessible
                 .announce_focus(self.hwnd as HWND, AccessibleTarget::Overlay(button));
         }
+        if self.island.expanded
+            && self.current_presentation() == Presentation::Full
+            && self.hovered_action != overlay_button
+            && let Some(index) = self.hovered_action
+        {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::Detail(index));
+        }
     }
 
     fn handle_key_inner(&mut self, vk: u16) {
