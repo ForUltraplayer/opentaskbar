@@ -631,7 +631,7 @@ impl Drop for PendingIoOperation {
 
 pub(crate) struct PendingIoReaper {
     queue: Mutex<VecDeque<Box<PendingIoOperation>>>,
-    wake_event: Option<OwnedReaperEvent>,
+    wake_event: OnceLock<OwnedReaperEvent>,
     worker_state: AtomicU8,
 }
 
@@ -661,8 +661,14 @@ impl Drop for OwnedReaperEvent {
 
 static PENDING_IO_REAPER: OnceLock<Arc<PendingIoReaper>> = OnceLock::new();
 static PENDING_REAPER_START_FAILURES: AtomicU64 = AtomicU64::new(0);
+static PENDING_REAPER_EVENT_FAILURES: AtomicU64 = AtomicU64::new(0);
 static PENDING_REAPER_WAIT_FAILURES: AtomicU64 = AtomicU64::new(0);
 static PENDING_REAPER_CONTROL_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// `CreateEventW` attempts made by one [`PendingIoReaper::ensure_ready`] call.
+/// A later call retries, so a transient failure never disables the reaper for
+/// the rest of the process lifetime.
+const WAKE_EVENT_INIT_ATTEMPTS: usize = 3;
 
 fn note_reaper_start_failure(error: &std::io::Error) {
     let total = PENDING_REAPER_START_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -670,6 +676,18 @@ fn note_reaper_start_failure(error: &std::io::Error) {
         opentaskbar_core::log::event(
             "WirelessHidReaperStartFailed",
             &[("total", total.to_string()), ("error", error.to_string())],
+        );
+    }
+}
+
+fn note_reaper_event_create_failure(error: &std::io::Error) {
+    let total = PENDING_REAPER_EVENT_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    // A failed creation is retried on a later call; log only the first one so
+    // a persistently unavailable event cannot spam the diagnostics.
+    if total == 1 {
+        opentaskbar_core::log::event(
+            "WirelessHidReaperEventCreateFailed",
+            &[("error", error.to_string())],
         );
     }
 }
@@ -698,30 +716,50 @@ fn note_reaper_control_failure(operation: &str, error: &std::io::Error) {
     }
 }
 
+fn create_reaper_event() -> Result<OwnedReaperEvent, std::io::Error> {
+    // SAFETY: unnamed manual-reset event with default security attributes; the
+    // returned handle is adopted by `OwnedReaperEvent` immediately.
+    let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    OwnedReaperEvent::new(handle).ok_or_else(std::io::Error::last_os_error)
+}
+
+/// Publishes the reaper wake event if it is still missing. At most
+/// [`WAKE_EVENT_INIT_ATTEMPTS`] creations are attempted per call and a failure
+/// is never stored, so the next call retries after a transient error.
+fn ensure_wake_event_with(
+    wake_event: &OnceLock<OwnedReaperEvent>,
+    mut create: impl FnMut() -> Result<OwnedReaperEvent, std::io::Error>,
+) -> bool {
+    if wake_event.get().is_some() {
+        return true;
+    }
+    for _ in 0..WAKE_EVENT_INIT_ATTEMPTS {
+        match create() {
+            Ok(event) => {
+                // A concurrent caller may have published first; its event is
+                // kept and ours is closed by `OwnedReaperEvent::drop`.
+                let _ = wake_event.set(event);
+                return true;
+            }
+            Err(error) => note_reaper_event_create_failure(&error),
+        }
+    }
+    wake_event.get().is_some()
+}
+
 impl PendingIoReaper {
     fn get() -> &'static Arc<Self> {
         PENDING_IO_REAPER.get_or_init(|| {
-            let wake_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-            let wake_event = OwnedReaperEvent::new(wake_event).or_else(|| {
-                let error = std::io::Error::last_os_error();
-                opentaskbar_core::log::event(
-                    "WirelessHidReaperEventCreateFailed",
-                    &[("error", error.to_string())],
-                );
-                None
-            });
-            let reaper = Arc::new(Self {
+            Arc::new(Self {
                 queue: Mutex::new(VecDeque::with_capacity(MAX_PENDING_IO)),
-                wake_event,
+                wake_event: OnceLock::new(),
                 worker_state: AtomicU8::new(REAPER_NOT_STARTED),
-            });
-            reaper.start_worker();
-            reaper
+            })
         })
     }
 
     fn start_worker(self: &Arc<Self>) {
-        if self.wake_event.is_none() {
+        if self.wake_event.get().is_none() {
             return;
         }
         let state = self.worker_state.load(Ordering::Acquire);
@@ -750,8 +788,11 @@ impl PendingIoReaper {
 
     fn ensure_ready() -> bool {
         let reaper = Arc::clone(Self::get());
+        if !ensure_wake_event_with(&reaper.wake_event, create_reaper_event) {
+            return false;
+        }
         reaper.start_worker();
-        reaper.worker_state.load(Ordering::Acquire) == REAPER_READY && reaper.wake_event.is_some()
+        reaper.worker_state.load(Ordering::Acquire) == REAPER_READY
     }
 
     pub(crate) fn enqueue(operation: Box<PendingIoOperation>) {
@@ -770,7 +811,7 @@ impl PendingIoReaper {
         debug_assert!(queue.len() < MAX_PENDING_IO);
         queue.push_back(operation);
         drop(queue);
-        if let Some(wake_event) = &reaper.wake_event {
+        if let Some(wake_event) = reaper.wake_event.get() {
             // SAFETY: the event is valid and owned by `reaper`; it is signalled
             // only to wake the reaper, never used as an I/O completion event.
             if unsafe { SetEvent(wake_event.raw()) } == 0 {
@@ -786,7 +827,7 @@ impl PendingIoReaper {
                     .queue
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(wake_event) = self.wake_event.as_ref().map(OwnedReaperEvent::raw) else {
+                let Some(wake_event) = self.wake_event.get().map(OwnedReaperEvent::raw) else {
                     return;
                 };
                 let operation_events: Vec<Handle> =
@@ -1513,6 +1554,47 @@ mod pending_io_tests {
         assert!(source_backoff_is_active(5_000, 4_999));
         assert!(!source_backoff_is_active(5_000, 5_000));
         assert!(!source_backoff_is_active(0, 1));
+    }
+
+    #[test]
+    fn wake_event_init_retries_within_one_call() {
+        let wake_event = OnceLock::new();
+        let attempts = AtomicUsize::new(0);
+        let created = ensure_wake_event_with(&wake_event, || {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                Err(std::io::Error::from_raw_os_error(8))
+            } else {
+                create_reaper_event()
+            }
+        });
+        assert!(created);
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        assert!(wake_event.get().is_some());
+    }
+
+    #[test]
+    fn wake_event_failure_is_bounded_and_not_cached() {
+        let wake_event = OnceLock::new();
+        let attempts = AtomicUsize::new(0);
+        let created = ensure_wake_event_with(&wake_event, || {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            Err(std::io::Error::from_raw_os_error(8))
+        });
+        assert!(!created);
+        assert_eq!(attempts.load(Ordering::Relaxed), WAKE_EVENT_INIT_ATTEMPTS);
+        assert!(
+            wake_event.get().is_none(),
+            "a failed creation must not be cached"
+        );
+
+        // A later call retries instead of observing a permanent failure.
+        assert!(ensure_wake_event_with(&wake_event, create_reaper_event));
+        assert!(wake_event.get().is_some());
+
+        // Once published, the event is reused instead of recreated.
+        assert!(ensure_wake_event_with(&wake_event, || panic!(
+            "must not create a second event"
+        )));
     }
 }
 
