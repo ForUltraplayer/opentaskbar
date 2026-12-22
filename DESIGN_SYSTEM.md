@@ -40,7 +40,7 @@ used as decoration instead of meaning.
 | Core closed-form spring motion engine (`MotionChannel`, `MotionPreset`, `Curve`) | `crates/opentaskbar-ui/src/motion.rs` |
 | Shared FPS / refresh-rate capping (`target_fps_for_hz`, consumed by Dock and Dynamic Island) | `crates/opentaskbar-app/src/dock/metrics.rs` |
 | Dynamic Island single view mode (`IslandViewMode`, `derive_view_mode`) | `crates/opentaskbar-app/src/dock/dynamic_island/model.rs` |
-| Dynamic Island UIA/MSAA bridge (pooled child `BUTTON`s driven by `view_mode()`) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
+| Dynamic Island UIA/MSAA bridge (bounded child `BUTTON` pool for header, overlay and supported detail actions) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
 | Localization catalogs (25 lazy `Arc<Catalog>` locales, `substitute_placeholders`) | `crates/opentaskbar-core/src/i18n.rs` |
 | Windows accent/neutral palette layer | `crates/opentaskbar-design/src/windows_palette.rs` |
 | Theme layers, snapshot, surface roles, transition engine | `crates/opentaskbar-design/src/theme.rs` |
@@ -114,10 +114,10 @@ Rules:
 - Settings values use the 13 px reference scale; `fonts::scaled_size(base)` is for
   the few authored sizes that have no role yet and should migrate to a role when
   one matches.
-- Recorded debt (2026-12): several native surfaces still pass raw sizes that equal
-  a role's reference size (menu labels/hints 13/11, prompt 13, dock DComp
-  13/14/18). They predate the role migration and are tracked in the native-UI
-  inventory; do not add new ones.
+- Native menu labels and hints and the name prompt read the corresponding
+  `Control` and `Metadata` sizes. Dock DComp sizes remain surface-specific to
+  preserve the existing appearance. Migrate a protected surface only with a
+  visual comparison at the same font scale and DPI.
 - Never localize by concatenating sentence fragments; use `loc::t_fmt` with named
   placeholders so translators control order and grammar.
 - Direction comes from the locale, never from a language check: use
@@ -385,11 +385,15 @@ event handlers are removed as well as the styling. Pressed/hover transitions use
 - Modals trap focus, return focus to their opener on close, and do not allow
   click-through to the surface behind them.
 
-Coverage note (2026-12): the GPUI Settings window follows these rules, but the
-native surfaces do not all expose an MSAA/UIA bridge yet. Widget flyouts, the
-Dynamic Island expanded detail and HUD content, window previews, the Alt+Tab
-switcher and Dock edit mode are currently outside the accessible tree. This is
-a recorded gap, not an accepted design.
+The Island exposes header and overlay controls and the actions of generic and
+media detail cards through child buttons. Each detail action receives a token
+for its page and action lifetime. Removing the action retires the token so a
+queued invocation cannot activate a replacement. Keyboard traversal announces
+the focused action through the same bridge. Specialized card controls,
+including system sliders and calendar cells, still need accessibility coverage.
+Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
+edit mode also require further native accessibility verification and coverage.
+Windows screen-reader behavior requires a live test.
 
 ## 13. High contrast
 
@@ -399,12 +403,11 @@ a recorded gap, not an accepted design.
   and/or fill.
 - OLED/TrueBlack and user themes can invert polarity; derive "is dark" from the
   effective ink (`effective_is_dark`), not from the app theme flag.
-- Windows forced-colours (High Contrast) is not yet a separate palette: the app
-  follows its own theme tokens. The native flyout does query the Windows forced
-  colours for its atmosphere surface (`win32::forced_window_colors`), so a forced
-  palette can reach that one surface; everywhere else components must keep
-  contrast in the chosen theme and must not hardcode colours that would survive a
-  forced palette. A dedicated forced-colours pass is tracked as separate work.
+- Settings and Group Editor project the Windows text and window colours when
+  `forced_window_colors` reports High Contrast. Group Editor removes its decorative
+  gradients and shadows in this mode and retains selection indicators. Native
+  flyout atmosphere also queries the system pair. Other native surfaces need
+  a separate forced-colours review. Live Windows contrast themes require testing.
 
 ## 14. DPI and scaling
 
@@ -476,3 +479,46 @@ Before shipping a settings surface:
   theme was opened for editing, save-as-new when the studio was opened to create
   or copy. The advanced token inspector and the technical contrast readout are
   removed.
+
+## 18. Island details and maximized presentation
+
+`IslandDetailLayout` owns the geometry used for painting and pointer hit testing.
+The generic detail card places its summary above full-width rows when the
+available height fits the rows and action bar. Dense cards use two columns on
+wide surfaces. Specialized media, clock, weather and developer layouts use the
+available host height, including the maximized state. Artwork retains its size
+limit. The existing Island host owns expansion, dismissal and the spring state.
+
+The generic and media action accessibility bridge uses the displayed action's
+localized label and the same action index as pointer and keyboard dispatch.
+Changing the page or action retires its accessibility token. Specialized
+controls require their own action identities before they can join the bridge.
+
+The Direct2D comparison test uses the production detail painter. Run
+`cargo test --locked -p opentaskbar-app export_island_detail_candidates --quiet -- --ignored`
+to export the two layout candidates in light and dark modes to the main
+repository's ignored `.reports/design-system-master/` directory. The exported
+images use a solid capsule fill and exclude desktop glass composition.
+
+## 19. Extension and verification
+
+- Resolve theme colours through the active snapshot and use the Settings
+  `UiTheme` or the PlainUI bridge for Settings controls. Group Editor uses the
+  same accent foreground contrast policy and projects Windows contrast colours
+  when available.
+- Choose an existing typography role before adding a size. Keep renderer-only
+  geometry local when it expresses a real surface constraint. Use one layout
+  snapshot for painting, hit testing and accessible bounds.
+- Preserve Dock and widget flyout appearance, theme pack data and user settings.
+  `DockSheenRadius` remains in the radius hierarchy for pack compatibility.
+  It currently has no direct Dock painting consumer. Connecting it can change
+  the protected appearance and needs a visual review.
+- Use the existing Dock golden render test and flyout offscreen tests when
+  changing shared code. The Dock test checks exact reference hashes where they
+  match and compares dominant colours across machines when rasterization differs.
+  A colour check alone cannot establish pixel-identical geometry.
+- Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --locked --workspace`, `cargo xtask gate locale` and
+  `cargo xtask gate policy` for integrated changes. Verify live Windows input,
+  screen readers, contrast themes and mixed-DPI displays separately. Measure
+  idle resources and frame pacing before claiming performance changes.
