@@ -37,4 +37,4 @@ You can also restart Windows Explorer from Task Manager or disable taskbar repla
 
 ## Safety Notice for GitHub Issues
 
-Never run unsolicited PowerShell commands or download scripts posted in GitHub issue comments (especially obfuscated commands claiming to fix crashes or display issues). Official downloads are published exclusively on the [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) page and can be verified against `checksums.txt` (SHA-256) and SLSA provenance attestations.
+Never run unsolicited PowerShell commands or download scripts posted in GitHub issue comments (especially obfuscated commands claiming to fix crashes or display issues). Only install OpenTaskbar from official distribution channels—such as the [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) page or the Microsoft Store. For GitHub Releases downloads, verify files against `checksums.txt` (SHA-256) and SLSA provenance attestations; Microsoft Store packages are signed by the Store during distribution.
