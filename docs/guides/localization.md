@@ -7,13 +7,13 @@ word appears in English instead — nothing breaks.
 Arabic is the first right-to-left (RTL) interface language; the direction infrastructure is
 shared, so Hebrew, Persian or Urdu can be added without touching layout code.
 
-## Localization Engine V2
+## Localization Engine V4
 
 The checked-in JSON files under `crates/opentaskbar-core/locales/` remain the
 canonical translator-facing source format. At build time,
 `crates/opentaskbar-core/build.rs` validates them with strict duplicate-key
 detection and compiles all 25 catalogs into one deduplicated, immutable binary
-table (`catalogs.bin`, magic `OTL2`) embedded in read-only executable memory
+table (`catalogs.bin`, magic `OTL4`; non-default catalogs are stored compressed and inflated lazily) embedded in read-only executable memory
 (`.rdata`), plus a typed `Key` enum (`catalogs.rs`).
 
 Runtime lookup performs zero JSON parsing, zero decompression, zero locking, and
@@ -49,7 +49,7 @@ Indic-conjunct-aware grapheme segmentation, grapheme-safe truncation, consistent
 secret masking, Unicode decimal digit normalization, and bidi spoofing control
 stripping.
 
-### Validation V2 and terminology
+### Validation and terminology
 
 `cargo xtask gate source` runs:
 
@@ -204,7 +204,7 @@ Supported cultures: `ar`, `bg-BG`, `de-DE`, `en-US`, `es-ES`, `fr-FR`, `hi-IN`, 
 `it-IT`, `ja-JP`, `ko-KR`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `si-LK`, `sr-Cyrl-RS`,
 `sr-Latn-RS`, `sv-SE`, `ta-LK`, `tr-TR`, `uk-UA`, `yue-Hant-HK`, `zh-CN`, `zh-TW`. Each catalog
 is a BCP 47 culture tag with stable JSON keys; the 25 catalogs are embedded from
-`crates/opentaskbar-core/locales/*.json` (1979 keys each) through `opentaskbar_core::i18n`
+`crates/opentaskbar-core/locales/*.json` (2084 keys each) through `opentaskbar_core::i18n`
 (`t`, `tr`, `t_fmt`, `keys`, `key_count`). Lookup order: exact culture → alias → same
 two-letter language → `en-US` → the key name itself. A missing key returns the key name and is
 not a build error.
@@ -213,7 +213,7 @@ not a build error.
 
 | Family | Location | Keys per catalog |
 | :--- | :--- | :--- |
-| Rust UI catalogs | `crates/opentaskbar-core/locales/*.json` | **1979** |
+| Rust UI catalogs | `crates/opentaskbar-core/locales/*.json` | **2084** |
 
 All 25 catalogs must have identical key sets. The catalogs carry the full feature key set
 (Dynamic Island, calendar/fonts, widget features, UI localization, window picker/magnification,
