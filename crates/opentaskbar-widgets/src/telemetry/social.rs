@@ -13,8 +13,8 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::telemetry::{
-    Arc, Duration, Instant, Mutex, has_dpapi_secret, loc, read_dpapi_secret, spawn_named,
-    winhttp_json,
+    Arc, Duration, Instant, Mutex, has_dpapi_secret, http::winhttp_auth_json as winhttp_json, loc,
+    read_dpapi_secret, spawn_named,
 };
 
 pub const SOCIAL_YOUTUBE_ID: &str = "social_youtube";

@@ -77,11 +77,12 @@ impl DcompEngine {
             let p_brush = dc.CreateSolidColorBrush(&fg_primary, None)?;
             let s_brush = dc.CreateSolidColorBrush(&fg_secondary, None)?;
             let _prev = set_dpi_transform(dc, dpi);
+            let tooltip_format = self.tooltip_format.borrow().clone();
             if let Some(ref sw) = secondary_w {
                 let mid = height_dips * 0.52;
                 dc.DrawText(
                     &primary_w,
-                    &self.tooltip_format,
+                    &tooltip_format,
                     &D2D_RECT_F {
                         left: 0.0,
                         top: 2.0,
@@ -108,7 +109,7 @@ impl DcompEngine {
             } else {
                 dc.DrawText(
                     &primary_w,
-                    &self.tooltip_format,
+                    &tooltip_format,
                     &D2D_RECT_F {
                         left: 0.0,
                         top: 0.0,

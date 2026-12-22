@@ -237,7 +237,15 @@ impl Com {
         let mut out: ComPtr = ptr::null_mut();
         // SAFETY: `self.0` is live and `out` receives one reference on success.
         let hr = unsafe { (vtable::<UnknownVtbl>(self.0).query_interface)(self.0, iid, &mut out) };
-        if hr >= 0 { Self::from_ptr(out) } else { None }
+        if hr >= 0 {
+            Self::from_ptr(out)
+        } else {
+            if !out.is_null() {
+                // SAFETY: guard against a misbehaving COM server returning a non-null pointer on error.
+                unsafe { (vtable::<UnknownVtbl>(out).release)(out) };
+            }
+            None
+        }
     }
 }
 

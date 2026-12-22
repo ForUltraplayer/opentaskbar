@@ -1,24 +1,27 @@
 //! Compiles canonical translator-facing JSON catalogs into a compact,
-//! zero-parse, zero-allocation binary table (`catalogs.bin`, magic `OTL3`) plus
-//! typed key identifiers (`catalogs.rs`).
+//! lazy-decompressed binary table (`catalogs.bin`, magic `OTL4`) plus typed key
+//! identifiers (`catalogs.rs`).
 //!
 //! Layout of `catalogs.bin` (little-endian, immutable `.rdata`):
-//! - Header (52 bytes):
-//!   - `[0..4]`   magic `b"OTL3"`
+//! - Header (64 bytes):
+//!   - `[0..4]`   magic `b"OTL4"`
 //!   - `[4..6]`   `num_langs: u16`
 //!   - `[6..8]`   `num_keys: u16`
-//!   - `[8..12]`  `entries_pos: u32` (`num_langs * num_keys` x packed `u32`: `(off << 11) | len`)
-//!   - `[12..16]` `values_blob_pos: u32`
-//!   - `[16..20]` `values_blob_len: u32` (exact + suffix deduplicated UTF-8 blob)
-//!   - `[20..24]` `full_keys_pos: u32` (`num_keys` sorted records: `offset: u32, len: u16, id: u16`)
-//!   - `[24..28]` `leaf_keys_pos: u32` (`num_keys` sorted records: `offset: u32, len: u16, id: u16`)
-//!   - `[28..32]` `keys_blob_pos: u32`
-//!   - `[32..36]` `keys_blob_len: u32`
-//!   - `[36..38]` `num_fmt_keys: u16`
-//!   - `[38..40]` `default_lang_index: u16`
-//!   - `[40..44]` `fmt_key_map_pos: u32` (`num_fmt_keys` sorted `key_id: u16`)
-//!   - `[44..48]` `fmt_entries_pos: u32` (`num_fmt_keys * num_langs` x packed `u32`: `(op_start << 8) | op_len`)
-//!   - `[48..52]` `fmt_ops_pos: u32`     (deduplicated `u32` bytecode instructions)
+//!   - `[8..12]`  `locale_dir_pos: u32` (`num_langs` x 12 B: `comp_off, comp_len, raw_len` relative to `locale_blobs_pos`; default locale is `(0, 0, 0)`)
+//!   - `[12..16]` `default_entries_pos: u32` (`num_keys` x packed `u32`: `(off << 11) | len` into uncompressed default locale blob)
+//!   - `[16..20]` `default_values_pos: u32`
+//!   - `[20..24]` `default_values_len: u32` (exact-deduplicated uncompressed UTF-8 for `en-US`)
+//!   - `[24..28]` `locale_blobs_pos: u32` (concatenated Deflate streams for non-default locales, each NUL-terminated UTF-8 values in key order)
+//!   - `[28..32]` `full_keys_pos: u32` (`num_keys` sorted records: `offset: u32, len: u16, id: u16`)
+//!   - `[32..36]` `leaf_keys_pos: u32` (`num_keys` sorted records: `offset: u32, len: u16, id: u16`)
+//!   - `[36..40]` `keys_comp_pos: u32` (Deflate-compressed shared keys blob)
+//!   - `[40..44]` `keys_comp_len: u32`
+//!   - `[44..48]` `keys_raw_len: u32`
+//!   - `[48..50]` `num_fmt_keys: u16`
+//!   - `[50..52]` `default_lang_index: u16`
+//!   - `[52..56]` `fmt_key_map_pos: u32` (`num_fmt_keys` sorted `key_id: u16`)
+//!   - `[56..60]` `fmt_entries_pos: u32` (`num_fmt_keys * num_langs` x packed `u32`: `(op_start << 8) | op_len`)
+//!   - `[60..64]` `fmt_ops_pos: u32`     (deduplicated `u32` bytecode instructions)
 //!
 //! Each `fmt_op: u32` instruction encodes either:
 //! - `0x8000_0000 | arg_index` (positional argument `{arg_index}`, `0..=65535`)
@@ -31,10 +34,13 @@
 // or invalid catalog must abort the build instead of shipping broken text.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 const VALUE_LEN_BITS: u32 = 11;
@@ -298,38 +304,9 @@ fn main() {
         "LocaleId encodes index in u8 (max 255 catalogs)"
     );
 
-    // Hybrid script-group locale-contiguous emission with global exact deduplication.
-    // Emitting `en-US` first and grouping locales by script family preserves
-    // cache/page locality (~12x fewer en-US pages, ~6x fewer all-locale pages)
-    // and DEFLATE compressibility (~98 KB smaller zip-9 vs global suffix dedup)
-    // while keeping OTL3's zero-parse, zero-allocation packed u32 entries unchanged.
-    const SCRIPT_GROUP_ORDER: &[&str] = &[
-        "en-US",
-        "de-DE",
-        "nl-NL",
-        "sv-SE",
-        "fr-FR",
-        "es-ES",
-        "it-IT",
-        "pt-BR",
-        "pl-PL",
-        "sr-Latn-RS",
-        "tr-TR",
-        "id-ID",
-        "ru-RU",
-        "uk-UA",
-        "bg-BG",
-        "sr-Cyrl-RS",
-        "zh-CN",
-        "zh-TW",
-        "yue-Hant-HK",
-        "ja-JP",
-        "ko-KR",
-        "hi-IN",
-        "si-LK",
-        "ta-LK",
-        "ar",
-    ];
+    // Keep the default locale (`en-US`) uncompressed in `.rdata` for zero startup
+    // allocation and zero-cost fallback, while compressing each other locale
+    // independently as NUL-terminated UTF-8 values for lazy per-locale inflation.
     for (tag, flat) in &catalogs {
         assert_eq!(
             flat.len(),
@@ -339,58 +316,82 @@ fn main() {
             canonical_keys.len()
         );
         for (full, _) in &canonical_keys {
-            assert!(flat.contains_key(full), "{tag}: missing key {full}");
-        }
-    }
-    let mut emit_order: Vec<usize> = Vec::with_capacity(catalogs.len());
-    for wanted in SCRIPT_GROUP_ORDER {
-        if let Some(idx) = catalogs.iter().position(|(tag, _)| tag == wanted) {
-            emit_order.push(idx);
-        }
-    }
-    for idx in 0..catalogs.len() {
-        if !emit_order.contains(&idx) {
-            emit_order.push(idx);
+            let val = flat
+                .get(full)
+                .unwrap_or_else(|| panic!("{tag}: missing key {full}"));
+            assert!(
+                !val.as_bytes().contains(&0),
+                "{tag}: key `{full}` contains embedded NUL byte"
+            );
+            assert!(
+                val.len() <= VALUE_LEN_MASK as usize,
+                "{tag}: key `{full}` length {} exceeds 11-bit packed limit ({VALUE_LEN_MASK})",
+                val.len()
+            );
         }
     }
 
-    let mut values_blob: Vec<u8> = Vec::with_capacity(1_700_000);
-    let mut span_map: HashMap<&str, u32> =
-        HashMap::with_capacity(catalogs.len() * canonical_keys.len());
-    for li in emit_order {
-        let flat = &catalogs[li].1;
-        for (full, _) in &canonical_keys {
-            let s = flat.get(full).expect("checked above").as_str();
-            if span_map.contains_key(s) {
-                continue;
-            }
-            let s_len = s.len();
-            assert!(
-                s_len <= VALUE_LEN_MASK as usize,
-                "value length {s_len} exceeds 11-bit packed limit ({VALUE_LEN_MASK})"
-            );
-            let off = values_blob.len();
+    let mut default_values: Vec<u8> = Vec::with_capacity(64_000);
+    let mut default_span_map: HashMap<&str, u32> = HashMap::with_capacity(canonical_keys.len());
+    let mut default_entries: Vec<u32> = Vec::with_capacity(canonical_keys.len());
+    let default_flat = &catalogs[default_lang_index].1;
+    for (full, _) in &canonical_keys {
+        let s = default_flat.get(full).expect("checked above").as_str();
+        let packed = if let Some(&existing) = default_span_map.get(s) {
+            existing
+        } else {
+            let off = default_values.len();
             assert!(
                 off < VALUE_OFF_MAX,
-                "values_blob offset {off} exceeds 21-bit packed limit ({VALUE_OFF_MAX})"
+                "default_values offset {off} exceeds 21-bit packed limit ({VALUE_OFF_MAX})"
             );
-            values_blob.extend_from_slice(s.as_bytes());
-            let packed = ((off as u32) << VALUE_LEN_BITS) | (s_len as u32);
-            span_map.insert(s, packed);
-        }
+            default_values.extend_from_slice(s.as_bytes());
+            let entry = ((off as u32) << VALUE_LEN_BITS) | (s.len() as u32);
+            default_span_map.insert(s, entry);
+            entry
+        };
+        let off = (packed >> VALUE_LEN_BITS) as usize;
+        let len = (packed & VALUE_LEN_MASK) as usize;
+        debug_assert_eq!(&default_values[off..off + len], s.as_bytes());
+        default_entries.push(packed);
     }
 
-    let total_entries = catalogs.len() * canonical_keys.len();
-    let mut packed_entries: Vec<u32> = Vec::with_capacity(total_entries);
-    for (_, flat) in &catalogs {
-        for (full, _) in &canonical_keys {
-            let value = flat.get(full).expect("checked above").as_str();
-            let packed = *span_map.get(value).expect("value interned");
-            let off = (packed >> VALUE_LEN_BITS) as usize;
-            let len = (packed & VALUE_LEN_MASK) as usize;
-            debug_assert_eq!(&values_blob[off..off + len], value.as_bytes());
-            packed_entries.push(packed);
+    let deflate_best = |data: &[u8]| -> Vec<u8> {
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(data).expect("deflate write");
+        encoder.finish().expect("deflate finish")
+    };
+
+    const MAX_LOCALE_RAW_LEN: usize = 256 * 1024;
+    let mut locale_dir: Vec<(u32, u32, u32)> = Vec::with_capacity(catalogs.len());
+    let mut locale_blobs: Vec<u8> = Vec::with_capacity(550_000);
+    for (li, (tag, flat)) in catalogs.iter().enumerate() {
+        if li == default_lang_index {
+            locale_dir.push((0, 0, 0));
+            continue;
         }
+        let mut raw = Vec::with_capacity(80_000);
+        for (full, _) in &canonical_keys {
+            let s = flat.get(full).expect("checked above").as_str();
+            raw.extend_from_slice(s.as_bytes());
+            raw.push(0);
+        }
+        assert!(
+            raw.len() <= MAX_LOCALE_RAW_LEN,
+            "{tag}: raw locale payload {} exceeds {MAX_LOCALE_RAW_LEN}",
+            raw.len()
+        );
+        assert!(
+            raw.len() < VALUE_OFF_MAX,
+            "{tag}: raw locale payload {} exceeds 21-bit offset limit ({VALUE_OFF_MAX})",
+            raw.len()
+        );
+        let compressed = deflate_best(&raw);
+        let comp_off = u32::try_from(locale_blobs.len()).expect("locale_blobs offset fits u32");
+        let comp_len = u32::try_from(compressed.len()).expect("locale compressed len fits u32");
+        let raw_len = u32::try_from(raw.len()).expect("locale raw len fits u32");
+        locale_blobs.extend_from_slice(&compressed);
+        locale_dir.push((comp_off, comp_len, raw_len));
     }
 
     // Compile positional and named format templates into deduplicated bytecode.
@@ -455,19 +456,34 @@ fn main() {
         sa.cmp(sb)
     });
 
+    let keys_comp = deflate_best(&keys_blob);
+    let keys_raw_len = keys_blob.len();
+    let keys_comp_len = keys_comp.len();
+
     // Pack binary file with 4-byte aligned sections using checked arithmetic.
-    let header_len: usize = 52;
-    let entries_pos = header_len;
-    let entries_bytes = packed_entries
+    let header_len: usize = 64;
+    let locale_dir_pos = header_len;
+    let locale_dir_bytes = locale_dir
+        .len()
+        .checked_mul(12)
+        .expect("locale_dir size overflow");
+    let default_entries_pos = locale_dir_pos
+        .checked_add(locale_dir_bytes)
+        .expect("default_entries_pos overflow");
+    let default_entries_bytes = default_entries
         .len()
         .checked_mul(4)
-        .expect("entries size overflow");
-    let values_blob_pos = entries_pos
-        .checked_add(entries_bytes)
-        .expect("values_blob_pos overflow");
-    let values_blob_len = values_blob.len();
-    let full_keys_pos = values_blob_pos
-        .checked_add(values_blob_len)
+        .expect("default_entries size overflow");
+    let default_values_pos = default_entries_pos
+        .checked_add(default_entries_bytes)
+        .expect("default_values_pos overflow");
+    let default_values_len = default_values.len();
+    let locale_blobs_pos = default_values_pos
+        .checked_add(default_values_len)
+        .expect("locale_blobs_pos overflow");
+    let locale_blobs_len = locale_blobs.len();
+    let full_keys_pos = locale_blobs_pos
+        .checked_add(locale_blobs_len)
         .and_then(|v| v.checked_add(3))
         .expect("full_keys_pos overflow")
         & !3;
@@ -482,12 +498,11 @@ fn main() {
         .len()
         .checked_mul(8)
         .expect("leaf_keys size overflow");
-    let keys_blob_pos = leaf_keys_pos
+    let keys_comp_pos = leaf_keys_pos
         .checked_add(leaf_keys_bytes)
-        .expect("keys_blob_pos overflow");
-    let keys_blob_len = keys_blob.len();
-    let fmt_key_map_pos = keys_blob_pos
-        .checked_add(keys_blob_len)
+        .expect("keys_comp_pos overflow");
+    let fmt_key_map_pos = keys_comp_pos
+        .checked_add(keys_comp_len)
         .and_then(|v| v.checked_add(3))
         .expect("fmt_key_map_pos overflow")
         & !3;
@@ -513,17 +528,20 @@ fn main() {
         .expect("total_size overflow");
 
     let mut bin = Vec::with_capacity(total_size);
-    bin.extend_from_slice(b"OTL3");
+    bin.extend_from_slice(b"OTL4");
     bin.extend_from_slice(&num_langs.to_le_bytes());
     bin.extend_from_slice(&num_keys.to_le_bytes());
     for field in [
-        entries_pos,
-        values_blob_pos,
-        values_blob_len,
+        locale_dir_pos,
+        default_entries_pos,
+        default_values_pos,
+        default_values_len,
+        locale_blobs_pos,
         full_keys_pos,
         leaf_keys_pos,
-        keys_blob_pos,
-        keys_blob_len,
+        keys_comp_pos,
+        keys_comp_len,
+        keys_raw_len,
     ] {
         bin.extend_from_slice(
             &u32::try_from(field)
@@ -544,12 +562,20 @@ fn main() {
                 .to_le_bytes(),
         );
     }
-    debug_assert_eq!(bin.len(), entries_pos);
-    for entry in packed_entries {
+    debug_assert_eq!(bin.len(), locale_dir_pos);
+    for (comp_off, comp_len, raw_len) in locale_dir {
+        bin.extend_from_slice(&comp_off.to_le_bytes());
+        bin.extend_from_slice(&comp_len.to_le_bytes());
+        bin.extend_from_slice(&raw_len.to_le_bytes());
+    }
+    debug_assert_eq!(bin.len(), default_entries_pos);
+    for entry in default_entries {
         bin.extend_from_slice(&entry.to_le_bytes());
     }
-    debug_assert_eq!(bin.len(), values_blob_pos);
-    bin.extend_from_slice(&values_blob);
+    debug_assert_eq!(bin.len(), default_values_pos);
+    bin.extend_from_slice(&default_values);
+    debug_assert_eq!(bin.len(), locale_blobs_pos);
+    bin.extend_from_slice(&locale_blobs);
     bin.resize(full_keys_pos, 0);
     for (off, len, id) in full_records {
         bin.extend_from_slice(&off.to_le_bytes());
@@ -562,8 +588,8 @@ fn main() {
         bin.extend_from_slice(&len.to_le_bytes());
         bin.extend_from_slice(&id.to_le_bytes());
     }
-    debug_assert_eq!(bin.len(), keys_blob_pos);
-    bin.extend_from_slice(&keys_blob);
+    debug_assert_eq!(bin.len(), keys_comp_pos);
+    bin.extend_from_slice(&keys_comp);
     bin.resize(fmt_key_map_pos, 0);
     for key_id in fmt_key_ids {
         bin.extend_from_slice(&key_id.to_le_bytes());
@@ -590,13 +616,37 @@ fn main() {
         "pub const DEFAULT_LOCALE_INDEX: usize = {default_lang_index};"
     )
     .expect("write");
-    writeln!(rs, "pub const ENTRIES_POS: usize = {entries_pos};").expect("write");
-    writeln!(rs, "pub const VALUES_BLOB_POS: usize = {values_blob_pos};").expect("write");
-    writeln!(rs, "pub const VALUES_BLOB_LEN: usize = {values_blob_len};").expect("write");
+    writeln!(rs, "pub const LOCALE_DIR_POS: usize = {locale_dir_pos};").expect("write");
+    writeln!(
+        rs,
+        "pub const DEFAULT_ENTRIES_POS: usize = {default_entries_pos};"
+    )
+    .expect("write");
+    writeln!(
+        rs,
+        "pub const DEFAULT_VALUES_POS: usize = {default_values_pos};"
+    )
+    .expect("write");
+    writeln!(
+        rs,
+        "pub const DEFAULT_VALUES_LEN: usize = {default_values_len};"
+    )
+    .expect("write");
+    writeln!(
+        rs,
+        "pub const LOCALE_BLOBS_POS: usize = {locale_blobs_pos};"
+    )
+    .expect("write");
+    writeln!(
+        rs,
+        "pub const LOCALE_BLOBS_LEN: usize = {locale_blobs_len};"
+    )
+    .expect("write");
     writeln!(rs, "pub const FULL_KEYS_POS: usize = {full_keys_pos};").expect("write");
     writeln!(rs, "pub const LEAF_KEYS_POS: usize = {leaf_keys_pos};").expect("write");
-    writeln!(rs, "pub const KEYS_BLOB_POS: usize = {keys_blob_pos};").expect("write");
-    writeln!(rs, "pub const KEYS_BLOB_LEN: usize = {keys_blob_len};").expect("write");
+    writeln!(rs, "pub const KEYS_COMP_POS: usize = {keys_comp_pos};").expect("write");
+    writeln!(rs, "pub const KEYS_COMP_LEN: usize = {keys_comp_len};").expect("write");
+    writeln!(rs, "pub const KEYS_RAW_LEN: usize = {keys_raw_len};").expect("write");
     writeln!(rs, "pub const NUM_FMT_KEYS: usize = {num_fmt_keys};").expect("write");
     writeln!(rs, "pub const FMT_KEY_MAP_POS: usize = {fmt_key_map_pos};").expect("write");
     writeln!(rs, "pub const FMT_ENTRIES_POS: usize = {fmt_entries_pos};").expect("write");

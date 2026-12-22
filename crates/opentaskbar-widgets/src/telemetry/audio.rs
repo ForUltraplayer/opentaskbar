@@ -201,6 +201,119 @@ pub fn toggle_mic_mute() {
     }
 }
 
+struct MtaGuard(bool);
+
+impl MtaGuard {
+    fn enter() -> Self {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // SAFETY: paired with CoUninitialize only when S_OK or S_FALSE is returned.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self(hr.is_ok())
+    }
+}
+
+impl Drop for MtaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            use windows::Win32::System::Com::CoUninitialize;
+            // SAFETY: balances a successful CoInitializeEx on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+enum MediaWorkerOp {
+    Command { vk: u16, command: MediaCommand },
+    Seek(f64),
+}
+
+struct MediaQueue {
+    commands: std::collections::VecDeque<(u16, MediaCommand)>,
+    pending_seek: Option<f64>,
+}
+
+struct MediaWorker {
+    queue: std::sync::Mutex<MediaQueue>,
+    wake: std::sync::Condvar,
+}
+
+const MAX_PENDING_MEDIA_COMMANDS: usize = 8;
+
+fn media_worker() -> Option<&'static std::sync::Arc<MediaWorker>> {
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    static WORKER: OnceLock<Option<Arc<MediaWorker>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let state = Arc::new(MediaWorker {
+                queue: Mutex::new(MediaQueue {
+                    commands: std::collections::VecDeque::new(),
+                    pending_seek: None,
+                }),
+                wake: Condvar::new(),
+            });
+            let bg = Arc::clone(&state);
+            std::thread::Builder::new()
+                .name("media-command".to_owned())
+                .spawn(move || {
+                    let _mta = MtaGuard::enter();
+                    loop {
+                        let op = {
+                            let mut guard = bg
+                                .queue
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            while guard.commands.is_empty() && guard.pending_seek.is_none() {
+                                guard = bg
+                                    .wake
+                                    .wait(guard)
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            }
+                            if let Some((vk, command)) = guard.commands.pop_front() {
+                                MediaWorkerOp::Command { vk, command }
+                            } else if let Some(target_secs) = guard.pending_seek.take() {
+                                MediaWorkerOp::Seek(target_secs)
+                            } else {
+                                continue;
+                            }
+                        };
+                        match op {
+                            MediaWorkerOp::Command { vk, command } => {
+                                dispatch_media_command(vk, command);
+                            }
+                            MediaWorkerOp::Seek(target_secs) => {
+                                let _ = media_seek_secs(target_secs);
+                            }
+                        }
+                    }
+                })
+                .ok()?;
+            Some(state)
+        })
+        .as_ref()
+}
+
+fn dispatch_media_command(vk: u16, command: MediaCommand) {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    // SMTC is the precise path, but players without a registered session still
+    // need the classic global media key.
+    let handled = (|| {
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .and_then(|operation| operation.join())
+            .ok()?;
+        let session = select_smtc_session(&manager)?;
+        let operation = match command {
+            MediaCommand::TogglePlayback => session.TryTogglePlayPauseAsync(),
+            MediaCommand::Previous => session.TrySkipPreviousAsync(),
+            MediaCommand::Next => session.TrySkipNextAsync(),
+        };
+        operation.ok()?.join().ok()?;
+        Some(())
+    })();
+    if handled.is_none() {
+        send_media_key_input(vk);
+    }
+}
+
 pub fn send_media_vk(vk: u16) {
     let command = match vk {
         VK_MEDIA_PLAY_PAUSE => MediaCommand::TogglePlayback,
@@ -208,31 +321,20 @@ pub fn send_media_vk(vk: u16) {
         VK_MEDIA_NEXT_TRACK => MediaCommand::Next,
         _ => return,
     };
-
-    let _ = std::thread::Builder::new()
-        .name("media-command".to_owned())
-        .spawn(move || {
-            use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
-
-            // SMTC is the precise path, but players without a registered
-            // session still need the classic global media key.
-            let handled = (|| {
-                let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .and_then(|operation| operation.join())
-                    .ok()?;
-                let session = select_smtc_session(&manager)?;
-                let operation = match command {
-                    MediaCommand::TogglePlayback => session.TryTogglePlayPauseAsync(),
-                    MediaCommand::Previous => session.TrySkipPreviousAsync(),
-                    MediaCommand::Next => session.TrySkipNextAsync(),
-                };
-                operation.ok()?.join().ok()?;
-                Some(())
-            })();
-            if handled.is_none() {
-                send_media_key_input(vk);
-            }
-        });
+    if let Some(worker) = media_worker() {
+        let mut guard = worker
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.commands.len() >= MAX_PENDING_MEDIA_COMMANDS {
+            guard.commands.pop_front();
+        }
+        guard.commands.push_back((vk, command));
+        drop(guard);
+        worker.wake.notify_one();
+    } else {
+        send_media_key_input(vk);
+    }
 }
 
 /// Fallback for players that do not publish an SMTC session: inject the same
@@ -279,6 +381,7 @@ pub fn media_seek_secs(secs: f64) -> bool {
     if !secs.is_finite() || secs < 0.0 {
         return false;
     }
+    let _mta = MtaGuard::enter();
     let manager = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.join())
     {
@@ -320,18 +423,20 @@ pub fn media_seek_secs(secs: f64) -> bool {
         .unwrap_or(false)
 }
 
-/// Spawns [`media_seek_secs`] on a short-lived worker so the UI thread never blocks on the
-/// WinRT round-trip. Callers coalesce pointer samples with [`SeekCoalescer`] before requesting.
+/// Dispatches [`media_seek_secs`] onto the shared MTA media worker so the UI
+/// thread never blocks on WinRT round-trips and rapid scrubs coalesce without
+/// spawning a thread per sample.
 pub fn request_media_seek(target_secs: f64) -> bool {
-    match std::thread::Builder::new()
-        .name("media-seek".to_owned())
-        .spawn(move || {
-            let _ = media_seek_secs(target_secs);
-        }) {
-        Ok(_) => true,
-        Err(err) => {
-            opentaskbar_core::log::warn(format!("Media seek worker failed: {err}"));
-            false
-        }
-    }
+    let Some(worker) = media_worker() else {
+        opentaskbar_core::log::warn("Media seek worker failed to start.");
+        return false;
+    };
+    let mut guard = worker
+        .queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.pending_seek = Some(target_secs);
+    drop(guard);
+    worker.wake.notify_one();
+    true
 }

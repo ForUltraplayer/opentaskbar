@@ -40,6 +40,7 @@ pub(super) fn initial_url<'a>(
     if !valid_tag(tag)
         || Version::parse(tag)? != version
         || (current.channel == ReleaseChannel::Stable && version.channel != ReleaseChannel::Stable)
+        || (!super::same_base_commits(version, current) && version.cmp_key() < current.cmp_key())
         || !matches!(arch, "x64" | "x86")
     {
         return None;
@@ -117,6 +118,35 @@ mod tests {
                 "x64"
             )
             .is_none()
+        );
+        // Same-channel numeric downgrade must be rejected at the transport boundary.
+        let older = Version::parse("v1.2.2-stable").unwrap();
+        let older_url = URL.replace(TAG, "v1.2.2-stable");
+        assert!(
+            initial_url(
+                &older_url,
+                "v1.2.2-stable",
+                older,
+                Version::parse(TAG).unwrap(),
+                "x64"
+            )
+            .is_none()
+        );
+        // Same-base commit builds are ordered by publication time, never SHA hex value.
+        let commit_lo = Version::parse("v1.2.3-00000001").unwrap();
+        let commit_hi = Version::parse("v1.2.3-ffffffff").unwrap();
+        let commit_lo_url = URL
+            .replace(TAG, "v1.2.3-00000001")
+            .replace("v1.2.3-stable", "v1.2.3-00000001");
+        assert!(
+            initial_url(
+                &commit_lo_url,
+                "v1.2.3-00000001",
+                commit_lo,
+                commit_hi,
+                "x64"
+            )
+            .is_some()
         );
     }
 

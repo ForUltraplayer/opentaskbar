@@ -36,8 +36,8 @@ Each crate's `Cargo.toml` is the source of truth; the table and lists below are 
 | `opentaskbar-ui` | 27 | 21 | DockFlyout host, popup menus/prompts, atmosphere scenes/motifs, touch, launcher policy |
 | `opentaskbar-shell` | 8 | 14 | AppBar, tracker, flyout reposition, UIA |
 | `opentaskbar-app` | 50 | 27 | Dock composition, GPUI settings, window picker |
-| `opentaskbar-platform` | 31 | 33 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task, monitors |
-| `opentaskbar-widgets` | 10 | 17 | Media/telemetry, lyrics, diagnostics, UIA, widget snapshots |
+| `opentaskbar-platform` | 34 | 33 | Icons, pins, audio, brightness, notifications, tray, wireless battery, logon task, monitors |
+| `opentaskbar-widgets` | 11 | 17 | Media/telemetry, lyrics, diagnostics, UIA, widget snapshots |
 | `opentaskbar-settings` | 47 | 27 | Settings window (GPUI), theme editor, backup archives |
 | `opentaskbar-widgets-ui` | 47 | 27 | Widget chips, island, widget flyouts, widget runtime |
 
@@ -79,9 +79,9 @@ Each crate's `Cargo.toml` is the source of truth; the table and lists below are 
 
 The app keeps its original list because the dock, design system and settings UI still consume these bindings directly.
 
-### `opentaskbar-platform` - `windows` (31)
+### `opentaskbar-platform` - `windows` (34)
 
-`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Display_Core`, `Devices_Enumeration`, `Devices_Geolocation`, `Devices_WiFi`, `Foundation`, `Foundation_Numerics`, `Management`, `Management_Deployment`, `Networking_Connectivity`, `Security_Credentials`, `Storage_Streams`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_TaskScheduler`, `Win32_System_WinRT`, `Win32_System_Wmi`, `Win32_UI_Accessibility`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
+`ApplicationModel`, `Data_Xml_Dom`, `Devices_Bluetooth`, `Devices_Bluetooth_GenericAttributeProfile`, `Devices_Display_Core`, `Devices_Enumeration`, `Devices_Geolocation`, `Devices_Power`, `Devices_WiFi`, `Foundation`, `Foundation_Numerics`, `Gaming_Input`, `Management`, `Management_Deployment`, `Networking_Connectivity`, `Security_Credentials`, `Storage_Streams`, `System_Power`, `UI_Notifications`, `UI_Notifications_Management`, `Win32_Devices_Display`, `Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_TaskScheduler`, `Win32_System_WinRT`, `Win32_System_Wmi`, `Win32_UI_Accessibility`, `Win32_UI_Shell`, `Win32_UI_Shell_Common`, `Win32_UI_Shell_PropertiesSystem`.
 
 `Devices_Display_Core` (plus `Foundation_Numerics`) backs the stable monitor-id probe in `monitors.rs` (WinRT `DisplayManager`).
 
@@ -93,9 +93,9 @@ The app keeps its original list because the dock, design system and settings UI 
 
 `Win32_System_Time` is required by `net_monitor/etw.rs`: `EVENT_TRACE_LOGFILEW` and `OpenTraceW` are published under `Diagnostics::Etw` but gated behind the `Time` feature.
 
-### `opentaskbar-widgets` - `windows` (10)
+### `opentaskbar-widgets` - `windows` (11)
 
-`Foundation`, `Media_Control`, `Storage_Streams`, `Win32_Foundation`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_System_Com`, `Win32_System_Variant`, `Win32_UI_Shell`, `Win32_UI_Shell_PropertiesSystem`.
+`Foundation`, `Media_Control`, `Storage_Streams`, `Win32_Foundation`, `Win32_Globalization`, `Win32_Media_Audio`, `Win32_Media_Audio_Endpoints`, `Win32_System_Com`, `Win32_System_Variant`, `Win32_UI_Shell`, `Win32_UI_Shell_PropertiesSystem`.
 
 ### `opentaskbar-widgets` - `windows-sys` (17)
 

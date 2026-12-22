@@ -11,9 +11,9 @@ These rules apply to all automated contributors and all changes in this reposito
 ## Isolation and file organization
 
 - Fetch the latest upstream state before starting. Read relevant code, tests, repository instructions and overlapping PRs before editing.
-- Use a dedicated branch, worktree and isolated Cargo target directory for each independent task. Never modify another agent's worktree, stash, branch or build outputs.
-- Incremental compilation is disabled in `.cargo/config.toml` (`build.incremental = false`) so one-shot agent builds, tests, checks and clippy runs never grow per-worktree `incremental/` caches. Do not override it with `CARGO_INCREMENTAL=1`.
-- Before removing your worktree, run `cargo clean` while no Cargo build is running so stale `build/` and `deps/` outputs are reclaimed (note: `cargo xtask target gc --yes` only removes `incremental/` caches, which are already disabled). Do not delete another agent's target or incremental cache.
+- Use a dedicated detached worktree and isolated Cargo target directory for each independent parallel task. Never modify another agent's worktree, stash, branch or build outputs.
+- Incremental compilation is configured per Cargo profile in `Cargo.toml` (`[profile.dev]` and `[profile.release-fast]` have `incremental = true`; `[profile.release]` has `incremental = false`). CI disables incremental compilation with `CARGO_INCREMENTAL=0`. Do not override the release profile policy with `CARGO_INCREMENTAL=1`.
+- Before removing your worktree, run `cargo clean` while no Cargo build is running so stale `build/` and `deps/` outputs are reclaimed (note: `cargo xtask target gc --yes` only removes `incremental/` caches). Do not delete another agent's target or incremental cache.
 - Never create temporary files in the repository root. Use ignored directories such as `tmp/`, `.tmp/`, `build/`, `dist/`, `.cache/` or `logs/` as appropriate; follow existing repository conventions.
 - All agents and subagents must store reports, research findings, benchmark outputs, and diagnostic files produced during OpenTaskbar development under the main repository's `.reports/` directory. Do not create scattered report directories outside the repository.
 - Never discard unrelated changes, force-push shared branches, or use destructive cleanup commands. Remove only your own clean worktree after verifying its changes are integrated and cleanup is authorized.
@@ -44,7 +44,7 @@ These rules apply to all automated contributors and all changes in this reposito
 - Preserve existing behavior, public settings, defaults and design intent unless the task explicitly changes them. Do not silently redesign settings, change global tokens, remove preview features, or alter workspace build profiles.
 - Resolve overlapping PRs semantically against current master; never blindly choose one side or revert a whole commit without checking later dependencies.
 - Before closing a superseded PR, verify its intended behavior exists on master; a matching commit message alone is insufficient.
-- Push to the task branch, not directly to master. Do not merge without explicit authorization, required checks and review. Use squash merge when authorized and check the final message for prohibited attribution.
+- Pushing, creating pull requests, and merging require explicit user approval, required checks and independent review. When authorized, push to the designated branch (never directly to `master`), use squash merge, and check the final message for prohibited attribution.
 - Review actual code and final diff, not just the PR description or agent report. Report confirmed defects separately from hypotheses.
 
 ## Clean code and minimal implementation

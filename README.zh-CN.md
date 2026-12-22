@@ -10,7 +10,7 @@
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
-[![Runtime](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
+[![Runtime](https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
 [![Architecture](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
@@ -93,7 +93,7 @@ OpenTaskbar 不收集任何关于你的信息。便携版默认会检查更新�
 <details>
 <summary><strong>技术细节（面向开发者）</strong></summary>
 
-版本 **v0.3.5-dev**（开发通道；稳定版以 `vX.Y.Z-stable` 发布）。仓库根目录是一个 Cargo 工作区；请在该目录运行以下所有命令。
+版本 **v0.3.6-stable**（开发通道；稳定版以 `vX.Y.Z-stable` 发布）。仓库根目录是一个 Cargo 工作区；请在该目录运行以下所有命令。
 
 ### 构建与检查
 
@@ -118,7 +118,7 @@ cargo xtask gate locale
 cargo xtask gate version
 ```
 
-构建需要 Rust 1.95+（edition 2024，Windows 上使用 MSVC）和用于安装程序的 WiX 5.0.2 / Windows SDK。生成的构建与包文件保存在 `artifacts/` 下：Cargo 中间文件在 `artifacts/cargo/`，便携版和带版本号的发行文件在 `artifacts/release/`，MSI 包在 `artifacts/msi-rust/`，MSIX 工作与包在 `artifacts/msix-rust/`。
+构建需要 Rust 1.100+（edition 2024，Windows 上使用 MSVC）和用于安装程序的 WiX 5.0.2 / Windows SDK。生成的构建与包文件保存在 `artifacts/` 下：Cargo 中间文件在 `artifacts/cargo/`，便携版和带版本号的发行文件在 `artifacts/release/`，MSI 包在 `artifacts/msi-rust/`，MSIX 工作与包在 `artifacts/msix-rust/`。
 
 ```bash
 cargo xtask release --help
@@ -143,7 +143,7 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 ```
 
-开发版会自动使用 `vX.Y.Z-<8 位 Git HEAD SHA>`（例如 `v0.3.5-0123abcd`）；稳定版保留 `vX.Y.Z-stable`。工作区使用 `X.Y.Z-dev` 或 `X.Y.Z-stable`；旧的 `dev.N` 标签仍为兼容性接受。Release 工作流接受空标签输入。显式标签必须与工作区数字版本、通道、MSIX 标识匹配，对于提交标签还须与 Git HEAD 匹配。源码版本不会自动递增。随附应用内嵌了发行标签，并按 GitHub 发布时间（而非 SHA 顺序）比较同一基线的开发更新。Windows 路径会为外部打包工具做规范化；UPX 在相对的暂存文件名上工作，并在提升前验证打包后的 EXE。原生发行 CLI 快速失败，并将输出写入 `artifacts/` 下。`all` 会构建两种架构。MSI 每种架构包含 13 种语言转换；MSIX 未签名以供提交 Microsoft Store。便携版 EXE 和 MSI 安装程序未签名。清单生成器从已验证的发行校验和派生包管理器哈希；发行清单以及 WinGet/Scoop 描述符会保存在 90 天的 CI 技术工件中，而不是作为发行资产发布（描述符可由 `checksums.txt` 和标签确定性地重新生成）。发布仍是所有者授权的 GitHub Actions 操作；CLI 本身不发布。Git 会从 PATH、Git for Windows 注册表、标准安装目录以及常见的便携/包管理器位置（包括 GitHub Desktop）自动定位。对于不常见的安装，请将 `OPENTASKBAR_GIT` 设为可执行文件的绝对路径。`cargo xtask release doctor` 会报告解析到的路径和版本。需要干净的 Git 工作区：发行清单会记录源提交、标签及每个工件的 SHA-256。打包会验证每个工件并提升已验证的暂存目录；失败时保留上一个已标记的发行包。不要并行运行发行命令。如果中断的运行留下了 `artifacts/release.backup` 或 `artifacts/release.lock`，在恢复备份或删除过期锁之前，请先确认没有正在进行的发行进程。无需发布即可测试完整流水线：Actions → Manual Packaging → full_release（在待审分支上）。WinGet 验证使用已安装的 winget 客户端；若 CI 中不可用，请在本地运行 validate-manifests。旧的 PowerShell 打包脚本已经退役。
+开发版会自动使用 `vX.Y.Z-<8 位 Git HEAD SHA>`（例如 `v0.3.5-0123abcd`）；稳定版保留 `vX.Y.Z-stable`。工作区使用 `X.Y.Z-dev` 或 `X.Y.Z-stable`；旧的 `dev.N` 标签仍为兼容性接受。Release 工作流接受空标签输入。显式标签必须与工作区数字版本、通道、MSIX 标识匹配，对于提交标签还须与 Git HEAD 匹配。源码版本不会自动递增。随附应用内嵌了发行标签，并按 GitHub 发布时间（而非 SHA 顺序）比较同一基线的开发更新。Windows 路径会为外部打包工具做规范化；UPX 在相对的暂存文件名上工作，并在提升前验证打包后的 EXE。原生发行 CLI 快速失败，并将输出写入 `artifacts/` 下。`all` 会构建两种架构。MSI 每种架构包含 24 种语言转换；MSIX 未签名以供提交 Microsoft Store。便携版 EXE 和 MSI 安装程序未签名。清单生成器从已验证的发行校验和派生包管理器哈希；发行清单以及 WinGet/Scoop 描述符会保存在 90 天的 CI 技术工件中，而不是作为发行资产发布（描述符可由 `checksums.txt` 和标签确定性地重新生成）。发布仍是所有者授权的 GitHub Actions 操作；CLI 本身不发布。Git 会从 PATH、Git for Windows 注册表、标准安装目录以及常见的便携/包管理器位置（包括 GitHub Desktop）自动定位。对于不常见的安装，请将 `OPENTASKBAR_GIT` 设为可执行文件的绝对路径。`cargo xtask release doctor` 会报告解析到的路径和版本。需要干净的 Git 工作区：发行清单会记录源提交、标签及每个工件的 SHA-256。打包会验证每个工件并提升已验证的暂存目录；失败时保留上一个已标记的发行包。不要并行运行发行命令。如果中断的运行留下了 `artifacts/release.backup` 或 `artifacts/release.lock`，在恢复备份或删除过期锁之前，请先确认没有正在进行的发行进程。无需发布即可测试完整流水线：Actions → Manual Packaging → full_release（在待审分支上）。WinGet 验证使用已安装的 winget 客户端；若 CI 中不可用，请在本地运行 validate-manifests。旧的 PowerShell 打包脚本已经退役。
 
 测试覆盖确定性的设置/国际化/外壳恢复逻辑；真实 Windows 行为需要 [docs/development/windows-reliability-audit.md](docs/development/windows-reliability-audit.md) 中的手动检查。设计说明：[docs/development/windows-taskbar-model.md](docs/development/windows-taskbar-model.md)。
 
@@ -193,7 +193,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | 任务栏日志、AppBar 预留、浮出窗重新定位、看门狗 |
 | `opentaskbar-app` | DirectComposition 程序坞与 GPUI 设置界面、小组件目录、Win32 平台层 |
 
-捆绑资源位于 `resources/fonts/`、`resources/assets/` 和 `resources/themes/`；根目录还包含 `packaging/msix/`和 `tools/watchdog/`。用户指南位于 `docs/guides/`，工程说明位于 `docs/development/`。CI 位于 `.github/workflows/`：`ci.yml`（fmt、clippy、测试、发行构建）、`rust-ci.yml`（看门狗/x86 与语言门禁）和 `release.yml`（带 SLSA 证明的打包以及可选的 VirusTotal 扫描）。
+捆绑资源位于 `resources/fonts/`、`resources/assets/` 和 `resources/themes/`；根目录还包含 `packaging/msix/`和 `tools/watchdog/`。用户指南位于 `docs/guides/`，工程说明位于 `docs/development/`。CI 位于 `.github/workflows/`：`ci.yml`（fmt、clippy、测试、调试构建、x86 检查、MSRV、依赖策略、源码与语言门禁）和 `release.yml`（带 SLSA 证明的打包以及可选的 VirusTotal 扫描）。
 
 ### 功能标志
 

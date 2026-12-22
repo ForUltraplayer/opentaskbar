@@ -1047,11 +1047,14 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_SHELL_WINDOW_EVENT => {
+            state.run_due_wakes_if_timer_recovery_due(Instant::now());
             state.handle_shell_hook(wparam, lparam as usize);
             0
         }
         WM_APP_WINDOW_MOVED => {
+            crate::dock::run::clear_window_move_pending();
             if !state.is_suspended() {
+                state.run_due_wakes_if_timer_recovery_due(Instant::now());
                 state.window_snapshot_dirty = true;
                 if state.sync_slots(true) {
                     state.update_visuals();
@@ -1067,6 +1070,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_ICONS => {
+            state.run_due_wakes_if_timer_recovery_due(Instant::now());
             if state.sync_live_tray_icons() {
                 state.update_visuals();
             }
@@ -1205,6 +1209,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_POWER_MODE_CHANGED => {
+            state.run_due_wakes_if_timer_recovery_due(Instant::now());
             state.handle_power_mode_notification();
             0
         }
@@ -1219,6 +1224,7 @@ unsafe extern "system" fn dock_wnd_proc(
             0
         }
         WM_APP_EXTERNAL_FOREGROUND => {
+            state.run_due_wakes_if_timer_recovery_due(Instant::now());
             alt_tab_3d::on_foreground(hwnd as usize);
             state.note_external_foreground();
             if let Some(host) = crate::platform::start_menu_state::search_host_for(state.hwnd)
@@ -3618,6 +3624,29 @@ impl DockState {
     }
 
     /// Periodic shell poll: reservation recovery, slots, tray and input region.
+    /// Bounded, event-driven recovery when both `SetCoalescableTimer` and `SetTimer`
+    /// previously failed. Costs one `Option` check on the hot path when healthy.
+    fn run_due_wakes_if_timer_recovery_due(&mut self, now: Instant) {
+        if self.is_suspended() || !self.wakes.recovery_due(now) {
+            return;
+        }
+        if let Some(due) = self.wakes.take_due_if_ready(now) {
+            if due.contains(WakeSource::Poll) {
+                self.tick_poll();
+            }
+            if due.contains(WakeSource::Widgets) {
+                self.tick_widgets();
+            }
+            if due.contains(WakeSource::WindowClose) {
+                self.tick_window_close();
+            }
+            if due.contains(WakeSource::ClockSecond) {
+                self.tick_clock_second();
+            }
+        }
+        let _ = self.arm_wake_timer();
+    }
+
     fn tick_poll(&mut self) {
         self.wakes.set_at(
             WakeSource::Poll,

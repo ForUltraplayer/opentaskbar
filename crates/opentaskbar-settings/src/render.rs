@@ -2394,18 +2394,10 @@ impl SettingsView {
             .when_some(search_backdrop, |root, backdrop| root.child(backdrop))
             .when_some(search_results_panel, |root, panel| root.child(panel))
             .when_some(floating_search_field, |root, field| root.child(field))
-            .when(panel_overlay.is_some(), |root| {
-                root.child(panel_overlay.unwrap())
-            })
-            .when(theme_studio_overlay.is_some(), |root| {
-                root.child(theme_studio_overlay.unwrap())
-            })
-            .when(brush_overlay.is_some(), |root| {
-                root.child(brush_overlay.unwrap())
-            })
-            .when(email_consent_overlay.is_some(), |root| {
-                root.child(email_consent_overlay.unwrap())
-            })
+            .when_some(panel_overlay, |root, overlay| root.child(overlay))
+            .when_some(theme_studio_overlay, |root, overlay| root.child(overlay))
+            .when_some(brush_overlay, |root, overlay| root.child(overlay))
+            .when_some(email_consent_overlay, |root, overlay| root.child(overlay))
             .child(FocusModalityObserver);
         if needs_transparent_surface {
             root.into_any_element()

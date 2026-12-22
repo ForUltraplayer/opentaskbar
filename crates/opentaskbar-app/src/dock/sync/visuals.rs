@@ -1381,13 +1381,23 @@ impl DockState {
             .unwrap_or('?')
             .to_uppercase()
             .to_string();
+        const MAX_FALLBACK_SURFACES: usize = 64;
         // Theme-aware tile: the cached surface is only valid for the theme
-        // generation it was painted with, and one entry per letter stays bounded.
+        // generation it was painted with, and bounded in size against arbitrary labels.
         let generation = design::theme::ThemeManager::generation();
         if let Some((cached_generation, existing)) = self.fallback_surfaces.get(&ch)
             && *cached_generation == generation
         {
             return Some(existing.clone());
+        }
+        if self.fallback_surfaces.len() >= MAX_FALLBACK_SURFACES
+            || self
+                .fallback_surfaces
+                .values()
+                .next()
+                .is_some_and(|(cached_generation, _)| *cached_generation != generation)
+        {
+            self.fallback_surfaces.clear();
         }
         let created = self
             .dcomp

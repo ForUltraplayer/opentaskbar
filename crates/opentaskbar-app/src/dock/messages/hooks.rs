@@ -279,12 +279,22 @@ impl DockState {
                     self.hide_preview_now();
                     self.disarm_hover_intent();
                     self.hover_flyout_pending = None;
-                } else if should_reassert_dock_topmost(
-                    launcher_active,
-                    restore_topmost,
-                    !self.is_suspended() && !self.target_hidden && !self.fullscreen_on_own_monitor,
-                ) {
-                    self.raise_dock_topmost();
+                } else {
+                    if event == HSHELL_RUDEAPPACTIVATED_CODE {
+                        // Refresh fullscreen state before deciding whether to
+                        // re-promote the dock, avoiding a 300 ms Z-order fight
+                        // with a launching fullscreen game.
+                        self.refresh_fullscreen_state_now(Instant::now());
+                    }
+                    if should_reassert_dock_topmost(
+                        launcher_active,
+                        restore_topmost,
+                        !self.is_suspended()
+                            && !self.target_hidden
+                            && !self.fullscreen_on_own_monitor,
+                    ) {
+                        self.raise_dock_topmost();
+                    }
                 }
                 crate::dock::run::post_fullscreen_recheck();
                 // Activation must update both the old and new active slots, even

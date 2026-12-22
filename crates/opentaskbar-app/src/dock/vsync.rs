@@ -269,22 +269,20 @@ impl VsyncScheduler {
         self.wake.notify_all();
     }
 
-    /// Removes `hwnd`; returns `true` when it was the last target and the
-    /// producer was stopped (and joined or detached).
-    fn unregister(&self, hwnd: usize) -> bool {
-        let thread = {
-            let mut state = self.lock_state();
-            if !state.unregister(hwnd) {
-                return false;
-            }
-            let thread = state.request_stop();
-            drop(state);
-            self.wake.notify_all();
-            thread
-        };
-        let Some(thread) = thread else {
-            return true;
-        };
+    /// Removes `hwnd`, returning `true` when it was the last target and the
+    /// producer should be stopped after releasing any outer scheduler lock.
+    fn detach_target(&self, hwnd: usize) -> Option<std::thread::JoinHandle<()>> {
+        let mut state = self.lock_state();
+        if !state.unregister(hwnd) {
+            return None;
+        }
+        let thread = state.request_stop();
+        drop(state);
+        self.wake.notify_all();
+        thread
+    }
+
+    fn wait_stopped(&self, thread: std::thread::JoinHandle<()>) {
         let exited = {
             let receiver = self.exited.lock().unwrap_or_else(PoisonError::into_inner);
             !matches!(
@@ -303,6 +301,16 @@ impl VsyncScheduler {
                 "The shared VSync producer did not stop before the join deadline; detaching it.",
             );
         }
+    }
+
+    /// Removes `hwnd`; returns `true` when it was the last target and the
+    /// producer was stopped (and joined or detached).
+    #[cfg(test)]
+    fn unregister(&self, hwnd: usize) -> bool {
+        let Some(thread) = self.detach_target(hwnd) else {
+            return self.lock_state().targets.is_empty();
+        };
+        self.wait_stopped(thread);
         true
     }
 
@@ -396,13 +404,22 @@ impl VsyncRegistration {
 
 impl Drop for VsyncRegistration {
     fn drop(&mut self) {
-        let mut slot = scheduler_slot();
-        if self.scheduler.unregister(self.hwnd)
-            && slot
-                .as_ref()
-                .is_some_and(|scheduler| Arc::ptr_eq(scheduler, &self.scheduler))
-        {
-            *slot = None;
+        let thread = {
+            let mut slot = scheduler_slot();
+            let thread = self.scheduler.detach_target(self.hwnd);
+            if self.scheduler.lock_state().targets.is_empty()
+                && slot
+                    .as_ref()
+                    .is_some_and(|scheduler| Arc::ptr_eq(scheduler, &self.scheduler))
+            {
+                *slot = None;
+            }
+            thread
+        };
+        // Wait/join outside the global SCHEDULER mutex so concurrent
+        // registrations never stall behind a exiting producer.
+        if let Some(thread) = thread {
+            self.scheduler.wait_stopped(thread);
         }
     }
 }

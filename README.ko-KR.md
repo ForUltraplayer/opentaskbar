@@ -10,7 +10,7 @@
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
-[![Runtime](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
+[![Runtime](https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
 [![Architecture](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
@@ -93,7 +93,7 @@ OpenTaskbar는 당신에 대한 어떤 것도 수집하지 않습니다. 휴대�
 <details>
 <summary><strong>기술 세부 정보(개발자용)</strong></summary>
 
-버전 **v0.3.5-dev**(개발 채널; 안정 릴리스는 `vX.Y.Z-stable`로 배포됩니다). 저장소 루트는 Cargo 워크스페이스입니다. 아래의 모든 명령은 그곳에서 실행하세요.
+버전 **v0.3.6-stable**(개발 채널; 안정 릴리스는 `vX.Y.Z-stable`로 배포됩니다). 저장소 루트는 Cargo 워크스페이스입니다. 아래의 모든 명령은 그곳에서 실행하세요.
 
 ### 빌드하고 확인하기
 
@@ -119,7 +119,7 @@ cargo xtask gate locale
 cargo xtask gate version
 ```
 
-빌드하려면 Rust 1.95+(edition 2024, Windows에서는 MSVC)와 설치 프로그램용 WiX 5.0.2 / Windows SDK가 필요합니다. 생성된 빌드 및 패키지 파일은 `artifacts/` 아래에 보관됩니다. Cargo 중간 파일은 `artifacts/cargo/`, 휴대용 및 버전이 지정된 릴리스 파일은 `artifacts/release/`, MSI 패키지는 `artifacts/msi-rust/`, MSIX 작업 및 패키지는 `artifacts/msix-rust/`입니다.
+빌드하려면 Rust 1.100+(edition 2024, Windows에서는 MSVC)와 설치 프로그램용 WiX 5.0.2 / Windows SDK가 필요합니다. 생성된 빌드 및 패키지 파일은 `artifacts/` 아래에 보관됩니다. Cargo 중간 파일은 `artifacts/cargo/`, 휴대용 및 버전이 지정된 릴리스 파일은 `artifacts/release/`, MSI 패키지는 `artifacts/msi-rust/`, MSIX 작업 및 패키지는 `artifacts/msix-rust/`입니다.
 
 ```bash
 cargo xtask release --help
@@ -144,7 +144,7 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 ```
 
-개발 릴리스는 자동으로 `vX.Y.Z-<8자 Git HEAD SHA>`를 사용합니다(예: `v0.3.5-0123abcd`). 안정 릴리스는 `vX.Y.Z-stable`을 유지합니다. 워크스페이스는 `X.Y.Z-dev` 또는 `X.Y.Z-stable`를 사용합니다. 오래된 `dev.N` 태그는 호환성을 위해 계속 허용됩니다. Release 워크플로는 빈 태그 입력을 허용합니다. 명시적 태그는 워크스페이스 숫자 버전, 채널, MSIX ID, 그리고 커밋 태그의 경우 Git HEAD와 일치해야 합니다. 소스 버전은 자동으로 증가하지 않습니다. 배포되는 앱은 릴리스 태그를 내장하고, 같은 베이스의 개발 업데이트를 SHA 순서가 아닌 GitHub 게시 시간으로 비교합니다. Windows 경로는 외부 패키징 도구를 위해 정규화됩니다. UPX는 상대 스테이징 파일명으로 동작하고 승격 전에 패키징된 EXE를 검증합니다. 네이티브 릴리스 CLI는 빠르게 실패하고 출력을 `artifacts/` 아래에 씁니다. `all`은 두 아키텍처를 모두 빌드합니다. MSI는 아키텍처당 13개 언어 변환을 포함합니다. MSIX는 Microsoft Store 제출용으로 서명되지 않았습니다. 휴대용 EXE와 MSI 설치 프로그램은 서명되지 않았습니다. 매니페스트 생성기는 검증된 릴리스 체크섬에서 패키지 관리자 해시를 파생합니다. 릴리스 매니페스트와 WinGet/Scoop 설명자는 릴리스 자산으로 게시되는 대신 90일 CI 기술 아티팩트에 보관됩니다(설명자는 `checksums.txt`와 태그로 결정적으로 재생성할 수 있습니다). 게시 작업은 여전히 소유자가 승인한 GitHub Actions 작업입니다. CLI는 게시하지 않습니다. Git은 PATH, Git for Windows 레지스트리, 표준 설치 디렉토리, 일반적인 휴대용/패키지 관리자 위치(GitHub Desktop 포함)에서 자동으로 찾습니다. 특이한 설치의 경우 `OPENTASKBAR_GIT`을 실행 파일의 절대 경로로 설정하세요. `cargo xtask release doctor`는 해결된 경로와 버전을 보고합니다. 깨끗한 Git 체크아웃이 필요합니다. 릴리스 매니페스트는 소스 커밋, 태그, 각 아티팩트의 SHA-256을 기록합니다. 패키징은 모든 아티팩트를 검증하고 검증된 스테이징 디렉토리를 승격합니다. 실패하면 이전 태그 릴리스 번들이 유지됩니다. 동시 릴리스 명령을 실행하지 마세요. 중단된 실행이 `artifacts/release.backup` 또는 `artifacts/release.lock`을 남기면, 백업을 복구하거나 오래된 잠금을 제거하기 전에 활성 릴리스 프로세스가 없는지 확인하세요. 게시 없이 전체 파이프라인을 테스트하려면 검토 중인 브랜치에서 Actions → Manual Packaging → full_release를 사용하세요. WinGet 검증은 설치된 winget 클라이언트를 사용합니다. CI에서 사용할 수 없으면 validate-manifests를 로컬에서 실행하세요. 오래된 PowerShell 패키징 스크립트는 은퇴했습니다.
+개발 릴리스는 자동으로 `vX.Y.Z-<8자 Git HEAD SHA>`를 사용합니다(예: `v0.3.5-0123abcd`). 안정 릴리스는 `vX.Y.Z-stable`을 유지합니다. 워크스페이스는 `X.Y.Z-dev` 또는 `X.Y.Z-stable`를 사용합니다. 오래된 `dev.N` 태그는 호환성을 위해 계속 허용됩니다. Release 워크플로는 빈 태그 입력을 허용합니다. 명시적 태그는 워크스페이스 숫자 버전, 채널, MSIX ID, 그리고 커밋 태그의 경우 Git HEAD와 일치해야 합니다. 소스 버전은 자동으로 증가하지 않습니다. 배포되는 앱은 릴리스 태그를 내장하고, 같은 베이스의 개발 업데이트를 SHA 순서가 아닌 GitHub 게시 시간으로 비교합니다. Windows 경로는 외부 패키징 도구를 위해 정규화됩니다. UPX는 상대 스테이징 파일명으로 동작하고 승격 전에 패키징된 EXE를 검증합니다. 네이티브 릴리스 CLI는 빠르게 실패하고 출력을 `artifacts/` 아래에 씁니다. `all`은 두 아키텍처를 모두 빌드합니다. MSI는 아키텍처당 24개 언어 변환을 포함합니다. MSIX는 Microsoft Store 제출용으로 서명되지 않았습니다. 휴대용 EXE와 MSI 설치 프로그램은 서명되지 않았습니다. 매니페스트 생성기는 검증된 릴리스 체크섬에서 패키지 관리자 해시를 파생합니다. 릴리스 매니페스트와 WinGet/Scoop 설명자는 릴리스 자산으로 게시되는 대신 90일 CI 기술 아티팩트에 보관됩니다(설명자는 `checksums.txt`와 태그로 결정적으로 재생성할 수 있습니다). 게시 작업은 여전히 소유자가 승인한 GitHub Actions 작업입니다. CLI는 게시하지 않습니다. Git은 PATH, Git for Windows 레지스트리, 표준 설치 디렉토리, 일반적인 휴대용/패키지 관리자 위치(GitHub Desktop 포함)에서 자동으로 찾습니다. 특이한 설치의 경우 `OPENTASKBAR_GIT`을 실행 파일의 절대 경로로 설정하세요. `cargo xtask release doctor`는 해결된 경로와 버전을 보고합니다. 깨끗한 Git 체크아웃이 필요합니다. 릴리스 매니페스트는 소스 커밋, 태그, 각 아티팩트의 SHA-256을 기록합니다. 패키징은 모든 아티팩트를 검증하고 검증된 스테이징 디렉토리를 승격합니다. 실패하면 이전 태그 릴리스 번들이 유지됩니다. 동시 릴리스 명령을 실행하지 마세요. 중단된 실행이 `artifacts/release.backup` 또는 `artifacts/release.lock`을 남기면, 백업을 복구하거나 오래된 잠금을 제거하기 전에 활성 릴리스 프로세스가 없는지 확인하세요. 게시 없이 전체 파이프라인을 테스트하려면 검토 중인 브랜치에서 Actions → Manual Packaging → full_release를 사용하세요. WinGet 검증은 설치된 winget 클라이언트를 사용합니다. CI에서 사용할 수 없으면 validate-manifests를 로컬에서 실행하세요. 오래된 PowerShell 패키징 스크립트는 은퇴했습니다.
 
 테스트는 결정적 설정/i18n/셸 복구 로직을 다룹니다. 실제 Windows 동작에는 [docs/development/windows-reliability-audit.md](docs/development/windows-reliability-audit.md)의 수동 확인이 필요합니다. 설계 노트: [docs/development/windows-taskbar-model.md](docs/development/windows-taskbar-model.md).
 
@@ -194,7 +194,7 @@ cargo xtask target clean --dry-run
 | `opentaskbar-shell` | 작업 표시줄 저널, AppBar 예약, 플라이아웃 재배치, watchdog |
 | `opentaskbar-app` | DirectComposition 독 및 GPUI 설정 UI, 위젯 카탈로그, Win32 플랫폼 계층 |
 
-번들 리소스는 `resources/fonts/`, `resources/assets/`, `resources/themes/`에 있습니다. 루트에는 `packaging/msix/`, `tools/watchdog/`도 포함됩니다. 사용자 가이드는 `docs/guides/`, 엔지니어링 노트는 `docs/development/`에 있습니다. CI는 `.github/workflows/`에 있습니다. `ci.yml`(fmt, clippy, 테스트, 릴리스 빌드), `rust-ci.yml`(watchdog/x86 및 로케일 게이트), `release.yml`(SLSA 증명 패키징 및 선택적 VirusTotal 스캔)입니다.
+번들 리소스는 `resources/fonts/`, `resources/assets/`, `resources/themes/`에 있습니다. 루트에는 `packaging/msix/`, `tools/watchdog/`도 포함됩니다. 사용자 가이드는 `docs/guides/`, 엔지니어링 노트는 `docs/development/`에 있습니다. CI는 `.github/workflows/`에 있습니다. `ci.yml`(fmt, clippy, 테스트, 디버그 빌드, x86 검사, MSRV, 의존성 정책, 소스 및 로케일 게이트)과 `release.yml`(SLSA 증명 패키징 및 선택적 VirusTotal 스캔)입니다.
 
 ### 기능 플래그
 

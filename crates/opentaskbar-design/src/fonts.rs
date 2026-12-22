@@ -2,7 +2,7 @@
 //!
 //! By default the app asks Windows which font it uses for menus
 //! (`NONCLIENTMETRICSW.lfMenuFont`) and builds a DirectWrite family list with
-//! conservative fallbacks. The user can override that from Settings ΓåÆ Themes with
+//! conservative fallbacks. The user can override that from Settings -> Themes with
 //! any font installed on the system; the choice is persisted in `settings.json`.
 #![allow(clippy::ref_as_ptr)]
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]

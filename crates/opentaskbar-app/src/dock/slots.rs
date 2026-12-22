@@ -2538,7 +2538,9 @@ pub(crate) fn profile_peak_with_animations(
     animations: &opentaskbar_core::settings::IconAnimationSettings,
 ) -> f32 {
     match animations.magnify_size {
-        Some(percent) => ((percent - 100) as f32 / 100.0).clamp(0.0, MAX_FISHEYE_SCALE - 1.0),
+        Some(percent) => {
+            (percent.saturating_sub(100) as f32 / 100.0).clamp(0.0, MAX_FISHEYE_SCALE - 1.0)
+        }
         // The Low / Normal / Strong presets keep their original 1.5x ceiling.
         None => settings
             .fisheye_intensity

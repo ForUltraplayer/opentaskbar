@@ -951,9 +951,10 @@ impl DcompEngine {
             };
             dc.FillRoundedRectangle(&rr, &bg);
             dc.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+            let fallback_format = self.fallback_format.borrow().clone();
             dc.DrawText(
                 &wide,
-                &self.fallback_format,
+                &fallback_format,
                 &D2D_RECT_F {
                     left: 0.0,
                     top: 0.0,
@@ -975,10 +976,11 @@ impl DcompEngine {
         }
         let wide: Vec<u16> = text.encode_utf16().collect();
         // SAFETY: the factory and tooltip format are live COM objects owned by this engine.
+        let tooltip_format = self.tooltip_format.borrow().clone();
         let layout = unsafe {
             self.dwrite_factory.CreateTextLayout(
                 &wide,
-                &self.tooltip_format,
+                &tooltip_format,
                 TOOLTIP_MAX_W_DIPS - TOOLTIP_TEXT_PAD_DIPS * 2.0,
                 TOOLTIP_PROBE_H_DIPS,
             )

@@ -1304,7 +1304,7 @@ fn read_inner(
         let mut category: Category = unsafe { zeroed() };
         hr_ok(unsafe { get_category(destination.as_ptr(), index, 1, &mut category) })?;
 
-        let mut name_ptr: *mut u16 = null_mut();
+        let name_ptr: *mut u16;
         match category.category_type {
             1 => {
                 let kind = category.name_or_kind as i32;
@@ -1332,7 +1332,17 @@ fn read_inner(
                 }
             }
             0 | 2 => {
+                struct OwnedCoTaskMem(*mut u16);
+                impl Drop for OwnedCoTaskMem {
+                    fn drop(&mut self) {
+                        if !self.0.is_null() {
+                            // SAFETY: Shell allocated this string via CoTaskMemAlloc for category_type == 0.
+                            unsafe { CoTaskMemFree(self.0.cast()) };
+                        }
+                    }
+                }
                 name_ptr = category.name_or_kind as *mut u16;
+                let _name_guard = (category.category_type == 0).then_some(OwnedCoTaskMem(name_ptr));
                 let title = if category.category_type == 2 {
                     loc::t(loc::Key::Tasks).to_owned()
                 } else {
@@ -1373,10 +1383,6 @@ fn read_inner(
                 }
             }
             _ => {}
-        }
-
-        if category.category_type == 0 && !name_ptr.is_null() {
-            unsafe { CoTaskMemFree(name_ptr.cast()) };
         }
     }
 

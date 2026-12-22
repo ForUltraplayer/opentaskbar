@@ -67,7 +67,7 @@ jobs:
   # parallel jobs instead of three full compiles in one job. Build and tests
   # share one dependency cache entry (shared-key): dependency fingerprints
   # are identical between the dev and test profiles, so both restore the full
-  # dependency set from it (verified in warm-run logs: only the six workspace
+  # dependency set from it (verified in warm-run logs: only the workspace
   # crates recompile). Clippy keeps its own entry instead: clippy-driver
   # check artifacts have different fingerprints, and with a single shared
   # entry only the first finishing job's artifacts are saved, which left
@@ -115,7 +115,7 @@ jobs:
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
 
       - name: Clippy (warnings as errors)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Compiler cache statistics
         if: always() && github.event_name == 'workflow_dispatch' && inputs.compiler_cache
@@ -198,7 +198,7 @@ jobs:
 
       # Keep the normal executable link check; test harnesses are not equivalent.
       - name: Debug build
-        run: cargo build --workspace --timings
+        run: cargo build --locked --workspace --timings
 
       - name: Compiler cache statistics
         if: always() && github.event_name == 'workflow_dispatch' && inputs.compiler_cache
@@ -244,7 +244,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Check workspace for i686 target
-        run: cargo check --workspace --all-targets --target i686-pc-windows-msvc
+        run: cargo check --locked --workspace --all-targets --target i686-pc-windows-msvc
 
       # The MSIX store build compiles opentaskbar-app with the store feature;
       # type-check that feature set for i686 too, mirroring the release build.
@@ -280,7 +280,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Build with the declared MSRV
-        run: cargo +1.100 check --workspace --all-targets
+        run: cargo +1.100 check --locked --workspace --all-targets
 
   # cargo-deny only reads Cargo.lock/package metadata and fetches the
   # advisory database; it compiles nothing, so the cheaper/faster Linux

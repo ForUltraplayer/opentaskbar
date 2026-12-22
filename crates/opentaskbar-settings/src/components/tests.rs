@@ -1002,4 +1002,19 @@ fn forced_colors_project_onto_every_semantic_role() {
     assert_eq!(theme.accent_fg, 0x0000_00ff);
     assert_eq!(theme.destructive_fg, 0x0000_00ff);
     assert_eq!(theme.scrollbar_thumb, 0xffff_ffff);
+    // Every button variant must stay legible at rest and on hover in High Contrast.
+    for variant in [
+        super::ButtonVariant::Primary,
+        super::ButtonVariant::Secondary,
+        super::ButtonVariant::Danger,
+        super::ButtonVariant::DangerSubtle,
+        super::ButtonVariant::Warning,
+    ] {
+        let colors = super::button_colors(&theme, variant);
+        assert_ne!(colors.bg, colors.fg, "{variant:?} rest contrast collapsed");
+        assert_ne!(
+            colors.hover_bg, colors.fg,
+            "{variant:?} hover contrast collapsed"
+        );
+    }
 }

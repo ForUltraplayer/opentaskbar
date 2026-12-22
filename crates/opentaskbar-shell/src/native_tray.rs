@@ -388,10 +388,24 @@ pub fn primary_content(lease: &TaskbarLease, reveal: u32) -> Option<u32> {
 
     struct Content {
         primary: usize,
+        tray_rect: RECT,
         pid: u32,
         reveal: u32,
         visible: u32,
         xaml_host: bool,
+    }
+    fn rect_visible_in_tray(child: HWND, tray: &RECT) -> bool {
+        let mut rc = RECT::default();
+        // SAFETY: `child` is a validated child HWND from the synchronous enumeration.
+        if unsafe { GetWindowRect(child, &raw mut rc) } == 0 {
+            return false;
+        }
+        rc.right > rc.left
+            && rc.bottom > rc.top
+            && rc.right > tray.left
+            && rc.left < tray.right
+            && rc.bottom > tray.top
+            && rc.top < tray.bottom
     }
     unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
         // SAFETY: EnumChildWindows is synchronous and the caller owns Content.
@@ -411,7 +425,8 @@ pub fn primary_content(lease: &TaskbarLease, reveal: u32) -> Option<u32> {
                 if content.reveal & XAML_START_CONTENT != 0 && !visible {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
-                content.xaml_host |= IsWindowVisible(hwnd) != 0;
+                content.xaml_host |=
+                    IsWindowVisible(hwnd) != 0 && rect_visible_in_tray(hwnd, &content.tray_rect);
             }
         }
         if bit != 0 {
@@ -420,7 +435,7 @@ pub fn primary_content(lease: &TaskbarLease, reveal: u32) -> Option<u32> {
                 if content.reveal & bit != 0 && IsWindowVisible(hwnd) == 0 {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
-                if IsWindowVisible(hwnd) != 0 {
+                if IsWindowVisible(hwnd) != 0 && rect_visible_in_tray(hwnd, &content.tray_rect) {
                     content.visible |= bit;
                 }
             }
@@ -430,8 +445,14 @@ pub fn primary_content(lease: &TaskbarLease, reveal: u32) -> Option<u32> {
     if !lease.is_valid_primary() {
         return None;
     }
+    let mut tray_rect = RECT::default();
+    // SAFETY: the lease was just validated as the primary Explorer tray.
+    if unsafe { GetWindowRect(lease.hwnd as HWND, &raw mut tray_rect) } == 0 {
+        return None;
+    }
     let mut content = Content {
         primary: lease.hwnd,
+        tray_rect,
         pid: lease.pid,
         reveal,
         visible: 0,

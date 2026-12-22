@@ -1657,6 +1657,9 @@ impl DockState {
             )
         };
         self.hover_flyout_open = false;
+        // Restore all wake sources after the tray flyout nested loop overwrote
+        // TIMER_SCHEDULER with WakeBatch::only(WakeSource::Poll).
+        self.arm_wake_timer();
         for (path, pinned) in pin_changes {
             self.set_background_pin(&path, pinned);
         }

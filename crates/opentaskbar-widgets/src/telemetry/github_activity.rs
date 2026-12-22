@@ -626,7 +626,7 @@ fn request_github_json(path: &str, token: &str) -> Result<Value, GitHubFetchErro
 
 fn request_github_json_uncached(path: &str, token: &str) -> Result<Value, GitHubFetchError> {
     let authorization = format!("Bearer {token}");
-    let (status, body) = winhttp_get(
+    let (status, body) = super::http::winhttp_auth_get(
         GITHUB_API_HOST,
         path,
         &[

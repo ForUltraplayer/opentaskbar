@@ -1407,7 +1407,11 @@ pub fn monitor_for_point_px(x: i32, y: i32) -> MonitorInfo {
         .iter()
         .find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom)
         .cloned()
-        .unwrap_or_else(|| monitors.first().cloned().unwrap())
+        .or_else(|| monitors.into_iter().next())
+        .unwrap_or_else(|| {
+            let (w, h) = primary_screen_px();
+            monitor_from_raw(0, String::new(), (0, 0, w.max(1), h.max(1)), 96, true)
+        })
 }
 
 pub fn monitor_matches_target(monitor: &MonitorInfo, target: &str) -> bool {

@@ -145,7 +145,13 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
         success: rgba_u32_to_hsla(t.success),
         success_foreground: rgba_u32_to_hsla(t.success_fg),
         warning: rgba_u32_to_hsla(t.warning),
-        warning_foreground: rgba_u32_to_hsla(t.warning_fg),
+        // High Contrast maps warning_fg == warning (for Warning buttons over warning_soft);
+        // keep PlainUI's (warning, warning_foreground) pair legible against canvas_bg.
+        warning_foreground: rgba_u32_to_hsla(if t.warning == t.warning_fg {
+            t.canvas_bg
+        } else {
+            t.warning_fg
+        }),
         info: rgba_u32_to_hsla(t.accent),
         info_foreground: rgba_u32_to_hsla(t.accent_fg),
         disabled: rgba_u32_to_hsla(t.surface_muted),

@@ -679,6 +679,20 @@ fn no_overlap_max_scale_never_exceeds_configured() {
 }
 
 #[test]
+fn no_overlap_max_scale_handles_small_peaks_and_non_finite_values() {
+    // Regression test for #653: peaks in (1.0, 1.08) previously inverted
+    // clamp(1.08, configured_max) and panicked on hover.
+    for peak in [1.01_f32, 1.04, 1.07, 1.08] {
+        let result = compute_no_overlap_max_scale(45.0, 38.0, peak);
+        assert!(result.is_finite());
+        assert!((1.0..=peak).contains(&result));
+    }
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+        assert_eq!(compute_no_overlap_max_scale(45.0, 38.0, invalid), 1.0);
+    }
+}
+
+#[test]
 fn expansion_budget_is_continuous_under_overflow() {
     assert_eq!(free_expansion(100.0, 20.0, 0.0), 80.0);
     assert!((free_expansion(100.0, 20.0, 10.0) - 70.5).abs() < 0.001);

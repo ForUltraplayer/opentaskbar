@@ -168,9 +168,8 @@ pub(crate) fn acknowledge_update_startup() {
     unsafe {
         let handle = event as windows_sys::Win32::Foundation::HANDLE;
         let signalled = SetEvent(handle) != 0;
-        if signalled {
-            CloseHandle(handle);
-        } else {
+        CloseHandle(handle);
+        if !signalled {
             opentaskbar_core::log::warn("Could not acknowledge update startup.");
         }
     }
@@ -418,6 +417,12 @@ const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
 const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
 
+static WINDOW_MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn clear_window_move_pending() {
+    WINDOW_MOVE_PENDING.store(false, Ordering::Release);
+}
+
 unsafe extern "system" fn window_move_hook(
     _hook: HANDLE,
     _event: u32,
@@ -432,12 +437,23 @@ unsafe extern "system" fn window_move_hook(
     }
     // A fullscreen window can move between monitors without changing focus.
     post_fullscreen_recheck();
+    // Coalesce rapid move/resize bursts so each dock gets one message per drain.
+    if WINDOW_MOVE_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut delivered = false;
     DOCK_HWNDS.with(|list| {
         for &dock in list.borrow().iter() {
             // SAFETY: the posted message contains no borrowed pointers.
-            unsafe { PostMessageW(dock as HWND, WM_APP_WINDOW_MOVED, 0, 0) };
+            if unsafe { PostMessageW(dock as HWND, WM_APP_WINDOW_MOVED, 0, 0) } != 0 {
+                delivered = true;
+            }
         }
     });
+    if !delivered {
+        // Never leave the latch stuck when no dock received the message.
+        WINDOW_MOVE_PENDING.store(false, Ordering::Release);
+    }
 }
 
 fn install_window_move_hook() -> HANDLE {
@@ -2099,6 +2115,8 @@ pub unsafe extern "system" fn notification_alert_hook(
     if path.is_empty() {
         return;
     }
+    const MAX_NOTIFICATION_COUNTS: usize = 256;
+    const MAX_NOTIFICATION_ALERTS: usize = 64;
     if let Ok(mut counts) = NOTIFICATION_COUNTS.lock() {
         if let Some(entry) = counts
             .iter_mut()
@@ -2106,6 +2124,9 @@ pub unsafe extern "system" fn notification_alert_hook(
         {
             entry.1 = layout::notification_badge_count(entry.1, 1);
         } else {
+            if counts.len() >= MAX_NOTIFICATION_COUNTS {
+                counts.remove(0);
+            }
             counts.push((path.clone(), 1));
         }
     }
@@ -2118,6 +2139,9 @@ pub unsafe extern "system" fn notification_alert_hook(
         queue.push((path.clone(), hwnd as isize));
     }
     if let Ok(mut queue) = NOTIFICATION_ALERTS.lock() {
+        if queue.len() >= MAX_NOTIFICATION_ALERTS {
+            queue.remove(0);
+        }
         queue.push((path, hwnd as usize));
     }
     DOCK_HWNDS.with(|list| {
@@ -2871,13 +2895,23 @@ pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
                     // Re-seed the native-visibility cache from the now-visible
                     // HWND and reconcile, so a dock that must start hidden
                     // (auto-hide, fullscreen) hides again immediately.
-                    unsafe {
-                        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            hwnd,
-                            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
-                        );
-                    }
+                    // Evaluate fullscreen suppression before revealing the new
+                    // topmost HWND so a display-mode switch rebuild or startup
+                    // never flashes the dock over an active fullscreen game.
+                    state.refresh_fullscreen_state_now(Instant::now());
+                    state.evaluate_auto_hide();
                     state.invalidate_native_visibility();
+                    if state.desired_native_visibility()
+                        != super::autohide::NativeDockVisibility::Hidden
+                    {
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                                hwnd,
+                                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                            );
+                        }
+                        state.invalidate_native_visibility();
+                    }
                     state.sync_window_input_and_visibility();
                     // Modern Explorer desktop drags use OLE IDataObject instead of
                     // WM_DROPFILES. Keep legacy DragAcceptFiles only as fallback.
@@ -3093,6 +3127,20 @@ pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
         if created.is_empty() {
             prepare_shutdown(ShutdownReason::DockInitializationFailed);
             opentaskbar_core::log::error("No dock windows could be created.");
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            end_replacement_for_shutdown();
+            settings_ui::close_spawned_settings_windows();
+            stop_shutdown_monitors();
+            DOCK_HWNDS.with(|list| list.borrow_mut().clear());
+            ACTIVE_DOCK_HWNDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            if let Ok(mut anchors) = SHELL_BUTTON_ANCHORS.lock() {
+                anchors.clear();
+            }
+            super::genie::restore_show_desktop_on_exit();
+            LIFECYCLE.terminate();
             break;
         }
         if !main_created {

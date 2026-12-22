@@ -304,7 +304,9 @@ impl UiTheme {
         self.sidebar_bg = background;
         self.surface = background;
         self.surface_muted = background;
-        self.surface_hover = foreground;
+        // Buttons keep their foreground ink on hover, so forced-colors hover
+        // fills stay on the background role instead of collapsing to 1:1.
+        self.surface_hover = background;
         self.popover_bg = background;
         self.border = foreground;
         self.separator = foreground;
@@ -322,13 +324,13 @@ impl UiTheme {
         self.switch_thumb = background;
         self.destructive = foreground;
         self.destructive_soft = background;
-        self.destructive_hover = foreground;
+        self.destructive_hover = background;
         self.destructive_fg = background;
         self.destructive_hover_solid = foreground;
         self.warning = foreground;
         self.warning_soft = background;
-        self.warning_hover = foreground;
-        self.warning_fg = background;
+        self.warning_hover = background;
+        self.warning_fg = foreground;
         self.success = foreground;
         self.success_fg = background;
         self.scrollbar_thumb = foreground;

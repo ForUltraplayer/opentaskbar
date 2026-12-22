@@ -440,7 +440,7 @@ pub(crate) fn refresh_twitch_with_spawner<S>(
                 ("Accept", "application/json"),
             ];
             let (parsed, retry_after) = fetch_twitch_statuses_with(&requested, || {
-                winhttp_json(
+                super::http::winhttp_auth_json(
                     "POST",
                     TWITCH_GQL_HOST,
                     TWITCH_GQL_PATH,

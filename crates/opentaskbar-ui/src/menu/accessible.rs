@@ -365,6 +365,9 @@ impl AccessibleRows {
         // pooled. Nothing is created or destroyed here, so a saturated pool
         // still sees the complete visible set before anything can be evicted.
         for_each_visible_row(entries, row_rects, geometry, |_, key, entry, rect| {
+            if matches!(entry, MenuEntry::Separator) {
+                return;
+            }
             if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
                 item.wanted = true;
                 item.update(
@@ -379,7 +382,10 @@ impl AccessibleRows {
         // item. `wanted` is now complete, so `reserve` evicts genuinely
         // off-screen rows and never a row that is on screen.
         for_each_visible_row(entries, row_rects, geometry, |_, key, entry, rect| {
-            if self.items.iter().any(|item| item.key == key) || !self.reserve() {
+            if matches!(entry, MenuEntry::Separator)
+                || self.items.iter().any(|item| item.key == key)
+                || !self.reserve()
+            {
                 return;
             }
             self.last_token += 1;
