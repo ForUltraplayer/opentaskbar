@@ -409,7 +409,9 @@ fn disabled_hint_shell(
         .flex_col()
         .gap(px(4.0))
         .max_w(px(280.0))
-        .text_size(px(fonts::scaled_size(11.5)))
+        .text_size(px(fonts::scaled_role_size(
+            opentaskbar_design::tokens::TypeRole::Caption,
+        )))
         .text_color(rgba(theme.text_primary))
         .children(reasons.0.into_iter().map(|reason| div().child(reason)));
     let mut badge = div().relative().flex_shrink_0();
@@ -622,7 +624,9 @@ where
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_size(px(fonts::scaled_size(11.5)))
+                .text_size(px(fonts::scaled_role_size(
+                    opentaskbar_design::tokens::TypeRole::Caption,
+                )))
                 .text_color(rgba(theme.text_primary))
                 .child(label.clone()),
         );

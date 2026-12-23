@@ -2813,7 +2813,9 @@ impl SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Caption,
+                        )))
                         .text_color(rgba(t.text_secondary))
                         .child(placeholder),
                 )
@@ -2830,7 +2832,7 @@ impl SettingsView {
                 raw_id,
                 self.social_id_selections.get(wid).cloned().unwrap_or(0..0),
                 focused,
-                fonts::scaled_size(12.0),
+                fonts::scaled_role_size(opentaskbar_design::tokens::TypeRole::Caption),
                 t.text_primary,
                 t.accent_soft,
             ))

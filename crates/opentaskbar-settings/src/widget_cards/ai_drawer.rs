@@ -644,7 +644,9 @@ impl SettingsView {
                             } else {
                                 t.destructive_soft
                             }))
-                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::StatusText,
+                            )))
                             .text_color(rgba(if *ok { t.accent } else { t.destructive }))
                             .child(msg.clone()),
                     )
