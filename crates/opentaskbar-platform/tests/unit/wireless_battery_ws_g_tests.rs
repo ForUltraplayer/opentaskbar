@@ -1216,7 +1216,7 @@ fn hid_container_metadata_resolves_sibling_mouse_usage_for_ble_device() {
 #[test]
 fn vendor_ids_without_protocol_evidence_are_never_queried() {
     // Each held ID sits next to a listed sibling, which has to stay supported.
-    for (held, listed) in [(0x185C, 0x185A), (0x1874, 0x185E), (0x1890, 0x1838)] {
+    for (held, listed) in [(0x185C, 0x185A), (0x1874, 0x185E)] {
         assert_eq!(ss_protocol_for_pid(held), None, "{held:04X}");
         assert_eq!(ss_protocol_for_pid(listed), Some(SsProtocol::Mouse));
     }
@@ -1232,6 +1232,48 @@ fn vendor_ids_without_protocol_evidence_are_never_queried() {
     assert!(audeze_audio_profile(0x3329, 0x4BA9).is_some());
     assert!(!is_razer_audio_pid(0x101E));
     assert!(is_razer_audio_pid(0x101B));
+}
+
+#[test]
+fn steelseries_second_generation_mouse_reports_percent() {
+    let device = |pid| HidDevice {
+        path: format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_03#1"),
+        vid: 0x1038,
+        pid,
+        usage_page: 0xFFC0,
+        usage: 1,
+        input_len: 65,
+        output_len: 65,
+        feature_len: 513,
+        product: String::new(),
+        serial: String::new(),
+        container: String::new(),
+        battery_caps: Vec::new(),
+    };
+    let protocol = SsProtocol::MouseDirectRx;
+    assert_eq!(ss_collection_match(&device(0x1890)), Ok(protocol));
+    assert_eq!(ss_build_request(protocol, 65, false)[..3], [0, 0xD2, 0]);
+
+    let read = |payload: [u8; 4]| {
+        let mut raw = [0u8; 65];
+        raw[1..5].copy_from_slice(&payload);
+        ss_parse(protocol, &raw).map(|p| ((p.level * 100.0).round() as i32, p.charging))
+    };
+    assert_eq!(read([0xD2, 0, 0x61, 0]), Some((97, false)));
+    assert_eq!(read([0xD2, 0, 0x02, 0]), Some((2, false)));
+    assert_eq!(read([0xD2, 1, 0x32, 0]), Some((50, true)));
+    assert_eq!(read([0xD2, 2, 0x64, 0]), Some((100, true)));
+    // No level yet, asleep, unknown state, the cable's echo and an impossible level.
+    for bad in [
+        [0xD2, 0, 0xFF, 0],
+        [0x40, 0xFF, 0, 0],
+        [0xD2, 3, 0x32, 0],
+        [0x92, 1, 0x32, 0],
+        [0xD2, 0, 0, 0],
+        [0xD2, 0, 101, 0],
+    ] {
+        assert_eq!(read(bad), None);
+    }
 }
 
 #[test]

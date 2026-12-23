@@ -7,9 +7,15 @@
 //! - `1915:0723`, `0727` and `0728` (`FF0A:0001`, 65/65, iface 3): `41 00 81 01`, checksum
 //!   `A1 - sum`. Captured on `0723` and `0728`. The vendor web driver sends it to `0727` and
 //!   reads the level and charging bytes used here.
-//! - `17EF:61AF` and `248A:5B2F` (`FF00:0001`, 33-byte feature `0C`). Captured on both.
+//! - `1915:0725`, `0734`, `0805` and `0746` (same collection and request). Each vendor's web
+//!   driver names them. The reply length selects the layout: `8C`/`8E` for the first protocol
+//!   version, `98`/`99` for the second. `0746` was read on hardware.
+//! - `1915:080C`, a mouse on its cable: `01 00 81 01`, second layout, from the vendor driver.
+//! - `17EF:61AF`, `248A:5B2F` and its cable `5B2E` (`FF00:0001`, 33-byte feature `0C`). Captured
+//!   on all three.
 //! - `32C2:0027` (`FF0F:0001`, 32/16): `0E 20`. Captured.
-//! - `391D:1A01` (`FF01:0010`, 65/65, iface 2): `55 30`. Captured.
+//! - `391D:1A01`, `1A03` and `1A16` (`FF01:0010`, 65/65, iface 2): `55 30`. Captured on the first
+//!   two. The vendor client sends the same request to all three.
 //! - `0BDA:4762` (`FF01:0001`, 65-byte feature `12`, payload inverted). Captured on the G3.
 
 use std::collections::HashSet;
@@ -22,11 +28,14 @@ use crate::wireless_battery::vendors::*;
 
 static STATUS_SEQ: AtomicU8 = AtomicU8::new(1);
 
-const NORDIC_PIDS: &[u16] = &[0x0723, 0x0727, 0x0728];
+const NORDIC_PIDS: &[u16] = &[0x0723, 0x0725, 0x0727, 0x0728, 0x0734, 0x0746, 0x0805];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusProtocol {
+    /// Receiver that forwards the request to its mouse.
     Nordic,
+    /// The mouse itself, on its cable.
+    NordicCable,
     /// Feature `0C` answered by a plain read.
     LenovoFeature,
     /// Feature `0C` answered after a request whose sequence is echoed.
@@ -49,14 +58,17 @@ pub fn match_status_mouse(d: &HidDevice) -> Option<StatusProtocol> {
         (0x1915, pid) if NORDIC_PIDS.contains(&pid) && shape == (0xFF0A, 1, 65, 65, 0) && mi(3) => {
             Some(StatusProtocol::Nordic)
         }
+        (0x1915, 0x080C) if shape == (0xFF0A, 1, 65, 65, 0) && mi(3) => {
+            Some(StatusProtocol::NordicCable)
+        }
         (0x17EF, 0x61AF) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
             Some(StatusProtocol::LenovoFeature)
         }
-        (0x248A, 0x5B2F) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
+        (0x248A, 0x5B2E | 0x5B2F) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
             Some(StatusProtocol::DeluxFeature)
         }
         (0x32C2, 0x0027) if shape == (0xFF0F, 1, 32, 16, 0) && mi(2) => Some(StatusProtocol::Flare),
-        (0x391D, 0x1A01) if shape == (0xFF01, 0x10, 65, 65, 0) && mi(2) => {
+        (0x391D, 0x1A01 | 0x1A03 | 0x1A16) if shape == (0xFF01, 0x10, 65, 65, 0) && mi(2) => {
             Some(StatusProtocol::Dragonfly3)
         }
         // The vendor ID belongs to a chip maker, so the product string has to match as well.
@@ -78,29 +90,37 @@ pub fn is_status_mouse_collection(device: &HidDevice) -> bool {
     match_status_mouse(device).is_some()
 }
 
-fn percent(level: u8, charging: bool) -> Option<(u8, bool)> {
+/// Percentage and charging flag of one checked reply.
+type Power = Option<(u8, bool)>;
+
+fn percent(level: u8, charging: bool) -> Power {
     (1..=100).contains(&level).then_some((level, charging))
 }
 
-/// Report-id byte plus a 64-byte payload asking the mouse behind the receiver for its status.
-pub fn build_nordic_status_request() -> [u8; 65] {
+/// First payload byte of a status exchange with the mouse behind a receiver.
+const NORDIC_VIA_RECEIVER: u8 = 0x41;
+/// First payload byte of a status exchange with the connected device itself.
+const NORDIC_DIRECT: u8 = 0x01;
+
+/// Report-id byte plus a 64-byte payload asking for the mouse status.
+pub fn build_nordic_status_request(route: u8) -> [u8; 65] {
     let mut req = [0u8; 65];
-    req[1..5].copy_from_slice(&[0x41, 0x00, 0x81, 0x01]);
+    req[1..5].copy_from_slice(&[route, 0x00, 0x81, 0x01]);
     req[64] = 0xA1u8.wrapping_sub(sum8(&req[1..64]));
     req
 }
 
-pub fn parse_nordic_status(raw: &[u8]) -> Option<(u8, bool)> {
+pub fn parse_nordic_status(raw: &[u8], route: u8) -> Option<(u8, bool)> {
     let p = raw.strip_prefix(&[0])?;
-    if p.len() != 64
-        || p[..2] != [0x41, 0x00]
-        || !matches!(p[2], 0x8C | 0x8E)
-        || p[3] != 1
-        || sum8(p) != 0xA1
-    {
+    if p.len() != 64 || p[..2] != [route, 0x00] || p[3] != 1 || sum8(p) != 0xA1 {
         return None;
     }
-    percent(p[6], p[5] == 1)
+    // The reply length tells the two protocol versions apart. A sleeping mouse sends a shorter one.
+    match p[2] {
+        0x8C | 0x8E => percent(p[6], p[5] == 1),
+        0x98 | 0x99 => percent(p[11], p[10] == 1),
+        _ => None,
+    }
 }
 
 /// Lenovo frames carry a five-character model (`M6030`) at byte 7.
@@ -135,7 +155,8 @@ pub fn parse_delux_feature(raw: &[u8], seq: u8) -> Option<(u8, bool)> {
     } else {
         return None;
     };
-    if link == 0 || state > 2 {
+    // While charging the firmware answers a full level at once, whatever the real one is.
+    if link == 0 || state > 2 || (state == 1 && level == 100) {
         return None;
     }
     percent(level, state != 0)
@@ -150,7 +171,13 @@ pub fn parse_flare_status(raw: &[u8]) -> Option<(u8, bool)> {
 
 pub fn parse_dragonfly3_status(raw: &[u8]) -> Option<(u8, bool)> {
     let p = raw.strip_prefix(&[0])?;
-    if p.len() < 10 || p[..5] != [0xAA, 0x30, 0x00, 0x00, 0x0A] || p[9] > 1 {
+    // Bytes 2 and 3 repeat the request.
+    if p.len() < 10
+        || p[..2] != [0xAA, 0x30]
+        || !matches!(p[2..4], [0, 0] | [0xA5, 0x2E])
+        || p[4] != 0x0A
+        || p[9] > 1
+    {
         return None;
     }
     percent(p[8], p[9] == 1)
@@ -181,7 +208,7 @@ fn read_status(
     budget: &Budget,
     cancel: &AtomicBool,
 ) -> Option<(u8, bool)> {
-    let exchange = |request: &[u8], parse: fn(&[u8]) -> Option<(u8, bool)>| {
+    let exchange = |request: &[u8], parse: &dyn Fn(&[u8]) -> Power| {
         let session = HidSession::open(&device.path, false)?;
         let mut buf = vec![0u8; usize::from(device.input_len)];
         let n = session.transact(
@@ -194,16 +221,25 @@ fn read_status(
         parse(&buf[..n])
     };
     match protocol {
-        StatusProtocol::Nordic => exchange(&build_nordic_status_request(), parse_nordic_status),
+        StatusProtocol::Nordic | StatusProtocol::NordicCable => {
+            let route = if protocol == StatusProtocol::Nordic {
+                NORDIC_VIA_RECEIVER
+            } else {
+                NORDIC_DIRECT
+            };
+            exchange(&build_nordic_status_request(route), &|raw| {
+                parse_nordic_status(raw, route)
+            })
+        }
         StatusProtocol::Flare => {
             let mut req = [0u8; 16];
             req[..2].copy_from_slice(&[0x0E, 0x20]);
-            exchange(&req, parse_flare_status)
+            exchange(&req, &parse_flare_status)
         }
         StatusProtocol::Dragonfly3 => {
             let mut req = [0u8; 65];
             req[1..3].copy_from_slice(&[0x55, 0x30]);
-            exchange(&req, parse_dragonfly3_status)
+            exchange(&req, &parse_dragonfly3_status)
         }
         StatusProtocol::LenovoFeature => {
             let session = HidSession::open(&device.path, true)?;
@@ -214,20 +250,23 @@ fn read_status(
         }
         StatusProtocol::DeluxFeature => {
             let session = HidSession::open(&device.path, true)?;
-            let seq = STATUS_SEQ.fetch_add(1, Ordering::Relaxed);
-            session
-                .set_feature(&build_delux_feature_request(seq))
-                .then_some(())?;
-            for _ in 0..3 {
-                if !sleep_capped(20, budget, cancel) {
-                    break;
-                }
-                let mut buf = [0u8; 33];
-                buf[0] = 0x0C;
-                if session.get_feature(&mut buf)
-                    && let Some(value) = parse_delux_feature(&buf, seq)
-                {
-                    return Some(value);
+            // The first request after a pause is often answered with an empty frame.
+            for _ in 0..2 {
+                let seq = STATUS_SEQ.fetch_add(1, Ordering::Relaxed);
+                session
+                    .set_feature(&build_delux_feature_request(seq))
+                    .then_some(())?;
+                for _ in 0..3 {
+                    if !sleep_capped(20, budget, cancel) {
+                        return None;
+                    }
+                    let mut buf = [0u8; 33];
+                    buf[0] = 0x0C;
+                    if session.get_feature(&mut buf)
+                        && let Some(value) = parse_delux_feature(&buf, seq)
+                    {
+                        return Some(value);
+                    }
                 }
             }
             None
@@ -251,10 +290,14 @@ fn read_status(
 fn default_name(device: &HidDevice) -> &'static str {
     match (device.vid, device.pid) {
         (0x1915, 0x0723) => "Darmoshark M3 Wireless",
+        (0x1915, 0x0725 | 0x0734 | 0x0805) => "Darmoshark Wireless Mouse",
         (0x1915, 0x0727 | 0x0728) => "WAIZOWL OGM Wireless",
+        (0x1915, 0x0746 | 0x080C) => "Orbital Pathfinder",
         (0x17EF, 0x61AF) => "Legion M6X Wireless",
         (0x248A, _) => "Delux M800 Pro",
         (0x391D, 0x1A01) => "VGN Dragonfly 3 SE",
+        (0x391D, 0x1A03) => "VGN Dragonfly 3 Pro",
+        (0x391D, 0x1A16) => "VGN Dragonfly F1 V2 SE",
         _ => "2.4G Wireless Mouse",
     }
 }
@@ -305,7 +348,7 @@ pub fn format_diagnostics(device: &HidDevice, probe: &mut dyn FnMut(&str, Result
         probe(
             "StatusMouse",
             Ok(match protocol {
-                StatusProtocol::Nordic => "nordic_ff0a",
+                StatusProtocol::Nordic | StatusProtocol::NordicCable => "nordic_ff0a",
                 StatusProtocol::LenovoFeature | StatusProtocol::DeluxFeature => "feature_0c",
                 StatusProtocol::Flare => "flare_ff0f",
                 StatusProtocol::Dragonfly3 => "dragonfly3",
@@ -345,34 +388,26 @@ mod tests {
                 Some(StatusProtocol::Nordic)
             );
         }
+        assert_eq!(
+            match_status_mouse(&device((0x1915, 0x080C), 3, nordic)),
+            Some(StatusProtocol::NordicCable)
+        );
         // Same collection as a listed device, but no protocol evidence: never queried.
         let feature = (0xFF00, 1, 0, 0, 33);
-        for pid in [
-            0x0725, 0x0734, 0x0746, 0x074E, 0x0805, 0x080C, 0x0810, 0x3301,
-        ] {
+        for pid in [0x074E, 0x0810, 0x3301] {
             assert_eq!(match_status_mouse(&device((0x1915, pid), 3, nordic)), None);
         }
-        for (listed, held) in [
-            (
-                device((0x17EF, 0x61AF), 1, feature),
-                device((0x17EF, 0x61B7), 1, feature),
-            ),
-            (
-                device((0x248A, 0x5B2F), 1, feature),
-                device((0x248A, 0x5B2E), 1, feature),
-            ),
-        ] {
-            assert!(is_status_mouse_collection(&listed));
-            assert!(!is_status_mouse_collection(&held));
+        for id in [(0x17EF, 0x61AF), (0x248A, 0x5B2F), (0x248A, 0x5B2E)] {
+            assert!(is_status_mouse_collection(&device(id, 1, feature)));
         }
-        let dragonfly = (0xFF01, 0x10, 65, 65, 0);
-        assert!(is_status_mouse_collection(&device(
-            (0x391D, 0x1A01),
-            2,
-            dragonfly
+        assert!(!is_status_mouse_collection(&device(
+            (0x17EF, 0x61B7),
+            1,
+            feature
         )));
-        for pid in [0x1A03, 0x1A16] {
-            assert!(!is_status_mouse_collection(&device(
+        let dragonfly = (0xFF01, 0x10, 65, 65, 0);
+        for pid in [0x1A01, 0x1A03, 0x1A16] {
+            assert!(is_status_mouse_collection(&device(
                 (0x391D, pid),
                 2,
                 dragonfly
@@ -400,7 +435,8 @@ mod tests {
 
     #[test]
     fn nordic_captures() {
-        let req = build_nordic_status_request();
+        let parse = |raw: &[u8]| parse_nordic_status(raw, NORDIC_VIA_RECEIVER);
+        let req = build_nordic_status_request(NORDIC_VIA_RECEIVER);
         assert_eq!(req[..5], [0, 0x41, 0, 0x81, 1]);
         assert_eq!(sum8(&req), 0xA1);
         // Darmoshark M3 Pro Max, 80%.
@@ -409,19 +445,50 @@ mod tests {
             0x41, 0x00, 0x8E, 0x01, 0, 0, 0x50, 0, 1, 3, 3, 0, 0, 1, 0xFF, 0x20, 3,
         ]);
         r[64] = 0x57;
-        assert_eq!(parse_nordic_status(&r), Some((80, false)));
+        assert_eq!(parse(&r), Some((80, false)));
         // The receiver's own reply and a damaged frame are not mouse levels.
         for (at, value) in [(1, 0x01), (3, 0x81), (7, 0x51)] {
             let mut bad = r;
             bad[at] = value;
-            assert_eq!(parse_nordic_status(&bad), None);
+            assert_eq!(parse(&bad), None);
         }
-        assert_eq!(parse_nordic_status(&r[1..]), None);
+        assert_eq!(parse(&r[1..]), None);
         // WAIZOWL OGM V2 GV, 71%.
         let mut r = [0u8; 65];
         r[1..12].copy_from_slice(&[0x41, 0, 0x8C, 1, 0, 0, 0x47, 0, 3, 2, 6]);
         r[64] = 0xA1u8.wrapping_sub(sum8(&r));
-        assert_eq!(parse_nordic_status(&r), Some((71, false)));
+        assert_eq!(parse(&r), Some((71, false)));
+        // Orbital Pathfinder V1, 63%.
+        let mut r = [0u8; 65];
+        r[1..12].copy_from_slice(&[0x41, 0, 0x8E, 1, 0, 0, 0x3F, 0, 0, 3, 6]);
+        r[64] = 0xA1u8.wrapping_sub(sum8(&r));
+        assert_eq!(parse(&r), Some((63, false)));
+    }
+
+    #[test]
+    fn nordic_second_layout() {
+        let direct = |raw: &[u8]| parse_nordic_status(raw, NORDIC_DIRECT);
+        let req = build_nordic_status_request(NORDIC_DIRECT);
+        assert_eq!((req[1], req[64]), (0x01, 0x1E));
+        // Darmoshark M5 V2 capture, 72%.
+        let mut r = [0u8; 65];
+        r[1..29].copy_from_slice(&[
+            0x01, 0x00, 0x99, 0x01, 0x01, 0x06, 0x15, 0x19, 0x08, 0x08, 0x00, 0x48, 0x00, 0x01,
+            0xEE, 0x02, 0xEE, 0x02, 0x05, 0x00, 0x06, 0x03, 0xFF, 0x02, 0x05, 0x05, 0x02, 0x06,
+        ]);
+        r[64] = 0x77;
+        assert_eq!(direct(&r), Some((72, false)));
+        // A receiver's own handshake is not the level of a mouse behind it.
+        assert_eq!(parse_nordic_status(&r, NORDIC_VIA_RECEIVER), None);
+        (r[11], r[64]) = (1, 0x76);
+        assert_eq!(direct(&r), Some((72, true)));
+        // The same receiver while the mouse sleeps.
+        let mut r = [0u8; 65];
+        r[1..12].copy_from_slice(&[
+            0x01, 0x00, 0x87, 0x03, 0x00, 0x06, 0x15, 0x19, 0x08, 0x08, 0x00,
+        ]);
+        r[64] = 0xA1u8.wrapping_sub(sum8(&r));
+        assert_eq!(direct(&r), None);
     }
 
     #[test]
@@ -451,6 +518,8 @@ mod tests {
             parse_delux_feature(&frame(0x1F, 2, 0x64), 0x1F),
             Some((100, true))
         );
+        // A full level that appears as soon as the cable is plugged in is not a reading.
+        assert_eq!(parse_delux_feature(&frame(0x1F, 1, 0x64), 0x1F), None);
         assert_eq!(parse_delux_feature(&frame(0x41, 0, 0x5E), 0x42), None);
         // The Delux offsets would misread a frame without its model tag.
         assert_eq!(parse_delux_feature(&m6x, 1), None);
@@ -460,6 +529,17 @@ mod tests {
         shifted[8..12].copy_from_slice(b"M800");
         shifted[18..].copy_from_slice(&[55, 1]);
         assert_eq!(parse_delux_feature(&shifted, 7), Some((55, true)));
+        // M800 on its receiver, 40%, then M802 on the cable with its false full level.
+        let receiver = [
+            0x0C, 0x01, 0x20, 0x00, 0x02, 0x01, 0x10, 0x00, 0x4D, 0x38, 0x30, 0x30, 0x29, 0x01,
+            0x00, 0x25, 0x25, 0xFF, 0x28, 0x00,
+        ];
+        assert_eq!(parse_delux_feature(&receiver, 2), Some((40, false)));
+        let cable = [
+            0x0C, 0x01, 0x20, 0x00, 0x01, 0x01, 0x10, 0x00, 0x4D, 0x38, 0x30, 0x32, 0x25, 0x01,
+            0x00, 0x70, 0x15, 0xFF, 0x64, 0x01,
+        ];
+        assert_eq!(parse_delux_feature(&cable, 1), None);
     }
 
     #[test]
@@ -475,6 +555,9 @@ mod tests {
         let mut r = [0u8; 65];
         r[1..11].copy_from_slice(&[0xAA, 0x30, 0, 0, 0x0A, 0, 0, 0, 0x61, 0]);
         assert_eq!(parse_dragonfly3_status(&r), Some((97, false)));
+        // Dragonfly 3 Pro, 74%.
+        r[1..11].copy_from_slice(&[0xAA, 0x30, 0xA5, 0x2E, 0x0A, 0, 0, 0, 0x4A, 0]);
+        assert_eq!(parse_dragonfly3_status(&r), Some((74, false)));
         r[1] = 0x55;
         assert_eq!(parse_dragonfly3_status(&r), None);
     }

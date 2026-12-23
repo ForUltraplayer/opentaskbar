@@ -5,7 +5,7 @@ use crate::wireless_vendors_ext::compx_default_model_name;
 mod catalog;
 mod feature00;
 use Profile::{
-    A0, A5, A83, C17, Dw, EG4, Ec, G83, GWnew, GWold, HX, JM, Lamzu, Mad, NK, Nano, Press,
+    A0, A5, A83, Ahub, C17, Dw, EG4, Ec, G83, GWnew, GWold, HX, JM, Lamzu, Mad, NK, Nano, Press,
     SplitPct, SplitTen, Star, Ultimate, Ulx, We60, We61, Zero,
 };
 use Transport::{Cable, Unknown};
@@ -29,6 +29,8 @@ pub(super) enum Profile {
     Zero,
     Ultimate,
     Press,
+    /// Receiver that reports the link, the sleep state and the level separately.
+    Ahub,
     A0,
     C17,
     JM,
@@ -69,6 +71,7 @@ impl Profile {
             Ultimate => "Ultimate",
             A0 => "A0",
             Press => "Press",
+            Ahub => "AHUB",
             GWnew => "GWnew",
             GWold => "GWold",
             HX => "HX",
@@ -114,7 +117,7 @@ fn shape(d: &HidDevice, p: Profile, t: Transport) -> bool {
         NK | Zero => (page, u, i, o) == (0xff05, 1, 64, 64),
         Ultimate => (page, u, i, o) == (if t == Cable { 0xffb2 } else { 0xffb3 }, 1, 64, 64),
         Press => (page, u, i, o) == (0xffb2, 1, 64, 64),
-        A0 => (page, u, i, o) == (0xffa0, 2, 64, 64),
+        A0 | Ahub => (page, u, i, o) == (0xffa0, 2, 64, 64),
         SplitPct | SplitTen => (page, u, i, o, f) == (0xff02, 2, 0, 0, 17),
         C17 | JM => {
             (page, u, i, o) == (0xff02, 2, 17, 17)
@@ -483,7 +486,7 @@ impl Window<'_> {
         let out = output.as_ref().unwrap_or(&s);
         self.left()?;
         match p {
-            NK | Zero | Ultimate | Press | A0 => nearlink::read(self, &s, p, t),
+            NK | Zero | Ultimate | Press | Ahub | A0 => nearlink::read(self, &s, p, t),
             C17 | JM => {
                 if key(d) == 0x260D_1175 {
                     let mut identify = [0; 17];

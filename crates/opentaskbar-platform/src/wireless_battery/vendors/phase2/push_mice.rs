@@ -19,9 +19,11 @@ use crate::wireless_battery::vendors::phase2::remaining_budget_ms;
 use crate::wireless_battery::vendors::*;
 
 const XENTA_VID: u16 = 0x1D57;
-const XENTA_PIDS: &[u16] = &[0xFA60, 0xFA65];
+const XENTA_PIDS: &[u16] = &[0xFA2A, 0xFA60, 0xFA65];
 const RAPOO_PIDS: &[u16] = &[0x1414, 0x1417, 0x4614, 0x4617];
-const RAPOO_LEGACY_PIDS: &[u16] = &[0x1215, 0x1233, 0x185A, 0x4415, 0x4433];
+const RAPOO_LEGACY_PIDS: &[u16] = &[
+    0x1205, 0x1211, 0x1215, 0x1233, 0x1235, 0x1244, 0x185A, 0x1870, 0x4415, 0x4433,
+];
 
 const LEVEL_TTL: Duration = Duration::from_mins(30);
 /// A handle that stays silent this long is reopened, in case its device was replugged.
@@ -282,23 +284,29 @@ mod tests {
             (0x1907, 19, None),
             // Same collection, but no pushed battery frame is known for these.
             (0x1235, 19, None),
-            (0x1244, 7, None),
-            (0x1205, 7, None),
-            (0x1211, 7, None),
-            (0x1235, 7, None),
+            (0x1244, 10, None),
             (0x184B, 7, None),
-            (0x1870, 7, None),
         ] {
             assert_eq!(
                 match_push_mouse(&device(0x24AE, pid, 0xFF00, 2, len)),
                 expected
             );
         }
+        for &pid in RAPOO_LEGACY_PIDS {
+            assert_eq!(
+                match_push_mouse(&device(0x24AE, pid, 0xFF00, 2, 7)),
+                Some(PushProtocol::RapooLegacy)
+            );
+        }
         for pid in [
-            0x203E, 0x2112, 0x2120, 0x2125, 0x3006, 0xFA2A, 0xFA55, 0xFA61, 0xFA93,
+            0x203E, 0x2112, 0x2120, 0x2125, 0x3006, 0xFA55, 0xFA61, 0xFA93,
         ] {
             assert_eq!(match_push_mouse(&device(0x1D57, pid, 0x000A, 0, 5)), None);
         }
+        assert_eq!(
+            match_push_mouse(&device(0x1D57, 0xFA2A, 0x000A, 0, 5)),
+            Some(PushProtocol::Xenta)
+        );
         let mut xenta = device(0x1D57, 0xFA60, 0x000A, 0, 5);
         assert_eq!(match_push_mouse(&xenta), Some(PushProtocol::Xenta));
         xenta.product = "Wireless Keyboard".into();
@@ -337,6 +345,15 @@ mod tests {
         let legacy = |state, level| [0xBB, 0xB0, 0x71, 0x84, 0x03, state, level];
         assert_eq!(parse_rapoo_legacy(&legacy(1, 0x41)), Some((65, false)));
         assert_eq!(parse_rapoo_legacy(&legacy(2, 0x5F)), Some((95, true)));
+        // VT9 Pro, VT9 Pro 4K, VT1 Pro Max on the shared receiver, and MT760.
+        for (frame, level) in [
+            ([0xBB, 0xB0, 0x51, 0x20, 0x03, 0x01, 0x62], 98),
+            ([0xBB, 0xB0, 0x51, 0x20, 0x03, 0x01, 0x26], 38),
+            ([0xBB, 0xB0, 0x71, 0x60, 0x09, 0x01, 0x09], 9),
+            ([0xBB, 0xB0, 0x01, 0x40, 0x06, 0x01, 0x55], 85),
+        ] {
+            assert_eq!(parse_rapoo_legacy(&frame), Some((level, false)));
+        }
         assert_eq!(parse_rapoo_legacy(&legacy(2, 0x7F)), None);
         assert_eq!(parse_rapoo_legacy(&legacy(0, 0x41)), None);
         assert_eq!(
@@ -358,6 +375,10 @@ mod tests {
         assert_eq!(
             parse_xenta(&[0x03, 0x55, 0x40, 0x03, 0x05]),
             Some((5, true))
+        );
+        assert_eq!(
+            parse_xenta(&[0x03, 0x2A, 0x40, 0x03, 0x5C]),
+            Some((92, true))
         );
         for bad in [
             // Not a battery event, unknown state, tenths or percent, constant model, short.
