@@ -256,6 +256,29 @@ fn keyboard_navigation_scrolls_catalog_rows_past_group_members(cx: &mut TestAppC
         first.top() >= viewport.top() && first.bottom() <= viewport.bottom(),
         "focused first tile {first:?} must be inside grid viewport {viewport:?}"
     );
+
+    cx.simulate_keystrokes("pagedown pagedown pagedown");
+    cx.run_until_parked();
+    let index = read(cx, &view, |view| {
+        view.model.as_ref().unwrap().focus_index().unwrap()
+    });
+    assert_eq!(index, 12);
+    cx.simulate_resize(size(px(650.0), px(700.0)));
+    cx.run_until_parked();
+    let viewport = read(cx, &view, |view| view.grid_scroll.bounds());
+    let resized = cx.debug_bounds("app-group-catalog-tile-12").unwrap();
+    assert!(
+        resized.top() >= viewport.top() && resized.bottom() <= viewport.bottom(),
+        "focused tile after resizing {resized:?} must be inside grid viewport {viewport:?}"
+    );
+    cx.simulate_resize(size(px(650.0), px(450.0)));
+    cx.run_until_parked();
+    let viewport = read(cx, &view, |view| view.grid_scroll.bounds());
+    let resized = cx.debug_bounds("app-group-catalog-tile-12").unwrap();
+    assert!(
+        resized.top() >= viewport.top() && resized.bottom() <= viewport.bottom(),
+        "focused tile in a shorter grid {resized:?} must be inside {viewport:?}"
+    );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

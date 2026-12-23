@@ -282,6 +282,7 @@ pub(crate) struct EditorView {
     grid_scroll: ScrollHandle,
     dialog_scroll: ScrollHandle,
     columns: usize,
+    grid_height: f32,
     error: Option<SharedString>,
     confirming_delete: bool,
     saving: bool,
@@ -360,6 +361,7 @@ impl EditorView {
             grid_scroll: ScrollHandle::new(),
             dialog_scroll: ScrollHandle::new(),
             columns: 5,
+            grid_height: 0.0,
             error: None,
             confirming_delete: false,
             saving: false,
@@ -1853,12 +1855,18 @@ impl EditorView {
         let max_height = layout::dialog_max_height(area_height, reserve);
         let grid_height =
             layout::grid_height(max_height - layout::additional_chrome(self.config.text_scale));
-        self.columns = layout::grid_columns(dialog_width, self.config.text_scale);
+        let columns = layout::grid_columns(dialog_width, self.config.text_scale);
+        let grid_resized = self.columns != columns || self.grid_height != grid_height;
+        self.columns = columns;
+        self.grid_height = grid_height;
         if let Some(model) = self.model.as_mut() {
             model.set_grid_geometry(
                 self.columns,
                 layout::rows_per_page(grid_height, self.config.tile_height),
             );
+        }
+        if grid_resized && self.handles.grid.is_focused(window) {
+            self.scroll_focused_grid_item();
         }
         let header = self.render_header(window, cx);
         let identity = self.render_identity(window, cx);
