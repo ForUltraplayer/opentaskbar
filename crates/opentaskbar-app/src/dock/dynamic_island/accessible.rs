@@ -1698,6 +1698,9 @@ unsafe extern "system" fn element_proc(
 }
 
 #[cfg(test)]
+mod live_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
