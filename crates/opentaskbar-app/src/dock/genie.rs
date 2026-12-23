@@ -1277,6 +1277,11 @@ enum Stage {
         /// elapsed at `progress = 0.0`, preventing ghosting on slow apps.
         travel_start: Option<Instant>,
         minimized_confirmed: bool,
+        /// Progress of the last frame the swap chain accepted. While the
+        /// window minimize settles, progress stays pinned at `0.0`; without
+        /// this the overlay redrew and presented the same frame on every
+        /// VSync tick. `None` retries after back-pressure or a failed present.
+        presented_progress: Option<f32>,
     },
     Restoring {
         action: GenieAction,
@@ -1734,6 +1739,22 @@ fn restore_handoff_decision(
 /// async latency before `IsIconic` flips, abort if the window is restored after
 /// becoming iconic, or abort as refused if it never becomes iconic in time.
 #[must_use]
+/// Whether the minimizing overlay must draw for `progress`.
+///
+/// `presented` is the progress of the last frame the swap chain accepted. While
+/// the minimize settles, progress is pinned at `0.0`; redrawing that identical
+/// frame every VSync tick is wasted work. A dropped or failed present is not
+/// recorded, so the same progress is retried on the next tick.
+fn minimize_present_needed(progress: f32, presented: Option<f32>) -> bool {
+    presented != Some(progress)
+}
+
+/// Records a minimizing-overlay present. Only an accepted frame advances the
+/// state; a dropped one keeps the previous value so the next tick retries.
+fn record_minimize_present(progress: f32, presented: Option<f32>, accepted: bool) -> Option<f32> {
+    if accepted { Some(progress) } else { presented }
+}
+
 fn minimize_settle_decision(
     was_confirmed: bool,
     is_minimized_now: bool,
@@ -4148,6 +4169,7 @@ fn step(
                         settle_start: Instant::now(),
                         travel_start: None,
                         minimized_confirmed: window.minimized(),
+                        presented_progress: None,
                     }))
                 }
                 Err(TryRecvError::Empty) => {
@@ -4300,6 +4322,7 @@ fn step(
             settle_start,
             mut travel_start,
             minimized_confirmed,
+            presented_progress,
         } => {
             let settle_elapsed = now.duration_since(settle_start);
             let confirmed = match minimize_settle_decision(
@@ -4341,16 +4364,24 @@ fn step(
                 travel_start = Some(now);
                 0.0
             };
-            let presented = overlay.draw(
-                &image.gpu,
-                &image.snapshot,
-                geometry.rect,
-                geometry.point,
-                geometry.edge,
-                progress,
-                geometry.dpi,
-            )?;
-            note_present_backpressure(presented, "minimize");
+            // The settle phase pins progress at 0.0 until `IsIconic` flips; a
+            // repeated identical draw would just burn a VSync worth of GPU and
+            // CPU. Retry when the last present was dropped or rejected.
+            let presented = if !minimize_present_needed(progress, presented_progress) {
+                true
+            } else {
+                let presented = overlay.draw(
+                    &image.gpu,
+                    &image.snapshot,
+                    geometry.rect,
+                    geometry.point,
+                    geometry.edge,
+                    progress,
+                    geometry.dpi,
+                )?;
+                note_present_backpressure(presented, "minimize");
+                presented
+            };
             Ok(StepOutcome::Continue(Stage::Minimizing {
                 image,
                 overlay,
@@ -4359,6 +4390,11 @@ fn step(
                 settle_start,
                 travel_start,
                 minimized_confirmed: confirmed,
+                presented_progress: record_minimize_present(
+                    progress,
+                    presented_progress,
+                    presented,
+                ),
             }))
         }
         Stage::AwaitingClose {
@@ -4996,6 +5032,24 @@ mod tests {
             minimize_settle_decision(false, false, MINIMIZE_SETTLE),
             MinimizeSettle::Refused
         );
+    }
+
+    #[test]
+    fn minimize_present_skips_only_frames_the_swap_chain_accepted() {
+        // First frame of the settle phase must reach the screen.
+        assert!(minimize_present_needed(0.0, None));
+        // The settle phase pins progress at 0.0: the accepted frame repeats.
+        assert!(!minimize_present_needed(0.0, Some(0.0)));
+        // The warp curve moves progress, so each new value is drawn.
+        assert!(minimize_present_needed(0.25, Some(0.0)));
+        // Once accepted, the duplicate is skipped again.
+        assert!(!minimize_present_needed(0.25, Some(0.25)));
+        // A dropped present keeps the previous state, so the frame retries.
+        assert_eq!(record_minimize_present(0.25, Some(0.0), false), Some(0.0));
+        assert!(minimize_present_needed(0.25, Some(0.0)));
+        // An accepted present advances the state and ends the retry.
+        assert_eq!(record_minimize_present(0.25, Some(0.0), true), Some(0.25));
+        assert!(!minimize_present_needed(0.25, Some(0.25)));
     }
 
     #[test]
