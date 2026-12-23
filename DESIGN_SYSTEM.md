@@ -446,6 +446,8 @@ Windows screen-reader behavior requires a live test.
   their primary and secondary text and glyphs. Standard detail cards use the
   system foreground for text and inverse colours for active actions. Inset
   outlines distinguish hover and press when only two system colours are available.
+  Clock calendar selection uses inverse colours, while today and hovered days
+  use outlines. Prayer detail text and progress also use the system foreground.
   The capsule's glass host is released while forced colours are active and
   restored from the saved settings when they end. Other native surfaces and live Windows
   contrast themes still require verification.

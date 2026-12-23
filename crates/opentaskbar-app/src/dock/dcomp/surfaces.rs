@@ -2970,7 +2970,9 @@ impl DcompEngine {
 
             if let (Some(prayer), Some(cols)) = (r.prayer, layout.clock.as_ref()) {
                 let ink_v = if r.is_dark { 255 } else { 18 };
-                let fg = dc.CreateSolidColorBrush(&color_rgba(ink_v, ink_v, ink_v, 1.0), None)?;
+                let prayer_ink = r.system_colors.map_or((ink_v, ink_v, ink_v), |(text, _)| text);
+                let prayer_accent = r.system_colors.map_or(prayer.accent, |(text, _)| text);
+                let fg = dc.CreateSolidColorBrush(&color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, 1.0), None)?;
                 let l = pl + 10.0;
                 let c = cols.time_rect.2;
                 let q = cols.cal_header.0;
@@ -3031,7 +3033,7 @@ impl DcompEngine {
                 draw_text(&r.spec.headline, &fmt_time, local((l, t + 24.0, c, t + 59.0)), &fg);
 
                 let pill_fill = dc.CreateSolidColorBrush(
-                    &color_rgba(ink_v, ink_v, ink_v, if r.is_dark { 0.08 } else { 0.06 }),
+                    &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, if r.is_dark { 0.08 } else { 0.06 }),
                     None,
                 )?;
                 if !prayer.countdown.is_empty() {
@@ -3066,7 +3068,7 @@ impl DcompEngine {
                         0.06
                     };
                     let btn_bg = dc.CreateSolidColorBrush(
-                        &color_rgba(ink_v, ink_v, ink_v, bg_alpha),
+                        &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, bg_alpha),
                         None,
                     )?;
                     let btn_r = ((brc.right - brc.left).min(brc.bottom - brc.top) * 0.5).max(4.0);
@@ -3082,7 +3084,7 @@ impl DcompEngine {
                         glyph,
                         brc,
                         11.5,
-                        (ink_v, ink_v, ink_v),
+                        prayer_ink,
                         1.0,
                     )?;
                 }
@@ -3090,7 +3092,7 @@ impl DcompEngine {
                 draw_text(&prayer.current, &fmt_cur, local(cols.progress_label), &fg);
                 if let Some(ratio) = prayer.progress {
                     let track = dc.CreateSolidColorBrush(
-                        &color_rgba(ink_v, ink_v, ink_v, if r.is_dark { 0.16 } else { 0.12 }),
+                        &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, if r.is_dark { 0.16 } else { 0.12 }),
                         None,
                     )?;
                     let bar = local(cols.progress_bar);
@@ -3099,7 +3101,7 @@ impl DcompEngine {
                     let fill_w = (bar.right - bar.left) * ratio.clamp(0.0, 1.0);
                     if fill_w >= 1.0 {
                         let fill = dc.CreateSolidColorBrush(
-                            &color_rgba(prayer.accent.0, prayer.accent.1, prayer.accent.2, 0.95),
+                            &color_rgba(prayer_accent.0, prayer_accent.1, prayer_accent.2, if r.system_colors.is_some() { 1.0 } else { 0.95 }),
                             None,
                         )?;
                         dc.PushAxisAlignedClip(
@@ -3120,7 +3122,7 @@ impl DcompEngine {
                 // 2. Vertical separator and right column six-event schedule.
                 if !r.spec.rows.is_empty() {
                     let div_brush = dc.CreateSolidColorBrush(
-                        &color_rgba(ink_v, ink_v, ink_v, if r.is_dark { 0.10 } else { 0.08 }),
+                        &color_rgba(prayer_ink.0, prayer_ink.1, prayer_ink.2, if r.is_dark { 0.10 } else { 0.08 }),
                         None,
                     )?;
                     let dx = cols.divider_x - pl;
@@ -3170,7 +3172,7 @@ impl DcompEngine {
                     let time_col_left = (right - 6.0 - widest_time).max(q + 36.0);
                     let name_col_right = (time_col_left - 8.0).max(q + 18.0);
                     let cur_tick_brush = dc.CreateSolidColorBrush(
-                        &color_rgba(prayer.accent.0, prayer.accent.1, prayer.accent.2, 0.95),
+                        &color_rgba(prayer_accent.0, prayer_accent.1, prayer_accent.2, if r.system_colors.is_some() { 1.0 } else { 0.95 }),
                         None,
                     )?;
 
@@ -3349,7 +3351,7 @@ impl DcompEngine {
                         pal.text_secondary.0,
                         pal.text_secondary.1,
                         pal.text_secondary.2,
-                        0.72,
+                        if r.system_colors.is_some() { 1.0 } else { 0.72 },
                     ),
                     None,
                 )?;
@@ -3378,7 +3380,7 @@ impl DcompEngine {
                         pal.text_primary.0,
                         pal.text_primary.1,
                         pal.text_primary.2,
-                        0.90,
+                        if r.system_colors.is_some() { 1.0 } else { 0.90 },
                     ),
                     None,
                 )?;
@@ -3387,52 +3389,66 @@ impl DcompEngine {
                         pal.text_secondary.0,
                         pal.text_secondary.1,
                         pal.text_secondary.2,
-                        0.32,
+                        if r.system_colors.is_some() { 1.0 } else { 0.32 },
                     ),
                     None,
                 )?;
                 let accent_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(accent.0, accent.1, accent.2, 0.96),
+                    &color_rgba(accent.0, accent.1, accent.2, if r.system_colors.is_some() { 1.0 } else { 0.96 }),
                     None,
                 )?;
                 let accent_lum =
                     (0.299 * f32::from(accent.0) + 0.587 * f32::from(accent.1) + 0.114 * f32::from(accent.2))
                         / 255.0;
-                let today_fg = if accent_lum >= 0.62 {
+                let today_fg = if let Some((_, background)) = r.system_colors {
+                    background
+                } else if accent_lum >= 0.62 {
                     (0x10_u8, 0x10_u8, 0x12_u8)
                 } else {
                     (0xff_u8, 0xff_u8, 0xff_u8)
                 };
                 let today_text_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(today_fg.0, today_fg.1, today_fg.2, 0.98),
+                    &color_rgba(today_fg.0, today_fg.1, today_fg.2, if r.system_colors.is_some() { 1.0 } else { 0.98 }),
                     None,
                 )?;
 
                 let note_dot_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        if r.is_dark { 0xfb } else { 0xd9 },
-                        if r.is_dark { 0xbf } else { 0x77 },
-                        if r.is_dark { 0x24 } else { 0x06 },
-                        0.96,
-                    ),
+                    &if r.system_colors.is_some() {
+                        color_rgba(ink.0, ink.1, ink.2, 1.0)
+                    } else {
+                        color_rgba(
+                            if r.is_dark { 0xfb } else { 0xd9 },
+                            if r.is_dark { 0xbf } else { 0x77 },
+                            if r.is_dark { 0x24 } else { 0x06 },
+                            0.96,
+                        )
+                    },
                     None,
                 )?;
                 let selected_bg_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        if r.is_dark { 0xff } else { 0x18 },
-                        if r.is_dark { 0xff } else { 0x18 },
-                        if r.is_dark { 0xff } else { 0x1b },
-                        if r.is_dark { 0.90 } else { 0.92 },
-                    ),
+                    &if r.system_colors.is_some() {
+                        color_rgba(ink.0, ink.1, ink.2, 1.0)
+                    } else {
+                        color_rgba(
+                            if r.is_dark { 0xff } else { 0x18 },
+                            if r.is_dark { 0xff } else { 0x18 },
+                            if r.is_dark { 0xff } else { 0x1b },
+                            if r.is_dark { 0.90 } else { 0.92 },
+                        )
+                    },
                     None,
                 )?;
                 let selected_fg_brush = dc.CreateSolidColorBrush(
-                    &color_rgba(
-                        if r.is_dark { 0x10 } else { 0xff },
-                        if r.is_dark { 0x10 } else { 0xff },
-                        if r.is_dark { 0x12 } else { 0xff },
-                        0.98,
-                    ),
+                    &if let Some((_, background)) = r.system_colors {
+                        color_rgba(background.0, background.1, background.2, 1.0)
+                    } else {
+                        color_rgba(
+                            if r.is_dark { 0x10 } else { 0xff },
+                            if r.is_dark { 0x10 } else { 0xff },
+                            if r.is_dark { 0x12 } else { 0xff },
+                            0.98,
+                        )
+                    },
                     None,
                 )?;
                 let hover_day_brush = dc.CreateSolidColorBrush(
@@ -3465,12 +3481,14 @@ impl DcompEngine {
                     if is_selected {
                         dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &selected_bg_brush);
                         if is_today {
-                            dc.DrawRoundedRectangle(
-                                &rounded(pill, pill_sz * 0.5),
-                                &accent_brush,
-                                1.5,
-                                None,
-                            );
+                            if r.system_colors.is_some() {
+                                let inner = opentaskbar_design::d2d::d2d_rect(
+                                    pill.left + 2.0, pill.top + 2.0, pill.right - 2.0, pill.bottom - 2.0,
+                                );
+                                dc.DrawRoundedRectangle(&rounded(inner, pill_sz * 0.5 - 2.0), &selected_fg_brush, 1.0, None);
+                            } else {
+                                dc.DrawRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush, 1.5, None);
+                            }
                         }
                         draw_text(
                             &day_num.to_string(),
@@ -3479,12 +3497,16 @@ impl DcompEngine {
                             &selected_fg_brush,
                         );
                     } else if is_today {
-                        dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush);
+                        if r.system_colors.is_some() {
+                            dc.DrawRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush, 1.5, None);
+                        } else {
+                            dc.FillRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush);
+                        }
                         draw_text(
                             &day_num.to_string(),
                             &fmt_cal_today,
                             cell_rect,
-                            &today_text_brush,
+                            if r.system_colors.is_some() { &p_brush } else { &today_text_brush },
                         );
                     } else {
                         if is_hovered {
@@ -3492,6 +3514,9 @@ impl DcompEngine {
                                 &rounded(pill, pill_sz * 0.5),
                                 &hover_day_brush,
                             );
+                            if r.system_colors.is_some() {
+                                dc.DrawRoundedRectangle(&rounded(pill, pill_sz * 0.5), &accent_brush, 1.0, None);
+                            }
                         }
                         draw_text(
                             &day_num.to_string(),
@@ -3513,7 +3538,7 @@ impl DcompEngine {
                                 radiusX: dot_r,
                                 radiusY: dot_r,
                             },
-                            &note_dot_brush,
+                            if is_selected && r.system_colors.is_some() { &selected_fg_brush } else { &note_dot_brush },
                         );
                     }
                     if in_month && clock.focused_day == Some(day_u32) {

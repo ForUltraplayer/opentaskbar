@@ -655,6 +655,154 @@ fn clock_keyboard_focus_changes_only_the_focused_cell() {
 }
 
 #[test]
+fn clock_calendar_system_colours_distinguish_today_and_selection() {
+    use crate::dock::dynamic_island::{
+        ClockDetailInputs, DetailInputs, build_detail_model, clock_calendar_day_rect,
+    };
+    use crate::widgets::{WidgetRuntime, telemetry::CalendarGridInfo};
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("preview engine");
+    let settings = DockSettings::default();
+    let inputs = DetailInputs {
+        settings: &settings,
+        is_dark: true,
+        width_dips: 440.0,
+        height_dips: 500.0,
+        maximized_progress: 0.0,
+        header_height_dips: 34.0,
+        bottom_inset: 16.0,
+        scroll_offset: 0.0,
+        notch_stats: false,
+        allow_open_full: false,
+        copied_clip: None,
+        media_scrub_ratio: None,
+        hovered_media_bar: false,
+        clock: ClockDetailInputs::default(),
+    };
+    let mut model = build_detail_model(&mut WidgetRuntime::default(), "clock", &inputs);
+    let clock = model.clock.as_mut().expect("clock detail");
+    clock.today_day = 13;
+    clock.selected_day = Some((clock.year, clock.month, 12));
+    clock.focused_day = None;
+    clock.hovered_day = None;
+    let grid = CalendarGridInfo::new(clock.year, clock.month, clock.first_day_of_week);
+    let day_rect = |day| {
+        clock_calendar_day_rect(
+            model.layout.clock.as_ref().expect("clock layout").cal_grid,
+            grid,
+            day,
+            opentaskbar_ui::direction::direction().is_rtl(),
+        )
+        .expect("day cell")
+    };
+    let selected = day_rect(12);
+    let today = day_rect(13);
+    let panel = model.layout.panel;
+    let text = (255_u8, 230_u8, 0_u8);
+    let background = (12_u8, 34_u8, 56_u8);
+    for is_dark in [false, true] {
+        for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let spec = model.shown_spec();
+            let render = model.render(
+                &spec,
+                "",
+                dpi,
+                is_dark,
+                Some((text, background)),
+                None,
+                None,
+            );
+            let pixels = engine
+                .with_island_detail_paint(&render, |width, height, paint| {
+                    engine.preview_pixels(width, height, paint)
+                })
+                .expect("render clock");
+            let has_opaque = |rect: (f32, f32, f32, f32), colour: (u8, u8, u8)| {
+                pixels.enumerate_pixels().any(|(x, y, pixel)| {
+                    let px = x as f32 / dpi + panel.0;
+                    let py = y as f32 / dpi + panel.1;
+                    px >= rect.0
+                        && px < rect.2
+                        && py >= rect.1
+                        && py < rect.3
+                        && pixel.0 == [colour.2, colour.1, colour.0, 255]
+                })
+            };
+            assert!(has_opaque(selected, text), "selected fill at dpi={dpi}");
+            assert!(
+                has_opaque(selected, background),
+                "selected text at dpi={dpi}"
+            );
+            assert!(has_opaque(today, text), "today outline at dpi={dpi}");
+            assert!(
+                !has_opaque(today, background),
+                "today must retain the surface background"
+            );
+        }
+    }
+}
+
+#[test]
+fn prayer_detail_uses_system_ink_for_the_time() {
+    use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
+    use crate::widgets::WidgetRuntime;
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("preview engine");
+    let settings = DockSettings::default();
+    let inputs = DetailInputs {
+        settings: &settings,
+        is_dark: true,
+        width_dips: 440.0,
+        height_dips: 500.0,
+        maximized_progress: 0.0,
+        header_height_dips: 34.0,
+        bottom_inset: 16.0,
+        scroll_offset: 0.0,
+        notch_stats: false,
+        allow_open_full: false,
+        copied_clip: None,
+        media_scrub_ratio: None,
+        hovered_media_bar: false,
+        clock: ClockDetailInputs::default(),
+    };
+    let model = build_detail_model(&mut WidgetRuntime::default(), "prayer", &inputs);
+    let mut spec = model.shown_spec();
+    spec.empty = None;
+    spec.headline = "12:34".into();
+    let text = (255_u8, 230_u8, 0_u8);
+    let background = (12_u8, 34_u8, 56_u8);
+    let time = model
+        .layout
+        .clock
+        .as_ref()
+        .expect("prayer layout")
+        .time_rect;
+    let panel = model.layout.panel;
+    for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        let render = model.render(&spec, "", dpi, true, Some((text, background)), None, None);
+        let pixels = engine
+            .with_island_detail_paint(&render, |width, height, paint| {
+                engine.preview_pixels(width, height, paint)
+            })
+            .expect("render prayer");
+        assert!(
+            pixels.enumerate_pixels().any(|(x, y, pixel)| {
+                let px = x as f32 / dpi + panel.0;
+                let py = y as f32 / dpi + panel.1;
+                px >= time.0
+                    && px < time.2
+                    && py >= time.1
+                    && py < time.3
+                    && pixel.0 == [text.2, text.1, text.0, 255]
+            }),
+            "prayer time must use system ink at dpi={dpi}"
+        );
+    }
+}
+
+#[test]
 fn primary_island_action_uses_readable_text_on_a_light_accent() {
     use design::tokens::{Rgba, TokenMap, TokenValue};
 
