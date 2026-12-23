@@ -33,62 +33,6 @@ use super::layout::{self, Palette};
 use super::model::{EditorModel, Entry, NavMove, SelectionSummary};
 use super::persist::{self, EditorCommit};
 
-/// Give PlainUI's accessible tile a stable identity when member rows are inserted.
-struct AccessibleEditorTile {
-    id: SharedString,
-    element: plainui::accessibility::AccessibleElement,
-}
-
-impl gpui::Element for AccessibleEditorTile {
-    type RequestLayoutState = gpui::LayoutId;
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        Some(self.id.clone().into())
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, gpui::LayoutId) {
-        self.element.request_layout(id, inspector, window, cx)
-    }
-
-    fn prepaint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        layout: &mut gpui::LayoutId,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element
-            .prepaint(id, inspector, bounds, layout, window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        id: Option<&gpui::GlobalElementId>,
-        inspector: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        layout: &mut gpui::LayoutId,
-        prepaint: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.element
-            .paint(id, inspector, bounds, layout, prepaint, window, cx);
-    }
-}
-
 actions!(
     app_group_editor,
     [FocusNextControl, FocusPreviousControl, DismissEditor]
@@ -1337,9 +1281,9 @@ impl EditorView {
             .as_ref()
             .map(|owner| loc::t(loc::Key::AppGroupEditorInOtherGroup.arg(owner)).into());
         let entity = cx.entity().downgrade();
-        AccessibleEditorTile {
-            id: tile_id,
-            element: AccessibleElement::new(
+        crate::a11y::IdentifiedAccessibleElement::new(
+            tile_id,
+            AccessibleElement::new(
                 tile.into_any_element(),
                 info,
                 focused.then(|| self.handles.grid.clone()),
@@ -1360,7 +1304,7 @@ impl EditorView {
                     Err(ActionError::NotRegistered)
                 }
             }),
-        }
+        )
         .into_any_element()
     }
 
