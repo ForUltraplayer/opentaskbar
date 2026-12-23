@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Show desktop on all screens",
+    "SettingShowDesktopMode": "Win + D action",
+    "SettingDescShowDesktopMode": "Choose what pressing Win + D does. The default keeps the Windows Show Desktop behavior.",
+    "SettingShowDesktopModeWindowsDefault": "Windows default",
+    "SettingShowDesktopModeMonitorUnderCursor": "Monitor under cursor",
+    "SettingShowDesktopModeActiveWindowMonitor": "Active window's monitor",
     "SettingDescReplaceWindowsTaskbar": "Hide the Windows taskbar while OpenTaskbar runs. Changes take effect after you restart OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use the Dynamic Island volume overlay when you press the volume keys.",
     "SettingDescTrayPinsInFlyoutOnly": "Pinned background apps appear at the top of the background apps menu instead of on the taskbar.",

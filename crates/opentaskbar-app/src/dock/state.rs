@@ -1613,20 +1613,23 @@ pub struct DockState {
     /// `CreateWindowEx` must not be retried on every frame.
     pub(crate) startup_corner_attempted: bool,
     /// Windows hidden by the last Show Desktop action on this dock. HWND/PID
-    /// pairs are retained so a recycled handle cannot be restored accidentally.
-    pub(crate) show_desktop_hidden: Vec<(usize, u32)>,
+    /// pairs plus a class identity are retained so a recycled handle cannot be
+    /// restored accidentally.
+    pub(crate) show_desktop_hidden: Vec<super::genie::HiddenWindow>,
     /// Remaining windows in the current Show Desktop Genie batch.
-    pub(crate) show_desktop_pending: Vec<(usize, u32)>,
+    pub(crate) show_desktop_pending: Vec<super::genie::HiddenWindow>,
     /// Window currently owned by the Show Desktop Genie batch, if any.
-    pub(crate) show_desktop_current: Option<(usize, u32)>,
+    pub(crate) show_desktop_current: Option<super::genie::HiddenWindow>,
+    /// Window that was foreground before the operation; restored last.
+    pub(crate) show_desktop_foreground: Option<(usize, u32)>,
     /// Whether the pending batch restores windows instead of minimizing them.
     pub(crate) show_desktop_restoring: bool,
     /// Monitor identity that owns the current Show Desktop restore set.
     pub(crate) show_desktop_restore_monitor_key: String,
     /// Whether the current restore set spans all monitors.
     pub(crate) show_desktop_restore_all_monitors: bool,
-    /// Monitor target waiting for a fresh worker snapshot before minimization.
-    pub(crate) show_desktop_snapshot_pending: Option<usize>,
+    /// Monitor and scope waiting for a fresh worker snapshot before minimization.
+    pub(crate) show_desktop_snapshot_pending: Option<super::genie::ShowDesktopRequest>,
     /// A snapshot was already in flight when Show Desktop was clicked, so one
     /// follow-up worker pass is required before using the result.
     pub(crate) show_desktop_snapshot_force_refresh: bool,
@@ -2325,8 +2328,12 @@ impl DockState {
         );
         let target_fps = Arc::new(AtomicU32::new(initial_fps));
         let monitor_key = monitor.settings_id().to_owned();
-        let restored_show_desktop =
-            super::genie::take_show_desktop_restore_state(&monitor_key, !is_secondary, true);
+        let restored_show_desktop = super::genie::take_show_desktop_restore_state(
+            &monitor_key,
+            settings.show_desktop_all_monitors,
+            !is_secondary,
+            true,
+        );
         let show_desktop_hidden = restored_show_desktop
             .as_ref()
             .map_or_else(Vec::new, |state| state.windows.clone());
@@ -2336,13 +2343,30 @@ impl DockState {
         let show_desktop_restore_all_monitors = restored_show_desktop
             .as_ref()
             .is_some_and(|state| state.all_monitors);
+        let show_desktop_foreground = restored_show_desktop
+            .as_ref()
+            .and_then(|state| state.foreground);
         if let Some(state) = restored_show_desktop.as_ref() {
             super::genie::preserve_show_desktop_restore_state(
                 &state.monitor_key,
                 state.all_monitors,
                 &state.windows,
+                state.foreground,
             );
         }
+        // A display removed while its session was active must not strand its
+        // minimized windows: release sessions whose monitor is no longer
+        // connected. Runs after this dock re-owns its own session above.
+        let current_monitor_ids: Vec<String> = all_monitors
+            .iter()
+            .flat_map(|monitor| {
+                [
+                    monitor.settings_id().to_owned(),
+                    monitor.device_name.clone(),
+                ]
+            })
+            .collect();
+        super::genie::release_show_desktop_for_missing_monitors(&current_monitor_ids);
         let mut state = Self {
             hwnd,
             monitor,
@@ -2462,6 +2486,7 @@ impl DockState {
             show_desktop_hidden,
             show_desktop_pending: Vec::new(),
             show_desktop_current: None,
+            show_desktop_foreground,
             show_desktop_restoring: false,
             show_desktop_restore_monitor_key,
             show_desktop_restore_all_monitors,

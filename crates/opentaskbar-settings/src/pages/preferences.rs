@@ -399,6 +399,32 @@ impl SettingsView {
             );
         }
 
+        // Win+D ownership lives beside the other shortcuts. The default keeps
+        // the native, global Windows Show Desktop.
+        let mode_options: Vec<(String, ShowDesktopMode)> = ShowDesktopMode::ALL
+            .into_iter()
+            .map(|mode| (loc::t(mode.locale_key()).to_owned(), mode))
+            .collect();
+        hotkey_rows.push(self.setting_row(
+            Some("SettingShowDesktopMode"),
+            t,
+            Some("\u{E7F4}"),
+            loc::t(loc::Key::SettingShowDesktopMode),
+            Some(loc::t(loc::Key::SettingDescShowDesktopMode).into()),
+            self.enum_dropdown(
+                "show-desktop-mode",
+                t,
+                mode_options,
+                self.settings.show_desktop_mode,
+                |this, mode, cx| {
+                    this.settings.show_desktop_mode = mode;
+                    this.auto_save(cx);
+                },
+                cx,
+            ),
+            SettingRowLayout::Inline,
+        ));
+
         setting_section(loc::t(loc::Key::SectionHotkeys), hotkey_rows)
     }
 

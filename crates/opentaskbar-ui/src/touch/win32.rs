@@ -27,6 +27,14 @@ pub struct DecodedTouch {
     pub screen_y: i32,
 }
 
+/// `TOUCHINPUT` coordinates are given in hundredths of a pixel. Round to the
+/// nearest pixel so negative (left/top) screen coordinates are not truncated
+/// toward zero.
+#[must_use]
+pub(super) fn hundredths_to_px(value: i32) -> i32 {
+    (value as f32 / 100.0).round() as i32
+}
+
 /// Decodes a `WM_TOUCH` batch. `wparam`'s loword is the contact count,
 /// `lparam` is the `HTOUCHINPUT` handle, `dpi` is the surface's scale
 /// (client px / dpi = DIPs). Returns an empty vec when the batch is empty or
@@ -73,8 +81,11 @@ pub unsafe fn decode_wm_touch(
             continue;
         }
         let at = base + Duration::from_millis(u64::from(ti.dwTime.saturating_sub(first_time)));
-        let screen_x = ti.x / 100;
-        let screen_y = ti.y / 100;
+        // TOUCHINPUT coordinates are hundredths of a pixel: round to the
+        // nearest pixel so negative (left/top) screen coordinates are not
+        // truncated toward zero.
+        let screen_x = hundredths_to_px(ti.x);
+        let screen_y = hundredths_to_px(ti.y);
         let mut pt = POINT {
             x: screen_x,
             y: screen_y,

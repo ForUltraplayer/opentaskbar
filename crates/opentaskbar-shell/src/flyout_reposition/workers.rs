@@ -24,9 +24,10 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::discovery::{
-    anchor_display, apply_position, find_control_center_window, find_search_window_for_anchor,
-    find_start_window, is_core_window, is_valid_host_hwnd, is_valid_hwnd, is_window_live,
-    rect_area, window_belongs_to, window_pid, window_rect, window_region, work_area,
+    anchor_display, apply_position, apply_position_async, find_control_center_window,
+    find_search_window_for_anchor, find_start_window, is_core_window, is_valid_host_hwnd,
+    is_valid_hwnd, is_window_live, rect_area, window_belongs_to, window_pid, window_rect,
+    window_region, work_area,
 };
 use super::geometry::{
     anchor_fits_edge, compute_flyout_target, compute_search_target, edge_implied_by_anchor,
@@ -876,11 +877,11 @@ pub fn apply_cached_start_canvas(anchor: Anchor) -> bool {
         return false;
     };
     let hwnd = entry.hwnd;
-    if !apply_position(hwnd, target.0, target.1) {
+    if !apply_position_async(hwnd, target.0, target.1) {
         return false;
     }
     remember_moved_canvas(hwnd, entry.pid, entry.original);
-    log::info(format!(
+    log::debug(format!(
         "StartAnchor pre-positioned hwnd={hwnd:#x} x={} y={}.",
         target.0, target.1
     ));

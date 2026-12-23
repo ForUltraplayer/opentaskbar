@@ -1,6 +1,11 @@
 {
     "settings": {
         "SettingShowDesktopAllMonitors": "සියලුම තිරවල ඩෙස්ක්ටොප් පෙන්වන්න",
+        "SettingShowDesktopMode": "Win + D ක්‍රියාව",
+        "SettingDescShowDesktopMode": "Win + D එබූ විට සිදුවන දේ තෝරන්න. පෙරනිමිය Windows හි ඩෙස්ක්ටොප් පෙන්වීමේ හැසිරීම තබා ගනී.",
+        "SettingShowDesktopModeWindowsDefault": "Windows පෙරනිමි",
+        "SettingShowDesktopModeMonitorUnderCursor": "කර්සරය යටතේ ඇති තිරය",
+        "SettingShowDesktopModeActiveWindowMonitor": "සක්‍රීය කවුළුවේ තිරය",
         "SettingDescReplaceWindowsTaskbar": "OpenTaskbar ක්‍රියාත්මක වන අතරතුර Windows කාර්ය තීරුව සඟවන්න. වෙනස්කම් OpenTaskbar නැවත අරඹන පසු බලපායි.",
         "SettingDescDynamicIslandReplaceVolumeOsd": "හඬ යතුරු එබූ විට Dynamic Island හඬ උඩුතිරය භාවිත කරන්න.",
         "SettingDescTrayPinsInFlyoutOnly": "අමුණා ඇති පසුබිම් යෙදුම් කාර්ය තීරුව වෙනුවට පසුබිම් යෙදුම් මෙනුවේ ඉහළින් දිස්වේ.",

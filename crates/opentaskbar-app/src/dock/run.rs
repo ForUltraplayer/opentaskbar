@@ -2,6 +2,10 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::cast_lossless)]
+use crate::dock::layout::{
+    ShowDesktopKeyPhase, ShowDesktopShortcutAction, ShowDesktopShortcutEvent,
+    show_desktop_shortcut_decide, show_desktop_shortcut_target,
+};
 use crate::dock::*;
 pub use opentaskbar_widgets_ui::GenieWindowAction;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -31,16 +35,32 @@ thread_local! {
     /// True after `win_key_hook` consumes a `Win+1..9` chord so releasing `Win`
     /// never triggers a standalone Win-key dock reveal or Start menu popup.
     static WIN_COMBO_CONSUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `D` key-down owned by the `Win+D` Show Desktop interception. Auto-repeat
+    /// is swallowed until the matching key-up clears it, so one press toggles
+    /// exactly once.
+    static SHOW_DESKTOP_KEY_LATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// First `D` key-down of the current press: a failed dispatch is logged once
+    /// per press instead of on every auto-repeat.
+    static SHOW_DESKTOP_KEY_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Win press swallowed at keydown by the buffered-key pattern (see
     /// `layout::win_tap_decide`); cleared when its keyup is answered.
     static BUFFERED_WIN_KEY: std::cell::Cell<Option<BufferedWinKey>> =
         const { std::cell::Cell::new(None) };
+    /// Bitmask of `Win+0..9` presses this hook already dispatched. Their
+    /// auto-repeat is swallowed until the matching key-up, so one held chord
+    /// never launches an app many times or toggles a slot back and forth.
+    static WIN_SLOT_KEY_LATCH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
     /// Bit 0/1: synthetic LWIN/RWIN DOWN successfully injected by this hook.
     /// Record both sides independently; never overwrite an unreleased side.
     static REPLAYED_WIN_DOWN: std::cell::Cell<u8> =
         const { std::cell::Cell::new(0) };
     /// Debounce stamp for `WM_APP_WINKEY_REVEAL` (~120 ms) so Win-key spam doesn't stutter.
     static LAST_WIN_REVEAL_POST: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
+    /// Debounce stamp for the buffered Win-tap Start toggle. It must not be
+    /// shorter than the dock's `START_TOGGLE_DEBOUNCE`, otherwise the hook
+    /// swallows a tap that the dock then silently drops.
+    static LAST_WIN_TOGGLE_POST: std::cell::Cell<Option<Instant>> =
         const { std::cell::Cell::new(None) };
     /// Monitor snapshotted on Win *keydown* (before Windows switches foreground
     /// to Start or the shell), forwarded via `wparam` of `WM_APP_WINKEY_REVEAL`.
@@ -244,9 +264,34 @@ pub(crate) fn foreground_monitor_or_cursor_fallback() -> usize {
         if !foreground.is_null() {
             return MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) as usize;
         }
+        cursor_monitor_handle()
+    }
+}
+
+/// Monitor under the pointer, `0` when the cursor position cannot be read.
+#[must_use]
+fn cursor_monitor_handle() -> usize {
+    // SAFETY: read-only cursor and monitor queries.
+    unsafe {
         let mut pt = POINT { x: 0, y: 0 };
         if GetCursorPos(&mut pt) != 0 {
             return MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) as usize;
+        }
+        0
+    }
+}
+
+/// Monitor of the eligible foreground application window, `0` when the
+/// foreground is not an external application window. Reuses the Alt+Tab anchor
+/// policy so OpenTaskbar's own surfaces, the desktop and the shell taskbar
+/// never decide which display `Win+D` targets.
+#[must_use]
+fn active_window_monitor_handle() -> usize {
+    // SAFETY: read-only foreground and monitor queries.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if switcher_anchor_window(foreground) {
+            return MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) as usize;
         }
         0
     }
@@ -354,6 +399,10 @@ pub(crate) const WM_APP_SHELL_RESTARTED: u32 = WM_APP + 0x36;
 /// The Show Desktop edge strip routes clicks back to its owning dock so the
 /// existing Genie engine can animate the operation on the UI thread.
 pub(crate) const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 0x37;
+/// Posted by `win_key_hook` for an intercepted `Win+D` in a per-monitor mode
+/// (`wParam` = target monitor handle, `0` = the receiving dock's monitor). The
+/// operation is always monitor-local and limited to the current virtual desktop.
+pub(crate) const WM_APP_SHOW_DESKTOP_SHORTCUT: u32 = WM_APP + 0x3E;
 pub(crate) const WM_APP_SHELL_WINDOW_EVENT: u32 = WM_APP + 0x38;
 /// First message-loop turn after the dock painted: applies startup work that
 /// was kept out of the first frame (Dynamic Island windows).
@@ -531,17 +580,30 @@ pub(super) fn take_genie_action(hwnd: usize) -> Option<QueuedGenieAction> {
 /// main dock. The main dock owns the process-wide toggle state, while the
 /// default mode remains local to the clicked monitor.
 pub(crate) fn post_show_desktop_to_main(target_monitor: usize) -> bool {
+    post_show_desktop_message_to_main(WM_APP_SHOW_DESKTOP, target_monitor, 0)
+}
+
+/// Redirects a `Win+D` handled by a light-strip dock to the main dock without
+/// losing the shortcut scope: the main dock must not fall back to the
+/// dock-button all-monitor / cross-desktop settings.
+pub(crate) fn post_show_desktop_shortcut_to_main(target_monitor: usize, exclude: usize) -> bool {
+    post_show_desktop_message_to_main(WM_APP_SHOW_DESKTOP_SHORTCUT, target_monitor, exclude)
+}
+
+fn post_show_desktop_message_to_main(message: u32, target_monitor: usize, exclude: usize) -> bool {
     let dock_hwnd = {
         let guard = ACTIVE_DOCK_HWNDS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        collect_live_dock_hwnds(&guard).into_iter().next()
+        collect_live_dock_hwnds(&guard)
+            .into_iter()
+            .find(|hwnd| *hwnd != exclude)
     };
     let Some(dock_hwnd) = dock_hwnd else {
         return false;
     };
     // SAFETY: the message carries no pointers or owned data.
-    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+    unsafe { PostMessageW(dock_hwnd as HWND, message, target_monitor, 0) != 0 }
 }
 
 /// Live Dock hosted by the monitor that owns `hwnd` (0 when that display has no
@@ -589,6 +651,37 @@ pub(crate) fn post_show_desktop_to_monitor(monitor: usize) -> bool {
     };
     // SAFETY: the message carries no pointers or owned data.
     unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+}
+
+/// `Win+D` variant of the Show Desktop routing used by the low-level hook: the
+/// target monitor comes from the hook (cursor or active window). Unlike
+/// [`post_show_desktop_to_monitor`] it runs on the hook thread, so it must never
+/// block: a busy dock registry fails the post and the caller lets the key pass
+/// through to Windows instead of swallowing it.
+pub(crate) fn post_show_desktop_shortcut(target_monitor: usize) -> bool {
+    let Ok(active) = ACTIVE_DOCK_HWNDS.try_lock() else {
+        return false;
+    };
+    let docks = collect_live_dock_hwnds(&active);
+    drop(active);
+    let owner = docks.iter().copied().find(|hwnd| {
+        // SAFETY: the registry contains borrowed dock HWNDs.
+        target_monitor != 0
+            && unsafe { MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST) as usize }
+                == target_monitor
+    });
+    let Some(dock_hwnd) = owner.or_else(|| docks.first().copied()) else {
+        return false;
+    };
+    // SAFETY: the message carries no pointers or owned data.
+    unsafe {
+        PostMessageW(
+            dock_hwnd as HWND,
+            WM_APP_SHOW_DESKTOP_SHORTCUT,
+            target_monitor,
+            0,
+        ) != 0
+    }
 }
 
 const MAX_PENDING_EXTERNAL_COMMANDS: usize = 16;
@@ -679,6 +772,38 @@ mod escape_hook_tests {
 /// True while `win_key_hook` should intercept hardware volume keys and route them to
 /// the Dynamic Island Volume HUD instead of Windows's default volume OSD.
 pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
+
+/// `Win+D` ownership mirrored from settings for the hook thread: `0` keeps the
+/// native global Show Desktop, `1` targets the monitor under the cursor and `2`
+/// targets the active window's monitor. The hook thread has no `DockState`, so
+/// it reads this instead of the settings snapshot.
+static SHOW_DESKTOP_INTERCEPT: AtomicU32 = AtomicU32::new(0);
+const SHOW_DESKTOP_INTERCEPT_OFF: u32 = 0;
+const SHOW_DESKTOP_INTERCEPT_CURSOR: u32 = 1;
+const SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW: u32 = 2;
+
+/// Publishes the configured `Win+D` mode to the hook thread. Called whenever a
+/// settings snapshot is applied, before the hook is installed or removed.
+pub(crate) fn sync_show_desktop_shortcut(settings: &DockSettings) {
+    SHOW_DESKTOP_INTERCEPT.store(
+        match settings.show_desktop_mode {
+            ShowDesktopMode::MonitorUnderCursor => SHOW_DESKTOP_INTERCEPT_CURSOR,
+            ShowDesktopMode::ActiveWindowMonitor => SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW,
+            ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => {
+                SHOW_DESKTOP_INTERCEPT_OFF
+            }
+        },
+        Ordering::Relaxed,
+    );
+}
+
+fn show_desktop_intercept_mode() -> ShowDesktopMode {
+    match SHOW_DESKTOP_INTERCEPT.load(Ordering::Relaxed) {
+        SHOW_DESKTOP_INTERCEPT_CURSOR => ShowDesktopMode::MonitorUnderCursor,
+        SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW => ShowDesktopMode::ActiveWindowMonitor,
+        _ => ShowDesktopMode::WindowsDefault,
+    }
+}
 
 /// Process-wide mirror of the thread-local `DOCK_HWNDS` list, updated wherever
 /// `DOCK_HWNDS` is populated and cleared so `notify_start_menu_state_changed`
@@ -851,13 +976,18 @@ pub(crate) fn sync_replace_volume_osd(settings: &DockSettings) {
 
 /// Pure gate for the global `WH_KEYBOARD_LL` hook ([`win_key_hook`]): it is
 /// installed only while at least one of its consumers is enabled.
+// One explicit flag per consumer keeps the gate readable and each feature's
+// contribution testable; a bitmask or struct would obscure four independent
+// settings checks.
+#[allow(clippy::fn_params_excessive_bools)]
 #[must_use]
 pub(crate) const fn keyboard_hook_required(
     win_key_reveal: bool,
     replace_volume_osd: bool,
     win_slot_shortcuts: bool,
+    show_desktop_shortcut: bool,
 ) -> bool {
-    win_key_reveal || replace_volume_osd || win_slot_shortcuts
+    win_key_reveal || replace_volume_osd || win_slot_shortcuts || show_desktop_shortcut
 }
 
 /// Returns the 0-based dock slot index when a `Win+1..9` / `Win+0` (or
@@ -882,15 +1012,17 @@ pub(crate) const fn win_slot_shortcut_index(
 }
 
 /// Whether `settings` needs [`win_key_hook`]: Win-key dock reveal, the Dynamic
-/// Island volume OSD, or the `Win+1..9` dock slot shortcuts. The slot shortcuts
-/// stand in for the Windows taskbar's own, so they are active only while the
-/// dock replaces it; alongside the native taskbar Windows keeps handling them.
+/// Island volume OSD, the `Win+1..9` dock slot shortcuts, or the per-monitor
+/// Show Desktop `Win+D` modes. The slot shortcuts stand in for the Windows
+/// taskbar's own, so they are active only while the dock replaces it; alongside
+/// the native taskbar Windows keeps handling them.
 #[must_use]
 pub(crate) fn keyboard_hook_required_for(settings: &DockSettings) -> bool {
     keyboard_hook_required(
         win_key_reveal_enabled(settings.reveal_dock_on_win_key, settings.auto_hide),
         replace_volume_osd_enabled(settings),
         crate::taskbar_consent::replacement_enabled(),
+        settings.show_desktop_mode.intercepts_win_d(),
     )
 }
 
@@ -918,6 +1050,8 @@ pub(crate) fn sync_escape_hook_for_drag(hwnd: usize, drag_active: bool) {
 /// Forgets every tracked drag and removes the Escape hook (dock teardown).
 pub(crate) fn clear_escape_hook_drags() {
     DRAG_ACTIVE_DOCKS.with(|docks| docks.borrow_mut().clear());
+    // A rebuilt dock gets a fresh hook thread: never trust the old sync cache.
+    ESCAPE_HOOK_SYNCED.with(|state| state.set(None));
     sync_escape_hook(false);
 }
 
@@ -1084,7 +1218,9 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
         return;
     }
     let sig = hotkey_signature(hwnd as usize, settings);
-    LAST_HOTKEY_SIGNATURE.with(|slot| *slot.borrow_mut() = Some(sig));
+    // A failed registration must not be cached as done, or the binding is
+    // never retried after the conflicting application releases it.
+    let mut registration_failed = false;
     unsafe {
         let launcher = settings.launcher_binding();
         let dock = settings.dock_binding();
@@ -1103,6 +1239,7 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(HOTKEY_LAUNCHER_ID);
             }
@@ -1123,6 +1260,7 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(HOTKEY_DOCK_ID);
             }
@@ -1148,12 +1286,16 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(id);
                 taken.push(binding);
             }
         }
     }
+    LAST_HOTKEY_SIGNATURE.with(|slot| {
+        *slot.borrow_mut() = (!registration_failed).then_some(sig);
+    });
 }
 
 /// Localized string with an English fallback while a catalog lacks the key.
@@ -1196,6 +1338,26 @@ static DOCK_UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 const WM_HOOK_SYNC_KEYBOARD: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 1;
 const WM_HOOK_SYNC_ESCAPE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 2;
+const WM_HOOK_RESET_INPUT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 3;
+
+/// Drops the hook thread's per-key state after a secure-desktop transition.
+/// Key-ups are lost across lock/unlock, so a buffered Win press or an owned
+/// synthetic Win down must not survive into the next session. A normal
+/// settings sync deliberately keeps this state (see [`reset_win_key_hook_state`]).
+pub fn reset_input_state_after_session() {
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: `tid` is the live `DockHookThread` message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_HOOK_RESET_INPUT,
+                0,
+                0,
+            );
+        }
+    }
+}
 
 /// Installs or removes the global `WH_KEYBOARD_LL` hook on the dedicated
 /// [`DockHookThread`].
@@ -1229,16 +1391,25 @@ pub fn sync_keyboard_hook(enabled: bool) {
 /// other Escape path keeps working.
 pub fn sync_escape_hook(enabled: bool) {
     let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
-    if tid != 0 {
-        // SAFETY: `tid` is the live `DockHookThread` message queue.
-        unsafe {
-            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
-                tid,
-                WM_HOOK_SYNC_ESCAPE,
-                usize::from(enabled),
-                0,
-            );
-        }
+    if tid == 0 {
+        return;
+    }
+    // Called after every dock message; only a real state change may reach the
+    // hook thread, otherwise the repeat guard there is reset continuously.
+    if ESCAPE_HOOK_SYNCED.with(std::cell::Cell::get) == Some(enabled) {
+        return;
+    }
+    // SAFETY: `tid` is the live `DockHookThread` message queue.
+    let posted = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+            tid,
+            WM_HOOK_SYNC_ESCAPE,
+            usize::from(enabled),
+            0,
+        )
+    } != 0;
+    if posted {
+        ESCAPE_HOOK_SYNCED.with(|state| state.set(Some(enabled)));
     }
 }
 
@@ -1251,6 +1422,9 @@ thread_local! {
     /// release-swallow latch may re-arm itself.
     pub(crate) static LAST_ESCAPE_CANCEL_AT: std::cell::Cell<Option<Instant>> =
         const { std::cell::Cell::new(None) };
+    /// Last Escape-hook state successfully posted to [`DockHookThread`], so
+    /// per-message syncing does not flood its queue or reset its repeat guard.
+    static ESCAPE_HOOK_SYNCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// True when a real Escape key-down continues one long-held repeat burst: its
@@ -1447,6 +1621,26 @@ fn drain_replayed_win_down() {
     release_replayed_win_down(VK_RWIN);
 }
 
+/// Clears the per-key state owned by `win_key_hook`. Only an actual hook
+/// install or removal may do this: resetting on every settings sync would drop
+/// a swallowed Win press mid-chord, lose the Win+D/digit latch while the key is
+/// still held, clear the Show Desktop latch while `D` is held (letting the next
+/// auto-repeat dispatch a second toggle), or clear the consumed flag before the
+/// Win key-up and open the Start menu.
+fn reset_win_key_hook_state() {
+    drain_replayed_win_down();
+    WIN_KEY_ALONE.with(|flag| flag.set(false));
+    WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+    WIN_SLOT_KEY_LATCH.with(|latch| latch.set(0));
+    WIN_KEY_DOWN_MONITOR.with(|monitor| monitor.set(0));
+    LAST_WIN_TOGGLE_POST.with(|slot| slot.set(None));
+    SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
+    SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
+    // A buffered press whose keyup will now pass unanswered must not leak into
+    // the next press after the hook is reinstalled.
+    BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+}
+
 /// Injects a complete Win tap in one `SendInput` batch, so the down and up stay
 /// adjacent in the input stream and the down can never be split from its up.
 fn inject_win_tap(vk_code: u16) {
@@ -1472,6 +1666,21 @@ fn inject_win_tap(vk_code: u16) {
     }
 }
 
+/// Owns the release of a swallowed Win chord. The consumed latch stops the
+/// Win key-up from re-arming the alone-tap path, and the harmless unassigned
+/// mask key tells Windows the Win press had company, so releasing Win cannot
+/// open the Start menu. The mask events are injected and therefore ignored by
+/// this hook.
+fn mask_consumed_win_combo() {
+    WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
+    // SAFETY: `VK_WIN_COMBO_MASK` is an unassigned VK; injected events are
+    // ignored by this hook.
+    unsafe {
+        keybd_event(VK_WIN_COMBO_MASK, 0, 0, 0);
+        keybd_event(VK_WIN_COMBO_MASK, 0, KEYEVENTF_KEYUP_FLAG, 0);
+    }
+}
+
 /// Detects standalone Windows-key taps (debounced), `Win+1..9` dock slot shortcuts,
 /// and hardware volume keys (when Dynamic Island replaces Windows's volume OSD).
 pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1483,6 +1692,11 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
         let injected = is_injected_key_event(info.flags);
         let is_key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if !is_key_down && !injected {
+            WIN_SLOT_KEY_LATCH.with(|latch| {
+                latch.set(latch.get() & !layout::win_slot_latch_bit(info.vk_code));
+            });
+        }
 
         // Read the previous tap state, then clear it unconditionally BEFORE the
         // injected/modifier/gate checks: a rejected key must never leave a
@@ -1547,25 +1761,23 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             if replacement_enabled {
                 monitor = foreground_monitor_or_cursor_fallback();
                 let (left, top, right, bottom) = monitors::start_button_anchor_for_monitor(monitor);
-                let applied = monitors::anchor_is_valid((left, top, right, bottom))
-                    && opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
+                // The hook runs under LowLevelHooksTimeout: no per-key logging.
+                // A valid cached canvas that cannot be moved is the only
+                // actionable failure, and it is rare enough to log.
+                if monitors::anchor_is_valid((left, top, right, bottom))
+                    && !opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
                         opentaskbar_shell::flyout_reposition::Anchor {
                             left,
                             top,
                             right,
                             bottom,
                         },
-                    );
-                opentaskbar_core::log::result(
-                    "WinKeyPreposition",
-                    "keydown",
-                    applied,
-                    applied,
-                    &[
-                        ("monitor", format!("{monitor:#x}")),
-                        ("anchor", format!("{left},{top}-{right},{bottom}")),
-                    ],
-                );
+                    )
+                {
+                    opentaskbar_core::log::warn(format!(
+                        "WinKeyPreposition could not move the cached Start canvas (monitor={monitor:#x})"
+                    ));
+                }
             }
             // Same conditions under which the alone-tap keyup used to be
             // swallowed for the dock toggle (replacement + flyout + a dock
@@ -1610,8 +1822,12 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         {
             let now = Instant::now();
             let debounce_allowed = !buffered.combo_seen
-                && LAST_WIN_REVEAL_POST
-                    .with(|slot| win_key_reveal_debounce_allowed(slot.get(), now));
+                && LAST_WIN_TOGGLE_POST.with(|slot| {
+                    slot.get().is_none_or(|previous| {
+                        now.saturating_duration_since(previous)
+                            >= crate::dock::monitors::START_TOGGLE_DEBOUNCE
+                    })
+                });
             let action = win_tap_decide(
                 &mut buffered_state,
                 WinTapEvent {
@@ -1664,6 +1880,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     }
                     if posted {
                         LAST_WIN_REVEAL_POST.with(|slot| slot.set(Some(now)));
+                        LAST_WIN_TOGGLE_POST.with(|slot| slot.set(Some(now)));
                     } else {
                         inject_win_tap(buffered.vk_code as u16);
                         opentaskbar_core::log::warn(
@@ -1729,6 +1946,57 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             }
         }
 
+        // Win+D per-monitor Show Desktop. The native mode, injected events and
+        // chords with another modifier all pass through, so Windows keeps its
+        // global Show Desktop. One press is latched until the D key-up so
+        // auto-repeat toggles exactly once.
+        let d_vk = u32::from(b'D');
+        let phase = if !is_key_down {
+            ShowDesktopKeyPhase::Up
+        } else if SHOW_DESKTOP_KEY_LATCH.with(std::cell::Cell::get) {
+            ShowDesktopKeyPhase::Repeat
+        } else {
+            ShowDesktopKeyPhase::Down
+        };
+        let action = show_desktop_shortcut_decide(ShowDesktopShortcutEvent {
+            mode: show_desktop_intercept_mode(),
+            vk: info.vk_code,
+            d_vk,
+            phase,
+            injected,
+            win_held: win_down || buffered_at_entry.is_some(),
+            modifier: win_key_modifier_pressed(info.flags, ctrl_down, shift_down),
+        });
+        if info.vk_code == d_vk && !is_key_down {
+            SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
+            SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
+        } else {
+            match action {
+                ShowDesktopShortcutAction::SwallowRepeat => return 1,
+                ShowDesktopShortcutAction::Dispatch => {
+                    let dispatched = show_desktop_shortcut_target(
+                        show_desktop_intercept_mode(),
+                        cursor_monitor_handle(),
+                        active_window_monitor_handle(),
+                    )
+                    .is_some_and(post_show_desktop_shortcut);
+                    if dispatched {
+                        SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(true));
+                        mask_consumed_win_combo();
+                        return 1;
+                    }
+                    // The event is not swallowed: Windows still performs its
+                    // native Show Desktop. Log once per press, not per repeat.
+                    if !SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.replace(true)) {
+                        opentaskbar_core::log::warn(
+                            "Win+D interception could not reach a dock; keeping native Show Desktop.",
+                        );
+                    }
+                }
+                ShowDesktopShortcutAction::Pass => {}
+            }
+        }
+
         // Volume keys -> Dynamic Island Volume HUD (suppresses Windows OSD). Injected keys are
         // included: keyboard volume knobs are often driven by vendor software that injects
         // them, and OpenTaskbar itself never injects volume keys, so this cannot loop.
@@ -1780,6 +2048,14 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             && (win_down || buffered_at_entry.is_some())
             && let Some(slot_idx) = shortcut
         {
+            let latch_bit = layout::win_slot_latch_bit(info.vk_code);
+            if WIN_SLOT_KEY_LATCH
+                .with(|latch| layout::win_slot_is_repeat(latch.get(), info.vk_code))
+            {
+                // Auto-repeat of a press this hook already dispatched: swallow
+                // it so one held chord never launches or toggles twice.
+                return 1;
+            }
             let shift_held = isize::from(shift_down < 0);
             let primary = ACTIVE_DOCK_HWNDS
                 .try_lock()
@@ -1791,15 +2067,8 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                     PostMessageW(primary as HWND, WM_APP_WIN_SLOT, slot_idx, shift_held) != 0
                 }
             {
-                WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
-                // Inject a harmless unassigned key so releasing `Win` after we swallow
-                // the digit does not cause Windows to open the Start menu.
-                // SAFETY: `VK_WIN_COMBO_MASK` is an unassigned VK; injected events are
-                // ignored by this hook.
-                unsafe {
-                    keybd_event(VK_WIN_COMBO_MASK, 0, 0, 0);
-                    keybd_event(VK_WIN_COMBO_MASK, 0, KEYEVENTF_KEYUP_FLAG, 0);
-                }
+                WIN_SLOT_KEY_LATCH.with(|latch| latch.set(latch.get() | latch_bit));
+                mask_consumed_win_combo();
                 return 1;
             }
         }
@@ -2195,8 +2464,20 @@ impl DockHookThread {
                     let hinstance = GetModuleHandleW(std::ptr::null());
                     let wheel_hook: HHOOK =
                         SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0);
+                    if wheel_hook.is_null() {
+                        let error = windows_sys::Win32::Foundation::GetLastError();
+                        opentaskbar_core::log::warn(format!(
+                            "Mouse wheel hook install failed (0x{error:08X}); wheel routing and drag mirroring keep native behavior."
+                        ));
+                    }
                     let edge_hook: HHOOK =
                         SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0);
+                    if edge_hook.is_null() {
+                        let error = windows_sys::Win32::Foundation::GetLastError();
+                        opentaskbar_core::log::warn(format!(
+                            "Edge reveal hook install failed (0x{error:08X}); auto-hide reveal keeps pointer-message behavior."
+                        ));
+                    }
                     let mut keyboard_hook: HHOOK = std::ptr::null_mut();
                     let mut escape_hook: HHOOK = std::ptr::null_mut();
                     let mut msg: MSG = std::mem::zeroed();
@@ -2212,24 +2493,32 @@ impl DockHookThread {
                     HOOK_THREAD_ID.store(tid, Ordering::Release);
                     let _ = tx.send(Some(tid));
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_RESET_INPUT {
+                            reset_win_key_hook_state();
+                            LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
+                            continue;
+                        }
                         if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_KEYBOARD {
                             let enabled = msg.wParam != 0;
-                            drain_replayed_win_down();
-                            WIN_KEY_ALONE.with(|flag| flag.set(false));
-                            WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                            // A buffered press whose keyup will now pass unanswered must not
-                            // leak into the next press after the hook is reinstalled.
-                            BUFFERED_WIN_KEY.with(|slot| slot.set(None));
                             if enabled {
                                 if keyboard_hook.is_null() {
+                                    reset_win_key_hook_state();
                                     keyboard_hook = SetWindowsHookExW(
                                         WH_KEYBOARD_LL,
                                         Some(win_key_hook),
                                         hinstance,
                                         0,
                                     );
+                                    if keyboard_hook.is_null() {
+                                        let error =
+                                            windows_sys::Win32::Foundation::GetLastError();
+                                        opentaskbar_core::log::warn(format!(
+                                            "Win-key keyboard hook install failed (0x{error:08X}); Win-key shortcuts, per-monitor Win+D, Win+digit slots and the volume HUD keep native behavior."
+                                        ));
+                                    }
                                 }
                             } else if !keyboard_hook.is_null() {
+                                reset_win_key_hook_state();
                                 let _ = UnhookWindowsHookEx(keyboard_hook);
                                 keyboard_hook = std::ptr::null_mut();
                             }
@@ -2985,6 +3274,7 @@ pub fn run(mut settings: DockSettings, startup: settings::LoadedSettings) {
         let hook_thread = DockHookThread::start();
         // The Escape hook is installed on demand when a dock item drag starts.
         set_tray_keyboard_gate(&settings);
+        sync_show_desktop_shortcut(&settings);
         sync_keyboard_hook(keyboard_hook_required_for(&settings));
         let _alt_tab = alt_tab_3d::sync_enabled(&settings);
         let alert_hook = install_notification_alert_hook();
@@ -3278,10 +3568,11 @@ mod run_fix_tests {
     #[test]
     fn keyboard_hook_is_installed_only_for_an_enabled_consumer() {
         use super::keyboard_hook_required;
-        assert!(!keyboard_hook_required(false, false, false));
-        assert!(keyboard_hook_required(true, false, false));
-        assert!(keyboard_hook_required(false, true, false));
-        assert!(keyboard_hook_required(false, false, true));
+        assert!(!keyboard_hook_required(false, false, false, false));
+        assert!(keyboard_hook_required(true, false, false, false));
+        assert!(keyboard_hook_required(false, true, false, false));
+        assert!(keyboard_hook_required(false, false, true, false));
+        assert!(keyboard_hook_required(false, false, false, true));
     }
 
     #[test]

@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Mostrar a área de trabalho em todas as telas",
+    "SettingShowDesktopMode": "Ação de Win + D",
+    "SettingDescShowDesktopMode": "Escolha o que Win + D faz. O padrão mantém o comportamento de Mostrar Área de Trabalho do Windows.",
+    "SettingShowDesktopModeWindowsDefault": "Padrão do Windows",
+    "SettingShowDesktopModeMonitorUnderCursor": "Monitor sob o cursor",
+    "SettingShowDesktopModeActiveWindowMonitor": "Monitor da janela ativa",
     "SettingDescReplaceWindowsTaskbar": "Oculta a barra de tarefas do Windows enquanto o OpenTaskbar estiver em execução. As alterações entram em vigor após reiniciar o OpenTaskbar.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Use o indicador de volume da Dynamic Island ao pressionar as teclas de volume.",
     "SettingDescTrayPinsInFlyoutOnly": "Os apps em segundo plano fixados aparecem no topo do menu de apps em segundo plano em vez de na barra de tarefas.",

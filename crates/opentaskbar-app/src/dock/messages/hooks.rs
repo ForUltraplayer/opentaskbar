@@ -747,7 +747,8 @@ impl DockState {
             return;
         }
 
-        self.hover_mouse_x = Some(mx);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        self.hover_mouse_x = Some(self.logical_main_coordinate(axis, mx, my));
         self.update_hovered_index_from_mouse();
 
         // Dropping files onto the Recycle Bin deletes them (move to bin, not permanent).

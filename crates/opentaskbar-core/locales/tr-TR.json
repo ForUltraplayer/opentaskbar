@@ -1,6 +1,11 @@
 {
   "settings": {
     "SettingShowDesktopAllMonitors": "Tüm ekranlarda masaüstünü göster",
+    "SettingShowDesktopMode": "Win + D eylemi",
+    "SettingDescShowDesktopMode": "Win + D tuşunun ne yapacağını seçin. Varsayılan, Windows'un masaüstünü gösterme davranışını korur.",
+    "SettingShowDesktopModeWindowsDefault": "Windows varsayılanı",
+    "SettingShowDesktopModeMonitorUnderCursor": "İmlecin altındaki ekran",
+    "SettingShowDesktopModeActiveWindowMonitor": "Etkin pencerenin ekranı",
     "SettingDescReplaceWindowsTaskbar": "OpenTaskbar çalışırken Windows görev çubuğunu gizler. Değişiklikler OpenTaskbar yeniden başlatıldığında uygulanır.",
     "SettingDescDynamicIslandReplaceVolumeOsd": "Ses tuşlarına bastığınızda Dynamic Island’ın ses düzeyi göstergesini kullanın.",
     "SettingDescTrayPinsInFlyoutOnly": "Sabitlenmiş arka plan uygulamaları, Dock yerine arka plan uygulamaları menüsünün en üstünde gösterilir.",

@@ -1483,6 +1483,11 @@ pub fn catalog(
                 "",
                 "hotkey shortcut dynamic island toggle show hide",
             ),
+            (
+                "SettingShowDesktopMode",
+                "",
+                "show desktop win+d win d minimize restore windows monitor cursor active screen shortcut",
+            ),
         ],
     );
     add(

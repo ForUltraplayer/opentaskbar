@@ -282,6 +282,161 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
 }
 
 #[test]
+fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
+    use PointerReconcile::{Leave, None as Nothing, RearmTracking};
+
+    // Pointer left while a modal loop owned the window procedure: the lost
+    // WM_MOUSELEAVE must still end the hover and clear the tracking flag.
+    assert_eq!(reconcile_pointer_action(true, true, true), Leave);
+    // Hover state was already empty, but tracking stayed set: also leave.
+    assert_eq!(reconcile_pointer_action(false, true, true), Leave);
+    // Pointer still over the dock: the one-shot leave notification was
+    // consumed by the modal loop, so re-arm it instead of dropping tracking.
+    assert_eq!(reconcile_pointer_action(true, true, false), RearmTracking);
+    assert_eq!(reconcile_pointer_action(false, true, false), RearmTracking);
+    // Nothing tracked: no work.
+    assert_eq!(reconcile_pointer_action(false, false, true), Nothing);
+    assert_eq!(reconcile_pointer_action(false, false, false), Nothing);
+}
+
+#[test]
+fn win_slot_latch_suppresses_only_the_held_digit() {
+    let bit = win_slot_latch_bit;
+    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(0x31), 1 << 1);
+    let mut latch = 0u16;
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    // A dispatched digit repeats until its key-up.
+    latch |= bit(0x31);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    // Another digit is still a fresh press (multi-digit chords).
+    assert!(!win_slot_is_repeat(latch, 0x32));
+    latch |= bit(0x32);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+    // Key-up releases exactly one digit.
+    latch &= !bit(0x31);
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
+fn show_desktop_win_d_interception_policy() {
+    const D: u32 = 0x44;
+    let event = |mode, vk: u32, phase, injected, win_held, modifier| ShowDesktopShortcutEvent {
+        mode,
+        vk,
+        d_vk: D,
+        phase,
+        injected,
+        win_held,
+        modifier,
+    };
+    use ShowDesktopKeyPhase::{Down, Repeat, Up};
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, WindowsDefault};
+    use ShowDesktopShortcutAction::{Dispatch, Pass, SwallowRepeat};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    // Native mode never owns the key.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(WindowsDefault, D, Down, false, true, false)),
+        Pass
+    );
+    // Both Win sides are equivalent: only the held modifier matters.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, false)),
+        Dispatch
+    );
+    // Other keys, key-ups, injected events and chords with a modifier pass.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, 0x45, Down, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Up, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, true, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, true)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, false, false)),
+        Pass
+    );
+    // Auto-repeat of an owned press is swallowed without dispatching again.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(ActiveWindowMonitor, D, Repeat, false, true, false)),
+        SwallowRepeat
+    );
+}
+
+#[test]
+fn show_desktop_win_d_targets_the_configured_monitor() {
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    assert_eq!(show_desktop_shortcut_target(WindowsDefault, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(Unknown, 1, 2), None);
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 1, 2),
+        Some(1)
+    );
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 2),
+        Some(2)
+    );
+    // No eligible active window: the cursor monitor is the fallback.
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 0),
+        Some(1)
+    );
+    // Unresolvable positions stay 0: the receiving dock uses its own monitor.
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 0, 0),
+        Some(0)
+    );
+}
+
+#[test]
+fn show_desktop_sessions_are_restored_only_when_interception_stops() {
+    use opentaskbar_core::settings::ShowDesktopMode::{
+        ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault,
+    };
+
+    // Leaving interception strands our minimized windows behind native Win+D.
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        ActiveWindowMonitor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        Unknown
+    ));
+    // Sessions stay reachable while interception continues.
+    assert!(!show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        ActiveWindowMonitor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        MonitorUnderCursor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        WindowsDefault
+    ));
+}
+
+#[test]
 fn win_tap_buffered_key_decision_table() {
     const LWIN: u32 = 0x5B;
     const RWIN: u32 = 0x5C;
