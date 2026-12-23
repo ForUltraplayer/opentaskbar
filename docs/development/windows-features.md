@@ -91,7 +91,7 @@ The app keeps its original list because the dock, design system and settings UI 
 
 `Win32_Devices_DeviceAndDriverInstallation`, `Win32_Foundation`, `Win32_Globalization`, `Win32_Graphics_Dwm`, `Win32_Graphics_Gdi`, `Win32_Networking_WinHttp`, `Win32_Networking_WinSock`, `Win32_NetworkManagement_IpHelper`, `Win32_NetworkManagement_Ndis`, `Win32_NetworkManagement_WiFi`, `Win32_Security`, `Win32_Security_Authorization`, `Win32_Security_Cryptography`, `Win32_Storage_FileSystem`, `Win32_System_Com`, `Win32_System_DataExchange`, `Win32_System_Diagnostics_Etw`, `Win32_System_IO`, `Win32_System_JobObjects`, `Win32_System_LibraryLoader`, `Win32_System_Memory`, `Win32_System_Power`, `Win32_System_ProcessStatus`, `Win32_System_Registry`, `Win32_System_SystemInformation`, `Win32_System_Threading`, `Win32_System_Time`, `Win32_UI_Accessibility`, `Win32_UI_Controls`, `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`.
 
-`Win32_System_Time` is required by `net_monitor/etw.rs`: `EVENT_TRACE_LOGFILEW` and `OpenTraceW` are published under `Diagnostics::Etw` but gated behind the `Time` feature.
+`Win32_System_Time` is required by `crates/opentaskbar-platform/src/net_monitor/etw.rs`: `EVENT_TRACE_LOGFILEW` and `OpenTraceW` are published under `Diagnostics::Etw` but gated behind the `Time` feature.
 
 ### `opentaskbar-widgets` - `windows` (11)
 
