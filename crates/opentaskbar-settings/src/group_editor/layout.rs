@@ -171,14 +171,15 @@ impl Palette {
     pub(crate) fn for_dark(is_dark: bool) -> Palette {
         use opentaskbar_design::tokens::Rgba;
 
-        let p = opentaskbar_design::active_palette(is_dark);
+        let colors = crate::components::SettingsColors::active(is_dark);
+        let p = colors.palette;
         let packed = |c: opentaskbar_design::Rgb, a: u8| -> u32 {
             (u32::from(c.0) << 24) | (u32::from(c.1) << 16) | (u32::from(c.2) << 8) | u32::from(a)
         };
         let overlay = |alpha: u8| packed(p.text_primary, alpha);
 
         let accent = Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
-        let on_accent = accent.best_foreground(opentaskbar_design::active_accent_text(), 4.5);
+        let on_accent = accent.best_foreground(colors.accent_text, 4.5);
         let selected = Rgba::from_rgb(p.selected_fill.0, p.selected_fill.1, p.selected_fill.2);
         let selected_hover = selected.mix(
             Rgba::from_rgb(p.text_primary.0, p.text_primary.1, p.text_primary.2),

@@ -5,6 +5,42 @@ use super::{
     scroll_top_from_wheel, step_amount, step_index, visible_row_range,
 };
 
+fn stock_colors(is_dark: bool) -> super::SettingsColors {
+    let palette = opentaskbar_design::palette(is_dark);
+    super::SettingsColors {
+        palette,
+        accent_text: None,
+        border: palette.border_rgb,
+        focus: None,
+        customized: false,
+    }
+}
+
+#[test]
+fn authored_settings_colors_respect_contrast_and_customization() {
+    use opentaskbar_design::tokens::Rgba;
+
+    let mut colors = stock_colors(true);
+    colors.palette.accent = (255, 255, 255);
+    colors.accent_text = Some(Rgba::from_rgb(0, 0, 0));
+    colors.border = (12, 34, 56);
+    colors.focus = Some(Rgba::from_rgb(120, 200, 255));
+    colors.customized = true;
+    let theme = super::UiTheme::from_colors(colors, true);
+    assert_eq!(theme.accent_fg, 0x0000_00ff);
+    assert_eq!(theme.border, 0x0c22_38ff);
+    assert_eq!(theme.focus_indicator, 0x78c8_ffff);
+    assert_eq!(theme.line_strong, theme.focus_indicator);
+
+    colors.focus = Some(Rgba::from_rgb(24, 24, 28));
+    let low_contrast = super::UiTheme::from_colors(colors, true);
+    assert_eq!(low_contrast.focus_indicator, 0xffff_ff73);
+    colors.focus = Some(Rgba::from_rgb(120, 200, 255));
+    colors.customized = false;
+    let stock = super::UiTheme::from_colors(colors, true);
+    assert_eq!(stock.focus_indicator, 0xffff_ff73);
+}
+
 #[test]
 fn button_variants_have_distinct_semantics_and_readable_fills() {
     use opentaskbar_design::{self, tokens::Rgba};
@@ -18,8 +54,7 @@ fn button_variants_have_distinct_semantics_and_readable_fills() {
         )
     };
     for is_dark in [false, true] {
-        let palette = opentaskbar_design::palette(is_dark);
-        let theme = super::UiTheme::from_palette(&palette, is_dark);
+        let theme = super::UiTheme::from_colors(stock_colors(is_dark), is_dark);
         let primary = super::button_colors(&theme, super::ButtonVariant::Primary);
         let secondary = super::button_colors(&theme, super::ButtonVariant::Secondary);
         let danger = super::button_colors(&theme, super::ButtonVariant::Danger);
@@ -63,10 +98,10 @@ fn primary_button_colors_keep_text_contrast_on_hover() {
     let unpack =
         |color: u32| Rgba::from_rgb((color >> 24) as u8, (color >> 16) as u8, (color >> 8) as u8);
     for is_dark in [false, true] {
-        let mut palette = opentaskbar_design::palette(is_dark);
-        for accent in [palette.accent, (128, 128, 128), (42, 161, 152)] {
-            palette.accent = accent;
-            let theme = super::UiTheme::from_palette(&palette, is_dark);
+        let mut colors = stock_colors(is_dark);
+        for accent in [colors.palette.accent, (128, 128, 128), (42, 161, 152)] {
+            colors.palette.accent = accent;
+            let theme = super::UiTheme::from_colors(colors, is_dark);
             let foreground = unpack(theme.accent_fg);
             assert!(unpack(theme.accent).contrast_ratio(foreground) >= 4.5);
             assert!(unpack(theme.accent_hover).contrast_ratio(foreground) >= 4.5);

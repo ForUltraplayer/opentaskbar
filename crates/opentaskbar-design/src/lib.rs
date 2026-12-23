@@ -183,8 +183,8 @@ pub fn active_palette(is_dark: bool) -> Palette {
     theme::read(|reader| active_palette_in(reader, is_dark))
 }
 
-/// Palette projection from one already-locked theme snapshot.
-fn active_palette_in(reader: &theme::ThemeReader<'_>, is_dark: bool) -> Palette {
+/// Projects a palette from the same snapshot as other roles resolved by `reader`.
+pub fn active_palette_in(reader: &theme::ThemeReader<'_>, is_dark: bool) -> Palette {
     let mut p = palette(is_dark);
 
     let windows_visible = |key: &str| -> Option<tokens::Rgba> {
@@ -302,17 +302,19 @@ fn active_palette_in(reader: &theme::ThemeReader<'_>, is_dark: bool) -> Palette 
 /// if present and non-transparent. Callers should validate its contrast via
 /// [`tokens::Rgba::best_foreground`].
 pub fn active_accent_text() -> Option<tokens::Rgba> {
-    theme::read(|reader| {
-        let resolve = |val: Option<tokens::TokenValue>| -> Option<tokens::Rgba> {
-            theme::visible_rgba(&val?)
-        };
-        if reader.has_customization()
-            && let Some(c) = resolve(reader.custom(&["AccentText"]))
-        {
-            return Some(c);
-        }
-        resolve(reader.windows("AccentText"))
-    })
+    theme::read(active_accent_text_in)
+}
+
+/// Resolves the authored accent foreground within an existing theme read.
+pub fn active_accent_text_in(reader: &theme::ThemeReader<'_>) -> Option<tokens::Rgba> {
+    let resolve =
+        |val: Option<tokens::TokenValue>| -> Option<tokens::Rgba> { theme::visible_rgba(&val?) };
+    if reader.has_customization()
+        && let Some(c) = resolve(reader.custom(&["AccentText"]))
+    {
+        return Some(c);
+    }
+    resolve(reader.windows("AccentText"))
 }
 
 /// Resolves the live palette for `is_dark` and applies an optional explicit border override.
