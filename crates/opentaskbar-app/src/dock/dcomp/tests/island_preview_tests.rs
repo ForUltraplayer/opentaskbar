@@ -4,6 +4,56 @@ use crate::widgets::{IslandDetailAction, IslandDetailRow, IslandDetailSpec};
 use opentaskbar_core::settings::DockSettings;
 
 #[test]
+fn island_widget_text_uses_the_capsule_system_colour() {
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("preview engine");
+    let spec = WidgetChipSpec::Audio {
+        volume: 67,
+        muted: false,
+    };
+    for is_dark in [false, true] {
+        for dpi in [1.0_f32, 1.5, 2.0] {
+            let text = (240_u8, 190_u8, 20_u8);
+            let render = |colors| {
+                engine
+                    .paint_widget_chip_surface_with_colors(
+                        &spec,
+                        100.0,
+                        38.0,
+                        dpi,
+                        is_dark,
+                        WidgetInteraction::Idle,
+                        None,
+                        1.0,
+                        ChipChrome::Bare,
+                        &ChipPaintData::Live,
+                        colors,
+                        |engine, width, height, paint| {
+                            engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                        },
+                    )
+                    .expect("render Island widget")
+            };
+            let forced = render(Some((text, (15, 25, 35))));
+            let normal = render(None);
+            let has_text_colour = |image: &image::RgbaImage| {
+                image.enumerate_pixels().any(|(x, _, pixel)| {
+                    let [b, g, r, a] = pixel.0;
+                    let alpha = u16::from(a);
+                    x as f32 / dpi > 35.0
+                        && a > 100
+                        && (i32::from(r) - i32::from(text.0) * i32::from(alpha) / 255).abs() <= 3
+                        && (i32::from(g) - i32::from(text.1) * i32::from(alpha) / 255).abs() <= 3
+                        && (i32::from(b) - i32::from(text.2) * i32::from(alpha) / 255).abs() <= 3
+                })
+            };
+            assert!(has_text_colour(&forced), "system text missing at dpi={dpi}");
+            assert!(!has_text_colour(&normal), "normal palette changed");
+        }
+    }
+}
+
+#[test]
 fn island_chrome_uses_opaque_system_colours_and_inverts_hovered_controls() {
     let _guard = design::theme::theme_test_guard();
     let engine = DcompEngine::for_previews().expect("preview engine");
