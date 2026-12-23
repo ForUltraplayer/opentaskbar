@@ -519,6 +519,8 @@ pub struct DynamicIslandWindow {
     pub(crate) hovered_widget_sub: Option<u8>,
     pub(crate) pressed_chip: Option<usize>,
     pub(crate) hovered_action: Option<usize>,
+    /// Keyboard focus on the header's maximize/restore control.
+    pub(crate) maximize_keyboard_focus: bool,
     pub(crate) pressed_action: Option<usize>,
     /// Selected calendar day `(year, month, day)` for the Dynamic Island Clock bottom note drawer.
     pub(crate) clock_selected_day: Option<(i32, u32, u32)>,

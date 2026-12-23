@@ -827,6 +827,8 @@
     "DynamicIslandDisplayDisconnected": "bağlı değil",
     "DynamicIslandExpand": "Widget'ı büyüt",
     "DynamicIslandCollapse": "Widget'ı küçült",
+    "DynamicIslandMaximize": "Widget'ı en büyük boyuta getir",
+    "DynamicIslandRestoreSize": "Widget boyutunu geri yükle",
     "DynamicIslandShowOn": "Dinamik Ada'da göster",
     "DynamicIslandMoveToTaskbar": "Dock'a taşı",
     "DynamicIslandAllDisplays": "Tüm ekranlar",

@@ -18,6 +18,8 @@ pub enum IslandButton {
     Prev,
     Next,
     Expand,
+    /// Toggle the expanded widget's maximized presentation.
+    Maximize,
     /// Pin toggle mirrored opposite the expand chevron: a pinned island never auto-collapses.
     Pin,
     /// Clickable page indicator dot (absolute page index).

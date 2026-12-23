@@ -25,6 +25,7 @@ pub struct IslandChromeRender<'a> {
     pub layout: &'a crate::dock::dynamic_island::IslandHeaderLayout,
     pub current_page: usize,
     pub expanded: bool,
+    pub maximized: bool,
     pub hovered_btn: Option<IslandButton>,
     pub pressed_btn: Option<IslandButton>,
     /// Hover / expanded / pinned: draw navigation and any detail controls in the layout.

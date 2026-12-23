@@ -1380,6 +1380,11 @@ impl DcompEngine {
                 let glyph = if r.expanded { "\u{E70E}" } else { "\u{E70D}" };
                 draw_btn(IslandButton::Expand, rect, glyph)?;
             }
+            if show_nav && let Some(rect) = r.layout.maximize {
+                // Segoe Fluent / MDL2 ChromeMaximize and ChromeRestore.
+                let glyph = if r.maximized { "\u{E923}" } else { "\u{E922}" };
+                draw_btn(IslandButton::Maximize, rect, glyph)?;
+            }
 
             // Page indicator: 6 DIP dots, the active page a 14×6 DIP pill.
             let dots = if show_nav {

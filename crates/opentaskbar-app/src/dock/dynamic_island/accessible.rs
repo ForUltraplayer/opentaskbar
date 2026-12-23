@@ -34,8 +34,8 @@ const WM_SYNC_NOTE_TEXT: u32 = WM_APP + 0x0F;
 // TBM_GETPOS is defined as WM_USER in Commctrl.h.
 const TBM_GET_POSITION: u32 = WM_USER;
 
-/// Four header controls, nine page dots, the clock action, 31 days and six drawer controls.
-pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 51;
+/// Five header controls, nine page dots, the clock action, 31 days and six drawer controls.
+pub(crate) const MAX_ACCESSIBLE_ELEMENTS: usize = 52;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccessibleClockAction {
@@ -66,6 +66,7 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
             IslandButton::Next => 2,
             IslandButton::Expand => 3,
             IslandButton::Pin => 4,
+            IslandButton::Maximize => 6,
             IslandButton::Dot(page) => 0x100 + page as usize,
         },
         AccessibleTarget::Overlay(IslandOverlayButton::Dismiss) => 5,
@@ -84,6 +85,8 @@ pub(crate) const fn target_token(target: AccessibleTarget) -> usize {
 pub(crate) enum AccessibleName {
     Expand,
     Collapse,
+    Maximize,
+    RestoreSize,
     Pin,
     Previous,
     Next,
@@ -103,6 +106,8 @@ impl AccessibleName {
         match self {
             Self::Expand => Cow::Borrowed(loc::t(loc::Key::DynamicIslandExpand)),
             Self::Collapse => Cow::Borrowed(loc::t(loc::Key::DynamicIslandCollapse)),
+            Self::Maximize => Cow::Borrowed(loc::t(loc::Key::DynamicIslandMaximize)),
+            Self::RestoreSize => Cow::Borrowed(loc::t(loc::Key::DynamicIslandRestoreSize)),
             Self::Pin => Cow::Borrowed(loc::t(loc::Key::DynamicIslandPin)),
             Self::Previous => Cow::Borrowed(loc::t(loc::Key::MediaPrevious)),
             Self::Next => Cow::Borrowed(loc::t(loc::Key::MediaNext)),
@@ -1305,6 +1310,18 @@ impl DynamicIslandWindow {
                         rect,
                     );
                 }
+                if let Some(rect) = header.maximize {
+                    push(
+                        AccessibleTarget::Header(IslandButton::Maximize),
+                        if self.maximized {
+                            AccessibleName::RestoreSize
+                        } else {
+                            AccessibleName::Maximize
+                        },
+                        None,
+                        rect,
+                    );
+                }
                 if let Some(rect) = header.prev {
                     push(
                         AccessibleTarget::Header(IslandButton::Prev),
@@ -1972,7 +1989,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires an interactive Windows UI Automation session"]
-    fn clock_controls_expose_uia_names_and_actions() {
+    fn clock_and_header_controls_expose_uia_names_and_actions() {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::HWND as AutomationHwnd;
@@ -1982,8 +1999,8 @@ mod tests {
         };
         use windows::Win32::UI::Accessibility::{
             CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-            IUIAutomationValuePattern, UIA_EditControlTypeId, UIA_InvokePatternId,
-            UIA_TogglePatternId, UIA_ValuePatternId,
+            IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_EditControlTypeId,
+            UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -2007,7 +2024,7 @@ mod tests {
                 WS_POPUP | WS_VISIBLE,
                 -30000,
                 -30000,
-                200,
+                260,
                 40,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -2042,17 +2059,28 @@ mod tests {
             label_rect: Some((140, 0, 60, 24)),
             ..day
         };
+        let maximize = AccessibleElement {
+            token: target_token(AccessibleTarget::Header(IslandButton::Maximize)),
+            target: AccessibleTarget::Header(IslandButton::Maximize),
+            name: AccessibleName::Maximize,
+            checked: None,
+            rect: (210, 0, 32, 24),
+            ..day
+        };
         let expected = (
             day.text().into_owned(),
             add.text().into_owned(),
             input.text().into_owned(),
+            maximize.text().into_owned(),
         );
         let mut day_item = Item::create(parent.0, &day).expect("calendar day");
         let mut add_item = Item::create(parent.0, &add).expect("save button");
         let mut input_item = Item::create(parent.0, &input).expect("note input");
+        let mut maximize_item = Item::create(parent.0, &maximize).expect("maximize button");
         day_item.apply_visible(true);
         add_item.apply_visible(true);
         input_item.apply_visible(true);
+        maximize_item.apply_visible(true);
         let initial = wide("Initial note");
         // SAFETY: the private message copies the live string into the test edit.
         unsafe {
@@ -2063,7 +2091,12 @@ mod tests {
                 initial.as_ptr() as isize,
             );
         }
-        let handles = (day_item.hwnd, add_item.hwnd, input_item.hwnd);
+        let handles = (
+            day_item.hwnd,
+            add_item.hwnd,
+            input_item.hwnd,
+            maximize_item.hwnd,
+        );
         let (sender, receiver) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             // SAFETY: this worker owns its COM apartment and the parent remains alive.
@@ -2075,12 +2108,15 @@ mod tests {
                     let day = automation.ElementFromHandle(AutomationHwnd(handles.0 as _))?;
                     let add = automation.ElementFromHandle(AutomationHwnd(handles.1 as _))?;
                     let input = automation.ElementFromHandle(AutomationHwnd(handles.2 as _))?;
+                    let maximize = automation.ElementFromHandle(AutomationHwnd(handles.3 as _))?;
                     let names = (
                         day.CurrentName()?.to_string(),
                         add.CurrentName()?.to_string(),
                         input.CurrentName()?.to_string(),
+                        maximize.CurrentName()?.to_string(),
                     );
                     assert_eq!(input.CurrentControlType()?, UIA_EditControlTypeId);
+                    assert_eq!(maximize.CurrentControlType()?, UIA_ButtonControlTypeId);
                     let value: IUIAutomationValuePattern =
                         input.GetCurrentPatternAs(UIA_ValuePatternId)?;
                     assert_eq!(value.CurrentValue()?.to_string(), "Initial note");
@@ -2091,6 +2127,9 @@ mod tests {
                         add.GetCurrentPatternAs(UIA_InvokePatternId)?;
                     toggle.Toggle()?;
                     invoke.Invoke()?;
+                    let maximize_invoke: IUIAutomationInvokePattern =
+                        maximize.GetCurrentPatternAs(UIA_InvokePatternId)?;
+                    maximize_invoke.Invoke()?;
                     Ok(names)
                 })();
                 if initialized {
@@ -2135,6 +2174,7 @@ mod tests {
         assert_eq!(result.expect("native UIA patterns"), expected);
         assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_INVOKE, day.token)));
         assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_INVOKE, add.token)));
+        assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_INVOKE, maximize.token)));
         assert!(forwarded.contains(&(WM_APP_ISLAND_ACCESSIBLE_NOTE, input.token)));
         let mut controls = AccessibleElements {
             items: vec![input_item],
@@ -2146,6 +2186,11 @@ mod tests {
         );
         day_item.destroy();
         add_item.destroy();
+        maximize_item.update(&AccessibleElement {
+            name: AccessibleName::RestoreSize,
+            ..maximize
+        });
+        maximize_item.destroy();
         controls.clear();
     }
 
@@ -2490,6 +2535,25 @@ mod tests {
         assert!(second > first);
         elements.next_detail_token = usize::MAX;
         assert_eq!(elements.allocate_detail_token(), None);
+    }
+
+    #[test]
+    fn maximize_header_has_a_stable_distinct_accessibility_token() {
+        let maximize = target_token(AccessibleTarget::Header(IslandButton::Maximize));
+        for button in [
+            IslandButton::Expand,
+            IslandButton::Pin,
+            IslandButton::Prev,
+            IslandButton::Next,
+            IslandButton::Dot(0),
+            IslandButton::Dot(u8::MAX),
+        ] {
+            assert_ne!(maximize, target_token(AccessibleTarget::Header(button)));
+        }
+        assert_ne!(
+            AccessibleName::Maximize.text(),
+            AccessibleName::RestoreSize.text()
+        );
     }
 
     #[test]

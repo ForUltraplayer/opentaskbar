@@ -827,6 +827,8 @@
         "DynamicIslandDisplayDisconnected": "frånkopplad",
         "DynamicIslandExpand": "Expandera widget",
         "DynamicIslandCollapse": "Fäll ihop widget",
+        "DynamicIslandMaximize": "Maximera widget",
+        "DynamicIslandRestoreSize": "Återställ widgetens storlek",
         "DynamicIslandShowOn": "Visa i Dynamic Island",
         "DynamicIslandMoveToTaskbar": "Flytta till aktivitetsfältet",
         "DynamicIslandAllDisplays": "Alla bildskärmar",

@@ -548,6 +548,13 @@ The maximized clock keeps its calendar grid at most 168 DIPs high and centres
 the heading, weekday labels and grid in the available space. Painting, hit testing
 and accessibility use the same calendar geometry.
 
+Expanded Island headers expose a maximize/restore button when the header has
+room for it. Its painted bounds, pointer target and native accessibility child
+share the header layout. Tab and Shift+Tab include the button in detail
+traversal, and Ctrl+M remains available. The action uses the existing
+maximization spring and respects the reduced-motion setting. Narrow headers
+retain the keyboard shortcut.
+
 The generic, media, system, Keep Awake, email, task, file shelf, keyboard and
 screenshot action accessibility bridge uses the displayed action's localized
 label and the same action model as pointer and keyboard dispatch. Changing the

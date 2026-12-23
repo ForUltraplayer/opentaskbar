@@ -827,6 +827,8 @@
         "DynamicIslandDisplayDisconnected": "غير متصلة",
         "DynamicIslandExpand": "توسيع الأداة",
         "DynamicIslandCollapse": "طيّ الأداة",
+        "DynamicIslandMaximize": "تكبير الأداة إلى أقصى حجم",
+        "DynamicIslandRestoreSize": "استعادة حجم الأداة",
         "DynamicIslandShowOn": "إظهار في الجزيرة الديناميكية",
         "DynamicIslandMoveToTaskbar": "نقل إلى شريط المهام",
         "DynamicIslandAllDisplays": "كل الشاشات",

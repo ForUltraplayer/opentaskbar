@@ -827,6 +827,8 @@
     "DynamicIslandDisplayDisconnected": "未連線",
     "DynamicIslandExpand": "展開小工具",
     "DynamicIslandCollapse": "收起小工具",
+    "DynamicIslandMaximize": "最大化小工具",
+    "DynamicIslandRestoreSize": "還原小工具大小",
     "DynamicIslandShowOn": "在動態島中顯示",
     "DynamicIslandMoveToTaskbar": "移至 Dock",
     "DynamicIslandAllDisplays": "所有顯示器",

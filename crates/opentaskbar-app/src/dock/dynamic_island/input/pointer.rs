@@ -83,6 +83,11 @@ impl DynamicIslandWindow {
         {
             return Some(IslandButton::Expand);
         }
+        if let Some(rect) = header.maximize
+            && rect_contains(rect, mx, my)
+        {
+            return Some(IslandButton::Maximize);
+        }
         if self.pin_visible()
             && let Some(rect) = header.pin
             && rect_contains(rect, mx, my)
@@ -431,6 +436,7 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_mouse_move(&mut self, mx_px: f32, my_px: f32) {
+        let had_maximize_focus = std::mem::take(&mut self.maximize_keyboard_focus);
         if !self.tracking_mouse {
             self.tracking_mouse = true;
             let mut tme = TRACKMOUSEEVENT {
@@ -598,7 +604,8 @@ impl DynamicIslandWindow {
             let id = self.page_ids.get(idx)?;
             chip_sub_zone(id, mx - rect.0, (rect.2 - rect.0).max(1.0), rect.3 - rect.1)
         });
-        if next_btn != self.hovered_btn
+        if had_maximize_focus
+            || next_btn != self.hovered_btn
             || next_action != self.hovered_action
             || next_chip != self.hovered_chip
             || next_sub != self.hovered_widget_sub
@@ -713,6 +720,9 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_lbutton_down(&mut self, mx_px: f32, my_px: f32) {
+        if std::mem::take(&mut self.maximize_keyboard_focus) {
+            self.chrome_key.clear();
+        }
         let (mx, my) = self.to_local_dips(mx_px, my_px);
         if let Some(ref mut glass) = self.spatial_glass {
             glass.set_pointer(mx_px, my_px);

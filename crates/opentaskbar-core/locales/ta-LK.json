@@ -827,6 +827,8 @@
         "DynamicIslandDisplayDisconnected": "துண்டிக்கப்பட்டது",
         "DynamicIslandExpand": "விட்ஜெட்டை விரிவாக்கு",
         "DynamicIslandCollapse": "விட்ஜெட்டைச் சுருக்கு",
+        "DynamicIslandMaximize": "விட்ஜெட்டை அதிகபட்சமாக்கு",
+        "DynamicIslandRestoreSize": "விட்ஜெட்டின் அளவை மீட்டமை",
         "DynamicIslandShowOn": "Dynamic Island இல் காட்டு",
         "DynamicIslandMoveToTaskbar": "பணிப்பட்டிக்கு நகர்த்து",
         "DynamicIslandAllDisplays": "எல்லா காட்சிகள்",
