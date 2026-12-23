@@ -167,7 +167,10 @@ fn dwrite_ui_family_is_single_installed_family_without_commas() {
 fn font_registry_releases_only_recorded_paths_once() {
     let registry = FontRegistry::new();
     let released = registry.take();
-    assert!(released.is_empty(), "nothing was recorded yet: {released:?}");
+    assert!(
+        released.is_empty(),
+        "nothing was recorded yet: {released:?}"
+    );
     registry.record(std::path::PathBuf::from("Inter-Regular.ttf"));
     registry.record(std::path::PathBuf::from("Inter-Bold.ttf"));
     assert_eq!(
