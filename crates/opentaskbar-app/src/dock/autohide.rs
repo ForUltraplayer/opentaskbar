@@ -1136,7 +1136,15 @@ impl DockState {
             GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WS_EX_TOPMOST,
         };
-        if self.hwnd == 0 || self.target_hidden {
+        if self.hwnd == 0 {
+            return;
+        }
+        // A foreground app covering this monitor owns the top of the topmost
+        // band. Even a non-activating promotion during its display-mode switch
+        // can minimize a launching fullscreen game, so suppress every raise.
+        let foreground_fullscreen = self.fullscreen_on_own_monitor
+            || win32::is_any_fullscreen_on_monitor_cached(&self.monitor, false);
+        if !topmost_promotion_allowed(self.target_hidden, foreground_fullscreen) {
             return;
         }
         // Screen capture (Win+Shift+S): the overlay owns the top of the
@@ -1356,6 +1364,13 @@ fn covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -
     window.0 <= monitor.0 && window.1 <= monitor.1 && window.2 >= monitor.2 && window.3 >= monitor.3
 }
 
+/// Topmost promotion is suppressed while a foreground app owns this monitor.
+/// A fullscreen game must keep the top of the topmost band; promoting the dock
+/// during a display-mode switch can minimize it even without activation.
+fn topmost_promotion_allowed(target_hidden: bool, foreground_fullscreen: bool) -> bool {
+    !target_hidden && !foreground_fullscreen
+}
+
 /// Updates the set of monitor-covering windows and reports whether any window
 /// entered or left fullscreen. Tracking the set instead of one slot keeps an
 /// exit visible when another window of the same app emitted a non-covering move
@@ -1442,6 +1457,14 @@ mod tests {
         assert!(covers_monitor((-8, -8, 2568, 1448), monitor));
         assert!(!covers_monitor((0, 0, 2560, 1392), monitor));
         assert!(!covers_monitor((200, 200, 1400, 900), monitor));
+    }
+
+    #[test]
+    fn topmost_promotion_yields_to_a_foreground_fullscreen_app() {
+        assert!(topmost_promotion_allowed(false, false));
+        assert!(!topmost_promotion_allowed(false, true));
+        assert!(!topmost_promotion_allowed(true, false));
+        assert!(!topmost_promotion_allowed(true, true));
     }
 
     #[test]
