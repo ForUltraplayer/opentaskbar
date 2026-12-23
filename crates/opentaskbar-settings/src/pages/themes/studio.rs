@@ -5,6 +5,7 @@ use crate::*;
 
 use crate::pages::themes::resolved_theme_token_rgba;
 use opentaskbar_design::tokens::ModalScrim;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{
     ButtonSize as PlainButtonSize, ButtonStyleOverride, ButtonVariant as PlainButtonVariant,
     IconButton,
@@ -354,7 +355,7 @@ impl SettingsView {
                             .bg(rgba(card_col.to_gpui()))
                             .border_1()
                             .border_color(rgba(border_col.to_gpui()))
-                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::StatusText)))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgba(text_col.to_gpui()))
                             .child(loc::t(loc::Key::SurfaceDock)),
@@ -379,7 +380,7 @@ impl SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.5)))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t(loc::Key::ThemePackNewDefault)),
                 )
@@ -395,7 +396,7 @@ impl SettingsView {
                     &self.custom_theme_name,
                     self.custom_theme_name_selection.clone(),
                     name_focused,
-                    fonts::scaled_size(12.5),
+                    fonts::scaled_role_size(TypeRole::Caption),
                     t.text_primary,
                     t.accent_soft,
                 ))
@@ -610,7 +611,7 @@ impl SettingsView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(fonts::scaled_size(15.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Subheading)))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgba(t.text_primary))
                                 .child(format!(

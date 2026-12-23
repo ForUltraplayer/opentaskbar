@@ -2,6 +2,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
 use crate::*;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{ButtonSize as PlainButtonSize, ButtonStyleOverride, IconButton};
 use plainui::style::{Style, StyleColor};
 
@@ -311,7 +312,7 @@ impl SettingsView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_size(px(fonts::scaled_size(12.5)))
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
                                     .font_weight(if active {
                                         gpui::FontWeight::SEMIBOLD
                                     } else {
