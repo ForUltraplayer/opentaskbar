@@ -2881,6 +2881,7 @@ fn detail_inputs(settings: &DockSettings, day: Option<(i32, u32, u32)>) -> Detai
         is_dark: true,
         width_dips: FIXED_WIDTH_DIPS,
         height_dips: 320.0,
+        maximized_progress: 0.0,
         header_height_dips: MEDIA_EXPANDED_HEADER_DIPS,
         bottom_inset: 16.0,
         scroll_offset: 0.0,

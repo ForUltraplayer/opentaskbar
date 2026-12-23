@@ -33,6 +33,8 @@ pub(crate) struct DetailInputs<'a> {
     pub(crate) is_dark: bool,
     pub(crate) width_dips: f32,
     pub(crate) height_dips: f32,
+    /// Progress of the expanded-to-maximized transition, including the reverse transition.
+    pub(crate) maximized_progress: f32,
     pub(crate) header_height_dips: f32,
     pub(crate) bottom_inset: f32,
     pub(crate) scroll_offset: f32,
@@ -540,7 +542,7 @@ fn build_model(
         None
     };
     let measured_height = measured.as_ref().map(|(_, height)| *height);
-    let layout = if let Some((layout, _)) = measured {
+    let mut layout = if let Some((layout, _)) = measured {
         layout
     } else if let Some(rows) = &quotes {
         island_quote_layout(
@@ -646,6 +648,35 @@ fn build_model(
             spec.actions.len().min(3) + usize::from(open_full),
         )
     };
+    if let Some(measured_height) = measured_height {
+        let extra = card_kit::expand_measured_panel(
+            &mut layout,
+            measured_height,
+            height,
+            inputs.maximized_progress,
+        );
+        if extra > 0.0 {
+            if spec.empty.is_some() {
+                card_kit::expand_empty_content(&mut layout, extra);
+            } else if matches!(canonical_id, "crypto" | "currency") && quotes.is_some() {
+                let row_height = if canonical_id == "crypto" {
+                    card_kit::CRYPTO_ROW_H
+                } else {
+                    card_kit::CURRENCY_ROW_H
+                };
+                card_kit::expand_quote_content(
+                    &mut layout,
+                    extra,
+                    row_height,
+                    inputs.scroll_offset,
+                );
+            } else if let Some(crate::widgets::IslandDevBody::GitHubColumns { columns }) =
+                spec.dev.as_ref().map(|dev| &dev.body)
+            {
+                card_kit::expand_github_content(&mut layout, extra, columns);
+            }
+        }
+    }
     DetailModel {
         spec,
         quotes,
@@ -810,5 +841,75 @@ impl DetailModel {
             live: shown.live.as_ref(),
             pack7: self.pack7.as_ref(),
         }
+    }
+}
+
+#[cfg(test)]
+mod maximized_tests {
+    use super::*;
+
+    #[test]
+    fn measured_quote_model_uses_maximized_height_without_changing_its_base_measurement() {
+        let settings = DockSettings::default();
+        let inputs = DetailInputs {
+            settings: &settings,
+            is_dark: true,
+            width_dips: 440.0,
+            height_dips: 500.0,
+            maximized_progress: 0.0,
+            header_height_dips: MEDIA_EXPANDED_HEADER_DIPS,
+            bottom_inset: 16.0,
+            scroll_offset: 0.0,
+            notch_stats: false,
+            allow_open_full: false,
+            copied_clip: None,
+            media_scrub_ratio: None,
+            hovered_media_bar: false,
+            clock: ClockDetailInputs::default(),
+        };
+        let spec = IslandDetailSpec {
+            widget_id: "crypto".to_owned(),
+            title: "Crypto".to_owned(),
+            headline: String::new(),
+            subtitle: String::new(),
+            rows: Vec::new(),
+            actions: Vec::new(),
+            has_full_flyout: false,
+            stats: None,
+            live: None,
+            productivity: None,
+            dev: None,
+            empty: None,
+        };
+        let quotes = || {
+            (0..12)
+                .map(|index| widgets::island_quotes::QuoteRow {
+                    ticker: format!("T{index}"),
+                    price: "1".to_owned(),
+                    change: None,
+                })
+                .collect()
+        };
+        let mut runtime = WidgetRuntime::default();
+        let expanded = build_model(
+            &mut runtime,
+            "crypto",
+            &inputs,
+            Some((spec.clone(), quotes())),
+        );
+        let maximized = build_model(
+            &mut runtime,
+            "crypto",
+            &DetailInputs {
+                maximized_progress: 1.0,
+                ..inputs
+            },
+            Some((spec, quotes())),
+        );
+        assert_eq!(expanded.measured_height, maximized.measured_height);
+        assert!((maximized.layout.panel.3 - 484.0).abs() < 0.01);
+        let (_, expanded_scroll) = expanded.layout.quote_viewport.expect("expanded viewport");
+        let (_, maximized_scroll) = maximized.layout.quote_viewport.expect("maximized viewport");
+        assert!(maximized_scroll < expanded_scroll);
     }
 }

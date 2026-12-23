@@ -1686,6 +1686,7 @@ pub fn dev_heatmap_month_labels(first_day: i64, cols: usize) -> Vec<(usize, u32)
 }
 
 pub const GITHUB_COLUMNS_ROW_HEIGHT_DIPS: f32 = 22.0;
+const GITHUB_COLUMNS_MAX_ROW_HEIGHT_DIPS: f32 = 36.0;
 pub const GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS: f32 = 30.0;
 pub const GITHUB_COLUMNS_GAP_DIPS: f32 = 8.0;
 
@@ -1735,8 +1736,31 @@ pub fn island_github_columns_geometry(
     let inner_l = panel.0 + 14.0;
     let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
     let inner_t = panel.1 + 10.0;
-    let body_t = inner_t + 20.0 + 8.0;
-    let body_b = (footer_top - 10.0).max(body_t + 40.0);
+    let available_top = inner_t + 20.0 + 8.0;
+    let available_bottom = (footer_top - 10.0).max(available_top + 40.0);
+    let visible_rows = columns
+        .iter()
+        .take(3)
+        .map(|column| column.items.len())
+        .max()
+        .unwrap_or(0)
+        .clamp(2, crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
+    let available_height = available_bottom - available_top;
+    // The expanded card may already have spare space from its minimum height.
+    // Distribute only space beyond that baseline to maximized rows.
+    let expanded_available = (island_github_columns_height(columns, 0.0)
+        - panel.1
+        - 20.0
+        - GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS)
+        .max(40.0);
+    let extra = (available_height - expanded_available).max(0.0);
+    let row_height = (GITHUB_COLUMNS_ROW_HEIGHT_DIPS + extra / visible_rows as f32)
+        .min(GITHUB_COLUMNS_MAX_ROW_HEIGHT_DIPS);
+    let box_height = (available_height - extra
+        + (row_height - GITHUB_COLUMNS_ROW_HEIGHT_DIPS) * visible_rows as f32)
+        .min(available_height);
+    let body_t = available_top + (available_height - box_height) * 0.5;
+    let body_b = body_t + box_height;
     let col_count = columns.len().clamp(1, 3);
     let mut col_boxes = crate::dock::dynamic_island::card_kit::split(
         (inner_l, body_t, inner_r, body_b),
@@ -1761,9 +1785,7 @@ pub fn island_github_columns_geometry(
             cl,
             rows_t,
             cr,
-            (rows_t + GITHUB_COLUMNS_ROW_HEIGHT_DIPS)
-                .min(rows_b)
-                .max(rows_t),
+            (rows_t + row_height).min(rows_b).max(rows_t),
         );
         let item_count = col
             .items
@@ -1771,8 +1793,8 @@ pub fn island_github_columns_geometry(
             .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
         let mut item_rects = Vec::with_capacity(item_count);
         for i in 0..item_count {
-            let rt = rows_t + i as f32 * GITHUB_COLUMNS_ROW_HEIGHT_DIPS;
-            let rb = (rt + GITHUB_COLUMNS_ROW_HEIGHT_DIPS).min(rows_b).max(rt);
+            let rt = rows_t + i as f32 * row_height;
+            let rb = (rt + row_height).min(rows_b).max(rt);
             item_rects.push((
                 box_rect.0 + 4.0,
                 rt,

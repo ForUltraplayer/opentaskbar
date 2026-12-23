@@ -2074,6 +2074,7 @@ impl DynamicIslandWindow {
             is_dark: self.is_dark,
             width_dips: self.width_dips,
             height_dips,
+            maximized_progress: self.maximize_motion.value,
             header_height_dips: self.header_height_dips(),
             bottom_inset: self.detail_bottom_inset(),
             scroll_offset: self.detail_scroll_offset,

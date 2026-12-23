@@ -106,6 +106,182 @@ fn render_variants() -> Vec<(&'static str, image::RgbaImage)> {
     images
 }
 
+fn maximized_github_fixture() -> (IslandDetailSpec, IslandDetailLayout) {
+    use crate::dock::dynamic_island::{card_kit, island_github_columns_layout};
+    use crate::widgets::telemetry::GitHubItemSummary;
+    use crate::widgets::{IslandDevBody, IslandDevDetail, IslandDevIcon, IslandGitHubColumn};
+
+    let columns: Vec<_> = ["Pull requests", "Issues", "Reviews"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, label)| IslandGitHubColumn {
+            label: label.to_owned(),
+            count: 2,
+            items: (1..=2)
+                .map(|number| GitHubItemSummary {
+                    number: (index as u32) * 2 + number,
+                    title: format!("{label} item {number}"),
+                    html_url: String::new(),
+                })
+                .collect(),
+        })
+        .collect();
+    let (mut layout, height) =
+        island_github_columns_layout(440.0, 34.0, 16.0, &columns, "Refresh", Some("Details"));
+    let extra = card_kit::expand_measured_panel(&mut layout, height, 500.0, 1.0);
+    card_kit::expand_github_content(&mut layout, extra, &columns);
+    let mut spec = detail_fixture();
+    spec.actions[0].label = "Refresh".into();
+    spec.dev = Some(IslandDevDetail {
+        icon: IslandDevIcon::GitHub,
+        title: "GitHub activity".to_owned(),
+        meta: String::new(),
+        meta_positive: false,
+        body: IslandDevBody::GitHubColumns { columns },
+    });
+    (spec, layout)
+}
+
+fn render_measured_maximized_variants() -> Vec<(&'static str, image::RgbaImage)> {
+    use crate::dock::dynamic_island::card_kit;
+    use crate::widgets::IslandEmptyState;
+    use crate::widgets::island_quotes::QuoteRow;
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let mut empty_spec = detail_fixture();
+    empty_spec.title = "Calendar".to_owned();
+    empty_spec.actions[0].label = "Open settings".into();
+    let empty = IslandEmptyState {
+        glyph: "\u{E787}",
+        message: "Calendar setup required".to_owned(),
+        caption: "Open settings to configure the calendar".to_owned(),
+        meta: String::new(),
+    };
+    empty_spec.empty = Some(empty);
+    let (mut empty_layout, empty_height) = card_kit::empty_state_layout(
+        &empty_spec,
+        empty_spec.empty.as_ref().expect("empty fixture"),
+        None,
+        440.0,
+        16.0,
+    );
+    let extra = card_kit::expand_measured_panel(&mut empty_layout, empty_height, 500.0, 1.0);
+    card_kit::expand_empty_content(&mut empty_layout, extra);
+
+    let mut quote_spec = detail_fixture();
+    quote_spec.widget_id = "crypto".to_owned();
+    quote_spec.title = "Crypto".to_owned();
+    let quotes: Vec<_> = ["BTC", "ETH", "SOL", "ADA", "DOGE", "AVAX"]
+        .into_iter()
+        .map(|ticker| QuoteRow {
+            ticker: ticker.to_owned(),
+            price: "$42.00".to_owned(),
+            change: Some("+2.4%".to_owned()),
+        })
+        .collect();
+    let (mut quote_layout, quote_height) = card_kit::quote_card_layout(
+        440.0,
+        16.0,
+        quotes.len(),
+        card_kit::CRYPTO_ROW_H,
+        None,
+        true,
+        0.0,
+    );
+    let extra = card_kit::expand_measured_panel(&mut quote_layout, quote_height, 500.0, 1.0);
+    card_kit::expand_quote_content(&mut quote_layout, extra, card_kit::CRYPTO_ROW_H, 0.0);
+    let (github_spec, github_layout) = maximized_github_fixture();
+
+    let mut images = Vec::new();
+    for (name, spec, layout, rows, is_dark) in [
+        ("empty-dark", &empty_spec, &empty_layout, None, true),
+        ("empty-light", &empty_spec, &empty_layout, None, false),
+        (
+            "quotes-dark",
+            &quote_spec,
+            &quote_layout,
+            Some(quotes.as_slice()),
+            true,
+        ),
+        (
+            "quotes-light",
+            &quote_spec,
+            &quote_layout,
+            Some(quotes.as_slice()),
+            false,
+        ),
+        ("github-dark", &github_spec, &github_layout, None, true),
+        ("github-light", &github_spec, &github_layout, None, false),
+    ] {
+        let render = IslandDetailRender {
+            spec,
+            layout,
+            dpi: 1.0,
+            is_dark,
+            hovered_button: None,
+            pressed_button: None,
+            open_full_label: "Details",
+            media: None,
+            prayer: None,
+            clock: None,
+            weather: None,
+            stats: None,
+            quotes: rows,
+            live: None,
+            pack7: None,
+        };
+        let mut pixels = engine
+            .with_island_detail_paint(&render, |width, height, paint| {
+                engine.preview_pixels(width, height, paint)
+            })
+            .expect("render maximized measured card");
+        assert!(pixels.pixels().any(|pixel| pixel[3] != 0));
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let fill = island_fill_rgb(&DockSettings::default(), is_dark);
+        let mut composite = image::RgbaImage::from_pixel(
+            pixels.width(),
+            pixels.height(),
+            image::Rgba([fill.0, fill.1, fill.2, 255]),
+        );
+        image::imageops::overlay(&mut composite, &pixels, 0, 0);
+        images.push((name, composite));
+    }
+    images
+}
+
+#[test]
+fn maximized_measured_cards_render_in_both_themes() {
+    let images = render_measured_maximized_variants();
+    assert_eq!(images.len(), 6);
+    assert_ne!(images[0].1, images[1].1);
+    assert_ne!(images[2].1, images[3].1);
+    assert_ne!(images[4].1, images[5].1);
+}
+
+#[test]
+#[ignore = "Exports maximized card review images to the main repository's ignored reports directory"]
+fn export_maximized_measured_cards() {
+    let common_dir = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .expect("locate repository");
+    assert!(common_dir.status.success());
+    let common_dir = String::from_utf8(common_dir.stdout).expect("Git path is UTF-8");
+    let report_dir = std::path::Path::new(common_dir.trim())
+        .parent()
+        .expect("repository directory")
+        .join(".reports/design-system-master/maximized-measured");
+    std::fs::create_dir_all(&report_dir).expect("create report directory");
+    for (name, pixels) in render_measured_maximized_variants() {
+        pixels
+            .save(report_dir.join(format!("{name}.png")))
+            .expect("save review image");
+    }
+}
+
 #[test]
 fn island_detail_painter_renders_both_layouts_in_both_modes() {
     let images = render_variants();
@@ -209,6 +385,7 @@ fn clock_keyboard_focus_changes_only_the_focused_cell() {
             is_dark,
             width_dips: 440.0,
             height_dips: height,
+            maximized_progress: 0.0,
             header_height_dips: 34.0,
             bottom_inset: 16.0,
             scroll_offset: 0.0,
@@ -351,6 +528,7 @@ fn export_island_detail_candidates() {
             is_dark,
             width_dips: 440.0,
             height_dips: 500.0,
+            maximized_progress: 1.0,
             header_height_dips: 34.0,
             bottom_inset: 16.0,
             scroll_offset: 0.0,

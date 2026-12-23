@@ -525,6 +525,11 @@ available host height, including the maximized state. Artwork retains its size
 limit. The existing Island host owns expansion, dismissal and the spring state.
 Maximized system statistics, wireless and storage cards use additional space
 for rows and tiles up to their bounded presentation sizes.
+Measured empty, quote and GitHub activity cards expand their panel with the
+maximized host. Empty messages remain between the header and actions, quote
+viewports expose additional rows, and GitHub item hit targets use the same
+column geometry as painting. The expanded card's measured height remains the
+host's sizing input throughout the transition.
 The maximized clock keeps its calendar grid at most 168 DIPs high and centres
 the heading, weekday labels and grid in the available space. Painting, hit testing
 and accessibility use the same calendar geometry.
