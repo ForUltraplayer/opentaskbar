@@ -450,6 +450,13 @@ const fn restore_replays_journal(handoff: RestoreHandoff, journal_pending: bool)
     }
 }
 
+/// Whether the manual restore may use the terminate backstop. Only a dock that
+/// ignored the quit handoff qualifies: a dock that already stopped must never
+/// be killed, and a launch with no dock has no process to end.
+const fn terminate_after_handoff(handoff: RestoreHandoff) -> bool {
+    matches!(handoff, RestoreHandoff::DockRunning)
+}
+
 /// Hands `--restore` to a running dock before touching the shell state.
 ///
 /// `--restore` does not acquire the single-instance mutex, so it used to run
@@ -479,6 +486,93 @@ fn stop_running_dock_for_restore() -> RestoreHandoff {
         std::thread::sleep(RESTORE_DOCK_EXIT_POLL);
     }
     RestoreHandoff::DockRunning
+}
+
+/// PID of the process owning the dock command window, when it is not this
+/// process. The class is the same one the command bridge delivers `Quit` to,
+/// so this identifies exactly the dock that ignored the handoff.
+#[cfg(windows)]
+fn running_dock_pid() -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+
+    let class =
+        opentaskbar_core::wide(opentaskbar_core::external_command::DOCK_COMMAND_WINDOW_CLASS);
+    // SAFETY: `class` is NUL-terminated; a null title matches any window of that class.
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: `hwnd` is a live window and `pid` is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    (pid != 0 && pid != std::process::id()).then_some(pid)
+}
+
+/// Terminates a dock that ignored the quit handoff. The target is validated
+/// twice: the pid comes from the dock command window, and its image must be
+/// this executable before anything is terminated. Returns whether the process
+/// was ended.
+#[cfg(windows)]
+fn terminate_running_dock(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    };
+
+    // SAFETY: `pid` is a live process id from the dock command window and is
+    // never our own; the handle is closed exactly once before returning.
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            return false;
+        }
+        let mut buffer = [0u16; 1024];
+        let mut len = buffer.len() as u32;
+        let queried = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &raw mut len) != 0;
+        let same_executable = queried
+            && std::env::current_exe().is_ok_and(|own| {
+                String::from_utf16_lossy(&buffer[..len as usize])
+                    .eq_ignore_ascii_case(&own.to_string_lossy())
+            });
+        let terminated = same_executable && TerminateProcess(handle, 0) != 0;
+        if terminated {
+            let _ = WaitForSingleObject(handle, 2000);
+        }
+        CloseHandle(handle);
+        terminated
+    }
+}
+
+/// Tells the user that --restore could not stop the dock. The CLI line is
+/// always emitted; the dialog is the only visible notice when --restore was
+/// launched without a console.
+#[cfg(windows)]
+fn notify_restore_still_running() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
+
+    // This path does not load settings, so the system language is the best
+    // available locale. Both strings already exist in every catalog.
+    opentaskbar_core::i18n::init(None);
+    let title = opentaskbar_core::i18n::t("RestoreWindowsTaskbar");
+    let body = opentaskbar_core::i18n::t("ErrorAppTerminateFailed");
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    let body: Vec<u16> = body.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: both strings are NUL-terminated and live for the call.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+        );
+    }
 }
 
 /// Runs the elevated network monitor helper or its setup when `args` ask for
@@ -662,13 +756,43 @@ pub fn run() {
             // replaying the journal underneath it would be undone by its next
             // hide pass and would leave the hooks installed. Hand it the quit
             // command first, exactly like the in-app "Restore taskbar" action.
-            let handoff = stop_running_dock_for_restore();
+            let mut handoff = stop_running_dock_for_restore();
             let journal_pending = opentaskbar_shell::journal::has_pending();
             opentaskbar_core::log::info(format!(
                 "Manual restore: dock handoff {handoff:?}, journal pending {journal_pending}."
             ));
+            let mut still_running = false;
+            if terminate_after_handoff(handoff) {
+                // The dock ignored the quit for three seconds. While it runs,
+                // its global low-level hooks keep the session's input delayed,
+                // so this explicit --restore may end it - but only after the
+                // pid from the dock command window and its executable image
+                // both identify the dock.
+                if running_dock_pid().is_some_and(terminate_running_dock) {
+                    opentaskbar_core::log::warn(
+                        "Manual restore: the running dock did not quit within 3 s and was terminated.",
+                    );
+                    platform::command_bridge::write_cli_stdout(
+                        "OpenTaskbar dock did not exit within 3 s; it was terminated and the taskbar recovery journal will be replayed.",
+                    );
+                    // The dock is gone; the journal decides whether a second
+                    // restore pass is still needed.
+                    handoff = RestoreHandoff::DockStopped;
+                } else {
+                    still_running = true;
+                    opentaskbar_core::log::error(
+                        "Manual restore: the running dock is still alive and could not be terminated.",
+                    );
+                    platform::command_bridge::write_cli_stdout(
+                        "OpenTaskbar dock is still running; the Windows taskbar may stay hidden. Quit OpenTaskbar from its tray icon, then run --restore again.",
+                    );
+                }
+            }
             if restore_replays_journal(handoff, journal_pending) {
                 opentaskbar_shell::taskbar::restore_from_journal();
+            }
+            if still_running {
+                notify_restore_still_running();
             }
             return;
         }
@@ -1085,7 +1209,14 @@ mod startup_order_tests {
 
 #[cfg(all(test, windows))]
 mod restore_handoff_tests {
-    use super::{RestoreHandoff, restore_replays_journal};
+    use super::{RestoreHandoff, restore_replays_journal, terminate_after_handoff};
+
+    #[test]
+    fn only_a_dock_that_ignored_the_handoff_may_be_terminated() {
+        assert!(!terminate_after_handoff(RestoreHandoff::NoDock));
+        assert!(!terminate_after_handoff(RestoreHandoff::DockStopped));
+        assert!(terminate_after_handoff(RestoreHandoff::DockRunning));
+    }
 
     #[test]
     fn no_running_dock_always_replays_the_journal() {

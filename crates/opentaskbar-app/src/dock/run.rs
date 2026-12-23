@@ -1445,6 +1445,51 @@ fn escape_repeat_suppressed(previous: Option<(u32, Instant)>, time: u32, now: In
     time.wrapping_sub(last_time) <= ESCAPE_REPEAT_GAP_MS && queue_delay <= ESCAPE_LONG_HOLD_MS
 }
 
+/// A low-level hook callback must return well inside Windows'
+/// `LowLevelHooksTimeout`; a slower one delays every keystroke in the session.
+const HOOK_CALLBACK_WARN: Duration = Duration::from_millis(200);
+
+static HOOK_SLOW_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// One-shot diagnostic for hook callbacks. Returns a message only for the first
+/// callback above the threshold, and does no formatting on the fast path; the
+/// caller logs it, so a slow callback pays for one warning, never a flood.
+fn slow_hook_warning(hook: &str, elapsed: Duration, warned: &AtomicBool) -> Option<String> {
+    if elapsed < HOOK_CALLBACK_WARN || warned.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(format!(
+        "{hook} hook callback took {} ms; a blocked low-level hook delays system-wide input.",
+        elapsed.as_millis()
+    ))
+}
+
+/// Drop guard timing one hook callback. Drop runs on every return path, so the
+/// callbacks need no per-return bookkeeping and add only a clock read.
+struct HookCallbackTimer {
+    hook: &'static str,
+    started: Instant,
+}
+
+impl HookCallbackTimer {
+    fn new(hook: &'static str) -> Self {
+        Self {
+            hook,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Drop for HookCallbackTimer {
+    fn drop(&mut self) {
+        if let Some(message) =
+            slow_hook_warning(self.hook, self.started.elapsed(), &HOOK_SLOW_WARNED)
+        {
+            opentaskbar_core::log::warn(message);
+        }
+    }
+}
+
 /// Routes a real Escape key-down to every dock window. Never swallows the key:
 /// the focused application and the dock's own `WM_KEYDOWN` path still see it.
 /// `win_key_hook` may be installed on the same thread; whichever hook is later in
@@ -1455,6 +1500,7 @@ pub unsafe extern "system" fn escape_cancel_hook(
     lparam: LPARAM,
 ) -> LRESULT {
     let latency = super::input_trace::hook_latency(super::input_trace::HookKind::Escape);
+    let _slow = HookCallbackTimer::new("escape");
     let msg = wparam as u32;
     if code < 0
         || lparam == 0
@@ -1694,6 +1740,7 @@ fn mask_consumed_win_combo() {
 /// and hardware volume keys (when Dynamic Island replaces Windows's volume OSD).
 pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let latency = super::input_trace::hook_latency(super::input_trace::HookKind::Keyboard);
+    let _slow = HookCallbackTimer::new("keyboard");
     let msg = wparam as u32;
     if code >= 0
         && lparam != 0
@@ -2353,6 +2400,7 @@ pub unsafe extern "system" fn mouse_wheel_hook(
     lparam: LPARAM,
 ) -> LRESULT {
     let latency = super::input_trace::hook_latency(super::input_trace::HookKind::MouseWheel);
+    let _slow = HookCallbackTimer::new("mouse-wheel");
     let msg = wparam as u32;
     if code >= 0 && lparam != 0 {
         // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT for this callback.
@@ -2419,6 +2467,7 @@ pub unsafe extern "system" fn edge_reveal_hook(
     lparam: LPARAM,
 ) -> LRESULT {
     let latency = super::input_trace::hook_latency(super::input_trace::HookKind::EdgeReveal);
+    let _slow = HookCallbackTimer::new("edge-reveal");
     let msg = wparam as u32;
     // No hidden dock => no reveal work, and a 1000 Hz mouse must not flood the UI
     // thread with messages while a hidden dock is waiting at the screen edge.
@@ -3552,8 +3601,8 @@ pub fn run(
 #[cfg(test)]
 mod run_fix_tests {
     use super::{
-        group_editor_dock_reserve, hotkey_signature, replace_volume_osd_enabled,
-        win_key_reveal_debounce_allowed,
+        HOOK_CALLBACK_WARN, group_editor_dock_reserve, hotkey_signature,
+        replace_volume_osd_enabled, slow_hook_warning, win_key_reveal_debounce_allowed,
     };
     use opentaskbar_core::hotkey::HotkeyChoice;
     use opentaskbar_core::settings::DockSettings;
@@ -3573,6 +3622,16 @@ mod run_fix_tests {
             hotkey_signature(100, &settings),
             hotkey_signature(200, &settings)
         );
+    }
+
+    #[test]
+    fn slow_hook_warning_is_thresholded_and_one_shot() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        assert!(slow_hook_warning("keyboard", Duration::from_millis(199), &warned).is_none());
+        let message = slow_hook_warning("keyboard", HOOK_CALLBACK_WARN, &warned)
+            .expect("the first slow callback warns");
+        assert!(message.contains("200 ms"));
+        assert!(slow_hook_warning("keyboard", Duration::from_secs(5), &warned).is_none());
     }
 
     #[test]

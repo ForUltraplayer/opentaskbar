@@ -280,12 +280,11 @@ impl DockState {
                     self.disarm_hover_intent();
                     self.hover_flyout_pending = None;
                 } else {
-                    if event == HSHELL_RUDEAPPACTIVATED_CODE {
-                        // Refresh fullscreen state before deciding whether to
-                        // re-promote the dock, avoiding a 300 ms Z-order fight
-                        // with a launching fullscreen game.
-                        self.refresh_fullscreen_state_now(Instant::now());
-                    }
+                    // Every foreground change is the earliest fullscreen
+                    // notice: refresh without the 1 s throttle before deciding
+                    // whether to re-promote, avoiding a Z-order fight with a
+                    // launching fullscreen game.
+                    self.refresh_fullscreen_state_now(Instant::now());
                     if should_reassert_dock_topmost(
                         launcher_active,
                         restore_topmost,
