@@ -774,7 +774,9 @@ impl SettingsView {
                                 .py(px(3.0))
                                 .rounded(px(5.0))
                                 .bg(rgba(t.surface_muted))
-                                .text_size(px(fonts::scaled_size(11.0)))
+                                .text_size(px(fonts::scaled_role_size(
+                                    opentaskbar_design::tokens::TypeRole::Metadata,
+                                )))
                                 .text_color(rgba(t.text_secondary))
                                 .child(m.signin_hint),
                         )

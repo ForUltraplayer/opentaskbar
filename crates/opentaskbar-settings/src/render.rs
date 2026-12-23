@@ -471,7 +471,7 @@ impl EntityInputHandler for SettingsView {
         });
         let font_size = match field {
             ActiveTextField::Search => fonts::scaled_role_size(TypeRole::Compact),
-            _ => fonts::scaled_size(12.0),
+            _ => fonts::scaled_role_size(TypeRole::Caption),
         };
         let run = style.to_run(prefix.len());
         let width = window

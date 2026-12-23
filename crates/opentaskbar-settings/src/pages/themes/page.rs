@@ -363,7 +363,9 @@ impl SettingsView {
             if !self.theme_status.is_empty() {
                 pack_head = pack_head.child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Caption,
+                        )))
                         .text_color(rgba(t.text_secondary))
                         .child(self.theme_status.clone()),
                 );

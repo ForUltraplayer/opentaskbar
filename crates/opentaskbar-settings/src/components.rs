@@ -60,7 +60,9 @@ pub(crate) mod spacing {
 pub(crate) mod widget_card {
     pub const COLUMN_GAP: f32 = 14.0;
     pub const RADIUS: f32 = 12.0;
-    pub const STATUS_SIZE: f32 = 11.0;
+    pub const STATUS_SIZE: f32 = opentaskbar_design::tokens::TypeRole::Metadata
+        .spec()
+        .size_dip;
 }
 
 /// Base font size for standard GPUI controls (buttons, dropdown triggers/options,
