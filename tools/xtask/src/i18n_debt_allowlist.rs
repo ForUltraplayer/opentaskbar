@@ -514,6 +514,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sr-Latn-RS", "other.MinutesFormat", fnv1a("{0} min")),
     ("sr-Latn-RS", "other.MinutesShort", fnv1a("{0} min")),
     ("sr-Latn-RS", "other.TwitchChannelsPlaceholder", fnv1a("elraenn, shroud, lirik")),
+    // SI symbol for seconds, written the same way in this language.
+    ("sr-Latn-RS", "telemetry.NetSpeedPollIntervalValue", fnv1a("{0} s")),
     ("sr-Latn-RS", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("sr-Latn-RS", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("sr-Latn-RS", "telemetry.WirelessBatterySampleHeadset", fnv1a("Headset")),
@@ -548,6 +550,8 @@ pub const ALLOWED_IDENTICAL: &[(&str, &str, u64)] = &[
     ("sv-SE", "shell.Version", fnv1a("Version")),
     ("sv-SE", "telemetry.Cpu", fnv1a("Processor")),
     ("sv-SE", "telemetry.NetworkSystemTraffic", fnv1a("System")),
+    // SI symbol for seconds, written the same way in this language.
+    ("sv-SE", "telemetry.NetSpeedPollIntervalValue", fnv1a("{0} s")),
     ("sv-SE", "telemetry.RadioBluetoothStatus", fnv1a("Bluetooth: {0}")),
     ("sv-SE", "telemetry.RadioWifiStatus", fnv1a("Wi-Fi: {0}")),
     ("sv-SE", "telemetry.StatsAxisSecondsShort", fnv1a("{0}s")),

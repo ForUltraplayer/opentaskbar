@@ -20,8 +20,11 @@
 // terse, and `let _ = ...` is best-effort cleanup of temp files/directories.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod ai_style;
 pub mod atmosphere;
 pub mod atmosphere_motif;
+pub mod chip_look;
+pub mod chip_marks;
 pub mod chip_spec;
 pub mod context_menu;
 pub mod direction;
@@ -33,12 +36,14 @@ pub mod host;
 pub mod hotkey_capture;
 pub mod launcher_compat;
 pub mod layout;
+pub mod media_style;
 pub mod menu;
 pub mod motion;
 pub mod prompt;
 pub mod settings_search;
 pub mod text_input;
 pub mod touch;
+pub mod weather_style;
 pub mod win32;
 
 pub use host::{ModalStep, modal_loop, next_modal_message, register_popup_class};

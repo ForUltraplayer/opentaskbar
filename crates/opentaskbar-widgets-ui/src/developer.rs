@@ -332,7 +332,10 @@ pub fn sample_heatmap_cells(id: &str) -> [u8; HEATMAP_DOCK_DAYS] {
     }
 }
 
-fn snapshot(widget: Widget, settings: &DockSettings) -> (Option<Arc<Data>>, Option<Error>) {
+pub(crate) fn snapshot(
+    widget: Widget,
+    settings: &DockSettings,
+) -> (Option<Arc<Data>>, Option<Error>) {
     if !settings.is_widget_enabled(widget.id()) || !widget.valid_account(account(widget, settings))
     {
         return (None, Some(Error::Unconfigured));
@@ -359,7 +362,7 @@ fn snapshot(widget: Widget, settings: &DockSettings) -> (Option<Arc<Data>>, Opti
     (data, error)
 }
 
-fn status(error: Option<Error>, cached: bool) -> String {
+pub(crate) fn status(error: Option<Error>, cached: bool) -> String {
     let label = loc::t(match error {
         None => "AiUsageStatusLoading",
         Some(Error::Unconfigured) => "DeveloperConfigure",
@@ -375,7 +378,7 @@ fn status(error: Option<Error>, cached: bool) -> String {
     }
 }
 
-fn project_status(provider_status: &str) -> String {
+pub(crate) fn project_status(provider_status: &str) -> String {
     if provider_status == "ACTIVE_HEALTHY" {
         loc::t(loc::Key::DeveloperHealthy).to_owned()
     } else {
@@ -383,12 +386,12 @@ fn project_status(provider_status: &str) -> String {
     }
 }
 
-fn format_delta(growth: u64) -> String {
+pub(crate) fn format_delta(growth: u64) -> String {
     format!("+{}", format::compact_count(growth))
 }
 
 /// Delivered share of the emails sent in the rolling seven-day window.
-fn delivery_rate(sent: u64, delivered: u64) -> String {
+pub(crate) fn delivery_rate(sent: u64, delivered: u64) -> String {
     if sent == 0 {
         return "—".to_owned();
     }

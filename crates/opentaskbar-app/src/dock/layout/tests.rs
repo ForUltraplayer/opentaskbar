@@ -2405,6 +2405,31 @@ fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
 }
 
 #[test]
+fn screenshot_looks_capture_the_mode_under_the_pointer() {
+    use crate::widgets::widget_screenshot::screenshot_chip_zone;
+    use opentaskbar_core::settings::ChipLook;
+
+    let captured = |look, x| screenshot_chip_zone(screenshot_click_x(look, x, 150.0), 150.0);
+    for x in [0.0, 49.0, 51.0, 99.0, 101.0, 150.0] {
+        let original = screenshot_chip_zone(x, 150.0);
+        assert_eq!(captured(ChipLook::Original, x), original);
+        assert_eq!(captured(ChipLook::Labels, x), original);
+        assert_eq!(captured(ChipLook::Single, x), 0);
+    }
+    // Region first, then two 30 DIP buttons at the end.
+    for (x, zone) in [
+        (5.0, 0),
+        (80.0, 0),
+        (90.0, 1),
+        (114.0, 1),
+        (118.0, 2),
+        (150.0, 2),
+    ] {
+        assert_eq!(captured(ChipLook::Split, x), zone, "{x}");
+    }
+}
+
+#[test]
 fn portrait_quick_settings_keeps_its_single_wifi_action() {
     for x in [1.0, 19.0, 37.0] {
         let rel_x = widget_direct_click_x("quicksettings", x, true);

@@ -18,21 +18,31 @@ use serde_json::{Map, Value, json};
 
 // ---- WIP helpers kept from the pre-integration port ----
 
+mod ai_appearances;
 mod animation;
 mod app_groups;
+mod chip_looks;
 mod flags;
 mod helpers;
+mod media_style;
 mod model;
 mod schema;
 mod validate;
+mod weather;
+mod widget_appearances;
 
+pub use self::ai_appearances::*;
 pub use self::animation::*;
 pub use self::app_groups::*;
+pub use self::chip_looks::*;
 pub use self::flags::*;
 pub use self::helpers::*;
+pub use self::media_style::*;
 pub use self::model::*;
 pub use self::schema::*;
 pub use self::validate::*;
+pub use self::weather::*;
+pub use self::widget_appearances::*;
 
 #[cfg(test)]
 #[path = "../tests/unit/settings_tests.rs"]

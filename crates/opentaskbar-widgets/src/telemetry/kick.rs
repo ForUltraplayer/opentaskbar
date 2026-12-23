@@ -27,6 +27,8 @@ pub struct KickChannelStatus {
     pub title: String,
     pub category_name: String,
     pub viewers: u64,
+    /// The channel is live but its viewer count is missing, so `viewers` is no reading.
+    pub viewers_unknown: bool,
     pub followers: Option<u64>,
     /// UTC Unix seconds the current livestream started (`start_time`, else `created_at`);
     /// `None` while offline or when the field is missing or malformed.
@@ -141,8 +143,7 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
             true,
             stream
                 .get("viewer_count")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
+                .and_then(serde_json::Value::as_u64),
             stream
                 .get("session_title")
                 .and_then(|value| value.as_str())
@@ -159,7 +160,7 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
                 .unwrap_or_default()
                 .to_owned(),
         ),
-        None => (false, 0, String::new(), String::new()),
+        None => (false, None, String::new(), String::new()),
     };
     let started_at_unix = stream.and_then(|stream| {
         ["start_time", "created_at"]
@@ -174,7 +175,8 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         is_live,
         title,
         category_name,
-        viewers,
+        viewers: viewers.unwrap_or(0),
+        viewers_unknown: is_live && viewers.is_none(),
         followers,
         started_at_unix,
     })
@@ -465,6 +467,7 @@ pub(crate) fn refresh_kick_with_spawner_and_fetcher<S, F, N>(
                             title: String::new(),
                             category_name: String::new(),
                             viewers: 0,
+                            viewers_unknown: false,
                             followers: None,
                             started_at_unix: None,
                         });
@@ -674,6 +677,19 @@ mod tests {
 
         assert!(parse_kick_channel_json(r#"{"message":"not found"}"#, "elraenn").is_none());
         assert!(parse_kick_channel_json("not json", "elraenn").is_none());
+    }
+
+    #[test]
+    fn a_missing_viewer_count_is_not_read_as_zero() {
+        let read = |stream: serde_json::Value| {
+            let body = serde_json::json!({ "slug": "deniz", "livestream": stream }).to_string();
+            let parsed = parse_kick_channel_json(&body, "deniz").unwrap();
+            (parsed.viewers, parsed.viewers_unknown)
+        };
+        assert_eq!(read(serde_json::json!({ "viewer_count": 0 })), (0, false));
+        assert_eq!(read(serde_json::json!({ "viewer_count": null })), (0, true));
+        assert_eq!(read(serde_json::json!({})), (0, true));
+        assert_eq!(read(serde_json::Value::Null), (0, false));
     }
 
     #[test]

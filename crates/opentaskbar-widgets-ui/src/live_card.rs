@@ -687,6 +687,7 @@ mod tests {
                 String::new()
             },
             viewers: if live { 2_418 } else { 0 },
+            viewers_unknown: false,
             followers: Some(48_200),
             started_at_unix: started,
         }
@@ -822,6 +823,7 @@ mod tests {
                 title: "Sketchbook".to_owned(),
                 category_name: "Art".to_owned(),
                 viewers: 384,
+                viewers_unknown: false,
                 followers: None,
                 started_at_unix: Some(NOW - 2_780),
             }],

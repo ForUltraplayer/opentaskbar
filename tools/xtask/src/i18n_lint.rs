@@ -820,6 +820,16 @@ fn check_language_mix(
                     )
                     | (
                         "es-ES",
+                        "settings.SettingsFileUnreadableReason",
+                        "No se pudo leer tu archivo de configuración ({0}). El guardado está en pausa para protegerlo."
+                    )
+                    | (
+                        "pt-BR",
+                        "common.OpenCodeShowResetDesc",
+                        "Mostra o tempo restante até a renovação da cota na barra de tarefas."
+                    )
+                    | (
+                        "es-ES",
                         "dock.StartPlacementDescription",
                         "Ubicación del botón de inicio en la barra."
                     )

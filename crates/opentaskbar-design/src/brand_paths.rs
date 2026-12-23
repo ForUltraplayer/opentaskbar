@@ -999,6 +999,9 @@ pub unsafe fn draw_path_data_logo(
     }
 }
 
+/// Side of the square viewport every Lucide path is drawn in.
+const LUCIDE_VIEWPORT: f32 = 24.0;
+
 /// Draws an open Lucide-style outline path with a caller-owned Direct2D stroke style.
 ///
 /// # Safety
@@ -1015,13 +1018,14 @@ pub unsafe fn draw_path_data_stroke(
 ) -> Result<()> {
     unsafe {
         let geometry = cached_path_geometry(factory, data, true)?;
-        let bounds = geometry.GetBounds(None)?;
         let dw = (dest.right - dest.left).max(1.0);
         let dh = (dest.bottom - dest.top).max(1.0);
         // Figma's vertical cards place standard 24-unit Lucide vectors in an 18 DIP slot.
         let scale = (dw.min(dh) / 18.0) * scale_factor;
-        let tx = (dest.left + dest.right) * 0.5 - (bounds.left + bounds.right) * scale * 0.5;
-        let ty = (dest.top + dest.bottom) * 0.5 - (bounds.top + bounds.bottom) * scale * 0.5;
+        // Centre the viewport, not the geometry: outline paths have no filled area, and
+        // Direct2D reports infinite bounds for them.
+        let tx = (dest.left + dest.right) * 0.5 - LUCIDE_VIEWPORT * scale * 0.5;
+        let ty = (dest.top + dest.bottom) * 0.5 - LUCIDE_VIEWPORT * scale * 0.5;
 
         let mut prev = Matrix3x2::default();
         dc.GetTransform(&mut prev);

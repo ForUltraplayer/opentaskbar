@@ -16,6 +16,8 @@ pub struct StockMarketDisplay {
     pub last_trade: Option<String>,
     pub previous_close: Option<String>,
     pub change: Option<String>,
+    /// Unrounded value behind `change`.
+    pub change_percent: Option<f64>,
     pub change_positive: bool,
     pub freshness: Option<String>,
     pub stale: bool,
@@ -180,6 +182,7 @@ fn apply_snapshot(
         .previous_close
         .map(|value| format_price_with_currency(value, currency));
     display.change = snapshot.smart_mid_change_percent.map(format_stock_percent);
+    display.change_percent = snapshot.smart_mid_change_percent;
     display.change_positive = snapshot
         .smart_mid_change_percent
         .is_some_and(|change| change >= 0.0);

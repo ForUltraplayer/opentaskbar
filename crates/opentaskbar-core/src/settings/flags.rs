@@ -25,6 +25,10 @@ pub fn default_burn_in_shift_minutes() -> i32 {
     30
 }
 
+pub fn default_net_speed_poll_seconds() -> i32 {
+    1
+}
+
 pub fn default_markets_primary_symbol() -> String {
     "BTC".to_owned()
 }

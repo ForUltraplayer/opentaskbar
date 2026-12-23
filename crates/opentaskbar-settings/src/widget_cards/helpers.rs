@@ -2,6 +2,44 @@
 use crate::components::{WIDGET_ICON_GLYPH, WIDGET_ICON_SLOT};
 use crate::*;
 
+/// Ring colour of a style card's radio dot plus, while selected, its fill and check glyph.
+pub(crate) fn style_check_colors(selected: bool, t: &UiTheme) -> (u32, Option<(u32, u32)>) {
+    if selected {
+        (t.accent, Some((t.accent, t.accent_fg)))
+    } else {
+        (t.border, None)
+    }
+}
+
+/// Fill of an unselected style card under the pointer. High contrast turns the hover role
+/// into the text colour, which would hide the card's own title and description.
+pub(crate) fn style_card_hover(t: &UiTheme) -> u32 {
+    if t.surface_hover == t.text_primary {
+        t.surface_muted
+    } else {
+        t.surface_hover
+    }
+}
+
+/// Radio dot at the end of a selectable style card.
+pub(crate) fn style_check_dot(selected: bool, t: &UiTheme) -> gpui::Div {
+    let (ring, check) = style_check_colors(selected, t);
+    div()
+        .w(px(17.0))
+        .h(px(17.0))
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(ring))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .when_some(check, |dot, (fill, glyph)| {
+            dot.bg(rgba(fill))
+                .child(icon_glyph("\u{E73E}", 10.0, glyph))
+        })
+}
+
 /// Brand vector widget ids, in the order the lazy logo cache is indexed by.
 const BRAND_LOGO_IDS: [&str; 25] = [
     "aiusage_claude",

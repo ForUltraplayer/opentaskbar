@@ -693,4 +693,78 @@ mod tests {
         }
         crate::window_chrome::reset_window_change_signal();
     }
+
+    #[gpui::test]
+    fn media_appearance_is_a_keyboard_operable_radio_group(cx: &mut TestAppContext) {
+        use opentaskbar_core::settings::MediaChipStyle;
+
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
+        let (view, cx) = open(cx);
+        cx.update(|_, app| {
+            view.update(app, |this, cx| {
+                this.page = crate::SettingsPage::Widgets;
+                this.open_widget_editor(crate::WidgetEditor::Widget("media".to_owned()), cx);
+            });
+        });
+        redraw(cx);
+        let style = |cx: &mut VisualTestContext| {
+            cx.update(|_, app| view.read(app).settings.media_chip_style())
+        };
+        let radio = |cx: &mut VisualTestContext, style: MediaChipStyle| {
+            named(
+                &tree(cx),
+                SemanticRole::RadioButton,
+                loc::t(style.title_locale_key()),
+            )
+        };
+
+        let nodes = tree(cx);
+        named(&nodes, SemanticRole::RadioGroup, loc::t("MediaAppearance"));
+        for choice in MediaChipStyle::ALL {
+            let node = radio(cx, choice);
+            assert!(node.focusable, "{choice:?}");
+            assert!(node.info.description.is_some(), "{choice:?}");
+            assert_eq!(
+                node.info.checked,
+                Some(choice == MediaChipStyle::Original),
+                "{choice:?}"
+            );
+        }
+        assert_eq!(style(cx), MediaChipStyle::Original);
+
+        let ring = radio(cx, MediaChipStyle::CoverRing);
+        dispatch(cx, &ring, SemanticAction::Select);
+        assert_eq!(style(cx), MediaChipStyle::CoverRing);
+        // The registry keeps nodes of the previous frame for a while, so look for the live
+        // card: only the current frame can have it both checked and focused.
+        let checked_and_focused = |cx: &mut VisualTestContext, style: MediaChipStyle| {
+            let title = loc::t(style.title_locale_key());
+            tree(cx).iter().any(|node| {
+                node.info.role == SemanticRole::RadioButton
+                    && node.info.name.as_deref() == Some(title)
+                    && node.info.checked == Some(true)
+                    && node.focused
+            })
+        };
+        assert!(
+            checked_and_focused(cx, MediaChipStyle::CoverRing),
+            "selection moves keyboard focus with it"
+        );
+
+        for (key, expected) in [
+            ("home", MediaChipStyle::Original),
+            ("down", MediaChipStyle::CoverControls),
+            ("right", MediaChipStyle::CompactControls),
+            ("left", MediaChipStyle::CoverControls),
+            ("up", MediaChipStyle::Original),
+            ("end", MediaChipStyle::AmbientCapsule),
+        ] {
+            cx.simulate_keystrokes(key);
+            redraw(cx);
+            assert_eq!(style(cx), expected, "{key}");
+            assert!(checked_and_focused(cx, expected), "{key}");
+        }
+
+        crate::window_chrome::reset_window_change_signal();
+    }
 }

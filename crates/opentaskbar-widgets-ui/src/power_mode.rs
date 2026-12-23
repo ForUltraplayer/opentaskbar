@@ -132,9 +132,12 @@ struct FormattedCache {
     revision: u64,
     language: &'static str,
     pill_label: Arc<str>,
+    full_label: Arc<str>,
+    plan_label: Option<Arc<str>>,
     tooltip: String,
     active_mode_full: String,
     source_label: String,
+    source_label_arc: Arc<str>,
 }
 
 /// Stateful controller owning the latest power mode snapshot and injectable backend.
@@ -333,18 +336,45 @@ impl PowerModeController {
             )
         };
 
+        let active_plan_name = snap
+            .plans
+            .iter()
+            .find(|p| p.is_active)
+            .map(|p| p.name.chars().take(24).collect::<String>());
+        let pill_label_arc: Arc<str> = pill_label.into();
+        let full_label_arc: Arc<str> = if snap.available {
+            active_mode_full.as_str().into()
+        } else {
+            "—".into()
+        };
+        let plan_label_arc: Option<Arc<str>> = active_plan_name.map(Into::into);
+        let source_label_arc: Arc<str> = source_label.as_str().into();
+
         self.cache = FormattedCache {
             revision: self.revision,
             language: lang,
-            pill_label: pill_label.into(),
+            pill_label: pill_label_arc,
+            full_label: full_label_arc,
+            plan_label: plan_label_arc,
             tooltip,
             active_mode_full,
             source_label,
+            source_label_arc,
         };
     }
 
-    /// Builds the dock pill [`WidgetChipSpec`] using only cached in-memory state.
+    /// Builds the dock pill [`WidgetChipSpec`] using only cached in-memory state and defaults.
     pub fn chip_spec(&mut self) -> WidgetChipSpec {
+        self.chip_spec_for(&opentaskbar_core::settings::DockSettings::default())
+    }
+
+    /// Builds the dock pill [`WidgetChipSpec`] honoring opt-in appearance, label mode,
+    /// and color emphasis settings without extra OS queries.
+    pub fn chip_spec_for(
+        &mut self,
+        settings: &opentaskbar_core::settings::DockSettings,
+    ) -> WidgetChipSpec {
+        use opentaskbar_core::settings::PowerModeLabelMode;
         self.ensure_formatted_cache();
         let (mode, available) = self
             .snapshot
@@ -360,9 +390,23 @@ impl PowerModeController {
                 };
                 (mode, s.available)
             });
+        let label = match settings.power_mode_label_mode.resolved() {
+            PowerModeLabelMode::Short | PowerModeLabelMode::Unknown => {
+                self.cache.pill_label.clone()
+            }
+            PowerModeLabelMode::Full => self.cache.full_label.clone(),
+            PowerModeLabelMode::Plan => self
+                .cache
+                .plan_label
+                .clone()
+                .unwrap_or_else(|| self.cache.pill_label.clone()),
+        };
         WidgetChipSpec::PowerMode {
             mode: chip_level_for(mode),
-            label: self.cache.pill_label.clone(),
+            appearance: settings.power_mode_appearance.resolved(),
+            color_emphasis: settings.power_mode_color_emphasis,
+            label,
+            source_label: self.cache.source_label_arc.clone(),
             available,
         }
     }
@@ -1070,5 +1114,79 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn chip_spec_for_honors_appearance_label_mode_and_emphasis_without_extra_queries() {
+        use opentaskbar_core::settings::{DockSettings, PowerModeAppearance, PowerModeLabelMode};
+        let backend = MockPowerBackend::laptop();
+        let mut ctrl = PowerModeController::new(backend.clone());
+
+        let mut settings = DockSettings::default();
+        for appearance in PowerModeAppearance::ALL {
+            settings.power_mode_appearance = appearance;
+            settings.power_mode_color_emphasis = true;
+            for label_mode in [
+                PowerModeLabelMode::Short,
+                PowerModeLabelMode::Full,
+                PowerModeLabelMode::Plan,
+            ] {
+                settings.power_mode_label_mode = label_mode;
+                let spec = ctrl.chip_spec_for(&settings);
+                assert!(matches!(
+                    spec,
+                    WidgetChipSpec::PowerMode {
+                        appearance: actual,
+                        color_emphasis: true,
+                        ref label,
+                        ref source_label,
+                        available: true,
+                        ..
+                    } if actual == appearance && !label.is_empty() && !source_label.is_empty()
+                ));
+            }
+        }
+        assert_eq!(
+            backend
+                .snapshot_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn long_power_plan_name_truncates_and_keeps_opt_in_widths_bounded() {
+        use opentaskbar_core::settings::{DockSettings, PowerModeAppearance, PowerModeLabelMode};
+        let backend = MockPowerBackend::laptop();
+        {
+            let mut snap = backend.state.lock().expect("lock");
+            if let Some(plan) = snap.plans.iter_mut().find(|p| p.is_active) {
+                plan.name = "Ultimate Custom Workstation Performance Plan 2026".to_owned();
+            }
+        }
+        let mut ctrl = PowerModeController::new(backend);
+        let mut settings = DockSettings {
+            power_mode_label_mode: PowerModeLabelMode::Plan,
+            ..Default::default()
+        };
+
+        for appearance in PowerModeAppearance::ALL {
+            settings.power_mode_appearance = appearance;
+            let spec = ctrl.chip_spec_for(&settings);
+            if let WidgetChipSpec::PowerMode { ref label, .. } = spec {
+                assert!(label.chars().count() <= 24);
+            } else {
+                panic!("expected PowerMode spec");
+            }
+            let width = spec
+                .count_chip_width_with(|text, size, _, _| Some(text.chars().count() as f32 * size))
+                .expect("power mode chip width");
+            if appearance != PowerModeAppearance::GaugeLabel {
+                assert!(
+                    width <= 230.0,
+                    "opt-in appearance {appearance:?} width {width} should stay bounded"
+                );
+            }
+        }
     }
 }

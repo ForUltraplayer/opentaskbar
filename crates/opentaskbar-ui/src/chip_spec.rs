@@ -108,6 +108,23 @@ pub struct SystemStatColumn {
     pub warm_text: bool,
 }
 
+/// Rich per-drive readout used by opt-in `StorageAppearance` styles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StorageChipEntry {
+    /// Drive badge label (e.g. `"C:"`).
+    pub letter: String,
+    /// Full metric text for single-drive / roomy layouts (e.g. `"118 GB free"`).
+    pub metric_text: String,
+    /// Compact metric text for multi-drive or mini previews (e.g. `"118 GB"`).
+    pub compact_text: String,
+    /// Capacity pair text for `SplitRatio` (e.g. `"118 / 476 GB"`).
+    pub pair_text: String,
+    /// Used space ratio `0.0..=1.0`.
+    pub used_ratio: f32,
+    /// True when this drive is the user's focused drive (or all drives are active).
+    pub focused: bool,
+}
+
 /// What a compact productivity capsule shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProductivityChip {
@@ -143,6 +160,11 @@ pub enum IslandDevIcon {
     Plausible,
     DataFast,
     Dub,
+    Twitch,
+    Kick,
+    YouTube,
+    Instagram,
+    X,
 }
 
 /// Explicit open-issue count state so unavailable readings never fabricate `"0"`.
@@ -210,6 +232,7 @@ pub struct VideoPlaybackPill {
 /// Storage drive bars, Clock Below layout, OpenRouter credit bar) stay in sync with cache keys
 /// without breaking the public `WidgetChipSpec` enum layout consumed by `ui/settings.rs`.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct MediaChipHint {
     pub playing: bool,
     pub progress: f32,
@@ -222,6 +245,14 @@ pub struct MediaChipHint {
     pub adaptive_backdrop_active: bool,
     /// Accent RGB derived from album artwork when adaptive background is enabled.
     pub ambient_accent: Option<Rgb>,
+    /// Visual style selected for the Media taskbar chip (`Original` by default).
+    pub style: opentaskbar_core::settings::MediaChipStyle,
+    /// Title width preset for text-bearing styles.
+    pub title_width: opentaskbar_core::settings::MediaTitleWidth,
+    /// Whether adaptive album-art tinting is enabled for static surface washes.
+    pub adaptive_bg_enabled: bool,
+    /// Normalized color intensity (`0..=100`) used by static surface washes.
+    pub color_intensity: u32,
 }
 
 pub static CHIP_FOCUS_IS_BREAK: AtomicBool = AtomicBool::new(false);
@@ -291,11 +322,12 @@ pub fn chip_motif_fits(width: f32, content_end: f32, chrome: ChipChrome) -> bool
 }
 
 /// One app icon slot inside [`WidgetChipSpec::ScreenTime`]: executable key,
-/// localized/resolved display name, and optional cached BGRA32 icon bitmap.
+/// localized/resolved display name, tracked seconds today, and optional cached BGRA32 icon bitmap.
 #[derive(Clone)]
 pub struct ScreenTimeChipApp {
     pub exe_key: String,
     pub display_name: String,
+    pub seconds: u64,
     pub icon: Option<(u32, u32, Arc<[u8]>)>,
 }
 
@@ -304,6 +336,7 @@ impl std::fmt::Debug for ScreenTimeChipApp {
         f.debug_struct("ScreenTimeChipApp")
             .field("exe_key", &self.exe_key)
             .field("display_name", &self.display_name)
+            .field("seconds", &self.seconds)
             .field("icon_dims", &self.icon.as_ref().map(|i| (i.0, i.1)))
             .finish()
     }
@@ -328,27 +361,61 @@ impl PowerModeChipLevel {
             Self::Performance => 0.88,
         }
     }
+
+    /// 1-based tier index (`1` = Efficiency, `2` = Balanced, `3` = Performance).
+    #[must_use]
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::Efficiency => 1,
+            Self::Balanced => 2,
+            Self::Performance => 3,
+        }
+    }
+
+    /// Fill proportion for capsule appearance (`34%` / `67%` / `100%`).
+    #[must_use]
+    pub const fn fill_ratio(self) -> f32 {
+        match self {
+            Self::Efficiency => 0.34,
+            Self::Balanced => 0.67,
+            Self::Performance => 1.0,
+        }
+    }
 }
 
 /// Exact reference 1-to-1 dock widget specs ported from `Widgets/*.xaml` and `Widgets/*.cs`.
 #[derive(Clone, Debug)]
 pub enum WidgetChipSpec {
-    /// Local Screen Time pill: up to 3 overlapping top-app icons + today's total ("4h 13m").
+    /// Local Screen Time pill with 6 selectable visual layouts (`AppStack` default).
     ScreenTime {
+        style: opentaskbar_core::settings::ScreenTimeChipStyle,
         total: Arc<str>,
+        secondary: Arc<str>,
+        /// Unclamped goal progress in thousandths (`1000` = 100%, `> 1000` = goal exceeded).
+        goal_ratio_permille: u32,
+        paused: bool,
         top_apps: Arc<[ScreenTimeChipApp]>,
         revision: u64,
     },
     /// Dynamic Island capsule of a productivity widget (World Clock, Sticky Notes,
     /// Clipboard History, Keep Awake).
     IslandProductivity(ProductivityChip),
-    /// Clock chip with configurable date position and localized text.
+    /// Clock chip with configurable date position, opt-in appearance, and localized text.
     Clock {
         layout: opentaskbar_core::settings::ClockDateLayout,
+        appearance: opentaskbar_core::settings::ClockAppearance,
         sky_time: crate::atmosphere::SkyTime,
         time: String,
         date: String,
         weekday: String,
+        hour: u8,
+        minute: u8,
+        day: u8,
+        month_short: String,
+        weekday_full: String,
+        year: i32,
+        tz_label: String,
+        numeric_date: bool,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {
@@ -368,10 +435,13 @@ pub enum WidgetChipSpec {
         remaining: Option<String>,
         keep_display: bool,
     },
-    /// Power mode pill: compact vector gauge icon reflecting the active mode + short label.
+    /// Power mode pill: configurable appearance, active mode, label, and power source.
     PowerMode {
         mode: PowerModeChipLevel,
+        appearance: opentaskbar_core::settings::PowerModeAppearance,
+        color_emphasis: bool,
         label: std::sync::Arc<str>,
+        source_label: std::sync::Arc<str>,
         available: bool,
     },
     /// `WeatherWidget.cs`: `[Icon 20px] [18px Bold Temp] [Place / Condition] | [Today / High/Low]` or unavailable text
@@ -385,6 +455,8 @@ pub enum WidgetChipSpec {
         place: String,
         condition: String,
         today_range: Option<String>,
+        /// Present only for opt-in redesigned appearances; `None` keeps the original chip intact.
+        style: Option<Box<crate::weather_style::WeatherChipStyleData>>,
     },
     /// ECB reference exchange rate with its quote pair and optional publication change.
     Currency {
@@ -460,9 +532,20 @@ pub enum WidgetChipSpec {
         running: bool,
         text: String,
     },
-    /// Calm monochrome System Stats columns (`CPU | RAM | GPU | GPU °C`) with 2px bottom hairline bars.
-    SystemStats { columns: Vec<SystemStatColumn> },
-    /// Frameless live-updating dual-channel sparkline + tabular download/upload speed rows.
+    /// Calm monochrome System Stats columns (`CPU | RAM | GPU | GPU °C`) with 2px bottom hairline bars,
+    /// plus six opt-in visual appearances.
+    SystemStats {
+        columns: Vec<SystemStatColumn>,
+        appearance: opentaskbar_core::settings::SystemStatsAppearance,
+        alert_colors: bool,
+        /// Optional formatted GPU temperature chip text (e.g. `"62°C"`), used by opt-in styles.
+        temp_text: Option<String>,
+        /// Thermal band (`0` normal, `1` warning, `2` danger) for opt-in styles.
+        temp_alert: u8,
+        /// Recent normalized `[0.0..=1.0]` samples per utilization meter (populated only for `Sparklines`).
+        histories: Vec<Vec<f32>>,
+    },
+    /// Network speed chip with 6 selectable visual appearances.
     NetSpeed {
         down: String,
         up: String,
@@ -470,6 +553,16 @@ pub enum WidgetChipSpec {
         up_history: Vec<f32>,
         /// Graph-free compact view, independent of the density scale.
         compact: bool,
+        /// Selected visual appearance (stacked, horizontal, direction bars, compact columns, filled capsule, single focus).
+        appearance: opentaskbar_core::settings::NetSpeedAppearance,
+        /// Whether to render the leading connection icon.
+        show_icon: bool,
+        /// Relative download activity ratio (`0.0..=1.0`) derived from existing history.
+        down_ratio: f32,
+        /// Relative upload activity ratio (`0.0..=1.0`) derived from existing history.
+        up_ratio: f32,
+        /// True when download speed is greater than or equal to upload speed.
+        down_dominant: bool,
     },
     /// `BatteryWidget.cs`: full-card horizontal liquid fill gradient + shadowed white `%` + bolt
     BatteryLiquid {
@@ -484,8 +577,17 @@ pub enum WidgetChipSpec {
         tier: WirelessBatterySizeTier,
         devices: Vec<BluetoothChipDevice>,
     },
-    /// `StorageWidget.cs`: `"C: 213 / 476 GB | D: 1.2 / 1.8 TB"` (clean typographic, no bars)
-    Storage { drives: Vec<(String, String)> },
+    /// `StorageWidget.cs`: `"C: 213 / 476 GB | D: 1.2 / 1.8 TB"`, plus six opt-in visual appearances.
+    Storage {
+        drives: Vec<(String, String)>,
+        appearance: opentaskbar_core::settings::StorageAppearance,
+        /// Rich per-drive entries for opt-in styles (empty for `Original`).
+        entries: Vec<StorageChipEntry>,
+        /// All fixed drives for `MultiStrip` so unselected drives remain visible alongside focus.
+        all_entries: Vec<StorageChipEntry>,
+        alert_colors: bool,
+        show_all_drives: bool,
+    },
     /// `MediaWidget.xaml`: `[29x29 tinted Art] [Title / Artist] [Prev | PlayPause | Next]`
     Media {
         title: String,
@@ -548,10 +650,28 @@ pub enum WidgetChipSpec {
         /// Percent column drawn beside each bar.
         percent: opentaskbar_widgets::telemetry::AiPercentMode,
     },
-    /// `AiUsageWidget.cs` triple-column OpenCode layout (`1h | 7d | 30d`)
+    /// Opt-in look of a dock chip. `base` is the unchanged spec of the widget, so the
+    /// Dynamic Island, tooltips and vertical docks keep their existing path.
+    Styled {
+        base: Box<Self>,
+        look: opentaskbar_core::settings::ChipLook,
+        data: crate::chip_look::ChipLookData,
+    },
+    /// Opt-in appearance of an AI usage chip. `base` is the unchanged spec of the
+    /// provider, so island details and every default chip keep their existing path.
+    AiStyled {
+        base: Box<Self>,
+        appearance: opentaskbar_core::settings::AiChipAppearance,
+        show_reset: bool,
+    },
+    /// `AiUsageWidget.cs` OpenCode layout with 6 configurable appearances.
     AiOpenCode {
         /// `(short_label, pct_text, used_01, bar_color, reset_text)`
         columns: Vec<(String, String, Option<f32>, Rgb, String)>,
+        appearance: opentaskbar_core::settings::OpenCodeAppearance,
+        warning_threshold: u8,
+        show_reset: bool,
+        compact: bool,
     },
     /// `AiUsageWidget.cs` Copilot inline layout (`Logo + Copilot | Value/Meta + 31x4 mini bar`)
     AiCopilot {
@@ -704,6 +824,13 @@ pub fn pill_chip_width(count_w: f32) -> f32 {
     PILL_CHIP_PAD + PILL_EYE_W + 4.0 + count_w + PILL_CHIP_PAD
 }
 
+/// Marks a surface key with the high contrast pair it was painted in.
+pub fn write_system_colors_key(out: &mut String, colors: Option<(Rgb, Rgb)>) {
+    if let Some(colors) = colors {
+        let _ = write!(out, "|hc={colors:?}");
+    }
+}
+
 impl WidgetChipSpec {
     pub fn atmosphere(&self) -> Option<crate::atmosphere::SurfaceAtmosphere> {
         use crate::atmosphere::{AnalyticsAtmosphereKind, SurfaceAtmosphere};
@@ -775,6 +902,22 @@ impl WidgetChipSpec {
         }
     }
 
+    /// Live ambience of a dock chip. A vertical cell ignores the chip look, so a styled
+    /// channel keeps the ambience of its original chip there.
+    #[must_use]
+    pub fn dock_live_ambient(&self, vertical: bool) -> Option<LiveAmbient> {
+        if vertical { self.unstyled() } else { self }.live_ambient()
+    }
+
+    /// Data of the widget without its opt-in dock look.
+    #[must_use]
+    pub fn unstyled(&self) -> &Self {
+        match self {
+            Self::Styled { base, .. } | Self::AiStyled { base, .. } => base,
+            _ => self,
+        }
+    }
+
     pub fn write_dock_surface_key(
         &self,
         out: &mut String,
@@ -785,7 +928,23 @@ impl WidgetChipSpec {
         chrome: ChipChrome,
     ) {
         self.write_cache_key(out);
-        if matches!(
+        if self.can_follow_system_colors() {
+            write_system_colors_key(
+                out,
+                opentaskbar_platform::win32_helpers::forced_window_colors(),
+            );
+        }
+        let _ = write!(
+            out,
+            "|{width:.1}|{height:.1}|{is_dark}|{border_rgb:?}|{border_width}|{interaction:?}|{chrome:?}",
+        );
+    }
+
+    /// Whether some look of this chip paints the high contrast pair, so its surface key
+    /// has to carry it. Other chips skip the system query.
+    #[must_use]
+    pub const fn can_follow_system_colors(&self) -> bool {
+        matches!(
             self,
             Self::Clock { .. }
                 | Self::WorldClock { .. }
@@ -797,14 +956,16 @@ impl WidgetChipSpec {
                 | Self::Kick { .. }
                 | Self::Twitch { .. }
                 | Self::Social { .. }
-        ) && let Some(colors) = opentaskbar_platform::win32_helpers::forced_window_colors()
-        {
-            let _ = write!(out, "|hc={colors:?}");
-        }
-        let _ = write!(
-            out,
-            "|{width:.1}|{height:.1}|{is_dark}|{border_rgb:?}|{border_width}|{interaction:?}|{chrome:?}",
-        );
+                | Self::ScreenTime { .. }
+                | Self::PowerMode { .. }
+                | Self::Styled { .. }
+                | Self::AiStyled { .. }
+                | Self::SystemStats { .. }
+                | Self::NetSpeed { .. }
+                | Self::Storage { .. }
+                | Self::Media { .. }
+                | Self::AiOpenCode { .. }
+        )
     }
 
     /// Writes the spec and any side-channel chip visual hints into a reusable buffer so per-widget
@@ -812,14 +973,178 @@ impl WidgetChipSpec {
     pub fn write_cache_key(&self, out: &mut String) {
         out.clear();
         if let Self::ScreenTime {
+            style,
             total,
+            secondary,
+            goal_ratio_permille,
+            paused,
             top_apps,
-            revision,
+            ..
         } = self
         {
-            let _ = write!(out, "ScreenTime|{total}|{revision}");
-            for app in top_apps.iter().take(3) {
-                let _ = write!(out, "|{}:{}", app.exe_key, u8::from(app.icon.is_some()));
+            use opentaskbar_core::settings::ScreenTimeChipStyle;
+            let _ = write!(
+                out,
+                "ScreenTime|{}|{total}|{}",
+                style.as_str(),
+                u8::from(*paused),
+            );
+            match style {
+                ScreenTimeChipStyle::AppStack => {
+                    for app in top_apps.iter().take(3) {
+                        let initial = if app.icon.is_none() {
+                            app.display_name
+                                .chars()
+                                .find(|c| c.is_alphanumeric())
+                                .and_then(|c| c.to_uppercase().next())
+                                .unwrap_or('A')
+                        } else {
+                            '_'
+                        };
+                        let _ = write!(
+                            out,
+                            "|{}:{}:{initial}",
+                            app.exe_key,
+                            u8::from(app.icon.is_some())
+                        );
+                    }
+                }
+                ScreenTimeChipStyle::TimeOnly => {}
+                ScreenTimeChipStyle::GoalRing
+                | ScreenTimeChipStyle::Remaining
+                | ScreenTimeChipStyle::FocusCapsule => {
+                    let _ = write!(out, "|{secondary}|{}", (*goal_ratio_permille).min(1001));
+                }
+                ScreenTimeChipStyle::SegmentedBar => {
+                    let _ = write!(out, "|{secondary}");
+                    let sum: u64 = top_apps.iter().take(3).map(|a| a.seconds).sum();
+                    for app in top_apps.iter().take(3).filter(|a| a.seconds > 0) {
+                        if let Some(share) = app.seconds.saturating_mul(200).checked_div(sum) {
+                            let _ = write!(out, "|{share}");
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if let Self::NetSpeed {
+            down,
+            up,
+            down_history,
+            up_history,
+            compact,
+            appearance,
+            show_icon,
+            down_ratio,
+            up_ratio,
+            down_dominant,
+        } = self
+        {
+            use opentaskbar_core::settings::NetSpeedAppearance as Look;
+            let resolved = appearance.resolved();
+            let icon_flag = if resolved.is_original() {
+                0
+            } else {
+                u8::from(*show_icon)
+            };
+            let _ = write!(
+                out,
+                "NetSpeed|{resolved:?}|{}|{icon_flag}|{down}|{up}",
+                u8::from(*compact),
+            );
+            if resolved.is_original() && !*compact {
+                out.push_str("|dh=");
+                for &v in down_history {
+                    let _ = write!(out, "{},", (v.clamp(0.0, 1.0) * 100.0).round() as u32);
+                }
+                out.push_str("|uh=");
+                for &v in up_history {
+                    let _ = write!(out, "{},", (v.clamp(0.0, 1.0) * 100.0).round() as u32);
+                }
+            }
+            if matches!(
+                resolved,
+                Look::DirectionBars
+                    | Look::CompactColumns
+                    | Look::FilledCapsule
+                    | Look::SingleFocus
+            ) {
+                let _ = write!(
+                    out,
+                    "|r={}:{}",
+                    (down_ratio.clamp(0.0, 1.0) * 100.0).round() as u32,
+                    (up_ratio.clamp(0.0, 1.0) * 100.0).round() as u32,
+                );
+            }
+            if resolved == Look::SingleFocus {
+                let _ = write!(out, "|dom={}", u8::from(*down_dominant));
+            }
+            return;
+        }
+        if let Self::Styled { look, data, .. } = self {
+            let _ = write!(out, "Styled|{look:?}|{data:?}");
+            return;
+        }
+        if let Self::AiStyled {
+            base,
+            appearance,
+            show_reset,
+        } = self
+        {
+            crate::ai_style::write_cache_key(base, *appearance, *show_reset, out);
+            return;
+        }
+        if let Self::AiOpenCode {
+            columns,
+            appearance,
+            warning_threshold,
+            show_reset,
+            compact,
+        } = self
+        {
+            use opentaskbar_core::settings::OpenCodeAppearance;
+            let resolved = appearance.resolved();
+            let _ = write!(
+                out,
+                "AiOpenCode|{resolved:?}|{warning_threshold}|{}|{}",
+                u8::from(*show_reset),
+                u8::from(*compact),
+            );
+            let limit = match resolved {
+                OpenCodeAppearance::Focus | OpenCodeAppearance::Reset => 1,
+                _ if *compact => 1,
+                _ => 3,
+            };
+            for (lbl, pct, used, col, reset) in columns.iter().take(limit) {
+                let permille =
+                    used.map_or(u32::MAX, |u| (u.clamp(0.0, 1.0) * 1000.0).round() as u32);
+                let _ = write!(out, "|{lbl}:{pct}:{permille}:{col:?}");
+                if *show_reset {
+                    let _ = write!(out, ":{reset}");
+                }
+            }
+            if !*compact {
+                match resolved {
+                    OpenCodeAppearance::Focus => {
+                        let extra = columns
+                            .iter()
+                            .skip(1)
+                            .filter(|(_, _, used, _, _)| used.is_some())
+                            .count();
+                        let _ = write!(out, "|+{extra}");
+                    }
+                    OpenCodeAppearance::Reset => {
+                        for (lbl, pct, _, col, _) in columns
+                            .iter()
+                            .skip(1)
+                            .filter(|(_, _, used, _, _)| used.is_some())
+                            .take(2)
+                        {
+                            let _ = write!(out, "|o={lbl}:{pct}:{col:?}");
+                        }
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -847,7 +1172,7 @@ impl WidgetChipSpec {
                 let hint = chip_media_hint();
                 let _ = write!(
                     out,
-                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}",
+                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}:{}:{}:{}:{}",
                     hint.playing,
                     (hint.progress.clamp(0.0, 1.0) * 200.0).round() as u32,
                     hint.has_media,
@@ -856,6 +1181,10 @@ impl WidgetChipSpec {
                     hint.cover_path.as_deref().unwrap_or(""),
                     hint.adaptive_backdrop_active,
                     hint.ambient_accent,
+                    hint.style.as_str(),
+                    hint.title_width.as_str(),
+                    hint.adaptive_bg_enabled,
+                    hint.color_intensity,
                 );
             }
             Self::Prayer { period, .. } => {
@@ -863,7 +1192,7 @@ impl WidgetChipSpec {
                 // spec is unchanged: dock atmosphere fills/borders/motifs follow it.
                 let _ = write!(out, "|pp={period:?}");
             }
-            Self::Storage { drives } => {
+            Self::Storage { drives, .. } => {
                 for (letter, _) in drives {
                     let r =
                         chip_storage_ratio(letter).map_or(255u32, |v| (v * 100.0).round() as u32);
@@ -1093,7 +1422,7 @@ impl WidgetChipSpec {
                     },
                 ),
             ],
-            Self::SystemStats { columns } => columns
+            Self::SystemStats { columns, .. } => columns
                 .iter()
                 .map(|c| line(c.label, c.value_text.clone()))
                 .collect(),
@@ -1131,7 +1460,7 @@ impl WidgetChipSpec {
                     )
                 })
                 .collect(),
-            Self::Storage { drives } => drives
+            Self::Storage { drives, .. } => drives
                 .iter()
                 .map(|(name, usage)| line(name, usage.clone()))
                 .collect(),
@@ -1273,7 +1602,8 @@ impl WidgetChipSpec {
                     line(name, format!("{pct} · {reset}"))
                 })
                 .collect(),
-            Self::AiOpenCode { columns } => columns
+            Self::AiStyled { base, .. } | Self::Styled { base, .. } => base.details_lines(),
+            Self::AiOpenCode { columns, .. } => columns
                 .iter()
                 .map(|(name, pct, _, _, reset)| line(name, format!("{pct} · {reset}")))
                 .collect(),
@@ -1507,6 +1837,25 @@ impl WidgetChipSpec {
         measure: impl Fn(&str, f32, bool, bool) -> Option<f32>,
     ) -> Option<f32> {
         match self {
+            Self::Styled { look, data, .. } => {
+                let measure = |text: &str, size: f32, bold: bool| {
+                    measure(text, size, bold, false).unwrap_or(0.0)
+                };
+                Some(crate::chip_look::layout(data, *look, None, &measure).width)
+            }
+            Self::AiStyled {
+                base,
+                appearance,
+                show_reset,
+            } => {
+                let view = crate::ai_style::AiStyleView::from_spec(base)?;
+                let measure = |text: &str, size: f32, bold: bool| {
+                    measure(text, size, bold, false).unwrap_or(0.0)
+                };
+                let layout =
+                    crate::ai_style::layout(&view, *appearance, *show_reset, None, &measure);
+                Some(layout.width)
+            }
             Self::GitHubPrIssues { prs, issues, .. } => {
                 let pr_w = measure(prs, 12.0, true, false)?;
                 let issue_w = measure(issues, 12.0, true, false)?;
@@ -1603,19 +1952,73 @@ impl WidgetChipSpec {
                 Some(stream_count_chip_width(count_w))
             }
             Self::ScreenTime {
-                total, top_apps, ..
+                style,
+                total,
+                secondary,
+                top_apps,
+                ..
             } => {
-                let text_w = measure(total, 12.5, true, false)?;
-                Some(screen_time_chip_width(top_apps.len(), text_w))
+                let primary_w = measure(total, 12.5, true, false)?;
+                let secondary_w = if secondary.is_empty() {
+                    0.0
+                } else {
+                    let (size, bold) = match style {
+                        opentaskbar_core::settings::ScreenTimeChipStyle::Remaining => (12.0, true),
+                        _ => (10.5, false),
+                    };
+                    measure(secondary, size, bold, false)?
+                };
+                Some(screen_time_chip_width_for_style(
+                    *style,
+                    top_apps.len(),
+                    primary_w,
+                    secondary_w,
+                ))
             }
             Self::Audio { volume, .. } => {
                 let txt = format_percent(*volume);
                 let text_w = measure(&txt, 12.0, true, false)?;
                 Some(audio_chip_width(text_w))
             }
-            Self::PowerMode { label, .. } => {
+            Self::PowerMode {
+                appearance,
+                label,
+                source_label,
+                ..
+            } => {
+                use opentaskbar_core::settings::PowerModeAppearance as Look;
                 let text_w = measure(label, 12.0, true, false)?;
-                Some(power_mode_chip_width(text_w))
+                let opt_text_w = text_w.clamp(0.0, 140.0);
+                let width = match appearance.resolved() {
+                    Look::GaugeLabel | Look::Unknown => power_mode_chip_width(text_w),
+                    Look::IconOnly => 36.0,
+                    Look::StepBars => (POWER_MODE_CHIP_PAD
+                        + 15.0
+                        + POWER_MODE_CHIP_GAP
+                        + opt_text_w
+                        + POWER_MODE_CHIP_PAD)
+                        .max(82.0),
+                    Look::SegmentedTier => {
+                        let tier_w = measure("3/3", 10.0, false, false).unwrap_or(18.0);
+                        (POWER_MODE_CHIP_PAD + opt_text_w + 8.0 + tier_w + POWER_MODE_CHIP_PAD)
+                            .max(110.0)
+                    }
+                    Look::DualStack => {
+                        let sub_w = measure(source_label, 10.0, false, false)
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 140.0);
+                        (9.0 + 22.0 + 7.5 + opt_text_w.max(sub_w) + POWER_MODE_CHIP_PAD).max(98.0)
+                    }
+                    Look::AccentCapsule => (POWER_MODE_CHIP_PAD
+                        + 15.0
+                        + 6.0
+                        + opt_text_w
+                        + 8.0
+                        + 21.0
+                        + POWER_MODE_CHIP_PAD)
+                        .max(118.0),
+                };
+                Some(width)
             }
             _ => None,
         }
@@ -1955,6 +2358,10 @@ pub const SCREEN_TIME_PILL_ICON: f32 = 18.0;
 pub const SCREEN_TIME_PILL_STEP: f32 = 11.0;
 pub const SCREEN_TIME_PILL_EMPTY_ICON: f32 = 16.0;
 pub const SCREEN_TIME_PILL_GAP: f32 = 7.0;
+pub const SCREEN_TIME_RING_SIZE: f32 = 20.0;
+pub const SCREEN_TIME_SUB_GAP: f32 = 5.0;
+pub const SCREEN_TIME_SEG_MIN_WIDTH: f32 = 118.0;
+pub const SCREEN_TIME_CAP_MIN_WIDTH: f32 = 122.0;
 
 /// Width in DIPs of the overlapping top-app icon stack (up to 3 icons, or the
 /// fallback Screen Time glyph when no apps have been recorded yet).
@@ -1968,7 +2375,7 @@ pub fn screen_time_stack_width(icon_count: usize) -> f32 {
     }
 }
 
-/// Content-sized dock pill width in DIPs for [`WidgetChipSpec::ScreenTime`].
+/// Content-sized dock pill width in DIPs for [`WidgetChipSpec::ScreenTime`] (`AppStack` layout).
 #[must_use]
 pub fn screen_time_chip_width(icon_count: usize, text_w: f32) -> f32 {
     SCREEN_TIME_PILL_PAD
@@ -1976,6 +2383,57 @@ pub fn screen_time_chip_width(icon_count: usize, text_w: f32) -> f32 {
         + SCREEN_TIME_PILL_GAP
         + text_w.max(0.0)
         + SCREEN_TIME_PILL_PAD
+}
+
+/// Content-sized dock pill width in DIPs across all 6 [`ScreenTimeChipStyle`] layouts.
+#[must_use]
+pub fn screen_time_chip_width_for_style(
+    style: opentaskbar_core::settings::ScreenTimeChipStyle,
+    icon_count: usize,
+    primary_w: f32,
+    secondary_w: f32,
+) -> f32 {
+    use opentaskbar_core::settings::ScreenTimeChipStyle;
+    let primary_w = primary_w.max(0.0);
+    let secondary_w = secondary_w.max(0.0);
+    match style {
+        ScreenTimeChipStyle::AppStack => screen_time_chip_width(icon_count, primary_w),
+        ScreenTimeChipStyle::TimeOnly => {
+            SCREEN_TIME_PILL_PAD
+                + SCREEN_TIME_PILL_EMPTY_ICON
+                + SCREEN_TIME_PILL_GAP
+                + primary_w
+                + SCREEN_TIME_PILL_PAD
+        }
+        ScreenTimeChipStyle::GoalRing => {
+            SCREEN_TIME_PILL_PAD
+                + SCREEN_TIME_RING_SIZE
+                + SCREEN_TIME_PILL_GAP
+                + primary_w
+                + SCREEN_TIME_SUB_GAP
+                + secondary_w
+                + SCREEN_TIME_PILL_PAD
+        }
+        ScreenTimeChipStyle::SegmentedBar => {
+            (SCREEN_TIME_PILL_PAD + primary_w + 8.0 + secondary_w.min(68.0) + SCREEN_TIME_PILL_PAD)
+                .max(SCREEN_TIME_SEG_MIN_WIDTH)
+        }
+        ScreenTimeChipStyle::Remaining => {
+            SCREEN_TIME_PILL_PAD
+                + SCREEN_TIME_PILL_EMPTY_ICON
+                + SCREEN_TIME_PILL_GAP
+                + secondary_w
+                + SCREEN_TIME_PILL_PAD
+        }
+        ScreenTimeChipStyle::FocusCapsule => (SCREEN_TIME_PILL_PAD
+            + SCREEN_TIME_PILL_EMPTY_ICON
+            + 6.0
+            + primary_w
+            + 8.0
+            + secondary_w
+            + SCREEN_TIME_PILL_PAD)
+            .max(SCREEN_TIME_CAP_MIN_WIDTH),
+    }
 }
 
 pub const POWER_MODE_CHIP_PAD: f32 = 11.0;
@@ -2177,6 +2635,7 @@ impl PowerModeVisualState {
             mode,
             label,
             available,
+            ..
         } = spec
         else {
             return None;
@@ -2821,6 +3280,215 @@ mod count_chip_layout_tests {
         .count_chip_width_with(synthetic_measure)
         .unwrap();
         assert!(w_0 < w_50 && w_50 < w_100);
+    }
+
+    #[test]
+    fn cache_keys_ignore_unpainted_fields_for_netspeed_screen_time_and_opencode() {
+        use opentaskbar_core::settings::{
+            NetSpeedAppearance, OpenCodeAppearance, ScreenTimeChipStyle,
+        };
+
+        // NetSpeed Original invalidates on history changes when non-compact and ignores show_icon.
+        let mut orig_a = WidgetChipSpec::NetSpeed {
+            down: "12.4 MB/s".into(),
+            up: "3.2 MB/s".into(),
+            down_history: vec![0.1, 0.2],
+            up_history: vec![0.3, 0.4],
+            compact: false,
+            appearance: NetSpeedAppearance::Original,
+            show_icon: false,
+            down_ratio: 0.25,
+            up_ratio: 0.10,
+            down_dominant: true,
+        };
+        let mut orig_b = orig_a.clone();
+        if let WidgetChipSpec::NetSpeed { show_icon, .. } = &mut orig_b {
+            *show_icon = true;
+        }
+        let (mut koa, mut kob) = (String::new(), String::new());
+        orig_a.write_cache_key(&mut koa);
+        orig_b.write_cache_key(&mut kob);
+        assert_eq!(koa, kob);
+        if let WidgetChipSpec::NetSpeed { down_history, .. } = &mut orig_b {
+            *down_history = vec![0.9, 0.8];
+        }
+        orig_a.write_cache_key(&mut koa);
+        orig_b.write_cache_key(&mut kob);
+        assert_ne!(koa, kob);
+        if let WidgetChipSpec::NetSpeed { compact, .. } = &mut orig_a {
+            *compact = true;
+        }
+        if let WidgetChipSpec::NetSpeed { compact, .. } = &mut orig_b {
+            *compact = true;
+        }
+        orig_a.write_cache_key(&mut koa);
+        orig_b.write_cache_key(&mut kob);
+        assert_eq!(koa, kob);
+
+        // NetSpeed Stacked ignores history vectors and ratios when text is unchanged.
+        let mut net_a = WidgetChipSpec::NetSpeed {
+            down: "12.4 MB/s".into(),
+            up: "3.2 MB/s".into(),
+            down_history: vec![0.1, 0.2],
+            up_history: vec![0.3, 0.4],
+            compact: false,
+            appearance: NetSpeedAppearance::Stacked,
+            show_icon: true,
+            down_ratio: 0.25,
+            up_ratio: 0.10,
+            down_dominant: true,
+        };
+        let mut net_b = net_a.clone();
+        if let WidgetChipSpec::NetSpeed {
+            down_history,
+            down_ratio,
+            down_dominant,
+            ..
+        } = &mut net_b
+        {
+            *down_history = vec![0.9, 0.8, 0.7];
+            *down_ratio = 0.99;
+            *down_dominant = false;
+        }
+        let (mut ka, mut kb) = (String::new(), String::new());
+        net_a.write_cache_key(&mut ka);
+        net_b.write_cache_key(&mut kb);
+        assert_eq!(ka, kb);
+
+        // NetSpeed DirectionBars invalidates when ratio changes materially, not on history alone.
+        if let WidgetChipSpec::NetSpeed { appearance, .. } = &mut net_a {
+            *appearance = NetSpeedAppearance::DirectionBars;
+        }
+        if let WidgetChipSpec::NetSpeed { appearance, .. } = &mut net_b {
+            *appearance = NetSpeedAppearance::DirectionBars;
+        }
+        net_a.write_cache_key(&mut ka);
+        net_b.write_cache_key(&mut kb);
+        assert_ne!(ka, kb);
+
+        // ScreenTime TimeOnly ignores top_apps, revision, and goal_ratio_permille.
+        let st_a = WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::TimeOnly,
+            total: "2h 15m".into(),
+            secondary: "".into(),
+            goal_ratio_permille: 300,
+            paused: false,
+            top_apps: Arc::default(),
+            revision: 1,
+        };
+        let st_b = WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::TimeOnly,
+            total: "2h 15m".into(),
+            secondary: "".into(),
+            goal_ratio_permille: 800,
+            paused: false,
+            top_apps: Arc::from([ScreenTimeChipApp {
+                exe_key: "code.exe".into(),
+                display_name: "VS Code".into(),
+                icon: None,
+                seconds: 1200,
+            }]),
+            revision: 99,
+        };
+        st_a.write_cache_key(&mut ka);
+        st_b.write_cache_key(&mut kb);
+        assert_eq!(ka, kb);
+
+        // AiOpenCode with show_reset=false ignores ticking reset_txt.
+        let oc_a = WidgetChipSpec::AiOpenCode {
+            columns: vec![
+                (
+                    "5h".into(),
+                    "82%".into(),
+                    Some(0.82),
+                    (1, 2, 3),
+                    "1h 42m".into(),
+                ),
+                (
+                    "7d".into(),
+                    "54%".into(),
+                    Some(0.54),
+                    (4, 5, 6),
+                    "4d 11h".into(),
+                ),
+            ],
+            appearance: OpenCodeAppearance::Bars,
+            warning_threshold: 75,
+            show_reset: false,
+            compact: false,
+        };
+        let oc_b = WidgetChipSpec::AiOpenCode {
+            columns: vec![
+                (
+                    "5h".into(),
+                    "82%".into(),
+                    Some(0.82),
+                    (1, 2, 3),
+                    "1h 41m".into(),
+                ),
+                (
+                    "7d".into(),
+                    "54%".into(),
+                    Some(0.54),
+                    (4, 5, 6),
+                    "4d 10h".into(),
+                ),
+            ],
+            appearance: OpenCodeAppearance::Bars,
+            warning_threshold: 75,
+            show_reset: false,
+            compact: false,
+        };
+        oc_a.write_cache_key(&mut ka);
+        oc_b.write_cache_key(&mut kb);
+        assert_eq!(ka, kb);
+    }
+
+    #[test]
+    fn media_cache_key_invalidates_on_style_width_and_adaptive_changes() {
+        use opentaskbar_core::settings::{MediaChipStyle, MediaTitleWidth};
+        let spec = WidgetChipSpec::Media {
+            title: "Track".into(),
+            artist: "Artist".into(),
+            position_text: "1:00".into(),
+            duration_text: "3:00".into(),
+            progress: 0.33,
+        };
+        let key_for = |hint: MediaChipHint| {
+            set_chip_media_hint(hint);
+            let mut out = String::new();
+            spec.write_cache_key(&mut out);
+            out
+        };
+        let base = MediaChipHint {
+            has_media: true,
+            playing: true,
+            progress: 0.33,
+            style: MediaChipStyle::Original,
+            title_width: MediaTitleWidth::Standard,
+            adaptive_bg_enabled: true,
+            color_intensity: 100,
+            ..Default::default()
+        };
+        let k_orig = key_for(base.clone());
+        let k_ring = key_for(MediaChipHint {
+            style: MediaChipStyle::CoverRing,
+            ..base.clone()
+        });
+        let k_wide = key_for(MediaChipHint {
+            style: MediaChipStyle::CoverRing,
+            title_width: MediaTitleWidth::Wide,
+            ..base.clone()
+        });
+        let k_intensity = key_for(MediaChipHint {
+            style: MediaChipStyle::CoverRing,
+            title_width: MediaTitleWidth::Wide,
+            color_intensity: 35,
+            ..base
+        });
+        assert_ne!(k_orig, k_ring);
+        assert_ne!(k_ring, k_wide);
+        assert_ne!(k_wide, k_intensity);
     }
 
     #[test]

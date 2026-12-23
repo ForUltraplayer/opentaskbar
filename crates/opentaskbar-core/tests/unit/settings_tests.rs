@@ -3200,6 +3200,552 @@ fn overflow_targets_respect_explicit_modes_and_legacy_settings() {
 }
 
 #[test]
+fn net_speed_settings_default_round_trip_and_fallback() {
+    let defaults = DockSettings::default();
+    assert_eq!(defaults.net_speed_appearance, NetSpeedAppearance::Original);
+    assert!(defaults.net_speed_appearance.is_original());
+    assert_eq!(defaults.net_speed_unit, NetSpeedUnit::Bytes);
+    assert_eq!(defaults.net_speed_poll_seconds, 1);
+    assert_eq!(defaults.net_speed_poll_interval_seconds(), 1);
+    assert!(defaults.net_speed_show_icon);
+    assert!(defaults.net_speed_show_decimals);
+
+    for appearance in NetSpeedAppearance::ALL {
+        assert_eq!(appearance.resolved(), appearance);
+        assert_eq!(
+            NetSpeedAppearance::parse(appearance.as_str()),
+            Some(appearance)
+        );
+        assert_ne!(appearance.label_key(), "");
+        assert_ne!(appearance.desc_key(), "");
+    }
+    assert_eq!(
+        NetSpeedAppearance::Unknown.resolved(),
+        NetSpeedAppearance::Original
+    );
+    assert_eq!(NetSpeedUnit::Unknown.resolved(), NetSpeedUnit::Bytes);
+
+    let mut settings = DockSettings {
+        net_speed_appearance: NetSpeedAppearance::SingleFocus,
+        net_speed_unit: NetSpeedUnit::Bits,
+        net_speed_poll_seconds: 5,
+        net_speed_show_icon: false,
+        net_speed_show_decimals: false,
+        ..DockSettings::default()
+    };
+    assert_eq!(settings.net_speed_poll_interval_seconds(), 5);
+    let raw = serde_json::to_string(&settings).unwrap();
+    let restored: DockSettings = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        restored.net_speed_appearance,
+        NetSpeedAppearance::SingleFocus
+    );
+    assert_eq!(restored.net_speed_unit, NetSpeedUnit::Bits);
+    assert_eq!(restored.net_speed_poll_seconds, 5);
+    assert!(!restored.net_speed_show_icon);
+    assert!(!restored.net_speed_show_decimals);
+
+    // Unknown and alias spellings deserialize safely without breaking older/newer configs.
+    let from_alias: DockSettings = serde_json::from_str(
+        r#"{"NetSpeedAppearance":"direction-bars","NetSpeedUnit":"bits","NetSpeedPollSeconds":3}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        from_alias.net_speed_appearance,
+        NetSpeedAppearance::DirectionBars
+    );
+    assert_eq!(from_alias.net_speed_unit, NetSpeedUnit::Bits);
+    assert_eq!(from_alias.net_speed_poll_interval_seconds(), 3);
+
+    let from_unknown: DockSettings = serde_json::from_str(
+        r#"{"NetSpeedAppearance":"future-mode","NetSpeedUnit":"future-unit","NetSpeedPollSeconds":0}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        from_unknown.net_speed_appearance.resolved(),
+        NetSpeedAppearance::Original
+    );
+    assert_eq!(from_unknown.net_speed_unit.resolved(), NetSpeedUnit::Bytes);
+    assert_eq!(from_unknown.net_speed_poll_interval_seconds(), 1);
+
+    settings.net_speed_poll_seconds = 99;
+    assert_eq!(settings.net_speed_poll_interval_seconds(), 5);
+    settings.net_speed_poll_seconds = 4;
+    assert_eq!(settings.net_speed_poll_interval_seconds(), 5);
+    settings.net_speed_poll_seconds = -3;
+    assert_eq!(settings.net_speed_poll_interval_seconds(), 1);
+}
+
+#[test]
+fn opencode_settings_roundtrip_defaults_aliases_and_validation() {
+    let defaults = DockSettings::default();
+    assert_eq!(defaults.opencode_appearance, OpenCodeAppearance::Bars);
+    assert_eq!(defaults.opencode_focus_period, OpenCodeFocusPeriod::Highest);
+    assert_eq!(defaults.opencode_warning_threshold, 75);
+    assert!(defaults.opencode_show_reset);
+    assert!(!defaults.opencode_compact);
+    assert_eq!(defaults.validate().len(), 0);
+
+    for appearance in OpenCodeAppearance::ALL {
+        assert_eq!(
+            OpenCodeAppearance::parse(appearance.as_str()),
+            Some(appearance)
+        );
+    }
+    for period in OpenCodeFocusPeriod::ALL {
+        assert_eq!(OpenCodeFocusPeriod::parse(period.as_str()), Some(period));
+    }
+
+    let raw = r#"{
+        "OpenCodeAppearance": "filled-capsule",
+        "OpenCodeFocusPeriod": "30d",
+        "OpenCodeWarningThreshold": 80,
+        "OpenCodeShowReset": false,
+        "OpenCodeCompact": true
+    }"#;
+    let parsed: DockSettings = serde_json::from_str(raw).expect("parse opencode settings");
+    assert_eq!(parsed.opencode_appearance, OpenCodeAppearance::Capsules);
+    assert_eq!(parsed.opencode_focus_period, OpenCodeFocusPeriod::Monthly);
+    assert_eq!(parsed.opencode_warning_threshold, 80);
+    assert!(!parsed.opencode_show_reset);
+    assert!(parsed.opencode_compact);
+    assert_eq!(parsed.validate().len(), 0);
+
+    let serialized = serde_json::to_string(&parsed).expect("serialize opencode settings");
+    let restored: DockSettings =
+        serde_json::from_str(&serialized).expect("re-parse opencode settings");
+    assert_eq!(restored, parsed);
+
+    let unknown_raw = r#"{
+        "OpenCodeAppearance": "future-style",
+        "OpenCodeFocusPeriod": "future-period",
+        "OpenCodeWarningThreshold": 55
+    }"#;
+    let unknown: DockSettings = serde_json::from_str(unknown_raw).expect("parse unknown");
+    assert_eq!(
+        unknown.opencode_appearance.resolved(),
+        OpenCodeAppearance::Bars
+    );
+    assert_eq!(
+        unknown.opencode_focus_period.resolved(),
+        OpenCodeFocusPeriod::Highest
+    );
+    assert!(
+        unknown
+            .validate()
+            .contains(&"OpenCodeWarningThresholdInvalid")
+    );
+}
+
+#[test]
+fn screen_time_widget_settings_preserve_defaults_clamp_and_round_trip() {
+    let mut settings = DockSettings::default();
+    assert_eq!(
+        settings.screen_time_chip_style(),
+        ScreenTimeChipStyle::AppStack
+    );
+    assert_eq!(
+        settings.screen_time_duration_format(),
+        ScreenTimeDurationFormat::Short
+    );
+    assert_eq!(
+        settings.screen_time_daily_goal_secs(),
+        DockSettings::SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS
+    );
+    assert!(settings.screen_time_tracking_enabled());
+
+    for style in ScreenTimeChipStyle::ALL {
+        assert_eq!(ScreenTimeChipStyle::parse(style.as_str()), Some(style));
+    }
+    assert_eq!(
+        ScreenTimeChipStyle::from_str_sanitized("unknown-style"),
+        ScreenTimeChipStyle::AppStack
+    );
+    assert_eq!(
+        ScreenTimeDurationFormat::from_str_sanitized("bogus"),
+        ScreenTimeDurationFormat::Short
+    );
+
+    settings.set_screen_time_chip_style(ScreenTimeChipStyle::FocusCapsule);
+    settings.set_screen_time_duration_format(ScreenTimeDurationFormat::Decimal);
+    settings.set_screen_time_daily_goal_secs(120);
+    assert_eq!(
+        settings.screen_time_daily_goal_secs(),
+        DockSettings::SCREEN_TIME_DAILY_GOAL_MIN_SECS
+    );
+    settings.set_screen_time_daily_goal_secs(8 * 3600);
+    settings.set_screen_time_tracking_enabled(false);
+
+    let json = serde_json::to_string(&settings).expect("serialize settings");
+    let restored: DockSettings = serde_json::from_str(&json).expect("deserialize settings");
+    assert_eq!(
+        restored.screen_time_chip_style(),
+        ScreenTimeChipStyle::FocusCapsule
+    );
+    assert_eq!(
+        restored.screen_time_duration_format(),
+        ScreenTimeDurationFormat::Decimal
+    );
+    assert_eq!(restored.screen_time_daily_goal_secs(), 8 * 3600);
+    assert!(!restored.screen_time_tracking_enabled());
+}
+
+#[test]
+fn resource_widget_appearances_default_original_preserve_legacy_json_and_round_trip() {
+    let defaults = DockSettings::default();
+    assert_eq!(defaults.stats_appearance, SystemStatsAppearance::Original);
+    assert!(defaults.stats_alert_colors);
+    assert_eq!(defaults.stats_temperature_unit, None);
+    assert_eq!(
+        defaults.effective_stats_temperature_unit(),
+        TemperatureUnit::Celsius
+    );
+    assert_eq!(defaults.storage_appearance, StorageAppearance::Original);
+    assert_eq!(defaults.storage_drive_filter, "");
+    assert_eq!(defaults.normalized_storage_drive_filter(), None);
+    assert_eq!(defaults.storage_metric, StorageMetric::Free);
+    assert_eq!(defaults.storage_capacity_unit, StorageCapacityUnit::Auto);
+    assert!(defaults.storage_alert_colors);
+
+    // Legacy JSON without any of the new keys deserializes to Original defaults
+    // and preserves pre-existing personal settings like WeatherUnit.
+    let legacy: DockSettings =
+        serde_json::from_str(r#"{"WeatherUnit":"Fahrenheit","StatsMeters":3}"#).unwrap();
+    assert_eq!(legacy.stats_appearance, SystemStatsAppearance::Original);
+    assert!(legacy.stats_alert_colors);
+    assert_eq!(
+        legacy.effective_stats_temperature_unit(),
+        TemperatureUnit::Fahrenheit
+    );
+    assert_eq!(legacy.storage_appearance, StorageAppearance::Original);
+    assert_eq!(legacy.storage_metric, StorageMetric::Free);
+    assert_eq!(legacy.storage_capacity_unit, StorageCapacityUnit::Auto);
+    assert!(legacy.storage_alert_colors);
+
+    // Kebab-case aliases and forward-compatible Unknown variants resolve cleanly.
+    let aliased: DockSettings = serde_json::from_str(
+        r#"{
+            "StatsAppearance": "inline-compact",
+            "StorageAppearance": "multi-strip",
+            "StorageMetric": "pair",
+            "StorageCapacityUnit": "gb",
+            "StorageDriveFilter": "d:"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        aliased.stats_appearance,
+        SystemStatsAppearance::InlineCompact
+    );
+    assert_eq!(aliased.storage_appearance, StorageAppearance::MultiStrip);
+    assert_eq!(aliased.storage_metric, StorageMetric::Pair);
+    assert_eq!(aliased.storage_capacity_unit, StorageCapacityUnit::GbOnly);
+    assert_eq!(aliased.normalized_storage_drive_filter(), Some('D'));
+
+    let unknown: DockSettings = serde_json::from_str(
+        r#"{
+            "StatsAppearance": "future-style",
+            "StorageAppearance": "future-style",
+            "StorageMetric": "future-metric",
+            "StorageCapacityUnit": "future-unit"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        unknown.stats_appearance.resolved(),
+        SystemStatsAppearance::Original
+    );
+    assert_eq!(
+        unknown.storage_appearance.resolved(),
+        StorageAppearance::Original
+    );
+    assert_eq!(unknown.storage_metric.resolved(), StorageMetric::Free);
+    assert_eq!(
+        unknown.storage_capacity_unit.resolved(),
+        StorageCapacityUnit::Auto
+    );
+
+    // Full JSON round-trip preserves opt-in selections.
+    let customized = DockSettings {
+        stats_appearance: SystemStatsAppearance::Sparklines,
+        stats_alert_colors: false,
+        stats_temperature_unit: Some(TemperatureUnit::Fahrenheit),
+        storage_appearance: StorageAppearance::FillCapsule,
+        storage_drive_filter: "C".to_owned(),
+        storage_metric: StorageMetric::Used,
+        storage_capacity_unit: StorageCapacityUnit::GbOnly,
+        storage_alert_colors: false,
+        ..DockSettings::default()
+    };
+    let raw = serde_json::to_string(&customized).unwrap();
+    let reloaded: DockSettings = serde_json::from_str(&raw).unwrap();
+    assert_eq!(reloaded.stats_appearance, SystemStatsAppearance::Sparklines);
+    assert!(!reloaded.stats_alert_colors);
+    assert_eq!(
+        reloaded.stats_temperature_unit,
+        Some(TemperatureUnit::Fahrenheit)
+    );
+    assert_eq!(reloaded.storage_appearance, StorageAppearance::FillCapsule);
+    assert_eq!(reloaded.storage_drive_filter, "C");
+    assert_eq!(reloaded.storage_metric, StorageMetric::Used);
+    assert_eq!(reloaded.storage_capacity_unit, StorageCapacityUnit::GbOnly);
+    assert!(!reloaded.storage_alert_colors);
+}
+
+#[test]
+fn weather_appearance_and_detail_mode_default_round_trip_and_legacy_json() {
+    let defaults = DockSettings::default();
+    assert_eq!(defaults.weather_appearance, WeatherAppearance::Original);
+    assert_eq!(defaults.weather_detail_mode, WeatherDetailMode::City);
+    assert!(defaults.weather_appearance.is_original());
+
+    // Legacy JSON without the new keys deserializes to Original + City and keeps WeatherCompactMode.
+    let legacy: DockSettings = serde_json::from_str(
+        r#"{"WeatherCity":"Ankara, Turkey","WeatherUnit":"Fahrenheit","WeatherCompactMode":true}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.weather_appearance, WeatherAppearance::Original);
+    assert_eq!(legacy.weather_detail_mode, WeatherDetailMode::City);
+    assert_eq!(legacy.weather_unit, TemperatureUnit::Fahrenheit);
+    assert_eq!(
+        legacy
+            .extra
+            .get("WeatherCompactMode")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+
+    // Unknown values from a future build deserialize to Unknown and resolve to defaults.
+    let future: DockSettings =
+        serde_json::from_str(r#"{"WeatherAppearance":"Hologram","WeatherDetailMode":"Barometer"}"#)
+            .unwrap();
+    assert_eq!(future.weather_appearance, WeatherAppearance::Unknown);
+    assert_eq!(
+        future.weather_appearance.resolved(),
+        WeatherAppearance::Original
+    );
+    assert_eq!(future.weather_detail_mode, WeatherDetailMode::Unknown);
+    assert_eq!(
+        future.weather_detail_mode.resolved(),
+        WeatherDetailMode::City
+    );
+
+    // Every appearance and detail mode round-trips through JSON and parse/as_str.
+    for appearance in WeatherAppearance::ALL {
+        assert_eq!(
+            WeatherAppearance::parse(appearance.as_str()),
+            Some(appearance)
+        );
+        for detail in WeatherDetailMode::ALL {
+            assert_eq!(WeatherDetailMode::parse(detail.as_str()), Some(detail));
+            let s = DockSettings {
+                weather_appearance: appearance,
+                weather_detail_mode: detail,
+                ..DockSettings::default()
+            };
+            let json = serde_json::to_string(&s).unwrap();
+            let decoded: DockSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.weather_appearance, appearance);
+            assert_eq!(decoded.weather_detail_mode, detail);
+        }
+    }
+}
+
+#[test]
+fn clock_and_power_mode_appearances_default_on_legacy_json_and_round_trip() {
+    // Legacy JSON lacking the new keys must keep exact pre-existing defaults.
+    let legacy: DockSettings = serde_json::from_str(
+        r#"{"Clock24Hour": false, "ClockDateLayout": "Below", "DateStyle": "NumericDate"}"#,
+    )
+    .expect("legacy JSON should deserialize");
+    assert!(!legacy.clock_24_hour);
+    assert_eq!(legacy.clock_date_layout, ClockDateLayout::Below);
+    assert_eq!(legacy.date_style, ClockDateStyle::NumericDate);
+    assert_eq!(legacy.clock_appearance, ClockAppearance::Original);
+    assert_eq!(
+        legacy.power_mode_appearance,
+        PowerModeAppearance::GaugeLabel
+    );
+    assert_eq!(legacy.power_mode_label_mode, PowerModeLabelMode::Short);
+    assert!(!legacy.power_mode_color_emphasis);
+
+    // Unknown future enum variants deserialize safely and resolve to defaults.
+    let future: DockSettings = serde_json::from_str(
+        r#"{
+            "ClockAppearance": "FutureHoloClock",
+            "PowerModeAppearance": "FutureReactor",
+            "PowerModeLabelMode": "FutureVerbose"
+        }"#,
+    )
+    .expect("unknown enum variants should fall back cleanly");
+    assert_eq!(future.clock_appearance, ClockAppearance::Unknown);
+    assert_eq!(
+        future.clock_appearance.resolved(),
+        ClockAppearance::Original
+    );
+    assert_eq!(future.power_mode_appearance, PowerModeAppearance::Unknown);
+    assert_eq!(
+        future.power_mode_appearance.resolved(),
+        PowerModeAppearance::GaugeLabel
+    );
+    assert_eq!(future.power_mode_label_mode, PowerModeLabelMode::Unknown);
+    assert_eq!(
+        future.power_mode_label_mode.resolved(),
+        PowerModeLabelMode::Short
+    );
+
+    // Aliases and round-trip serialization preserve opt-in selections.
+    let aliased: DockSettings = serde_json::from_str(
+        r#"{
+            "ClockAppearance": "day-progress",
+            "PowerModeAppearance": "accent-capsule",
+            "PowerModeLabelMode": "plan",
+            "PowerModeColorEmphasis": true
+        }"#,
+    )
+    .expect("kebab-case aliases should deserialize");
+    assert_eq!(aliased.clock_appearance, ClockAppearance::DayProgress);
+    assert_eq!(
+        aliased.power_mode_appearance,
+        PowerModeAppearance::AccentCapsule
+    );
+    assert_eq!(aliased.power_mode_label_mode, PowerModeLabelMode::Plan);
+    assert!(aliased.power_mode_color_emphasis);
+
+    let encoded = serde_json::to_string(&aliased).expect("serialize");
+    let round_tripped: DockSettings = serde_json::from_str(&encoded).expect("round-trip");
+    assert_eq!(round_tripped.clock_appearance, ClockAppearance::DayProgress);
+    assert_eq!(
+        round_tripped.power_mode_appearance,
+        PowerModeAppearance::AccentCapsule
+    );
+    assert_eq!(
+        round_tripped.power_mode_label_mode,
+        PowerModeLabelMode::Plan
+    );
+    assert!(round_tripped.power_mode_color_emphasis);
+
+    // Empty legacy JSON matches DockSettings::default() for all appearance and layout fields.
+    let empty_legacy: DockSettings =
+        serde_json::from_str("{}").expect("empty legacy JSON should deserialize");
+    let defaults = DockSettings::default();
+    assert_eq!(empty_legacy.clock_24_hour, defaults.clock_24_hour);
+    assert_eq!(empty_legacy.clock_show_seconds, defaults.clock_show_seconds);
+    assert_eq!(empty_legacy.date_style, defaults.date_style);
+    assert_eq!(empty_legacy.date_format, defaults.date_format);
+    assert_eq!(empty_legacy.clock_date_layout, defaults.clock_date_layout);
+    assert_eq!(empty_legacy.clock_appearance, ClockAppearance::Original);
+    assert_eq!(
+        empty_legacy.power_mode_appearance,
+        PowerModeAppearance::GaugeLabel
+    );
+    assert_eq!(
+        empty_legacy.power_mode_label_mode,
+        PowerModeLabelMode::Short
+    );
+    assert!(!empty_legacy.power_mode_color_emphasis);
+
+    // Legacy JSON with DateFirst + YyyyMmDd keeps exact clock layout & format with opt-in defaults.
+    let date_first_legacy: DockSettings = serde_json::from_str(
+        r#"{"ClockDateLayout": "DateFirst", "DateFormat": "YyyyMmDd", "ClockShowSeconds": true}"#,
+    )
+    .expect("legacy DateFirst JSON should deserialize");
+    assert_eq!(
+        date_first_legacy.clock_date_layout,
+        ClockDateLayout::DateFirst
+    );
+    assert_eq!(date_first_legacy.date_format, ClockDateFormat::YyyyMmDd);
+    assert!(date_first_legacy.clock_show_seconds);
+    assert_eq!(
+        date_first_legacy.clock_appearance,
+        ClockAppearance::Original
+    );
+
+    // Every approved option (Clock: Original + 6 opt-in, Power Mode: GaugeLabel + 5 opt-in)
+    // round-trips cleanly through JSON.
+    assert_eq!(ClockAppearance::ALL.len(), 7);
+    assert_eq!(ClockAppearance::OPT_IN.len(), 6);
+    assert_eq!(PowerModeAppearance::ALL.len(), 6);
+    for choice in ClockAppearance::ALL {
+        let json = serde_json::to_string(&choice).expect("serialize clock appearance");
+        let parsed: ClockAppearance =
+            serde_json::from_str(&json).expect("deserialize clock appearance");
+        assert_eq!(parsed, choice);
+    }
+    for choice in PowerModeAppearance::ALL {
+        let json = serde_json::to_string(&choice).expect("serialize power mode appearance");
+        let parsed: PowerModeAppearance =
+            serde_json::from_str(&json).expect("deserialize power mode appearance");
+        assert_eq!(parsed, choice);
+    }
+    for mode in [
+        PowerModeLabelMode::Short,
+        PowerModeLabelMode::Full,
+        PowerModeLabelMode::Plan,
+    ] {
+        let json = serde_json::to_string(&mode).expect("serialize power mode label mode");
+        let parsed: PowerModeLabelMode =
+            serde_json::from_str(&json).expect("deserialize power mode label mode");
+        assert_eq!(parsed, mode);
+    }
+}
+
+#[test]
+fn legacy_pre_redesign_json_preserves_original_defaults_for_all_nine_widgets() {
+    // Representative pre-redesign (9603262c) settings.json containing none of the new
+    // per-widget appearance/style keys. Every one of the 9 widgets must preserve its exact
+    // original appearance, measurements, and saved toggles.
+    let legacy_json = r#"{
+        "Clock24Hour": true,
+        "ClockShowSeconds": false,
+        "ClockDateLayout": "Beside",
+        "DateStyle": "ShortDate",
+        "WeatherUnit": "Celsius",
+        "WeatherCompactMode": false,
+        "SystemMeters": 3,
+        "NetSpeedCompactMode": false,
+        "StorageCompactMode": false,
+        "EnabledWidgets": [
+            "clock", "powermode", "weather", "media", "stats",
+            "storage", "screentime", "aiusage_opencode", "netspeed"
+        ]
+    }"#;
+    let s: DockSettings = serde_json::from_str(legacy_json).expect("legacy JSON must load");
+
+    // 1. Clock
+    assert_eq!(s.clock_appearance, ClockAppearance::Original);
+    assert_eq!(s.clock_appearance.resolved(), ClockAppearance::Original);
+    // 2. Power Mode
+    assert_eq!(s.power_mode_appearance, PowerModeAppearance::GaugeLabel);
+    assert_eq!(s.power_mode_label_mode, PowerModeLabelMode::Short);
+    assert!(!s.power_mode_color_emphasis);
+    // 3. Weather
+    assert_eq!(s.weather_appearance, WeatherAppearance::Original);
+    assert!(s.weather_appearance.is_original());
+    assert_eq!(s.weather_detail_mode, WeatherDetailMode::City);
+    // 4. Media
+    assert_eq!(s.media_chip_style(), MediaChipStyle::Original);
+    // 5. System Stats
+    assert_eq!(s.stats_appearance, SystemStatsAppearance::Original);
+    assert!(s.stats_appearance.is_original());
+    // 6. Storage
+    assert_eq!(s.storage_appearance, StorageAppearance::Original);
+    assert!(s.storage_appearance.is_original());
+    assert_eq!(s.normalized_storage_drive_filter(), None);
+    // 7. Screen Time
+    assert_eq!(s.screen_time_chip_style(), ScreenTimeChipStyle::AppStack);
+    // 8. OpenCode
+    assert_eq!(s.opencode_appearance, OpenCodeAppearance::Bars);
+    assert!(!s.opencode_compact);
+    assert!(s.opencode_show_reset);
+    // 9. NetSpeed
+    assert_eq!(s.net_speed_appearance, NetSpeedAppearance::Original);
+    assert!(s.net_speed_appearance.is_original());
+    assert_eq!(s.net_speed_unit, NetSpeedUnit::Bytes);
+    assert_eq!(s.net_speed_poll_interval_seconds(), 1);
+}
+
+#[test]
 fn settings_read_cap_rejects_oversized_file_without_a_pre_stat() {
     let dir = temp_dir("cfg-read-cap");
     let path = dir.join("settings.json");
@@ -3254,4 +3800,473 @@ fn wireless_battery_appearance_defaults_to_classic_and_round_trips_all_variants(
         unknown.wireless_battery_appearance.resolved(),
         WirelessBatteryAppearance::Classic
     );
+}
+
+#[test]
+fn ai_widget_styles_are_opt_in_and_independent_per_provider() {
+    let mut settings = DockSettings::default();
+    let baseline = serde_json::to_value(&settings).expect("serialize defaults");
+    assert!(baseline.get("AiWidgetStyles").is_none());
+
+    let rings = AiWidgetStyle {
+        appearance: AiChipAppearance::Rings,
+        show_reset: false,
+    };
+    settings.set_ai_widget_style("aiusage_claude", rings);
+    assert_eq!(settings.ai_widget_style("AiUsageClaude"), rings);
+    assert_eq!(
+        settings.ai_widget_style("aiusage_codex"),
+        AiWidgetStyle::default()
+    );
+    let saved = serde_json::to_string(&settings).expect("serialize styles");
+    let loaded: DockSettings = serde_json::from_str(&saved).expect("load styles");
+    assert_eq!(loaded, settings);
+
+    settings.set_ai_widget_style("aiusage_claude", AiWidgetStyle::default());
+    assert_eq!(
+        serde_json::to_value(&settings).expect("serialize reset"),
+        baseline
+    );
+
+    // OpenCode keeps its own settings; other widgets never store an AI style.
+    for id in ["aiusage_opencode", "clock"] {
+        settings.set_ai_widget_style(id, rings);
+        assert_eq!(settings.ai_widget_style(id), AiWidgetStyle::default());
+    }
+    assert!(settings.ai_widget_styles.is_empty());
+}
+
+#[test]
+fn malformed_or_unsupported_ai_widget_styles_fall_back_to_the_original_look() {
+    let settings: DockSettings = serde_json::from_value(serde_json::json!({
+        "AiWidgetStyles": {
+            "AiUsageClaude": { "Appearance": "Hologram" },
+            "AiUsageCodex": 7,
+            "AiUsageKimi": { "Appearance": "Rings" },
+            "AiUsageCursor": { "Appearance": "Gauge" }
+        }
+    }))
+    .expect("one bad style must not reject the settings");
+    for id in ["aiusage_claude", "aiusage_codex", "aiusage_kimi"] {
+        assert!(
+            settings.ai_widget_style(id).appearance.is_original(),
+            "{id}"
+        );
+    }
+    let cursor = settings.ai_widget_style("aiusage_cursor");
+    assert_eq!(cursor.appearance, AiChipAppearance::Gauge);
+    assert!(cursor.show_reset);
+
+    let null: DockSettings =
+        serde_json::from_value(serde_json::json!({ "AiWidgetStyles": null })).expect("null map");
+    assert!(null.ai_widget_styles.is_empty());
+}
+
+#[test]
+fn chip_looks_are_opt_in_and_independent_per_widget() {
+    let mut settings = DockSettings::default();
+    let baseline = serde_json::to_value(&settings).expect("serialize defaults");
+    assert!(baseline.get("WidgetChipLooks").is_none());
+    for id in [
+        "dayprogress",
+        "weekprogress",
+        "monthprogress",
+        "yearprogress",
+        "worldclock",
+        "prayer",
+        "stopwatch",
+        "countdown",
+        "focus",
+        "battery",
+        "audio",
+        "brightness",
+        "quicksettings",
+        "keyboard",
+        "awake",
+        "screenshot",
+        "currency",
+        "crypto",
+        "stockmarket",
+        "dev_github_notifications",
+        "dev_github_activity",
+        "dev_github_overview",
+        "githubactivity",
+        "gitstatus",
+        "dev_resend",
+        "dev_linear",
+        "dev_supabase",
+        "dev_leetcode",
+        "dev_plausible",
+        "dev_datafast",
+        "dev_dub",
+        "twitch",
+        "kick",
+        "social_youtube",
+        "social_twitch",
+        "social_kick",
+        "social_instagram",
+        "social_x",
+        "quicknotes",
+        "stickynotes",
+        "todo",
+        "filedrop",
+        "clipboardhistory",
+        "email",
+        "custom:usd-try",
+    ] {
+        let family = ChipLookFamily::for_widget(id).expect(id);
+        let looks = family.looks();
+        let count = if matches!(id, "keyboard" | "screenshot") {
+            4
+        } else {
+            6
+        };
+        assert_eq!((looks.len(), looks[0]), (count, ChipLook::Original), "{id}");
+        let titles: std::collections::HashSet<_> =
+            looks.iter().map(|look| look.text_keys(family).0).collect();
+        assert_eq!(titles.len(), count, "{id}: titles must be distinct");
+        assert!(settings.chip_look(id).is_original(), "{id}");
+        for &look in &looks[1..] {
+            settings.set_chip_look(id, look);
+            assert_eq!(settings.chip_look(id), look, "{id}");
+        }
+        let saved = serde_json::to_string(&settings).expect("serialize looks");
+        assert_eq!(
+            serde_json::from_str::<DockSettings>(&saved).expect("load looks"),
+            settings
+        );
+        assert_eq!(
+            settings.chip_looks.len(),
+            1,
+            "{id} leaked into another widget"
+        );
+        settings.set_chip_look(id, ChipLook::Original);
+        assert_eq!(
+            serde_json::to_value(&settings).expect("serialize reset"),
+            baseline
+        );
+    }
+    // Looks the data cannot fill and widgets without looks are never stored.
+    settings.set_chip_look("stopwatch", ChipLook::Ring);
+    settings.set_chip_look("clock", ChipLook::Ring);
+    settings.set_chip_look("bluetoothbattery", ChipLook::Ring);
+    settings.set_chip_look("keyboard", ChipLook::Ring);
+    settings.set_chip_look("dev_plausible", ChipLook::Trend);
+    settings.set_chip_look("social_youtube", ChipLook::Split);
+    settings.set_chip_look("social_x", ChipLook::Minimal);
+    settings.set_chip_look("clipboardhistory", ChipLook::Capsule);
+    settings.set_chip_look("custom:usd-try", ChipLook::Badge);
+    settings.set_chip_look("custom:../secret", ChipLook::Ring);
+    settings.set_chip_look("custom:", ChipLook::Ring);
+    assert!(settings.chip_looks.is_empty());
+}
+
+#[test]
+fn stream_and_follower_looks_are_stored_under_the_canonical_id() {
+    let mut settings = DockSettings::default();
+    for (id, key) in [
+        ("twitch", "Twitch"),
+        ("kick", "Kick"),
+        ("youtube", "SocialYouTube"),
+        ("social_twitch", "SocialTwitch"),
+        ("SocialKick", "SocialKick"),
+        ("instagram", "SocialInstagram"),
+        ("twitter", "SocialX"),
+    ] {
+        settings.set_chip_look(id, ChipLook::Stripe);
+        // One chip covers every watched channel, so there is no look of a single channel.
+        settings.set_chip_look(&format!("{key}:elraenn"), ChipLook::Stacked);
+        assert_eq!(settings.chip_looks.keys().collect::<Vec<_>>(), [key]);
+        assert_eq!(settings.chip_look(key), ChipLook::Stripe, "{id}");
+        settings.set_chip_look(key, ChipLook::Original);
+        assert!(settings.chip_looks.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn every_email_chip_shares_one_look_without_an_address_or_position() {
+    let mut settings = DockSettings::default();
+    for id in ["email", "Email", "email:0", "EMAIL:3"] {
+        settings.set_chip_look(id, ChipLook::Badge);
+        assert_eq!(settings.chip_looks.keys().collect::<Vec<_>>(), ["Email"]);
+        for chip in ["email", "email:0", "email:7"] {
+            assert_eq!(settings.chip_look(chip), ChipLook::Badge, "{id} {chip}");
+        }
+        assert_eq!(settings.widget_chip_look("email:1"), ChipLook::Badge);
+        settings.set_chip_look(id, ChipLook::Original);
+        assert!(settings.chip_looks.is_empty(), "{id}");
+    }
+    settings.set_chip_look("email:user@example.com", ChipLook::Badge);
+    assert!(settings.chip_looks.is_empty(), "an address is never a key");
+}
+
+#[test]
+fn every_custom_widget_keeps_a_look_of_its_own() {
+    let mut settings = DockSettings::default();
+    settings.set_chip_look("custom:foo", ChipLook::Ring);
+    settings.set_chip_look("CUSTOM:foobar", ChipLook::Stripe);
+    settings.set_chip_look("crypto", ChipLook::Trend);
+    assert_eq!(
+        settings.chip_looks.keys().collect::<Vec<_>>(),
+        ["Crypto", "custom:foo", "custom:foobar"]
+    );
+    for (id, look) in [
+        ("custom:foo", ChipLook::Ring),
+        ("Custom:foo", ChipLook::Ring),
+        ("custom:foobar", ChipLook::Stripe),
+        ("custom:fo", ChipLook::Original),
+        ("custom:crypto", ChipLook::Original),
+    ] {
+        assert_eq!(settings.chip_look(id), look, "{id}");
+        assert_eq!(settings.widget_chip_look(id), look, "{id}");
+    }
+    let saved = serde_json::to_string(&settings).expect("serialize looks");
+    assert_eq!(
+        serde_json::from_str::<DockSettings>(&saved).expect("load looks"),
+        settings
+    );
+    settings.set_chip_look("custom:foo", ChipLook::Original);
+    assert_eq!(settings.chip_look("custom:foobar"), ChipLook::Stripe);
+    assert_eq!(settings.chip_look("crypto"), ChipLook::Trend);
+    assert_eq!(settings.chip_looks.len(), 2);
+}
+
+#[test]
+fn chip_looks_of_single_locations_override_the_widget_look() {
+    let mut settings = DockSettings {
+        worldclock_cities: vec!["tokyo".into(), "london".into()],
+        prayer_country: "TR".into(),
+        prayer_city: "Ankara".into(),
+        ..DockSettings::default()
+    };
+    settings.set_chip_look("worldclock", ChipLook::City);
+    settings.set_chip_look("worldclock@tokyo", ChipLook::Minimal);
+    // The plain chip shows the first city and keeps that city's look after a reorder.
+    assert_eq!(settings.chip_look("worldclock"), ChipLook::Minimal);
+    assert_eq!(settings.chip_look("WorldClock@Tokyo"), ChipLook::Minimal);
+    assert_eq!(settings.chip_look("worldclock@london"), ChipLook::City);
+    settings.worldclock_cities.reverse();
+    assert_eq!(settings.chip_look("worldclock"), ChipLook::City);
+    assert_eq!(settings.chip_look("worldclock@tokyo"), ChipLook::Minimal);
+
+    // A location can go back to the original chip under a styled widget.
+    settings.set_chip_look("worldclock@london", ChipLook::Original);
+    assert!(settings.chip_look("worldclock@london").is_original());
+    settings.set_chip_look("worldclock@london", ChipLook::City);
+    assert_eq!(settings.chip_looks.len(), 2);
+
+    let primary = prayer_instance_id_at("TR", "Ankara", 0);
+    settings.set_chip_look(&primary, ChipLook::Bar);
+    assert_eq!(settings.chip_look("prayer"), ChipLook::Bar);
+    assert!(settings.chip_look("prayer@tr_izmir").is_original());
+
+    // The widget-wide choice replaces the looks of its own locations only.
+    settings.set_chip_look("worldclock", ChipLook::Original);
+    assert!(settings.chip_look("worldclock@tokyo").is_original());
+    assert_eq!(settings.chip_look("prayer"), ChipLook::Bar);
+}
+
+#[test]
+fn every_catalog_spelling_resolves_to_its_own_widget() {
+    for (index, known) in SUPPORTED_WIDGET_IDS.iter().enumerate() {
+        assert!(known.as_bytes()[0].is_ascii_alphanumeric(), "{known}");
+        assert!(
+            SUPPORTED_WIDGET_IDS[..index]
+                .iter()
+                .all(|other| !eq_compact_ascii(known, other)),
+            "{known} shares its compact ID"
+        );
+        let split: String = known.chars().flat_map(|c| ['_', c]).collect();
+        for id in [
+            (*known).to_owned(),
+            known.to_ascii_lowercase(),
+            format!("  {} ", known.to_ascii_uppercase()),
+            split,
+        ] {
+            assert_eq!(canonical_builtin_widget_id(&id), Some(*known), "{id}");
+        }
+    }
+    for id in ["", " ", "_", "é", "custom:clock", "clocks", "crypto:ETH"] {
+        assert_eq!(canonical_builtin_widget_id(id), None, "{id}");
+    }
+}
+
+#[test]
+fn every_pair_and_symbol_can_keep_a_look_of_its_own() {
+    let mut settings = DockSettings::default();
+    settings.set_currency_extra_pairs(&[("EUR".into(), "TRY".into())]);
+    settings.set_crypto_watchlist(vec!["BTC".into(), "ETH".into()]);
+    settings.set_stock_market_extra_symbols(&["NVDA".into()]);
+    let configured = settings.clone();
+    for (widget, primary, extra) in [
+        ("currency", "currency:USD-TRY", "currency:EUR-TRY"),
+        ("crypto", "crypto:BTC", "crypto:ETH"),
+        ("stockmarket", "stockmarket:MSFT", "stockmarket:NVDA"),
+    ] {
+        settings.set_chip_look(widget, ChipLook::Badge);
+        assert_eq!(settings.chip_look(extra), ChipLook::Badge, "{widget}");
+        settings.set_chip_look(extra, ChipLook::Trend);
+        settings.set_chip_look(primary, ChipLook::Minimal);
+        assert_eq!(settings.chip_look(widget), ChipLook::Minimal, "{widget}");
+        assert_eq!(settings.chip_look(primary), ChipLook::Minimal, "{widget}");
+        assert_eq!(
+            settings.chip_look(&extra.to_ascii_uppercase()),
+            ChipLook::Trend
+        );
+        assert_eq!(settings.widget_chip_look(extra), ChipLook::Badge);
+        assert_eq!(settings.chip_looks.len(), 3, "{widget}");
+        let saved = serde_json::to_string(&settings).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<DockSettings>(&saved).expect("load"),
+            settings
+        );
+        // One chip can return to the original under a styled widget.
+        settings.set_chip_look(extra, ChipLook::Original);
+        assert!(settings.chip_look(extra).is_original());
+        settings.set_chip_look(widget, ChipLook::Original);
+        assert_eq!(settings, configured, "{widget} leaves a look behind");
+    }
+
+    // A pinned symbol takes the plain chip together with its look.
+    settings.set_chip_look("crypto:ETH", ChipLook::Arrow);
+    assert!(settings.chip_look("crypto").is_original());
+    settings.set_crypto_pinned("ETH");
+    assert_eq!(settings.chip_look("crypto"), ChipLook::Arrow);
+}
+
+#[test]
+fn repositories_and_accounts_keep_their_look_when_the_list_changes() {
+    let mut settings = DockSettings::default();
+    let paths = [r"C:\Work\Api@v2", r"D:\Site", r"E:\Tools"].map(str::to_owned);
+    settings.set_git_status_extra_repo_paths(paths.to_vec());
+    settings.set_github_activity_extra_usernames(vec!["octo-cat".into(), "hubot".into()]);
+    let configured = settings.clone();
+
+    settings.set_chip_look("gitstatus", ChipLook::Badge);
+    settings.set_chip_look("gitstatus:1", ChipLook::Commit);
+    settings.set_chip_look("GitStatus:3", ChipLook::Stripe);
+    settings.set_chip_look("gitstatus@primary", ChipLook::Minimal);
+    let looks = |settings: &DockSettings| {
+        settings
+            .git_status_instance_ids()
+            .iter()
+            .map(|id| settings.chip_look(id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        looks(&settings),
+        [
+            ChipLook::Minimal,
+            ChipLook::Commit,
+            ChipLook::Badge,
+            ChipLook::Stripe
+        ]
+    );
+    let saved = serde_json::to_string(&settings).expect("serialize");
+    assert_eq!(
+        serde_json::from_str::<DockSettings>(&saved).expect("load"),
+        settings
+    );
+    // The third repository becomes the second chip and takes its look along.
+    assert!(settings.remove_git_status_instance("gitstatus:2"));
+    assert_eq!(
+        looks(&settings),
+        [ChipLook::Minimal, ChipLook::Commit, ChipLook::Stripe]
+    );
+
+    settings.set_chip_look("githubactivity:2", ChipLook::Count);
+    assert!(settings.chip_look("githubactivity").is_original());
+    assert!(settings.remove_github_activity_instance("githubactivity:1"));
+    assert_eq!(settings.chip_look("githubactivity:1"), ChipLook::Count);
+    assert_eq!(settings.chip_look("gitstatus"), ChipLook::Minimal);
+
+    // Chips that do not exist store nothing.
+    let before = settings.clone();
+    for id in [
+        "gitstatus:9",
+        "gitstatus:0",
+        "gitstatus@other",
+        "githubactivity:x",
+    ] {
+        settings.set_chip_look(id, ChipLook::Stacked);
+    }
+    assert_eq!(settings, before);
+
+    // The widget-wide choice drops every look of its own chips, whatever their path holds.
+    settings.set_chip_look("gitstatus", ChipLook::Original);
+    settings.set_chip_look("githubactivity", ChipLook::Original);
+    assert_eq!(settings.chip_looks, configured.chip_looks);
+}
+
+#[test]
+fn legacy_markets_chips_have_no_looks_and_keep_their_settings() {
+    let mut settings = DockSettings::default();
+    settings.set_markets_symbols(&["BTC".into(), "ETH".into()]);
+    let before = settings.clone();
+    for id in [
+        "markets",
+        "Markets",
+        "markets:ETH",
+        "currency:EUR",
+        "crypto@x",
+    ] {
+        settings.set_chip_look(id, ChipLook::Badge);
+        assert!(settings.chip_look(id).is_original(), "{id}");
+    }
+    assert_eq!(settings, before);
+    assert_eq!(
+        settings.markets_symbol_for_widget("markets:ETH").as_deref(),
+        Some("ETH")
+    );
+}
+
+#[test]
+fn malformed_or_unsupported_chip_looks_fall_back_to_the_original_chip() {
+    let settings: DockSettings = serde_json::from_value(serde_json::json!({
+        "WidgetChipLooks": {
+            "Countdown": "Hologram",
+            "Focus": 7,
+            "Stopwatch": "Ring",
+            "DayProgress": "Ring"
+        }
+    }))
+    .expect("one bad look must not reject the settings");
+    for id in ["countdown", "focus", "stopwatch"] {
+        assert!(settings.chip_look(id).is_original(), "{id}");
+    }
+    assert_eq!(settings.chip_look("dayprogress"), ChipLook::Ring);
+    let null: DockSettings =
+        serde_json::from_value(serde_json::json!({ "WidgetChipLooks": null })).expect("null map");
+    assert!(null.chip_looks.is_empty());
+}
+
+#[test]
+fn every_ai_provider_offers_only_layouts_its_data_can_fill() {
+    use std::collections::HashSet;
+    for (id, count) in [
+        ("aiusage_claude", 6),
+        ("aiusage_codex", 6),
+        ("aiusage_copilot", 6),
+        ("aiusage_cursor", 6),
+        ("aiusage_openrouter", 6),
+        ("aiusage_ollama", 6),
+        ("aiusage_deepseek", 4),
+        ("aiusage_kimi", 4),
+    ] {
+        let family = AiWidgetFamily::for_widget(id).expect(id);
+        let looks = family.appearances();
+        assert_eq!(looks.len(), count, "{id}");
+        assert_eq!(looks[0], AiChipAppearance::default());
+        let titles: HashSet<_> = looks.iter().map(|look| look.text_keys(family).0).collect();
+        assert_eq!(titles.len(), count, "{id}: titles must be distinct");
+        assert_eq!(
+            AiWidgetFamily::reports_reset(id),
+            !matches!(
+                id,
+                "aiusage_openrouter" | "aiusage_deepseek" | "aiusage_kimi"
+            ),
+            "{id}"
+        );
+    }
+    assert_eq!(AiWidgetFamily::for_widget("aiusage_opencode"), None);
 }

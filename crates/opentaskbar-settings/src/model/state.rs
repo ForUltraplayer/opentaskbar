@@ -475,6 +475,7 @@ impl SettingsView {
             page_transition_started: None,
             page_slide_direction: 1.0,
             open_dropdown: None,
+            chip_look_scope: None,
             startup_enabled,
             startup_elevated,
             startup_status: startup_error.map(loc::t).unwrap_or_default().to_owned(),

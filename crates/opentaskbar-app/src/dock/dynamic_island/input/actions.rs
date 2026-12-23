@@ -470,11 +470,16 @@ impl DynamicIslandWindow {
                     .find(|id| registry::canonical_widget_id(id).starts_with("aiusage"))
                     .cloned()
                     .unwrap_or_else(|| "aiusage_claude".to_owned());
-                match self
+                let spec = self
                     .runtime
                     .get()
-                    .chip_spec(&id, &self.settings, self.is_dark)
-                {
+                    .chip_spec(&id, &self.settings, self.is_dark);
+                // The closed line prints the data, whatever the chip appearance is.
+                let spec = match spec {
+                    WidgetChipSpec::AiStyled { base, .. } => *base,
+                    spec => spec,
+                };
+                match spec {
                     WidgetChipSpec::AiDual { rows, .. } => rows.first().map(|row| {
                         let value = row.1.map_or_else(
                             || "—".to_owned(),

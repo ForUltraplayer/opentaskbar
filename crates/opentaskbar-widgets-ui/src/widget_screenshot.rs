@@ -107,7 +107,7 @@ pub const SCREENSHOT_WIDGET_DESC: WidgetDescriptor = {
         dock_descriptor: true,
         live_preview: true,
         has_flyout: false,
-        has_settings: false,
+        has_settings: true,
         shrink_priority: ShrinkPriority::Normal,
         hardware: HardwareNeed::None,
     }

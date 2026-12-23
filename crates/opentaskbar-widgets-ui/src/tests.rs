@@ -1476,11 +1476,23 @@ fn ai_usage_ring_changes_ai_chip_spec_and_honors_per_provider_override() {
     settings.ai_usage_ring = AiUsageRing::Highest;
     let WidgetChipSpec::AiOpenCode {
         columns: highest_cols,
+        ..
     } = runtime.chip_spec("aiusage_opencode", &settings, true)
     else {
         panic!("expected AiOpenCode");
     };
     assert_eq!(highest_cols[0].0, "30d");
+    let left: Vec<_> = highest_cols.iter().map(|column| column.1.clone()).collect();
+    assert_eq!(left[0], format_percent(10));
+    // The island keeps the same card, so both show what is left of every quota.
+    let WidgetChipSpec::AiOpenCode {
+        columns: island_cols,
+        ..
+    } = runtime.island_chip_spec("aiusage_opencode", &settings, true)
+    else {
+        panic!("expected AiOpenCode");
+    };
+    assert_eq!(island_cols, highest_cols);
 
     // Per-provider override in settings.extra["AiUsageRingOverrides"] wins over global.
     settings.extra.insert(
@@ -1548,7 +1560,7 @@ fn ai_quota_missing_window_is_distinct_from_zero_usage() {
         panic!("expected AiDual");
     };
     assert!(rows.iter().all(|row| row.1.is_none()));
-    let WidgetChipSpec::AiOpenCode { columns } =
+    let WidgetChipSpec::AiOpenCode { columns, .. } =
         runtime.chip_spec("aiusage_opencode", &settings, true)
     else {
         panic!("expected AiOpenCode");
@@ -1623,6 +1635,9 @@ fn battery_wave_obeys_focus_and_animation_settings() {
     settings.set_widget_enabled("battery", true);
     let elapsed = Duration::from_millis(670);
     assert!(runtime.needs_animation_tick_with_os(&settings, true));
+    settings.set_chip_look("battery", opentaskbar_core::settings::ChipLook::Ring);
+    assert!(!runtime.needs_animation_tick_with_os(&settings, true));
+    settings.set_chip_look("battery", opentaskbar_core::settings::ChipLook::Original);
     assert!(battery_wave_phase_with_os(&settings, true, true, elapsed, true) > 0.0);
     assert_eq!(
         battery_wave_phase_with_os(&settings, false, true, elapsed, true),
@@ -1700,7 +1715,8 @@ fn per_widget_density_drives_weather_and_storage_compact_widths() {
         120.0
     );
     assert!(runtime.widget_width_dips_with_settings("storage", &settings) < full_storage);
-    let WidgetChipSpec::Storage { drives } = runtime.chip_spec("storage", &settings, true) else {
+    let WidgetChipSpec::Storage { drives, .. } = runtime.chip_spec("storage", &settings, true)
+    else {
         panic!("expected Storage chip");
     };
     assert_eq!(
@@ -1714,7 +1730,8 @@ fn per_widget_density_drives_weather_and_storage_compact_widths() {
     settings
         .extra
         .insert("StorageCompactMode".to_owned(), serde_json::json!(true));
-    let WidgetChipSpec::Storage { drives } = runtime.chip_spec("storage", &settings, true) else {
+    let WidgetChipSpec::Storage { drives, .. } = runtime.chip_spec("storage", &settings, true)
+    else {
         panic!("expected Storage chip");
     };
     assert_eq!(drives.len(), 1);
@@ -1820,6 +1837,34 @@ fn semantic_compact_widgets_do_not_double_compact_under_compact_density() {
             "{id} should keep semantic compact width {expected}, got {width}"
         );
     }
+    // Opt-in NetSpeed appearances still honor the leading icon toggle without double-compacting.
+    let stacked_with_icon = DockSettings {
+        net_speed_appearance: opentaskbar_core::settings::NetSpeedAppearance::Stacked,
+        net_speed_show_icon: true,
+        ..settings.clone()
+    };
+    assert!(
+        (runtime.widget_width_dips_for_density(
+            "netspeed",
+            &stacked_with_icon,
+            opentaskbar_core::settings::widget_density_for(&stacked_with_icon, "netspeed"),
+        ) - 106.0)
+            .abs()
+            < 0.001
+    );
+    let stacked_no_icon = DockSettings {
+        net_speed_show_icon: false,
+        ..stacked_with_icon
+    };
+    assert!(
+        (runtime.widget_width_dips_for_density(
+            "netspeed",
+            &stacked_no_icon,
+            opentaskbar_core::settings::widget_density_for(&stacked_no_icon, "netspeed"),
+        ) - 88.0)
+            .abs()
+            < 0.001
+    );
 
     // Storage returns its semantic compact width without multiplying by 0.82 again.
     let storage_base = runtime.widget_width_dips_with_settings("storage", &settings);
@@ -3027,6 +3072,7 @@ fn twitch_flyout_builds_clickable_live_and_offline_rows_with_followers() {
                 title: "Ranked".to_owned(),
                 game_name: "Valorant".to_owned(),
                 viewers: 12_400,
+                viewers_unknown: false,
                 followers: Some(4_800_000),
                 started_at_unix: None,
             },
@@ -3148,6 +3194,7 @@ fn twitch_chip_and_flyout_hero_adapt_for_single_and_multi_channel_states() {
             title: "Just chatting".to_owned(),
             game_name: "Just Chatting".to_owned(),
             viewers: 14_200,
+            viewers_unknown: false,
             followers: Some(4_800_000),
             started_at_unix: None,
         }];
@@ -4038,6 +4085,7 @@ fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
                 title: "BIG STREAM".to_owned(),
                 category_name: "Just Chatting".to_owned(),
                 viewers: 7_669,
+                viewers_unknown: false,
                 followers: Some(1_942_619),
                 started_at_unix: None,
             },
@@ -4048,6 +4096,7 @@ fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
                 title: String::new(),
                 category_name: String::new(),
                 viewers: 0,
+                viewers_unknown: false,
                 followers: Some(1_546_197),
                 started_at_unix: None,
             },
@@ -4677,6 +4726,7 @@ fn currency_converter_formats_forward_and_swapped_rates_and_builds_controls() {
         rate: Some("0.9200".to_owned()),
         rate_value: Some(0.92),
         change: Some("+0.42%".to_owned()),
+        change_percent: Some(0.42),
         change_positive: true,
         stale: true,
         status_key: "CurrencyStatusStale",
@@ -4725,6 +4775,7 @@ fn stock_and_crypto_flyouts_expose_mode_controls_and_status_banners() {
         high_price: Some("$85,100".to_owned()),
         low_price: Some("$81,920".to_owned()),
         change: Some("+2.84%".to_owned()),
+        change_percent: Some(2.84),
         change_positive: true,
         stale: false,
         status_key: "CryptoStatusAvailable",
@@ -4759,6 +4810,7 @@ fn stock_and_crypto_flyouts_expose_mode_controls_and_status_banners() {
         last_trade: None,
         previous_close: None,
         change: None,
+        change_percent: None,
         change_positive: true,
         freshness: None,
         stale: false,
@@ -5027,6 +5079,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         high_price: Some("$85,100.00".to_owned()),
         low_price: Some("$81,920.00".to_owned()),
         change: Some("+2.84%".to_owned()),
+        change_percent: Some(2.84),
         change_positive: true,
         stale: false,
         status_key: "CryptoStatusAvailable",
@@ -5073,6 +5126,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         rate: Some("0.9214".to_owned()),
         rate_value: Some(0.9214),
         change: Some("+0.38%".to_owned()),
+        change_percent: Some(0.38),
         change_positive: true,
         stale: false,
         status_key: "CurrencyStatusAvailable",
@@ -5100,6 +5154,7 @@ fn dump_lead_d_flyout_pngs_when_requested() {
         last_trade: Some("$214.80".to_owned()),
         previous_close: Some("$211.42".to_owned()),
         change: Some("+1.62%".to_owned()),
+        change_percent: Some(1.62),
         change_positive: true,
         freshness: Some("1m ago".to_owned()),
         stale: false,
@@ -5356,6 +5411,7 @@ fn stock_flyout_follows_the_design_without_a_day_range_row() {
         last_trade: Some("$214.80".to_owned()),
         previous_close: Some("$211.42".to_owned()),
         change: Some("+1.62%".to_owned()),
+        change_percent: Some(1.62),
         change_positive: true,
         freshness: Some("1m ago".to_owned()),
         stale: false,
@@ -5606,6 +5662,136 @@ fn only_the_exempt_flyouts_keep_a_surface_atmosphere() {
 }
 
 #[test]
+fn legacy_json_preserves_original_widths_and_specs_for_all_nine_widgets() {
+    use opentaskbar_core::settings::{
+        ClockAppearance, MediaChipStyle, NetSpeedAppearance, OpenCodeAppearance,
+        PowerModeAppearance, ScreenTimeChipStyle, StorageAppearance, SystemStatsAppearance,
+    };
+
+    let settings: DockSettings = serde_json::from_str(
+        r#"{
+            "Clock24Hour": true,
+            "ClockShowSeconds": false,
+            "ClockDateLayout": "Beside",
+            "DateStyle": "ShortDate",
+            "WeatherUnit": "Celsius",
+            "SystemMeters": 3
+        }"#,
+    )
+    .expect("legacy JSON should deserialize");
+    let runtime = WidgetRuntime::default();
+
+    // 1. NetSpeed: 156 DIPs normal, 88 DIPs compact, Original appearance.
+    assert!((runtime.widget_width_dips_with_settings("netspeed", &settings) - 156.0).abs() < 0.001);
+    let compact_net = DockSettings {
+        global_widget_density: WidgetDensityMode::Compact,
+        ..settings.clone()
+    };
+    assert!(
+        (runtime.widget_width_dips_for_density(
+            "netspeed",
+            &compact_net,
+            opentaskbar_core::settings::widget_density_for(&compact_net, "netspeed"),
+        ) - 88.0)
+            .abs()
+            < 0.001
+    );
+    assert!(matches!(
+        runtime.chip_spec("netspeed", &settings, true),
+        WidgetChipSpec::NetSpeed {
+            appearance: NetSpeedAppearance::Original,
+            compact: false,
+            ..
+        }
+    ));
+
+    // 2. Weather: 196 DIPs normal, 120 DIPs compact, style == None (uses original paint.rs path).
+    assert!((runtime.widget_width_dips_with_settings("weather", &settings) - 196.0).abs() < 0.001);
+    assert!(
+        (runtime.widget_width_dips_for_density(
+            "weather",
+            &compact_net,
+            opentaskbar_core::settings::widget_density_for(&compact_net, "weather"),
+        ) - 120.0)
+            .abs()
+            < 0.001
+    );
+    assert!(matches!(
+        runtime.chip_spec("weather", &settings, true),
+        WidgetChipSpec::Weather { style: None, .. }
+    ));
+
+    // 3. Clock: Original appearance and exact baseline width.
+    assert!(matches!(
+        runtime.chip_spec("clock", &settings, true),
+        WidgetChipSpec::Clock {
+            appearance: ClockAppearance::Original,
+            ..
+        }
+    ));
+
+    // 4. Power Mode: GaugeLabel appearance and color_emphasis == false.
+    assert!(matches!(
+        runtime.chip_spec("powermode", &settings, true),
+        WidgetChipSpec::PowerMode {
+            appearance: PowerModeAppearance::GaugeLabel,
+            color_emphasis: false,
+            ..
+        }
+    ));
+
+    // 5. Media: 244 DIPs and Original style.
+    assert!((runtime.widget_width_dips_with_settings("media", &settings) - 244.0).abs() < 0.001);
+    assert_eq!(settings.media_chip_style(), MediaChipStyle::Original);
+    assert!(matches!(
+        runtime.chip_spec("media", &settings, true),
+        WidgetChipSpec::Media { .. }
+    ));
+
+    // 6. System Stats: Original appearance.
+    assert!(matches!(
+        runtime.chip_spec("stats", &settings, true),
+        WidgetChipSpec::SystemStats {
+            appearance: SystemStatsAppearance::Original,
+            ..
+        }
+    ));
+
+    // 7. Storage: Original appearance.
+    assert!(matches!(
+        runtime.chip_spec("storage", &settings, true),
+        WidgetChipSpec::Storage {
+            appearance: StorageAppearance::Original,
+            ..
+        }
+    ));
+
+    // 8. Screen Time: AppStack style.
+    assert!(matches!(
+        runtime.chip_spec("screentime", &settings, true),
+        WidgetChipSpec::ScreenTime {
+            style: ScreenTimeChipStyle::AppStack,
+            ..
+        }
+    ));
+
+    // 9. OpenCode: 216 DIPs, Bars appearance, non-compact.
+    assert!(
+        (runtime.widget_width_dips_with_settings("aiusage_opencode", &settings) - 216.0).abs()
+            < 0.001
+    );
+    assert!(matches!(
+        runtime.chip_spec("aiusage_opencode", &settings, true),
+        WidgetChipSpec::AiOpenCode {
+            appearance: OpenCodeAppearance::Bars,
+            compact: false,
+            show_reset: true,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn tooltip_reuses_the_shared_ai_detection_memo() {
     let provider = &telemetry::AI_PROVIDERS[0];
     let runtime = WidgetRuntime::default();
@@ -5709,4 +5895,47 @@ fn stats_process_gpu_is_sampled_only_for_an_open_flyout() {
     );
     assert_eq!(calls.get(), 1);
     assert!(crate::runtime::sample_process_gpu_if_visible(true, || None).is_none());
+}
+
+#[test]
+fn ai_styles_wrap_the_original_spec_and_leave_defaults_untouched() {
+    use opentaskbar_core::settings::{AiWidgetFamily, AiWidgetStyle};
+
+    let runtime = WidgetRuntime::with_settings(&DockSettings::default());
+    let defaults = DockSettings::default();
+    for (id, width) in [
+        ("aiusage_claude", 168.0),
+        ("aiusage_codex", 168.0),
+        ("aiusage_copilot", 152.0),
+        ("aiusage_cursor", 152.0),
+        ("aiusage_openrouter", 128.0),
+        ("aiusage_ollama", 128.0),
+        ("aiusage_deepseek", 128.0),
+        ("aiusage_kimi", 128.0),
+    ] {
+        let original = runtime.chip_spec(id, &defaults, true);
+        assert!(!matches!(original, WidgetChipSpec::AiStyled { .. }), "{id}");
+        assert_eq!(
+            runtime.widget_width_dips_with_settings(id, &defaults),
+            width
+        );
+
+        for &appearance in &AiWidgetFamily::for_widget(id).expect(id).appearances()[1..] {
+            let mut settings = DockSettings::default();
+            settings.set_ai_widget_style(
+                id,
+                AiWidgetStyle {
+                    appearance,
+                    show_reset: true,
+                },
+            );
+            let styled = runtime.chip_spec(id, &settings, true);
+            let WidgetChipSpec::AiStyled { base, .. } = &styled else {
+                panic!("{id} {appearance:?} must use the styled painter");
+            };
+            assert_eq!(format!("{base:?}"), format!("{original:?}"));
+            assert_eq!(styled.details_lines(), original.details_lines());
+            assert!(runtime.widget_width_dips_with_settings(id, &settings) > 50.0);
+        }
+    }
 }

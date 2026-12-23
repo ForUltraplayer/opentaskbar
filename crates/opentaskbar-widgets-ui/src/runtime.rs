@@ -341,6 +341,27 @@ const BRIGHTNESS_POLL_TTL: Duration = Duration::from_secs(30);
 /// `wireless_poll_secs` internally.
 const BLUETOOTH_EVENT_POLL_TTL: Duration = Duration::from_secs(2);
 
+fn scale_width_for_density(id: &str, settings: &DockSettings, density: f32, width: f32) -> f32 {
+    let canonical = canonical_widget_id(id);
+    let has_semantic_compact_width =
+        matches!(canonical, "weather" | "prayer" | "netspeed" | "storage")
+            && opentaskbar_core::settings::resolve_widget_density(settings, canonical)
+                == WidgetDensityMode::Compact;
+    let effective_density = if has_semantic_compact_width && density < 1.0 {
+        1.0
+    } else {
+        density
+    };
+    let width = width * effective_density;
+    if canonical == "stopwatch" {
+        width.max(STOPWATCH_MIN_WIDTH_DIPS)
+    } else if canonical == "brightness" && !settings.brightness_show_percent() {
+        width.max(48.0)
+    } else {
+        width
+    }
+}
+
 impl WidgetRuntime {
     /// Monotonic seconds on the media timeline clock.
     pub fn now_secs(&self) -> f64 {
@@ -1607,15 +1628,22 @@ impl WidgetRuntime {
         let prayer_hours = setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
         self.prayer_width = prayer_width_dips_for(prayer_compact, prayer_hours);
         self.brightness_width = brightness_width_dips(settings.brightness_show_percent());
-        let netspeed_is_compact = netspeed_compact(settings);
-        self.netspeed_width = netspeed_width_dips(netspeed_is_compact);
+        self.netspeed_width = netspeed_width_dips_for_settings(settings);
         let storage_primary_only = setting_bool(settings, "StorageCompactMode", false);
         let storage_density_compact =
             opentaskbar_core::settings::resolve_widget_density(settings, "storage")
                 == WidgetDensityMode::Compact;
-        let storage_drive_count = self.poll_snapshot().fixed_drives().len();
-        self.storage_width = storage_width_dips_for(
-            storage_drive_count,
+        let storage_all_count = self.poll_snapshot().fixed_drives().len();
+        let storage_shown_count =
+            if settings.normalized_storage_drive_filter().is_some() || storage_primary_only {
+                storage_all_count.min(1)
+            } else {
+                storage_all_count.min(3)
+            };
+        self.storage_width = storage_width_dips_for_appearance(
+            settings.storage_appearance,
+            storage_shown_count,
+            storage_all_count,
             storage_primary_only,
             storage_density_compact,
         );
@@ -1668,9 +1696,17 @@ impl WidgetRuntime {
         // 144 Hz animation path) reads this snapshot instead of touching the disk / locale APIs.
         if due.contains(PollSource::Sensors) {
             self.refresh_poll_snapshot(need_drives, need_keyboard, now);
-            let storage_drive_count = self.poll_snapshot().fixed_drives().len();
-            self.storage_width = storage_width_dips_for(
-                storage_drive_count,
+            let storage_all_count = self.poll_snapshot().fixed_drives().len();
+            let storage_shown_count =
+                if settings.normalized_storage_drive_filter().is_some() || storage_primary_only {
+                    storage_all_count.min(1)
+                } else {
+                    storage_all_count.min(3)
+                };
+            self.storage_width = storage_width_dips_for_appearance(
+                settings.storage_appearance,
+                storage_shown_count,
+                storage_all_count,
                 storage_primary_only,
                 storage_density_compact,
             );
@@ -1728,7 +1764,9 @@ impl WidgetRuntime {
             && settings.is_widget_enabled("netspeed")
             && self.flyout_samples_widget != Some("netspeed")
         {
-            self.sample_net_speed();
+            self.sample_net_speed_with_interval(Duration::from_secs(
+                settings.net_speed_poll_interval_seconds(),
+            ));
             self.net_monitor.sync(
                 now,
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
@@ -2324,6 +2362,8 @@ impl WidgetRuntime {
         )
         .allows_motion()
             && settings.is_widget_enabled("battery")
+            // Only the original battery chip draws the wave.
+            && settings.chip_look("battery").is_original()
             && self.battery_charging
     }
 
@@ -2348,6 +2388,33 @@ impl WidgetRuntime {
         }
     }
 
+    /// Default width of an island page. The island always paints the original clock and
+    /// media chips, so their dock appearance must not size it.
+    pub fn island_width_dips(&self, id: &str, settings: &DockSettings) -> f32 {
+        match canonical_widget_id(id) {
+            "clock" => crate::registry::clock_width_dips_for(
+                settings,
+                opentaskbar_core::settings::ClockAppearance::Original,
+            ),
+            "media" => opentaskbar_ui::media_style::media_chip_width_dips(
+                opentaskbar_core::settings::MediaChipStyle::Original,
+                settings.media_title_width(),
+                false,
+            ),
+            _ => self.widget_width_dips_with_settings(id, settings),
+        }
+    }
+
+    /// [`Self::island_width_dips`] scaled like a dock chip of the same `density`.
+    pub fn island_width_dips_for_density(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        density: f32,
+    ) -> f32 {
+        scale_width_for_density(id, settings, density, self.island_width_dips(id, settings))
+    }
+
     /// Computes dynamic width directly from `settings` without waiting for the next `tick`.
     pub fn widget_width_dips_with_settings(&self, id: &str, settings: &DockSettings) -> f32 {
         let canonical = if custom_widgets::is_custom(id) {
@@ -2366,19 +2433,48 @@ impl WidgetRuntime {
                     setting_bool(settings, telemetry::PRAYER_COUNTDOWN_HOURS_SETTING, false);
                 prayer_width_dips_for(compact, hours)
             }
-            "netspeed" => netspeed_width_dips(netspeed_compact(settings)),
+            "netspeed" => netspeed_width_dips_for_settings(settings),
             "brightness" => brightness_width_dips(settings.brightness_show_percent()),
+            "media" => opentaskbar_ui::media_style::media_chip_width_dips(
+                settings.media_chip_style(),
+                settings.media_title_width(),
+                !self.media_snapshot().title.is_empty(),
+            ),
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
                 period_progress_width_dips(settings.period_progress_chip_mode(canonical))
             }
-            "stats" => stats_width_dips(self.stats_col_count),
+            "stats" => {
+                let appearance = settings.stats_appearance.resolved();
+                if appearance.is_original() {
+                    stats_width_dips(self.stats_col_count)
+                } else {
+                    let show_cpu = settings.stats_meters & 1 != 0;
+                    let show_ram = settings.stats_meters & 2 != 0;
+                    let show_gpu = settings.stats_meters & 16 != 0;
+                    let show_gpu_temp = settings.stats_meters & 32 != 0;
+                    let gpu_ready = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
+                    let meters =
+                        u8::from(show_cpu) + u8::from(show_ram) + u8::from(show_gpu && gpu_ready);
+                    let has_temp = show_gpu_temp && self.gpu_temp_c.is_some();
+                    stats_width_dips_for_appearance(appearance, meters.max(1), has_temp)
+                }
+            }
             "storage" => {
                 let primary_only = setting_bool(settings, "StorageCompactMode", false);
                 let density_compact =
                     opentaskbar_core::settings::resolve_widget_density(settings, "storage")
                         == WidgetDensityMode::Compact;
-                storage_width_dips_for(
-                    self.poll_snapshot().fixed_drives().len(),
+                let all_count = self.poll_snapshot().fixed_drives().len();
+                let shown_count =
+                    if settings.normalized_storage_drive_filter().is_some() || primary_only {
+                        all_count.min(1)
+                    } else {
+                        all_count.min(3)
+                    };
+                storage_width_dips_for_appearance(
+                    settings.storage_appearance,
+                    shown_count,
+                    all_count,
                     primary_only,
                     density_compact,
                 )
@@ -2391,6 +2487,16 @@ impl WidgetRuntime {
                 let devices = self.bluetooth_chip_devices(settings);
                 opentaskbar_ui::chip_spec::bluetooth_chip_width_dips(appearance, tier, &devices)
             }
+            // Hosts measure the text exactly; this estimate covers callers without a renderer.
+            id if !settings.ai_widget_style(id).appearance.is_original() => self
+                .chip_spec(id, settings, true)
+                .count_chip_width_with(|text, size, _, _| {
+                    Some(opentaskbar_ui::menu::estimate_text_width_dips(
+                        text,
+                        opentaskbar_design::fonts::scaled_size(size),
+                    ))
+                })
+                .unwrap_or(96.0),
             "aiusage_claude" | "aiusage_codex"
                 if telemetry::AiPercentMode::for_provider(settings, canonical)
                     != telemetry::AiPercentMode::Off =>
@@ -2398,6 +2504,11 @@ impl WidgetRuntime {
                 widget_descriptor(canonical).map_or(96.0, |d| d.width_dips)
                     + opentaskbar_ui::chip_spec::ai_dual_percent_dips()
             }
+            "aiusage_opencode" => crate::opencode::opencode_width_dips(
+                settings.opencode_appearance,
+                settings.opencode_compact,
+                settings.opencode_show_reset,
+            ),
             "social_youtube" | "social_twitch" | "social_kick" | "social_instagram"
             | "social_x" => self.social_widget_width_dips(canonical, settings),
             _ => widget_descriptor(canonical).map_or(96.0, |d| d.width_dips),
@@ -2504,24 +2615,12 @@ impl WidgetRuntime {
         settings: &DockSettings,
         density: f32,
     ) -> f32 {
-        let canonical = canonical_widget_id(id);
-        let has_semantic_compact_width =
-            matches!(canonical, "weather" | "prayer" | "netspeed" | "storage")
-                && opentaskbar_core::settings::resolve_widget_density(settings, canonical)
-                    == WidgetDensityMode::Compact;
-        let effective_density = if has_semantic_compact_width && density < 1.0 {
-            1.0
-        } else {
-            density
-        };
-        let width = self.widget_width_dips_with_settings(id, settings) * effective_density;
-        if canonical == "stopwatch" {
-            width.max(STOPWATCH_MIN_WIDTH_DIPS)
-        } else if canonical == "brightness" && !settings.brightness_show_percent() {
-            width.max(48.0)
-        } else {
-            width
-        }
+        scale_width_for_density(
+            id,
+            settings,
+            density,
+            self.widget_width_dips_with_settings(id, settings),
+        )
     }
 
     /// Cache handle for one configured weather city: the primary Arc for the
@@ -3227,24 +3326,42 @@ impl WidgetRuntime {
     /// from the widget tick, and from the open NetSpeed flyout while that tick
     /// is paused behind it.
     pub fn sample_net_speed(&mut self) {
+        self.sample_net_speed_with_interval(Duration::from_secs(1));
+    }
+
+    /// Samples adapter throughput at most once per `min_interval` into the NetSpeed history.
+    pub fn sample_net_speed_with_interval(&mut self, min_interval: Duration) {
         let sample = if let Some(shared) = self.net_shared.clone() {
-            // Two docks read one sampler: the adapter is sampled at most once per second
+            // Two docks read one sampler: the adapter is sampled at most once per interval
             // and every dock mirrors the same reading. The adapter read runs outside the
             // shared lock, so a second dock never waits behind `GetIfTable2`.
-            self.net.sample_shared(&shared, Duration::from_secs(1))
+            self.net.sample_shared(&shared, min_interval)
         } else {
-            self.net.sample()
+            self.net.sample_with_interval(min_interval)
         };
+        let generation = self.net.sample_generation;
         self.net_session_since = match (self.net.session_rx, self.net_session_since) {
             (None, _) => None,
             (Some(_), None) => Some(telemetry::local_minutes_of_day()),
             (Some(_), since) => since,
         };
+        self.record_net_history(sample, generation);
+    }
+
+    /// Appends one history point per real adapter measurement. Ticks between
+    /// measurements (2/3/5 s polling, extra refreshes, a second dock reading the
+    /// shared sampler) reuse the cached rate and must not repeat it in the graph.
+    pub(crate) fn record_net_history(&mut self, sample: Option<(u64, u64)>, generation: u64) {
         let Some((rx, tx)) = sample else {
             self.net_down_history.clear();
             self.net_up_history.clear();
+            self.net_history_generation = generation;
             return;
         };
+        if generation == self.net_history_generation && !self.net_down_history.is_empty() {
+            return;
+        }
+        self.net_history_generation = generation;
         if self.net_down_history.len() >= 10 {
             self.net_down_history.pop_front();
         }
@@ -3922,6 +4039,29 @@ mod release_tests {
         assert!(runtime.stats_cpu_baseline.lock().unwrap().is_none());
         assert_eq!(runtime.cpu_pct, 0);
         assert_eq!(runtime.stats.cpu_history.as_vec(), [] as [f32; 0]);
+    }
+
+    #[test]
+    fn netspeed_history_records_one_point_per_real_measurement() {
+        let mut runtime = WidgetRuntime::default();
+        // Throttled ticks (2/3/5 s polling or a second dock) repeat the same generation.
+        for _ in 0..3 {
+            runtime.record_net_history(Some((100, 10)), 1);
+        }
+        assert_eq!(runtime.net_down_history, VecDeque::from([100]));
+        runtime.record_net_history(Some((300, 30)), 2);
+        assert_eq!(runtime.net_down_history, VecDeque::from([100, 300]));
+        assert_eq!(runtime.net_up_history, VecDeque::from([10, 30]));
+        runtime.record_net_history(None, 3);
+        assert!(runtime.net_down_history.is_empty());
+        assert!(runtime.net_up_history.is_empty());
+        runtime.record_net_history(Some((50, 5)), 4);
+        assert_eq!(runtime.net_down_history, VecDeque::from([50]));
+        // A released history refills from the current cached reading.
+        runtime.net_down_history.clear();
+        runtime.net_up_history.clear();
+        runtime.record_net_history(Some((50, 5)), 4);
+        assert_eq!(runtime.net_up_history, VecDeque::from([5]));
     }
 
     #[test]

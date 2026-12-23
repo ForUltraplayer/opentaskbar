@@ -7,9 +7,6 @@ use plainui::components::{
     Button, ButtonSize as PlainButtonSize, ButtonVariant as PlainButtonVariant,
 };
 
-/// Settings key bumped on clear so the running dock reloads and re-reads the emptied store.
-const SCREEN_TIME_CLEARED_SEQ_KEY: &str = "ScreenTimeClearedSeq";
-
 fn list_remove_button(
     id: impl Into<gpui::ElementId>,
     t: &UiTheme,
@@ -108,7 +105,7 @@ impl SettingsView {
                 let click = select.clone();
                 let key_select = select.clone();
                 let invoke = select.clone();
-                let hover = t.surface_hover;
+                let hover = style_card_hover(t);
                 let accent = t.accent;
                 let border = t.line_strong;
                 let selected_hover = t.accent_hover;
@@ -465,7 +462,8 @@ impl SettingsView {
             }),
             move |index, win, app| select(&index, win, app),
         );
-        vec![self.setting_row(
+        let mut rows = self.chip_look_rows(wid, t, cx);
+        rows.push(self.setting_row(
             Some("PeriodProgressChipMode"),
             t,
             Some("\u{E916}"),
@@ -473,7 +471,8 @@ impl SettingsView {
             None,
             control,
             SettingRowLayout::Inline,
-        )]
+        ));
+        rows
     }
 
     /// Widget placement control used by the central Widgets page.
@@ -652,29 +651,57 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(wid) = widgets::builtin_widget_id(wid) else {
-            return self.render_widget_shared_drawer_rows(wid, t, cx);
+            let mut rows = self.chip_look_rows(wid, t, cx);
+            rows.extend(self.render_widget_shared_drawer_rows(wid, t, cx));
+            return rows;
         };
         let mut rows: Vec<AnyElement> = match wid {
             "aiusage_claude" | "aiusage_codex" | "aiusage_opencode" | "aiusage_copilot"
             | "aiusage_deepseek" | "aiusage_kimi" | "aiusage_ollama" | "aiusage_openrouter"
             | "aiusage_cursor" => self.render_ai_provider_drawer(wid, t, window, cx),
             id if let Some(widget) = widgets::telemetry::DeveloperWidget::from_id(id) => {
-                self.render_developer_drawer(widget, t, window, cx)
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_developer_drawer(widget, t, window, cx));
+                rows
             }
             "dev_plausible" | "dev_datafast" | "dev_dub" => {
-                self.render_analytics_provider_drawer(wid, t, window, cx)
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_analytics_provider_drawer(wid, t, window, cx));
+                rows
             }
-            "social_youtube" => self.render_social_widget_drawer(wid, t, window, cx),
+            "social_youtube" => {
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_social_widget_drawer(wid, t, window, cx));
+                rows
+            }
             "social_twitch" | "social_kick" | "social_instagram" | "social_x" => {
-                self.render_social_follower_drawer(wid, t, window, cx)
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_social_follower_drawer(wid, t, window, cx));
+                rows
             }
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
                 self.render_period_progress_drawer(wid, t, cx)
             }
-            "prayer" => self.render_prayer_picker(t, window, cx),
-            "email" => self.render_email_drawer(t, window, cx),
-            "worldclock" => self.render_worldclock_watchlist(t, cx),
+            "prayer" => {
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_prayer_picker(t, window, cx));
+                rows
+            }
+            "stopwatch" | "battery" | "quicksettings" | "keyboard" | "screenshot" => {
+                self.chip_look_rows(wid, t, cx)
+            }
+            "email" => {
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_email_drawer(t, window, cx));
+                rows
+            }
+            "worldclock" => {
+                let mut rows = self.chip_look_rows(wid, t, cx);
+                rows.extend(self.render_worldclock_watchlist(t, cx));
+                rows
+            }
             "clock" => vec![
+                self.clock_appearance_picker(t, cx),
                 self.setting_row(
                     Some("ClockFormat24Hour"),
                     t,
@@ -809,7 +836,11 @@ impl SettingsView {
                 ),
             ],
             "weather" => {
-                let mut weather_rows = self.render_weather_picker(t, cx);
+                let mut weather_rows = vec![
+                    self.weather_appearance_picker(t, cx),
+                    self.weather_detail_mode_row(t, cx),
+                ];
+                weather_rows.extend(self.render_weather_picker(t, cx));
                 weather_rows.extend(self.render_weather_extra_cities(t, window, cx));
                 weather_rows.push(self.setting_row(
                     Some("WeatherCompactMode"),
@@ -830,62 +861,7 @@ impl SettingsView {
                 ));
                 weather_rows
             }
-            "stats" => {
-                let meter_sw =
-                    |id: &'static str, mask: u32, cx: &mut Context<Self>| -> AnyElement {
-                        self.bool_switch(
-                            id,
-                            t,
-                            BoolSwitchBinding::Custom {
-                                checked: self.settings.stats_meters & mask != 0,
-                                on_toggle: std::rc::Rc::new(move |this, _win, cx| {
-                                    this.settings.stats_meters ^= mask;
-                                    this.auto_save(cx);
-                                }),
-                            },
-                            cx,
-                        )
-                        .into_any_element()
-                    };
-                vec![
-                    self.setting_row(
-                        Some("Cpu"),
-                        t,
-                        Some("\u{E950}"),
-                        loc::t(loc::Key::Cpu),
-                        None,
-                        meter_sw("sw-meter-cpu", 1, cx),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("Memory"),
-                        t,
-                        Some("\u{E964}"),
-                        loc::t(loc::Key::Memory),
-                        None,
-                        meter_sw("sw-meter-mem", 2, cx),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("Gpu"),
-                        t,
-                        Some("\u{E7F4}"),
-                        loc::t(loc::Key::Gpu),
-                        None,
-                        meter_sw("sw-meter-gpu", 16, cx),
-                        SettingRowLayout::Inline,
-                    ),
-                    self.setting_row(
-                        Some("GpuTemperature"),
-                        t,
-                        Some("\u{E9CA}"),
-                        loc::t(loc::Key::GpuTemperature),
-                        Some(loc::t(loc::Key::StatsAvailabilityNote).into()),
-                        meter_sw("sw-meter-gputemp", 32, cx),
-                        SettingRowLayout::Inline,
-                    ),
-                ]
-            }
+            "stats" => self.stats_drawer_rows(t, cx),
             "bluetoothbattery" => {
                 // Typed field is the single authority for the ignored list
                 // (legacy `extra` copies are retired on load).
@@ -1015,59 +991,8 @@ impl SettingsView {
                     ),
                 ]
             }
-            "netspeed" => vec![
-                self.setting_row(
-                    Some("NetSpeedCompactMode"),
-                    t,
-                    Some("\u{E8A9}"),
-                    loc::t(loc::Key::NetSpeedCompactMode),
-                    None,
-                    self.bool_switch(
-                        "sw-netspeed-compact",
-                        t,
-                        BoolSwitchBinding::Extra {
-                            key: "NetSpeedCompactMode".into(),
-                            default: false,
-                        },
-                        cx,
-                    ),
-                    SettingRowLayout::Inline,
-                ),
-                self.setting_row(
-                    Some("NetSpeedPerAppUsage"),
-                    t,
-                    Some("\u{E7FC}"),
-                    loc::t(loc::Key::NetSpeedPerAppUsage),
-                    None,
-                    self.bool_switch(
-                        "sw-netspeed-per-app",
-                        t,
-                        BoolSwitchBinding::Extra {
-                            key: "NetSpeedPerAppUsage".into(),
-                            default: false,
-                        },
-                        cx,
-                    ),
-                    SettingRowLayout::Inline,
-                ),
-            ],
-            "storage" => vec![self.setting_row(
-                Some("StorageCompactMode"),
-                t,
-                Some("\u{EDA2}"),
-                loc::t(loc::Key::StorageCompactMode),
-                None,
-                self.bool_switch(
-                    "sw-storage-compact",
-                    t,
-                    BoolSwitchBinding::Extra {
-                        key: "StorageCompactMode".into(),
-                        default: false,
-                    },
-                    cx,
-                ),
-                SettingRowLayout::Inline,
-            )],
+            "netspeed" => self.render_netspeed_drawer(t, cx),
+            "storage" => self.storage_drawer_rows(t, cx),
             "media" => {
                 let adaptive_on = self.settings.media_adaptive_background_enabled();
                 let animated_on = self.settings.media_animated_gradient_enabled();
@@ -1087,7 +1012,8 @@ impl SettingsView {
                     as f32;
                 let intensity_ratio = intensity as f32 / 100.0;
 
-                vec![
+                let mut rows = self.render_media_appearance_controls(t, cx);
+                rows.extend([
                     self.setting_row(
                         Some("MediaAdaptiveBackground"),
                         t,
@@ -1401,12 +1327,14 @@ impl SettingsView {
                             ButtonVariant::Secondary,
                             cx.listener(|this, _, _, cx| {
                                 this.settings.reset_media_ambient_settings();
+                                this.settings.reset_media_style_settings();
                                 this.auto_save(cx);
                             }),
                         ),
                         SettingRowLayout::Inline,
                     ),
-                ]
+                ]);
+                rows
             }
             "audio" => vec![
                 self.setting_row(
@@ -1544,62 +1472,67 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 ),
             ],
-            "focus" => vec![
-                self.setting_row(
-                    Some("FocusMinutes"),
-                    t,
-                    Some("\u{E7C8}"),
-                    loc::t(loc::Key::FocusMinutesLabel),
-                    None,
-                    self.number_stepper(
-                        "focus-minutes",
+            "focus" => {
+                let rows = vec![
+                    self.setting_row(
+                        Some("FocusMinutes"),
                         t,
-                        self.settings.focus_minutes,
-                        1,
-                        FOCUS_MINUTES_MAX,
-                        |s| s.focus_minutes,
-                        |s, value| s.focus_minutes = value,
-                        cx,
+                        Some("\u{E7C8}"),
+                        loc::t(loc::Key::FocusMinutesLabel),
+                        None,
+                        self.number_stepper(
+                            "focus-minutes",
+                            t,
+                            self.settings.focus_minutes,
+                            1,
+                            FOCUS_MINUTES_MAX,
+                            |s| s.focus_minutes,
+                            |s, value| s.focus_minutes = value,
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
                     ),
-                    SettingRowLayout::Inline,
-                ),
-                self.setting_row(
-                    Some("FocusBreakMinutes"),
-                    t,
-                    Some("\u{E7C8}"),
-                    loc::t(loc::Key::FocusBreakMinutesLabel),
-                    None,
-                    self.number_stepper(
-                        "focus-break-minutes",
+                    self.setting_row(
+                        Some("FocusBreakMinutes"),
                         t,
-                        self.settings.focus_break_minutes,
-                        1,
-                        FOCUS_BREAK_MINUTES_MAX,
-                        |s| s.focus_break_minutes,
-                        |s, value| s.focus_break_minutes = value,
-                        cx,
+                        Some("\u{E7C8}"),
+                        loc::t(loc::Key::FocusBreakMinutesLabel),
+                        None,
+                        self.number_stepper(
+                            "focus-break-minutes",
+                            t,
+                            self.settings.focus_break_minutes,
+                            1,
+                            FOCUS_BREAK_MINUTES_MAX,
+                            |s| s.focus_break_minutes,
+                            |s, value| s.focus_break_minutes = value,
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
                     ),
-                    SettingRowLayout::Inline,
-                ),
-                self.setting_row(
-                    Some("FocusSessions"),
-                    t,
-                    Some("\u{E7C8}"),
-                    loc::t(loc::Key::FocusSessionsLabel),
-                    None,
-                    self.number_stepper(
-                        "focus-sessions",
+                    self.setting_row(
+                        Some("FocusSessions"),
                         t,
-                        self.settings.focus_sessions,
-                        1,
-                        FOCUS_SESSIONS_MAX,
-                        |s| s.focus_sessions,
-                        |s, value| s.focus_sessions = value,
-                        cx,
+                        Some("\u{E7C8}"),
+                        loc::t(loc::Key::FocusSessionsLabel),
+                        None,
+                        self.number_stepper(
+                            "focus-sessions",
+                            t,
+                            self.settings.focus_sessions,
+                            1,
+                            FOCUS_SESSIONS_MAX,
+                            |s| s.focus_sessions,
+                            |s, value| s.focus_sessions = value,
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
                     ),
-                    SettingRowLayout::Inline,
-                ),
-            ],
+                ];
+                let mut looks = self.chip_look_rows(wid, t, cx);
+                looks.extend(rows);
+                looks
+            }
             "twitch" => {
                 let current = widgets::twitch_channels(&self.settings);
                 let placeholder = if current.is_empty() {
@@ -2256,65 +2189,59 @@ impl SettingsView {
                     ),
                 ]
             }
-            "screentime" => {
-                let cleared = self
-                    .screen_time_last_clear
-                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
-                vec![
-                    self.setting_row(
-                        Some("ScreenTimeTrackingEnabled"),
+            "powermode" => vec![
+                self.power_mode_appearance_picker(t, cx),
+                self.setting_row(
+                    Some("PowerModeLabelMode"),
+                    t,
+                    Some("\u{E8D2}"),
+                    loc::t("PowerModeLabelMode"),
+                    None,
+                    self.enum_dropdown(
+                        "power-mode-label-mode",
                         t,
-                        Some(widgets::screen_time::SCREEN_TIME_GLYPH_STR),
-                        loc::t(loc::Key::ScreenTimeTrackingToggle),
-                        Some(loc::t(loc::Key::SettingDescScreenTimeTracking).into()),
-                        self.bool_switch(
-                            "sw-screen-time-tracking",
-                            t,
-                            BoolSwitchBinding::Extra {
-                                key: DockSettings::SCREEN_TIME_TRACKING_SETTING.into(),
-                                default: true,
-                            },
-                            cx,
-                        ),
-                        SettingRowLayout::Inline,
+                        vec![
+                            (
+                                loc::t("PowerModeLabelModeShort"),
+                                opentaskbar_core::settings::PowerModeLabelMode::Short,
+                            ),
+                            (
+                                loc::t("PowerModeLabelModeFull"),
+                                opentaskbar_core::settings::PowerModeLabelMode::Full,
+                            ),
+                            (
+                                loc::t("PowerModeLabelModePlan"),
+                                opentaskbar_core::settings::PowerModeLabelMode::Plan,
+                            ),
+                        ],
+                        self.settings.power_mode_label_mode.resolved(),
+                        |this, mode, cx| {
+                            this.settings.power_mode_label_mode = mode;
+                            this.auto_save(cx);
+                        },
+                        cx,
                     ),
-                    self.setting_row(
-                        Some("ScreenTimeClearHistory"),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("PowerModeColorEmphasis"),
+                    t,
+                    Some("\u{E790}"),
+                    loc::t("PowerModeColorEmphasis"),
+                    None,
+                    self.bool_switch(
+                        "sw-power-mode-emphasis",
                         t,
-                        Some("\u{E74D}"),
-                        loc::t(loc::Key::ScreenTimeClearHistory),
-                        Some(loc::t(loc::Key::SettingDescScreenTimeClearHistory).into()),
-                        button_with_state(
-                            SharedString::from("screen-time-clear"),
-                            t,
-                            if cleared {
-                                loc::t(loc::Key::ScreenTimeHistoryCleared)
-                            } else {
-                                loc::t(loc::Key::ScreenTimeClearHistory)
-                            },
-                            ButtonVariant::Secondary,
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                match opentaskbar_widgets::screen_time::clear_default_history() {
-                                    Ok(seq) => {
-                                        // The running dock re-reads the store when it sees the
-                                        // settings file change; bumping this key makes it do so.
-                                        this.settings.extra.insert(
-                                            SCREEN_TIME_CLEARED_SEQ_KEY.to_owned(),
-                                            serde_json::json!(seq),
-                                        );
-                                        this.screen_time_last_clear =
-                                            Some(std::time::Instant::now());
-                                        this.auto_save(cx);
-                                    }
-                                    Err(err) => this.report_save_error(err, cx),
-                                }
-                            }),
-                        ),
-                        SettingRowLayout::Inline,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.power_mode_color_emphasis,
+                            field: |s| &mut s.power_mode_color_emphasis,
+                        },
+                        cx,
                     ),
-                ]
-            }
+                    SettingRowLayout::Inline,
+                ),
+            ],
+            "screentime" => self.render_screen_time_drawer(t, cx),
             "kick" => {
                 let current = widgets::kick_channels(&self.settings);
                 let placeholder = if current.is_empty() {
@@ -2399,28 +2326,53 @@ impl SettingsView {
                     SettingRowLayout::Inline,
                 )]
             }
-            "countdown" => vec![self.setting_row(
-                Some("CountdownDefaultMinutes"),
-                t,
-                Some("\u{EA8F}"),
-                loc::t(loc::Key::CountdownDefaultMinutes),
-                None,
-                self.number_stepper_with_suffix(
-                    "countdown-default-minutes",
+            "countdown" => {
+                let rows = vec![self.setting_row(
+                    Some("CountdownDefaultMinutes"),
                     t,
-                    self.settings.countdown_default_minutes() as i32,
-                    loc::t(loc::Key::MinutesSuffix),
-                    1,
-                    180,
-                    1,
-                    |s| s.countdown_default_minutes() as i32,
-                    |s, value| s.set_countdown_default_minutes(value.clamp(1, 180) as u32),
-                    cx,
-                ),
-                SettingRowLayout::Inline,
-            )],
+                    Some("\u{EA8F}"),
+                    loc::t(loc::Key::CountdownDefaultMinutes),
+                    None,
+                    self.number_stepper_with_suffix(
+                        "countdown-default-minutes",
+                        t,
+                        self.settings.countdown_default_minutes() as i32,
+                        loc::t(loc::Key::MinutesSuffix),
+                        1,
+                        180,
+                        1,
+                        |s| s.countdown_default_minutes() as i32,
+                        |s, value| s.set_countdown_default_minutes(value.clamp(1, 180) as u32),
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                )];
+                let mut looks = self.chip_look_rows(wid, t, cx);
+                looks.extend(rows);
+                looks
+            }
             _ => Vec::new(),
         };
+        if matches!(
+            wid,
+            "audio"
+                | "brightness"
+                | "awake"
+                | "currency"
+                | "crypto"
+                | "stockmarket"
+                | "gitstatus"
+                | "githubactivity"
+                | "twitch"
+                | "kick"
+                | "quicknotes"
+                | "stickynotes"
+                | "todo"
+                | "filedrop"
+                | "clipboardhistory"
+        ) {
+            rows.splice(0..0, self.chip_look_rows(wid, t, cx));
+        }
         rows.extend(self.render_widget_shared_drawer_rows(wid, t, cx));
         rows
     }

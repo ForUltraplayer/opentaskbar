@@ -938,17 +938,13 @@ impl SettingsView {
         rows
     }
 
-    /// Widget drawer for AI usage cards: keeps account/API key management on the
-    /// dedicated `SettingsPage::AiAccounts` page and shows only a status shortcut
-    /// plus the per-widget ring display preference.
-    pub(crate) fn render_ai_provider_drawer(
+    /// Shared account status + AI Accounts shortcut row used by AI widget drawers.
+    pub(crate) fn render_ai_account_status_row(
         &self,
         wid: &'static str,
         t: &UiTheme,
-        _window: &Window,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rows: Vec<AnyElement> = Vec::new();
+    ) -> AnyElement {
         let probe = self.cached_ai_auth_probe(wid);
         let status_label = Self::ai_provider_status_label(&probe);
 
@@ -971,22 +967,75 @@ impl SettingsView {
             }),
         ));
         let drawer_robot_state = self.ai_provider_robot_state(wid, &probe);
-        rows.push(
-            self.setting_row_with_icon(
-                None,
-                t,
-                ai_account_robot_icon(drawer_robot_state, t.accent, SETTING_ICON_GLYPH),
-                Some((
-                    SharedString::from(format!("ai-drawer-account-robot-{wid}")),
-                    ai_account_robot_tooltip(drawer_robot_state),
-                )),
-                loc::t(loc::Key::AiUsageAccountLabel),
-                None,
-                drawer_controls,
-                SettingRowLayout::Inline,
-            )
-            .into_any_element(),
-        );
+        self.setting_row_with_icon(
+            None,
+            t,
+            ai_account_robot_icon(drawer_robot_state, t.accent, SETTING_ICON_GLYPH),
+            Some((
+                SharedString::from(format!("ai-drawer-account-robot-{wid}")),
+                ai_account_robot_tooltip(drawer_robot_state),
+            )),
+            loc::t(loc::Key::AiUsageAccountLabel),
+            None,
+            drawer_controls,
+            SettingRowLayout::Inline,
+        )
+        .into_any_element()
+    }
+
+    /// Widget drawer for AI usage cards: keeps account/API key management on the
+    /// dedicated `SettingsPage::AiAccounts` page and shows only a status shortcut
+    /// plus the per-widget ring display preference.
+    pub(crate) fn render_ai_provider_drawer(
+        &self,
+        wid: &'static str,
+        t: &UiTheme,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if wid == "aiusage_opencode" {
+            return self.render_opencode_drawer(t, cx);
+        }
+        use opentaskbar_core::settings::{AiChipAppearance, AiWidgetFamily};
+        let mut rows: Vec<AnyElement> = vec![self.render_ai_account_status_row(wid, t, cx)];
+        if let Some(family) = AiWidgetFamily::for_widget(wid) {
+            rows.push(self.ai_appearance_picker(wid, family, t, cx));
+            let style = self.settings.ai_widget_style(wid);
+            // Original always shows its reset text and Reset Timer is built around it.
+            if AiWidgetFamily::reports_reset(wid)
+                && !matches!(
+                    style.appearance,
+                    AiChipAppearance::Original | AiChipAppearance::Reset
+                )
+            {
+                let toggle = self.bool_switch(
+                    format!("sw-ai-show-reset-{wid}"),
+                    t,
+                    BoolSwitchBinding::Custom {
+                        checked: style.show_reset,
+                        on_toggle: std::rc::Rc::new(move |this, _, cx| {
+                            let mut style = this.settings.ai_widget_style(wid);
+                            style.show_reset = !style.show_reset;
+                            this.settings.set_ai_widget_style(wid, style);
+                            this.auto_save(cx);
+                        }),
+                    },
+                    cx,
+                );
+                rows.push(
+                    self.setting_row(
+                        None,
+                        t,
+                        Some("\u{E72C}"),
+                        loc::t("OpenCodeShowReset"),
+                        Some(loc::t("OpenCodeShowResetDesc").into()),
+                        toggle,
+                        SettingRowLayout::Inline,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
 
         let current_ring = widgets::resolved_ai_usage_ring(&self.settings, wid);
         let ring_dropdown = self.enum_dropdown(

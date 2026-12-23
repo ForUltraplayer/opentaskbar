@@ -1000,11 +1000,32 @@ pub fn catalog(
             "gpu temperature thermal degrees celsius fahrenheit sicaklik",
         ),
         (
+            "stats",
+            "StatsTempUnit",
+            "StatsSettingsHeading",
+            "",
+            "stats temperature unit celsius fahrenheit gpu thermal",
+        ),
+        (
+            "stats",
+            "StatsAlertColors",
+            "StatsSettingsHeading",
+            "",
+            "stats alert colors warning high load cpu ram gpu",
+        ),
+        (
             "weather",
             "WeatherUnit",
             "WidgetWeather",
             "",
             "weather temperature unit celsius fahrenheit c f",
+        ),
+        (
+            "weather",
+            "WeatherDetailMode",
+            "WidgetWeather",
+            "",
+            "weather detail mode city humidity wind precipitation range",
         ),
         (
             "weather",
@@ -1019,6 +1040,69 @@ pub fn catalog(
             "WidgetStorage",
             "",
             "storage compact mode drive disk",
+        ),
+        (
+            "storage",
+            "StorageDriveSelect",
+            "WidgetStorage",
+            "",
+            "storage drive filter disk volume letter all",
+        ),
+        (
+            "storage",
+            "StorageMetricLabel",
+            "WidgetStorage",
+            "",
+            "storage metric free used pair percent capacity",
+        ),
+        (
+            "storage",
+            "StorageUnitLabel",
+            "WidgetStorage",
+            "",
+            "storage capacity unit auto gb tb",
+        ),
+        (
+            "storage",
+            "StorageAlertColors",
+            "WidgetStorage",
+            "",
+            "storage alert colors low disk space warning",
+        ),
+        (
+            "netspeed",
+            "NetSpeedAppearance",
+            "WidgetNetSpeed",
+            "",
+            "net speed network internet appearance layout stacked horizontal bars columns capsule focus",
+        ),
+        (
+            "netspeed",
+            "NetSpeedUnit",
+            "WidgetNetSpeed",
+            "",
+            "net speed network internet unit mb/s mbps bytes bits",
+        ),
+        (
+            "netspeed",
+            "NetSpeedPollSeconds",
+            "WidgetNetSpeed",
+            "",
+            "net speed network internet poll interval refresh seconds",
+        ),
+        (
+            "netspeed",
+            "NetSpeedShowIcon",
+            "WidgetNetSpeed",
+            "",
+            "net speed network internet connection adapter wifi icon",
+        ),
+        (
+            "netspeed",
+            "NetSpeedShowDecimals",
+            "WidgetNetSpeed",
+            "",
+            "net speed network internet decimal precision digits",
         ),
         (
             "netspeed",
@@ -1054,6 +1138,20 @@ pub fn catalog(
             "WidgetMedia",
             "",
             "media lyric line closed island pill music",
+        ),
+        (
+            "media",
+            "MediaAppearance",
+            "WidgetMedia",
+            "",
+            "media appearance style layout cover controls ring capsule progress",
+        ),
+        (
+            "media",
+            "MediaTitleWidth",
+            "WidgetMedia",
+            "",
+            "media title width narrow standard wide long track name",
         ),
         (
             "media",
@@ -1187,6 +1285,34 @@ pub fn catalog(
             "WidgetAwake",
             "AwakeDefaultMinutes",
             "keep awake caffeine coffee sleep duration minutes hours indefinite timer",
+        ),
+        (
+            "powermode",
+            "PowerModeLabelMode",
+            "WidgetPowerMode",
+            "",
+            "power mode label short full plan balanced performance efficiency",
+        ),
+        (
+            "powermode",
+            "PowerModeColorEmphasis",
+            "WidgetPowerMode",
+            "",
+            "power mode color emphasis accent badge",
+        ),
+        (
+            "screentime",
+            "ScreenTimeDailyGoal",
+            "WidgetScreenTime",
+            "ScreenTimeDailyGoalSecs",
+            "screen time daily goal limit hours target ring remaining capsule",
+        ),
+        (
+            "screentime",
+            "ScreenTimeDurationFormat",
+            "WidgetScreenTime",
+            "ScreenTimeDurationFormat",
+            "screen time duration format short numeric colon decimal hours",
         ),
         (
             "screentime",
@@ -1644,9 +1770,45 @@ pub fn catalog(
 
     for widget in widgets {
         let keywords = match widget.id.as_str() {
-            "brightness" => {
-                "brightness monitorian ddc ci screen backlight display dimmer sun unison link"
-                    .to_owned()
+            "brightness" => "brightness monitorian ddc ci screen backlight display dimmer sun unison link \
+                 appearance style ring capsule icon"
+                .to_owned(),
+            "battery" => "battery appearance style look charge level ring capsule bar".to_owned(),
+            "audio" => "audio appearance style look volume slider steps ring capsule icon".to_owned(),
+            "quicksettings" => "quicksettings appearance style look quick settings network bluetooth night light dots count strip labels".to_owned(),
+            "keyboard" => "keyboard appearance style look layout language keycap name".to_owned(),
+            "awake" => "keep awake appearance style look caffeine coffee sleep state label stripe capsule icon".to_owned(),
+            "screenshot" => "screenshot appearance style look capture region window split button".to_owned(),
+            "currency" => "currency appearance style look exchange rate forex pair change badge arrow trend price".to_owned(),
+            "crypto" => "crypto appearance style look coin bitcoin symbol change badge arrow trend price".to_owned(),
+            "stockmarket" => "stockmarket appearance style look stock share ticker change badge arrow trend price".to_owned(),
+            "dev_github_notifications" => "dev_github_notifications appearance style look pull requests issues badge total stripe".to_owned(),
+            "githubactivity" => "githubactivity appearance style look repository pull requests issues badge total stripe".to_owned(),
+            "dev_github_activity" => "dev_github_activity appearance style look contributions commits streak daily tint capsule".to_owned(),
+            "dev_github_overview" => "dev_github_overview appearance style look stars growth badge stripe tint capsule".to_owned(),
+            "gitstatus" => "gitstatus appearance style look repository branch sync ahead behind commit badge stripe".to_owned(),
+            "dev_resend" => "dev_resend appearance style look email sent delivered delivery rate bounced badge stripe capsule".to_owned(),
+            "dev_linear" => "dev_linear appearance style look issues tasks assigned progress priority badge stripe capsule".to_owned(),
+            "dev_supabase" => "dev_supabase appearance style look database project health region requests badge stripe tint capsule".to_owned(),
+            "dev_leetcode" => "dev_leetcode appearance style look problems solved streak daily tint capsule".to_owned(),
+            "dev_plausible" => "dev_plausible appearance style look analytics visitors traffic change badge dot trend underline".to_owned(),
+            "dev_datafast" => "dev_datafast appearance style look analytics visitors traffic change badge dot trend line daily".to_owned(),
+            "dev_dub" => "dev_dub appearance style look analytics link clicks traffic change badge dot trend line daily".to_owned(),
+            "twitch" => "twitch appearance style look live offline state dot viewers channel stripe count".to_owned(),
+            "kick" => "kick appearance style look live offline state dot viewers channel stripe count".to_owned(),
+            "social_youtube" => "social_youtube appearance style look subscribers count compact badge brand stripe".to_owned(),
+            "social_twitch" => "social_twitch appearance style look followers count compact badge brand stripe".to_owned(),
+            "social_kick" => "social_kick appearance style look followers count compact badge brand stripe".to_owned(),
+            "social_instagram" => "social_instagram appearance style look followers following count compact badge brand stripe columns".to_owned(),
+            "social_x" => "social_x appearance style look followers following count compact badge brand stripe columns".to_owned(),
+            "quicknotes" => "quicknotes appearance style look notes title count badge stripe tint capsule".to_owned(),
+            "stickynotes" => "stickynotes appearance style look sticky notes title count badge stripe tint capsule".to_owned(),
+            "todo" => "todo appearance style look tasks remaining count badge stripe tint capsule".to_owned(),
+            "filedrop" => "filedrop appearance style look files shelf types count badge stripe tint capsule".to_owned(),
+            "clipboardhistory" => "clipboardhistory appearance style look clipboard copy clips kind count badge stripe icon".to_owned(),
+            "email" => "email appearance style look mail inbox unread count badge stripe tint capsule".to_owned(),
+            id if id.starts_with("custom:") => {
+                format!("{id} appearance style look compact ring capsule stripe icon")
             }
             "powermode" => {
                 "power mode plan efficiency balanced performance battery plugged ac dc gauge"
