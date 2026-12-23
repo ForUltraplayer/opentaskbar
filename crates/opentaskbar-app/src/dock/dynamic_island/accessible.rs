@@ -880,6 +880,14 @@ impl AccessibleElements {
 }
 
 impl Item {
+    fn matches_detail(&self, page: &str, action: &str) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|(current_page, current_action)| {
+                current_page == page && current_action == action
+            })
+    }
+
     fn matches(&self, element: &AccessibleElement<'_>) -> bool {
         if matches!(
             element.target,
@@ -889,10 +897,7 @@ impl Item {
         }
         match element.detail {
             Some(detail) => {
-                self.target == element.target
-                    && self.detail.as_ref().is_some_and(|(page, action)| {
-                        page == detail.page && action == detail.action
-                    })
+                self.target == element.target && self.matches_detail(detail.page, detail.action)
             }
             None => self.detail.is_none() && self.token == element.token,
         }
@@ -1387,19 +1392,41 @@ impl DynamicIslandWindow {
             }
             AccessibleTarget::Detail(index) => {
                 if self.current_presentation() == Presentation::Full && self.island.expanded {
-                    if self.detail_pack7.is_some()
-                        && !self.accessible.items.iter().any(|item| {
-                            item.token == token
-                                && item.detail.as_ref().is_some_and(|(page, action)| {
-                                    self.detail_page_id.as_ref() == Some(page)
-                                        && self
-                                            .detail_spec
-                                            .as_ref()
-                                            .and_then(|spec| spec.actions.get(index))
-                                            .is_some_and(|current| &current.id == action)
-                                })
+                    let (Some(page), Some(spec), Some(layout)) = (
+                        self.detail_page_id.as_deref(),
+                        self.detail_spec.as_ref(),
+                        self.detail_layout.as_ref(),
+                    ) else {
+                        return;
+                    };
+                    if index >= layout.buttons.len() {
+                        return;
+                    }
+                    let action = if let Some(detail) = spec.productivity.as_ref() {
+                        awake_action_identity(detail, index).map(|(action, _, _)| action)
+                    } else if layout.pack7.is_some() {
+                        self.detail_pack7.as_ref().and_then(|detail| {
+                            pack7_action_identity(detail, &spec.actions, index)
+                                .map(|(action, _, _)| action)
                         })
+                    } else if spec.dev.is_none()
+                        && spec.live.is_none()
+                        && layout.clock.is_none()
+                        && layout.notch_stats.is_none()
                     {
+                        Some(
+                            detail_action_identity(&spec.actions, index, layout.system.is_some()).0,
+                        )
+                    } else {
+                        None
+                    };
+                    // A posted invocation can outlive the card or action that created it.
+                    if !action.is_some_and(|action| {
+                        self.accessible
+                            .items
+                            .iter()
+                            .any(|item| item.token == token && item.matches_detail(page, action))
+                    }) {
                         return;
                     }
                     self.dispatch_detail_button(index);
@@ -2497,6 +2524,9 @@ mod tests {
                 label: "Unmute",
             }),
         };
+        assert!(item.matches_detail("audio", "mute"));
+        assert!(!item.matches_detail("video", "mute"));
+        assert!(!item.matches_detail("audio", "volume"));
         assert!(item.matches(&element));
         assert!(!item.matches(&AccessibleElement {
             detail: Some(DetailIdentity {

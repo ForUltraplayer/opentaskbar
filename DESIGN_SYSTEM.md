@@ -519,8 +519,10 @@ screenshot action accessibility bridge uses the displayed action's localized
 label and the same action model as pointer and keyboard dispatch. Changing the
 page or action retires its accessibility token. Task completion and the active
 keyboard layout are exposed as checked states. File shelf copy and remove actions
-use the saved reference ID, including after list reordering. System
-sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
+use the saved reference ID, including after list reordering. System Quick Settings
+toggles expose their checked state. A queued detail invocation is accepted only
+when its page and action still match the visible control.
+System sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
 values, and Home and End select the minimum and maximum. Horizontal keys follow
 the layout direction. Visible system sliders are mirrored as native trackbars
 with preceding localized labels. Windows UI Automation exposes a normalized
