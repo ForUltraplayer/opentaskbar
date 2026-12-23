@@ -404,8 +404,9 @@ with a localized label and a value pattern. Its value is synchronized with the
 painted draft, with the same character limit as keyboard entry. A Windows UI
 Automation test verifies the control type, name and value change. Screen-reader
 editing and focus still require live verification. The clock gear and weather
-refresh action also use the native action bridge. Other specialized card controls
-still need accessibility coverage.
+refresh action also use the native action bridge. Task, keyboard, screenshot,
+email and file shelf actions use this bridge as well. Physical screen-reader
+verification remains open.
 Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
 edit mode also require further native accessibility verification and coverage.
 Windows screen-reader behavior requires a live test.
@@ -509,11 +510,12 @@ The maximized clock keeps its calendar grid at most 168 DIPs high and centres
 the heading, weekday labels and grid in the available space. Painting, hit testing
 and accessibility use the same calendar geometry.
 
-The generic, media, system, Keep Awake, email, task, file shelf, keyboard and screenshot action accessibility bridge uses the displayed action's
-localized label and the same action index as pointer and keyboard dispatch.
-Changing the page or action retires its accessibility token. Task completion and
-the active keyboard layout are exposed as checked states. File shelf copy and
-remove actions use the saved reference ID, including after list reordering. System
+The generic, media, system, Keep Awake, email, task, file shelf, keyboard and
+screenshot action accessibility bridge uses the displayed action's localized
+label and the same action model as pointer and keyboard dispatch. Changing the
+page or action retires its accessibility token. Task completion and the active
+keyboard layout are exposed as checked states. File shelf copy and remove actions
+use the saved reference ID, including after list reordering. System
 sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
 values, and Home and End select the minimum and maximum. Horizontal keys follow
 the layout direction. Visible system sliders are mirrored as native trackbars
@@ -526,6 +528,11 @@ range and value change. Screen-reader behavior still requires live verification.
 The media timeline participates in keyboard traversal when its current timeline
 is ready and seeking is supported. Changing the session, source, title or artist
 retires its token so a queued change cannot seek a replacement track.
+
+Weather detail mirrors the hero, forecast, refresh target and metric pills with
+the UI reading direction. The forecast day and icon follow that direction while
+the low and high labels stay on the corresponding sides of the numeric scale.
+The painter and hit testing consume the same layout snapshot.
 
 Settings search highlights both inline and stacked rows. The Group Editor reduces
 its grid column count when the available width cannot fit the minimum tile width
