@@ -537,6 +537,9 @@ Weather detail mirrors the hero, forecast, refresh target and metric pills with
 the UI reading direction. The forecast day and icon follow that direction while
 the low and high labels stay on the corresponding sides of the numeric scale.
 The painter and hit testing consume the same layout snapshot.
+Quick Settings keeps each toggle and its picker adjacent in either reading
+direction. The action order stays stable while the tile bounds, glyphs and
+labels follow the logical start edge.
 
 Settings search highlights both inline and stacked rows. The Group Editor reduces
 its grid column count when the available width cannot fit the minimum tile width

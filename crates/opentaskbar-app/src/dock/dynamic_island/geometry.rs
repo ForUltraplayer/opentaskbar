@@ -3165,13 +3165,9 @@ pub(crate) fn island_system_detail_layout(
             });
         }
         SystemCard::Quick(quick) => {
-            buttons.extend(quick_tile_buttons(
-                l,
-                r,
-                y,
-                opentaskbar_ui::direction::direction(),
-            ));
-            y += 40.0 * 2.0 + 8.0 + 14.0;
+            let tiles = quick_tile_buttons(l, r, y, opentaskbar_ui::direction::direction());
+            y = tiles[5].3 + 14.0;
+            buttons.extend(tiles);
             let mut push_slider = |kind| {
                 system.sliders.push(IslandSliderLayout {
                     kind,
