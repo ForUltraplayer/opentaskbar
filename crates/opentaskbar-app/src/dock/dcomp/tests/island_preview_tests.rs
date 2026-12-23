@@ -117,6 +117,82 @@ fn island_detail_painter_renders_both_layouts_in_both_modes() {
 }
 
 #[test]
+fn weather_refresh_hover_is_painted_at_its_mirrored_hit_target() {
+    use crate::dock::dynamic_island::island_weather_detail_layout_for_direction;
+    use opentaskbar_ui::direction::Direction;
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let spec = detail_fixture();
+    let weather = IslandWeatherDetail {
+        available: true,
+        kind: crate::widgets::WeatherKind::Clear,
+        temp_text: "21°".into(),
+        city_text: "City".into(),
+        condition_text: "Clear".into(),
+        today_range_text: "18° / 24°".into(),
+        feels_like_pill: "21°".into(),
+        humidity_pill: "45%".into(),
+        wind_pill: "8 km/h".into(),
+        forecast_title: "Forecast".into(),
+        forecast: vec![IslandWeatherForecastRow {
+            day: "Mon".into(),
+            kind: crate::widgets::WeatherKind::Clear,
+            low_text: "18°".into(),
+            high_text: "24°".into(),
+            bar_start: 0.2,
+            bar_end: 0.8,
+        }],
+    };
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let layout =
+            island_weather_detail_layout_for_direction(440.0, 34.0, 320.0, 16.0, 1, direction);
+        let button = layout.buttons[0];
+        for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let render = |hovered_button| {
+                let render = IslandDetailRender {
+                    spec: &spec,
+                    layout: &layout,
+                    dpi,
+                    is_dark: true,
+                    hovered_button,
+                    pressed_button: None,
+                    open_full_label: "",
+                    media: None,
+                    prayer: None,
+                    clock: None,
+                    weather: Some(&weather),
+                    stats: None,
+                    quotes: None,
+                    live: None,
+                    pack7: None,
+                };
+                engine
+                    .with_island_detail_paint(&render, |width, height, paint| {
+                        engine.preview_pixels(width, height, paint)
+                    })
+                    .expect("render weather")
+            };
+            let resting = render(None);
+            let hovered = render(Some(0));
+            let panel = layout.panel;
+            let left = ((button.0 - panel.0) * dpi).floor() as u32;
+            let top = ((button.1 - panel.1) * dpi).floor() as u32;
+            let right = ((button.2 - panel.0) * dpi).ceil() as u32;
+            let bottom = ((button.3 - panel.1) * dpi).ceil() as u32;
+            let mut changed = 0;
+            for (x, y, pixel) in hovered.enumerate_pixels() {
+                if pixel != resting.get_pixel(x, y) {
+                    assert!(x + 2 >= left && x < right + 2 && y + 2 >= top && y < bottom + 2);
+                    changed += 1;
+                }
+            }
+            assert!(changed > 0, "refresh hover must be visible");
+        }
+    }
+}
+
+#[test]
 fn clock_keyboard_focus_changes_only_the_focused_cell() {
     use crate::dock::dynamic_island::{
         ClockDetailInputs, DetailInputs, build_detail_model, clock_calendar_day_rect,

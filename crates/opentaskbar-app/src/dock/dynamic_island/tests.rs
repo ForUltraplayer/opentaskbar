@@ -1450,6 +1450,66 @@ fn screen_capture_overlay_detection_matches_snipping_and_topmost_overlays_only()
 }
 
 #[test]
+fn weather_layout_mirrors_controls_and_forecast_columns_without_changing_numeric_scale() {
+    use opentaskbar_ui::direction::Direction;
+
+    for width in [320.0, 440.0, 540.0] {
+        for height in [220.0, 500.0] {
+            for count in 0..=3 {
+                let layout = |direction| {
+                    island_weather_detail_layout_for_direction(
+                        width,
+                        MEDIA_EXPANDED_HEADER_DIPS,
+                        height,
+                        DETAILS_BOTTOM_WITH_DOTS_DIPS,
+                        count,
+                        direction,
+                    )
+                };
+                let ltr = layout(Direction::Ltr);
+                let rtl = layout(Direction::Rtl);
+                let a = ltr.weather.as_ref().expect("LTR weather layout");
+                let b = rtl.weather.as_ref().expect("RTL weather layout");
+                let reflected = |r: DipRect| (width - r.2, r.1, width - r.0, r.3);
+                let close = |a: DipRect, b: DipRect| {
+                    assert!((a.0 - b.0).abs() < 0.001 && (a.2 - b.2).abs() < 0.001);
+                    assert!((a.1 - b.1).abs() < 0.001 && (a.3 - b.3).abs() < 0.001);
+                };
+                for (left, right) in [
+                    (a.hero_icon, b.hero_icon),
+                    (a.hero_temp, b.hero_temp),
+                    (a.city_rect, b.city_rect),
+                    (a.cond_rect, b.cond_rect),
+                    (a.pills_rect, b.pills_rect),
+                    (a.forecast_title, b.forecast_title),
+                    (a.forecast_today_range, b.forecast_today_range),
+                    (ltr.buttons[0], rtl.buttons[0]),
+                ] {
+                    close(reflected(left), right);
+                }
+                assert!((a.divider_x + b.divider_x - width).abs() < 0.001);
+                assert_eq!(a.forecast_rows.len(), count);
+                for (&left, &right) in a.forecast_rows.iter().zip(&b.forecast_rows) {
+                    close(reflected(left), right);
+                    let lc = weather_forecast_columns(left, Direction::Ltr);
+                    let rc = weather_forecast_columns(right, Direction::Rtl);
+                    for (l, r) in [
+                        (lc.day, rc.day),
+                        (lc.icon, rc.icon),
+                        (lc.low, rc.low),
+                        (lc.high, rc.high),
+                    ] {
+                        close(reflected(l), r);
+                        assert!(r.0 >= right.0 - 0.001 && r.2 <= right.2 + 0.001);
+                    }
+                    assert!(rc.track.0 >= right.0 && rc.track.2 <= right.2);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn weather_detail_layout_and_atmospheric_palettes_cover_all_modes() {
     let layout = island_weather_detail_layout(
         FIXED_WIDTH_DIPS,

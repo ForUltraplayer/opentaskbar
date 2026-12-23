@@ -924,6 +924,7 @@ pub struct IslandClockLayout {
 /// Weather-specific sub-rects inside an expanded Dynamic Island detail card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IslandWeatherLayout {
+    pub direction: opentaskbar_ui::direction::Direction,
     pub hero_icon: DipRect,
     pub hero_temp: DipRect,
     pub city_rect: DipRect,
@@ -936,6 +937,45 @@ pub struct IslandWeatherLayout {
     pub forecast_today_range: DipRect,
     pub forecast_sep_y: f32,
     pub forecast_rows: Vec<DipRect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WeatherForecastColumns {
+    pub day: DipRect,
+    pub icon: DipRect,
+    pub low: DipRect,
+    pub high: DipRect,
+    pub track: DipRect,
+}
+
+/// The numeric temperature scale runs left to right in either UI direction.
+pub(crate) fn weather_forecast_columns(
+    row: DipRect,
+    direction: opentaskbar_ui::direction::Direction,
+) -> WeatherForecastColumns {
+    let width = (row.2 - row.0).max(0.0);
+    let scale = (width / 146.0).min(1.0);
+    let day_r = row.0 + 38.0 * scale;
+    let icon_l = day_r + 2.0 * scale;
+    let icon_r = icon_l + 20.0 * scale;
+    let low_l = icon_r + 4.0 * scale;
+    let low_r = low_l + 28.0 * scale;
+    let high_l = (row.2 - 28.0 * scale).max(low_r + 24.0 * scale);
+    let track_l = low_r + 7.0 * scale;
+    let track_r = (high_l - 7.0 * scale).max(track_l + 12.0 * scale);
+    let span = |l, r| {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(direction, row.0, row.2, l, r);
+        (l, row.1, r, row.3)
+    };
+    let track = span(track_l, track_r);
+    let cy = (row.1 + row.3) * 0.5;
+    WeatherForecastColumns {
+        day: span(row.0, day_r),
+        icon: span(icon_l, icon_r),
+        low: span(low_l, low_r),
+        high: span(high_l, row.2),
+        track: (track.0, cy - 2.5, track.2, cy + 2.5),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2610,14 +2650,31 @@ pub fn hit_clock_calendar_day(
 }
 
 /// Dedicated expanded layout for the Dynamic Island Weather card:
-/// left column with hero icon + temperature, city, condition, compact metric pills,
-/// and refresh button; right column with 3-day thermal-bar forecast.
+/// inline-start column with weather details and refresh, and inline-end forecast.
 pub fn island_weather_detail_layout(
     width_dips: f32,
     header_h: f32,
     total_h: f32,
     bottom_inset: f32,
     forecast_count: usize,
+) -> IslandDetailLayout {
+    island_weather_detail_layout_for_direction(
+        width_dips,
+        header_h,
+        total_h,
+        bottom_inset,
+        forecast_count,
+        opentaskbar_ui::direction::direction(),
+    )
+}
+
+pub(crate) fn island_weather_detail_layout_for_direction(
+    width_dips: f32,
+    header_h: f32,
+    total_h: f32,
+    bottom_inset: f32,
+    forecast_count: usize,
+    direction: opentaskbar_ui::direction::Direction,
 ) -> IslandDetailLayout {
     let width = if width_dips.is_finite() {
         width_dips.max(80.0)
@@ -2702,28 +2759,39 @@ pub fn island_weather_detail_layout(
         }
     }
 
+    let mirror = |rect: DipRect| -> DipRect {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(direction, 0.0, width, rect.0, rect.2);
+        (l, rect.1, r, rect.3)
+    };
+    let hero_temp = mirror(hero_temp);
+    let cond_rect = mirror(cond_rect);
     IslandDetailLayout {
         panel,
         title: (0.0, 0.0, 0.0, 0.0),
         headline: hero_temp,
         subtitle: cond_rect,
         rows: Vec::new(),
-        buttons: vec![refresh_btn],
+        buttons: vec![mirror(refresh_btn)],
         media: None,
         clock: None,
         weather: Some(IslandWeatherLayout {
-            hero_icon,
+            direction,
+            hero_icon: mirror(hero_icon),
             hero_temp,
-            city_rect,
+            city_rect: mirror(city_rect),
             cond_rect,
-            pills_rect,
-            divider_x,
+            pills_rect: mirror(pills_rect),
+            divider_x: if direction.is_rtl() {
+                width - divider_x
+            } else {
+                divider_x
+            },
             divider_top,
             divider_bottom,
-            forecast_title,
-            forecast_today_range,
+            forecast_title: mirror(forecast_title),
+            forecast_today_range: mirror(forecast_today_range),
             forecast_sep_y,
-            forecast_rows,
+            forecast_rows: forecast_rows.into_iter().map(mirror).collect(),
         }),
         quote_viewport: None,
         notch_stats: None,

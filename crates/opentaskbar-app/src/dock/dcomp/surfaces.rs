@@ -3642,7 +3642,7 @@ impl DcompEngine {
                 )?;
                 let pill_h = 18.0_f32;
                 let pill_gap = 5.0_f32;
-                let mut px = pills_rc.left;
+                let mut pill_offset = 0.0;
                 let mut py = pills_rc.top;
                 for text in pills {
                     if text.is_empty() {
@@ -3659,17 +3659,20 @@ impl DcompEngine {
                         })
                         .unwrap_or(44.0);
                     let pw = (text_w + 12.0).min(pills_rc.right - pills_rc.left);
-                    if px > pills_rc.left && px + pw > pills_rc.right + 0.5 {
-                        px = pills_rc.left;
+                    if pill_offset > 0.0 && pill_offset + pw > pills_rc.right - pills_rc.left + 0.5 {
+                        pill_offset = 0.0;
                         py += pill_h + 4.0;
                     }
                     if py + pill_h > pills_rc.bottom + 2.0 {
                         break;
                     }
+                    let px = pills_rc.left + opentaskbar_ui::direction::inline_offset(
+                        w_layout.direction, pills_rc.right - pills_rc.left, pw, pill_offset,
+                    );
                     let prc = opentaskbar_design::d2d::d2d_rect(px, py, (px + pw).min(pills_rc.right), py + pill_h);
                     dc.FillRoundedRectangle(&rounded(prc, 6.0), &pill_bg);
                     draw_text(text, &fmt_pill, prc, &s_brush);
-                    px += pw + pill_gap;
+                    pill_offset += pw + pill_gap;
                 }
 
                 // Circular refresh button (`buttons[0]` -> ("weather", "refresh")).
@@ -3752,8 +3755,8 @@ impl DcompEngine {
                     &s_brush,
                 );
                 let sep_y = w_layout.forecast_sep_y - pt;
-                let hdr_l = w_layout.forecast_title.0 - pl;
-                let hdr_r = w_layout.forecast_today_range.2 - pl;
+                let hdr_l = w_layout.forecast_title.0.min(w_layout.forecast_today_range.0) - pl;
+                let hdr_r = w_layout.forecast_title.2.max(w_layout.forecast_today_range.2) - pl;
                 dc.DrawLine(
                     Vector2 { X: hdr_l, Y: sep_y },
                     Vector2 { X: hdr_r, Y: sep_y },
@@ -3768,24 +3771,16 @@ impl DcompEngine {
                 )?;
                 let (bar_c0, bar_c1) = bar_endpoints(weather.kind);
                 for (row, r_rect) in weather.forecast.iter().zip(w_layout.forecast_rows.iter()) {
-                    let rc = local(*r_rect);
-                    let row_w = (rc.right - rc.left).max(60.0);
-                    let day_r = rc.left + 38.0;
-                    let icon_l = day_r + 2.0;
-                    let icon_r = icon_l + 20.0;
-                    let lo_l = icon_r + 4.0;
-                    let lo_r = lo_l + 28.0;
-                    let hi_w = 28.0;
-                    let hi_l = (rc.right - hi_w).max(lo_r + 24.0);
-                    let bar_l = lo_r + 7.0;
-                    let bar_r = (hi_l - 7.0).max(bar_l + 12.0);
-                    let bar_cy = (rc.top + rc.bottom) * 0.5;
-                    let _ = row_w;
+                    let cols = crate::dock::dynamic_island::weather_forecast_columns(*r_rect, w_layout.direction);
+                    let track_rc = local(cols.track);
+                    let bar_l = track_rc.left;
+                    let bar_r = track_rc.right;
+                    let bar_cy = (track_rc.top + track_rc.bottom) * 0.5;
 
                     draw_text(
                         &row.day,
                         &fmt_day,
-                        opentaskbar_design::d2d::d2d_rect(rc.left, rc.top, day_r, rc.bottom),
+                        local(cols.day),
                         &p_brush,
                     );
                     let (fglyph, fcol) = weather_visual(row.kind);
@@ -3793,7 +3788,7 @@ impl DcompEngine {
                         self,
                         dc,
                         fglyph,
-                        opentaskbar_design::d2d::d2d_rect(icon_l, rc.top, icon_r, rc.bottom),
+                        local(cols.icon),
                         14.0,
                         fcol,
                         0.96,
@@ -3801,17 +3796,16 @@ impl DcompEngine {
                     draw_text(
                         &row.low_text,
                         &fmt_lo,
-                        opentaskbar_design::d2d::d2d_rect(lo_l, rc.top, lo_r, rc.bottom),
+                        local(cols.low),
                         &s_brush,
                     );
                     draw_text(
                         &row.high_text,
                         &fmt_hi,
-                        opentaskbar_design::d2d::d2d_rect(hi_l, rc.top, rc.right, rc.bottom),
+                        local(cols.high),
                         &p_brush,
                     );
 
-                    let track_rc = opentaskbar_design::d2d::d2d_rect(bar_l, bar_cy - 2.5, bar_r, bar_cy + 2.5);
                     dc.FillRoundedRectangle(&rounded(track_rc, 2.5), &track_brush);
 
                     let span_w = (bar_r - bar_l).max(1.0);
