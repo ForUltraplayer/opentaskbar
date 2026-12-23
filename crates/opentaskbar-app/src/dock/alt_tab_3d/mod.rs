@@ -1,5 +1,6 @@
 //! Opt-in Alt+Tab. The hook thread owns the keyboard input window. The dock UI
 //! thread owns the overlay, and only a visible session owns GPU resources.
+mod accessible;
 mod cache;
 mod capture;
 mod layout;
@@ -1026,6 +1027,7 @@ struct Session {
     shown_at: Option<Instant>,
     fade_done: bool,
     wheel: HHOOK,
+    accessible: accessible::Selection,
 }
 
 impl Drop for Session {
@@ -1149,6 +1151,7 @@ impl Session {
             shown_at: None,
             fade_done: false,
             wheel: null_mut(),
+            accessible: accessible::Selection::default(),
         };
         // A fast tap can commit straight from the snapshot, before allocating surfaces.
         if let Err(error) = session.timer(10) {
@@ -1266,6 +1269,7 @@ impl Session {
             }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         }
+        self.sync_accessible();
         if trace::enabled() {
             let mut fields = trace::foreground_fields();
             fields.extend(trace::overlay_fields());
@@ -1346,7 +1350,21 @@ impl Session {
         if self.scene.is_some() {
             self.timer(FRAME_MS)?;
         }
+        self.sync_accessible();
         Ok(())
+    }
+
+    fn sync_accessible(&mut self) {
+        let caption = self.scene.as_ref().and_then(Scene::caption_bounds);
+        if self.revealed
+            && let Some(rect) = caption
+            && let Some(window) = self.windows.get(self.selected)
+        {
+            self.accessible
+                .sync(self.hwnd, (window.hwnd, window.pid), &window.title, rect);
+        } else {
+            self.accessible.clear();
+        }
     }
 
     /// The HWND/PID pair of the selected entry, used to keep the same window
@@ -1437,6 +1455,7 @@ impl Session {
             log::warn(format!("Alt+Tab scene refresh: {error}"));
             self.scene = None;
         }
+        self.sync_accessible();
         Ok(false)
     }
 
@@ -1845,9 +1864,13 @@ fn handle(
     } else {
         false
     };
+    if msg == accessible::INVOKE && (!session.revealed || !session.accessible.matches(w)) {
+        return Ok(None);
+    }
     let target = match msg {
         _ if release_ready => Some(session.selected),
         FINISH => (w == FINISH_SELECT).then_some(session.selected),
+        accessible::INVOKE => Some(session.selected),
         WM_LBUTTONUP => session.hit(f32::from(l as i16), f32::from((l >> 16) as i16)),
         // A release may arrive between PeekMessage and dispatch. Let the
         // queued FINISH choose commit vs. cancel before tearing down the session.
@@ -1941,6 +1964,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             NAVIGATE
                 | FINISH
                 | CLOSE_SELECTED
+                | accessible::INVOKE
                 | FRAME_READY
                 | WM_TIMER
                 | WM_CLOSE

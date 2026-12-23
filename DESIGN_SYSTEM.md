@@ -407,8 +407,12 @@ editing and focus still require live verification. The clock gear and weather
 refresh action also use the native action bridge. Task, keyboard, screenshot,
 email and file shelf actions use this bridge as well. Physical screen-reader
 verification remains open.
-Widget flyouts, HUD content, window previews, the Alt+Tab switcher and Dock
-edit mode also require further native accessibility verification and coverage.
+The Alt+Tab switcher exposes the selected caption as a native button. Its
+accessible bounds follow the painted caption, and changing the selection retires
+the previous invocation token. UI Automation verifies the name, button role and
+invocation. Screen-reader announcements, the remaining switcher controls and
+native accessibility on widget flyouts, HUD content, window previews and Dock
+edit mode still require verification and coverage.
 Windows screen-reader behavior requires a live test.
 
 ## 13. High contrast

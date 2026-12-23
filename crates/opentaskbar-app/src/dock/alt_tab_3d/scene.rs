@@ -829,6 +829,7 @@ pub(super) struct Scene {
     title_pill: VisualNode,
     title: VisualNode,
     title_icon: VisualNode,
+    caption_bounds: Option<(i32, i32, i32, i32)>,
     highlight: Option<VisualNode>,
     reflective_bar: Option<ReflectiveBar>,
     radial_state: Option<RadialState>,
@@ -1158,6 +1159,7 @@ impl Scene {
             title_pill,
             title,
             title_icon,
+            caption_bounds: None,
             highlight,
             reflective_bar,
             radial_state,
@@ -1215,6 +1217,10 @@ impl Scene {
                     && pose.contains_close_button(l, x, y)
             })
             .map(|p| p.0)
+    }
+
+    pub fn caption_bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        self.caption_bounds
     }
 
     pub fn hit(&self, count: usize, selected: usize, x: f32, y: f32) -> Option<usize> {
@@ -1321,6 +1327,12 @@ impl Scene {
             self.palette.text_primary,
             0.24,
         )?;
+        self.caption_bounds = Some((
+            pill_left.round() as i32,
+            (caption_y - height * 0.5).round() as i32,
+            pill_w.ceil() as i32,
+            height.ceil() as i32,
+        ));
         self.title_pill.try_set_content(Some(&pill))?;
         self.title_pill.set_transform(
             1.0,
@@ -1391,6 +1403,12 @@ impl Scene {
         );
 
         let title_h = (22.0 * l.dpi).round();
+        self.caption_bounds = Some((
+            (cx - max_text_w * 0.5).round() as i32,
+            (cy + r_inner * 0.28).round() as i32,
+            max_text_w.ceil() as i32,
+            title_h.ceil() as i32,
+        ));
         let hub_subtitle = format!(
             "{}  ·  {} / {}",
             window.title,
