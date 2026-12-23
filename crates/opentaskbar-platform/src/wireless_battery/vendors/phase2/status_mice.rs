@@ -1,10 +1,12 @@
 //! Wireless mice that answer one read-only status request.
 //!
 //! Every ID is matched together with its exact collection, and every reply is checked before a
-//! level is shown. An ID is listed only with a capture or a hardware test of its own. Sharing a
-//! vendor or a collection with a listed device is not enough to send it a request.
+//! level is shown. An ID is listed only with a capture, a hardware test or a vendor driver that
+//! names it and defines both the request and the reply. Sharing a vendor or a collection with a
+//! listed device is not enough to send it a request.
 //! - `1915:0723`, `0727` and `0728` (`FF0A:0001`, 65/65, iface 3): `41 00 81 01`, checksum
-//!   `A1 - sum`. Captured on `0723` and `0728`, documented as tested on `0727`.
+//!   `A1 - sum`. Captured on `0723` and `0728`. The vendor web driver sends it to `0727` and
+//!   reads the level and charging bytes used here.
 //! - `17EF:61AF` and `248A:5B2F` (`FF00:0001`, 33-byte feature `0C`). Captured on both.
 //! - `32C2:0027` (`FF0F:0001`, 32/16): `0E 20`. Captured.
 //! - `391D:1A01` (`FF01:0010`, 65/65, iface 2): `55 30`. Captured.

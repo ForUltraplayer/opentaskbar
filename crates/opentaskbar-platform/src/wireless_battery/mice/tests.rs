@@ -289,7 +289,6 @@ fn split_levels_follow_their_documented_scale() {
 #[test]
 fn documented_direct_ids_keep_their_transport_and_collection() {
     for (id, transport) in [
-        (0x3738_00AE, Transport::Rx),
         (0x3710_3414, Cable),
         (0x373B_11D9, Transport::Rx),
         (0x373B_11E4, Cable),
@@ -302,9 +301,9 @@ fn documented_direct_ids_keep_their_transport_and_collection() {
         assert!(profile(&d).is_none());
     }
 }
-/// IDs known only from a descriptor or from their vendor family. No request may be sent to them,
-/// whatever collection they expose, until their own protocol is documented. Fifteen of them
-/// are split receivers whose level scale is unknown as well.
+/// IDs known only from a descriptor, their vendor family or an incomplete capture. No request may
+/// be sent to them, whatever collection they expose, until their own protocol is documented.
+/// Fifteen of them are split receivers whose level scale is unknown as well.
 const HELD: &[u32] = &[
     0x047D_80D6,
     0x12D1_10D8,
@@ -349,6 +348,7 @@ const HELD: &[u32] = &[
     0x3710_3524,
     0x3710_5502,
     0x3710_7503,
+    0x3738_00AE,
     0x373B_104B,
     0x373B_111A,
     0x373B_11D8,
@@ -365,7 +365,7 @@ const HELD: &[u32] = &[
 ];
 #[test]
 fn ids_without_protocol_evidence_are_never_queried() {
-    assert_eq!(HELD.len(), 56);
+    assert_eq!(HELD.len(), 57);
     for &id in HELD {
         let mut d = split_device(id);
         assert!(entry(&d).is_none() && !reserved(&d), "{id:08X}");

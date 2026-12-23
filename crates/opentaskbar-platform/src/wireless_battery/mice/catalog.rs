@@ -180,7 +180,6 @@ pub(super) const DEVICES: &[(u32, Profile, Transport)] = &[
     (0x3710_5406, C17, Rx),
     (0x3710_5501, C17, Rx),
     (0x3710_5504, C17, Rx),
-    (0x3738_00AE, C17, Rx),
     (0x3738_00B0, C17, Rx),
     (0x373B_100D, Mad, Cable),
     (0x373B_100F, Mad, Rx),

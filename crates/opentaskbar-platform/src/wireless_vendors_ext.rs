@@ -1875,7 +1875,6 @@ pub fn compx_default_model_name(vendor_id: u16, product_id: u16) -> &'static str
         (0x373E, _) => "Lamzu / Pulsar 8K Wireless Mouse",
         (0x3434, _) => "Keychron Wireless Mouse",
         (0x260D, _) => "Dareu Wireless Mouse",
-        (0x3738, 0x00AE) => "ENDORFY Wireless Mouse",
         (0x25A7, _) => "2.4G Wireless Mouse",
         (0x24AE, _) => "Rapoo Wireless Mouse",
         (0x3554, 0xF507) => "Pulsar X2 V2 Wireless",
