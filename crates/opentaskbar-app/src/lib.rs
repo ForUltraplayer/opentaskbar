@@ -705,6 +705,7 @@ pub fn run() {
                         opentaskbar_core::settings::AppGroupEditorArgs::default()
                     });
             ui::settings::run_app_group_editor(editor_args, settings);
+            design::fonts::release_inter_fonts();
             return;
         }
         if args.iter().any(|a| {
@@ -736,6 +737,7 @@ pub fn run() {
                 std::sync::Arc::new(crate::dock::notify_widget_data_ready),
             );
             ui::settings::run_settings_window(settings, startup.unreadable);
+            design::fonts::release_inter_fonts();
             return;
         }
     }
@@ -940,6 +942,9 @@ pub fn run() {
                 "Shared worker pool did not stop within the shutdown budget; detaching.",
             );
         }
+        // The session font table outlives this process; drop the references
+        // this process added now that no window can render text anymore.
+        design::fonts::release_inter_fonts();
         drop(_lock);
         std::process::exit(if panicked { 1 } else { 0 });
     }

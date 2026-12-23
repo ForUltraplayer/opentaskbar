@@ -360,8 +360,51 @@ pub fn apply_settings(settings: &DockSettings) {
     set_font_size(settings.ui_font_size);
 }
 
+/// Font references this process added to the session-wide font table.
+///
+/// `AddFontResourceW` registers a font for the whole session, so the entries
+/// outlive the process unless they are removed. Keeping the paths lets
+/// [`release_inter_fonts`] remove exactly the references this process owns,
+/// once, even after a partial initialization.
+#[cfg(windows)]
+struct FontRegistry {
+    paths: std::sync::Mutex<Vec<std::path::PathBuf>>,
+}
+
+#[cfg(windows)]
+impl FontRegistry {
+    const fn new() -> Self {
+        Self {
+            paths: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn record(&self, path: std::path::PathBuf) {
+        let mut paths = match self.paths.lock() {
+            Ok(paths) => paths,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        paths.push(path);
+    }
+
+    /// Drains the recorded paths; a second call returns nothing.
+    fn take(&self) -> Vec<std::path::PathBuf> {
+        let mut paths = match self.paths.lock() {
+            Ok(paths) => paths,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        std::mem::take(&mut *paths)
+    }
+}
+
+#[cfg(windows)]
+static REGISTERED_FONTS: FontRegistry = FontRegistry::new();
+
 /// Makes the bundled Inter faces available to Win32/DirectWrite text (dock DComp,
 /// flyouts and menus). GPUI registers the same bytes through `load_bundled_fonts`.
+///
+/// Every successful registration is recorded so [`release_inter_fonts`] can
+/// balance it; one face failing to load does not stop the others.
 #[cfg(windows)]
 pub fn ensure_inter_fonts() {
     use std::sync::Once;
@@ -388,15 +431,38 @@ pub fn ensure_inter_fonts() {
                 .encode_utf16()
                 .chain(Some(0))
                 .collect();
-            unsafe {
-                AddFontResourceW(wide.as_ptr());
+            if unsafe { AddFontResourceW(wide.as_ptr()) } > 0 {
+                REGISTERED_FONTS.record(path);
             }
         }
     });
 }
 
+/// Removes the font references this process added to the session font table.
+///
+/// Idempotent. Called on every normal exit path (dock, Settings, app group
+/// editor, updater handoff); a forced termination can still skip it, and the
+/// remaining references then last until sign-out, as before this fix.
+#[cfg(windows)]
+pub fn release_inter_fonts() {
+    use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceW;
+    for path in REGISTERED_FONTS.take() {
+        let wide: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        unsafe {
+            RemoveFontResourceW(wide.as_ptr());
+        }
+    }
+}
+
 #[cfg(not(windows))]
 pub fn ensure_inter_fonts() {}
+
+#[cfg(not(windows))]
+pub fn release_inter_fonts() {}
 
 fn bundled_font_files() -> [(&'static str, &'static [u8]); 4] {
     [
