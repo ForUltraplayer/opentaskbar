@@ -290,7 +290,8 @@ mod tests {
         });
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut forwarded = false;
-        let result = loop {
+        let mut result = None;
+        loop {
             // SAFETY: the test thread owns the window and pumps its messages for UIA.
             unsafe {
                 let mut message = std::mem::MaybeUninit::<MSG>::uninit();
@@ -304,14 +305,23 @@ mod tests {
                     }
                 }
             }
-            if let Ok(result) = receiver.try_recv() {
-                break result;
+            if result.is_none() {
+                match receiver.try_recv() {
+                    Ok(value) => result = Some(value),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => panic!("UI Automation worker exited"),
+                }
+            }
+            if (forwarded && result.is_some()) || result.as_ref().is_some_and(Result::is_err) {
+                break;
             }
             assert!(Instant::now() < deadline, "UI Automation timed out");
             std::thread::sleep(Duration::from_millis(5));
-        };
+        }
         worker.join().expect("UI Automation worker");
-        let (name, kind) = result.expect("UI Automation caption");
+        let (name, kind) = result
+            .expect("UI Automation result")
+            .expect("UI Automation caption");
         assert_eq!(name, "Selected window");
         assert_eq!(kind, UIA_ButtonControlTypeId);
         assert!(forwarded, "UI Automation invocation must reach the overlay");
