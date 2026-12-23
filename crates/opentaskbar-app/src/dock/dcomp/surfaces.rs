@@ -2790,7 +2790,7 @@ impl DcompEngine {
                         art_rc,
                         28.0,
                         pal.text_secondary,
-                        0.85,
+                        if r.system_colors.is_some() { 1.0 } else { 0.85 },
                     )?;
                 }
 
@@ -2833,7 +2833,11 @@ impl DcompEngine {
                         } else {
                             0.90
                         };
-                        (a, (0xff_u8, 0xff_u8, 0xff_u8), 0.98, 16.0)
+                        let (colour, alpha) = r.system_colors.map_or(
+                            ((0xff_u8, 0xff_u8, 0xff_u8), 0.98),
+                            |(_, background)| (background, 1.0),
+                        );
+                        (a, colour, alpha, 16.0)
                     } else {
                         let a = match (pressed, hovered, r.is_dark) {
                             (true, _, true) => 0.24,
@@ -2845,19 +2849,33 @@ impl DcompEngine {
                         };
                         (
                             a,
-                            pal.text_primary,
-                            if hovered || pressed { 1.0 } else { 0.90 },
+                            r.system_colors
+                                .filter(|_| hovered || pressed)
+                                .map_or(pal.text_primary, |(_, background)| background),
+                            if r.system_colors.is_some() || hovered || pressed { 1.0 } else { 0.90 },
                             15.5,
                         )
                     };
                     if fill_alpha > 0.0 {
                         let fill_color = if is_play {
-                            color_rgba(accent.0, accent.1, accent.2, fill_alpha)
+                            color_rgba(accent.0, accent.1, accent.2, if r.system_colors.is_some() { 1.0 } else { fill_alpha })
                         } else {
-                            color_rgba(ink.0, ink.1, ink.2, fill_alpha)
+                            color_rgba(ink.0, ink.1, ink.2, if r.system_colors.is_some() && (hovered || pressed) { 1.0 } else { fill_alpha })
                         };
                         let fill_brush = dc.CreateSolidColorBrush(&fill_color, None)?;
                         dc.FillRoundedRectangle(&rounded(rc, btn_radius), &fill_brush);
+                        if let Some((_, background)) = r.system_colors
+                            && (hovered || pressed)
+                        {
+                            let inset = if pressed { 3.5 } else { 2.0 };
+                            let inner = opentaskbar_design::d2d::d2d_rect(
+                                rc.left + inset, rc.top + inset, rc.right - inset, rc.bottom - inset,
+                            );
+                            let outline = dc.CreateSolidColorBrush(
+                                &color_rgba(background.0, background.1, background.2, 1.0), None,
+                            )?;
+                            dc.DrawRoundedRectangle(&rounded(inner, (btn_radius - inset).max(1.0)), &outline, 1.0, None);
+                        }
                     }
                     // Optically center the play triangle inside its circular button.
                     let glyph_rc = if is_play && !media.playing {
@@ -2900,6 +2918,10 @@ impl DcompEngine {
                 let bar = local(media_layout.progress_bar);
                 let bar_r = ((bar.bottom - bar.top) * 0.5).max(1.5);
                 dc.FillRoundedRectangle(&rounded(bar, bar_r), &track);
+                if r.system_colors.is_some() {
+                    let outline = dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, 1.0), None)?;
+                    dc.DrawRoundedRectangle(&rounded(bar, bar_r), &outline, 1.0, None);
+                }
                 if let Some(progress) = media.progress.filter(|p| p.is_finite()) {
                     use crate::widgets::media_ext::{
                         island_slider_thumb_radius, island_slider_thumb_x,
@@ -2915,7 +2937,7 @@ impl DcompEngine {
                     let fill_w = if ratio > 0.0 { thumb_x } else { 0.0 };
                     if fill_w >= 1.0 {
                         let fill = dc.CreateSolidColorBrush(
-                            &color_rgba(accent.0, accent.1, accent.2, 0.95),
+                            &color_rgba(accent.0, accent.1, accent.2, if r.system_colors.is_some() { 1.0 } else { 0.95 }),
                             None,
                         )?;
                         dc.FillRoundedRectangle(
@@ -2945,6 +2967,19 @@ impl DcompEngine {
                                     radiusY: radius + 3.0,
                                 },
                                 &halo,
+                            );
+                        }
+                        if let Some((_, background)) = r.system_colors {
+                            let ring = dc.CreateSolidColorBrush(
+                                &color_rgba(background.0, background.1, background.2, 1.0), None,
+                            )?;
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: Vector2 { X: thumb_cx, Y: thumb_cy },
+                                    radiusX: radius + 1.5,
+                                    radiusY: radius + 1.5,
+                                },
+                                &ring,
                             );
                         }
                         let core = dc.CreateSolidColorBrush(

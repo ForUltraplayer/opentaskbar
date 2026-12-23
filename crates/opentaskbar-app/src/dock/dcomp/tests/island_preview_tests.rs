@@ -803,6 +803,103 @@ fn prayer_detail_uses_system_ink_for_the_time() {
 }
 
 #[test]
+fn media_detail_uses_inverse_system_colours_for_transport() {
+    use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
+    use crate::widgets::WidgetRuntime;
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("preview engine");
+    let settings = DockSettings::default();
+    let inputs = DetailInputs {
+        settings: &settings,
+        is_dark: true,
+        width_dips: 440.0,
+        height_dips: 246.0,
+        maximized_progress: 0.0,
+        header_height_dips: 34.0,
+        bottom_inset: 16.0,
+        scroll_offset: 0.0,
+        notch_stats: false,
+        allow_open_full: false,
+        copied_clip: None,
+        media_scrub_ratio: None,
+        hovered_media_bar: false,
+        clock: ClockDetailInputs::default(),
+    };
+    let model = build_detail_model(&mut WidgetRuntime::default(), "media", &inputs);
+    let mut spec = model.shown_spec();
+    spec.empty = None;
+    let media = crate::dock::dcomp::IslandMediaDetail {
+        has_media: true,
+        playing: false,
+        position_text: "1:00".into(),
+        duration_text: "3:00".into(),
+        progress: Some(1.0 / 3.0),
+        can_seek: true,
+        hovered: false,
+        cover_pixels: None,
+        cover_path: None,
+        artwork_revision: 0,
+    };
+    let text = (255_u8, 230_u8, 0_u8);
+    let background = (12_u8, 34_u8, 56_u8);
+    let button = model.layout.buttons[1];
+    let panel = model.layout.panel;
+    for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        let render = |hovered, pressed| {
+            let mut render = model.render(
+                &spec,
+                "",
+                dpi,
+                true,
+                Some((text, background)),
+                hovered,
+                pressed,
+            );
+            render.media = Some(&media);
+            engine
+                .with_island_detail_paint(&render, |width, height, paint| {
+                    engine.preview_pixels(width, height, paint)
+                })
+                .expect("render media")
+        };
+        let resting = render(None, None);
+        let hovered = render(Some(1), None);
+        let pressed = render(None, Some(1));
+        let has_colour = |colour: (u8, u8, u8)| {
+            resting.enumerate_pixels().any(|(x, y, pixel)| {
+                let px = x as f32 / dpi + panel.0;
+                let py = y as f32 / dpi + panel.1;
+                px >= button.0
+                    && px < button.2
+                    && py >= button.1
+                    && py < button.3
+                    && pixel.0 == [colour.2, colour.1, colour.0, 255]
+            })
+        };
+        assert!(has_colour(text), "play fill at dpi={dpi}");
+        // The small glyph is antialiased over the opaque fill.
+        assert!(
+            resting.enumerate_pixels().any(|(x, y, pixel)| {
+                let px = x as f32 / dpi + panel.0;
+                let py = y as f32 / dpi + panel.1;
+                px >= button.0
+                    && px < button.2
+                    && py >= button.1
+                    && py < button.3
+                    && pixel[3] > 240
+                    && pixel[2] < 110
+                    && pixel[1] < 120
+                    && pixel[0] < 100
+            }),
+            "play glyph at dpi={dpi}"
+        );
+        assert_ne!(resting, hovered);
+        assert_ne!(hovered, pressed);
+    }
+}
+
+#[test]
 fn primary_island_action_uses_readable_text_on_a_light_accent() {
     use design::tokens::{Rgba, TokenMap, TokenValue};
 

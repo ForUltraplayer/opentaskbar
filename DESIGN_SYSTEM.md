@@ -448,6 +448,8 @@ Windows screen-reader behavior requires a live test.
   outlines distinguish hover and press when only two system colours are available.
   Clock calendar selection uses inverse colours, while today and hovered days
   use outlines. Prayer detail text and progress also use the system foreground.
+  Media transport uses inverse system colours for active controls and outlines
+  the seek thumb against the progress track.
   The capsule's glass host is released while forced colours are active and
   restored from the saved settings when they end. Other native surfaces and live Windows
   contrast themes still require verification.
