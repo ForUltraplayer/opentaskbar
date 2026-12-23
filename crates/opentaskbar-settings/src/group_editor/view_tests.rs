@@ -197,6 +197,68 @@ fn narrow_grid_keyboard_navigation_follows_the_rendered_columns(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+// Debug selectors expose the rendered tile bounds in headless window tests.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn keyboard_navigation_scrolls_catalog_rows_past_group_members(cx: &mut TestAppContext) {
+    let settings = DockSettings::default();
+    let path = temp_settings("grid-scroll", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, false);
+    let many_apps: Vec<_> = (0..32)
+        .map(|index| {
+            app(
+                &format!("App {index:02}"),
+                &format!(r"C:\Apps\app{index:02}.exe"),
+            )
+        })
+        .collect();
+    let catalog = catalog::build_catalog(&many_apps, &settings, None, &[], by_exe, no_pin);
+    cx.update(|_, app| {
+        view.update(app, |view, cx| view.install_catalog(catalog, cx));
+    });
+    cx.simulate_resize(size(px(350.0), px(700.0)));
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            let model = view.model.as_mut().unwrap();
+            for index in 0..5 {
+                assert_eq!(model.toggle_visible(index), Some(true));
+            }
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("tab tab tab");
+    cx.run_until_parked();
+    let viewport = read(cx, &view, |view| view.grid_scroll.bounds());
+    let first = cx.debug_bounds("app-group-catalog-tile-0").unwrap();
+    assert!(first.top() >= viewport.top() && first.bottom() <= viewport.bottom());
+
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("App 31"));
+    let last = cx.debug_bounds("app-group-catalog-tile-31").unwrap();
+    assert!(
+        last.top() >= viewport.top() && last.bottom() <= viewport.bottom(),
+        "focused last tile {last:?} must be inside grid viewport {viewport:?}"
+    );
+
+    // Selecting two more apps creates another member row above the catalog.
+    cx.simulate_keystrokes("space left space");
+    cx.run_until_parked();
+    let selected = cx.debug_bounds("app-group-catalog-tile-30").unwrap();
+    assert!(selected.top() >= viewport.top() && selected.bottom() <= viewport.bottom());
+
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    assert_eq!(focused_visible(cx, &view).as_deref(), Some("App 00"));
+    let first = cx.debug_bounds("app-group-catalog-tile-0").unwrap();
+    assert!(
+        first.top() >= viewport.top() && first.bottom() <= viewport.bottom(),
+        "focused first tile {first:?} must be inside grid viewport {viewport:?}"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[gpui::test]
 fn short_dialog_scrolls_focused_sections_into_view(cx: &mut TestAppContext) {
     let settings = settings_with_media();

@@ -589,6 +589,7 @@ impl EditorView {
             return;
         };
         let was_filtered = model.selected_only();
+        let focused = model.focus_index() == Some(visible_index);
         if model.toggle_visible(visible_index).is_some() {
             if was_filtered && !model.selected_only() {
                 self.search_input.update(cx, |input, cx| {
@@ -598,6 +599,9 @@ impl EditorView {
                 });
             }
             self.error = None;
+            if focused {
+                self.scroll_focused_grid_item();
+            }
             cx.notify();
         }
     }
@@ -630,15 +634,26 @@ impl EditorView {
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
     }
 
+    fn scroll_focused_grid_item(&self) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        if let Some(index) = model.focus_index() {
+            let columns = self.columns.max(1);
+            // The scroll container has a heading, member rows, another heading,
+            // and then catalog rows as its direct children.
+            let member_rows = model.selected_keys().len().div_ceil(columns);
+            self.grid_scroll
+                .scroll_to_item(2 + member_rows + index / columns);
+        }
+    }
+
     fn move_grid_focus(&mut self, direction: NavMove, cx: &mut Context<Self>) {
-        let columns = self.columns.max(1);
         let Some(model) = self.model.as_mut() else {
             return;
         };
-        if model.move_focus(direction)
-            && let Some(index) = model.focus_index()
-        {
-            self.grid_scroll.scroll_to_item(index / columns);
+        if model.move_focus(direction) {
+            self.scroll_focused_grid_item();
         }
         cx.notify();
     }
@@ -735,6 +750,9 @@ impl EditorView {
             && model.focus_index().is_none()
         {
             model.focus_visible(0);
+        }
+        if control == Control::Grid {
+            self.scroll_focused_grid_item();
         }
         if let Some(section) = control.dialog_section() {
             self.dialog_scroll.scroll_to_item(section);
@@ -1110,6 +1128,9 @@ impl EditorView {
         };
         let mut tile = div()
             .id(SharedString::from(tile_id))
+            .when_some(visible_index, |tile, index| {
+                tile.debug_selector(move || format!("app-group-catalog-tile-{index}"))
+            })
             .group(group)
             .relative()
             .flex_1()
@@ -1234,8 +1255,13 @@ impl EditorView {
         let columns = self.columns.max(1);
         let grid_focused = self.handles.grid.is_focused(window);
         let ring = grid_focused && window.shows_focus_visible();
-        let body: AnyElement = match self.model.as_ref() {
-            None => self.render_loading(columns),
+        let rows: Vec<AnyElement> = match self.model.as_ref() {
+            None => vec![
+                div()
+                    .flex_none()
+                    .child(self.render_loading(columns))
+                    .into_any_element(),
+            ],
             Some(model) => {
                 let member_entries: Vec<_> = model
                     .selected_keys()
@@ -1282,62 +1308,47 @@ impl EditorView {
                     ring,
                     cx,
                 );
-                let catalog_body: AnyElement = if catalog_tiles.is_empty() {
+                let heading = |id: &'static str, selector: &'static str, label: String| {
                     div()
-                        .w_full()
-                        .pt(px(24.0))
-                        .pb(px(18.0))
-                        .text_center()
-                        .text_color(rgba(palette.muted))
-                        .child(loc::t(loc::Key::AppGroupEditorNoResults))
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(layout::TILE_GAP))
-                        .children(catalog_tiles)
-                        .into_any_element()
+                        .id(id)
+                        .debug_selector(move || selector.to_owned())
+                        .flex_none()
+                        .px(px(4.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::RowTitle)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba(palette.text))
+                        .child(label)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .id("group-members-section")
-                            .debug_selector(|| "app-group-members".to_owned())
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(4.0))
-                                    .text_size(px(fonts::scaled_role_size(TypeRole::RowTitle)))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgba(palette.text))
-                                    .child(member_heading),
-                            )
-                            .children(member_tiles),
+                let mut rows = vec![
+                    heading("group-members-section", "app-group-members", member_heading)
+                        .into_any_element(),
+                ];
+                rows.extend(member_tiles);
+                rows.push(
+                    heading(
+                        "installed-apps-section",
+                        "app-group-installed-apps",
+                        loc::t(loc::Key::AppGroupEditorAppsLabel).to_owned(),
                     )
-                    .child(
+                    .mt(px(8.0))
+                    .into_any_element(),
+                );
+                if catalog_tiles.is_empty() {
+                    rows.push(
                         div()
-                            .id("installed-apps-section")
-                            .debug_selector(|| "app-group-installed-apps".to_owned())
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(4.0))
-                                    .text_size(px(fonts::scaled_role_size(TypeRole::RowTitle)))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgba(palette.text))
-                                    .child(loc::t(loc::Key::AppGroupEditorAppsLabel)),
-                            )
-                            .child(catalog_body),
-                    )
-                    .into_any_element()
+                            .flex_none()
+                            .w_full()
+                            .pt(px(24.0))
+                            .pb(px(18.0))
+                            .text_center()
+                            .text_color(rgba(palette.muted))
+                            .child(loc::t(loc::Key::AppGroupEditorNoResults))
+                            .into_any_element(),
+                    );
+                } else {
+                    rows.extend(catalog_tiles);
+                }
+                rows
             }
         };
         div()
@@ -1356,9 +1367,12 @@ impl EditorView {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.grid_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(layout::TILE_GAP))
                     .px(px(12.0))
                     .py(px(layout::GRID_PADDING_Y / 2.0))
-                    .child(body),
+                    .children(rows),
             )
             .child(
                 div()
