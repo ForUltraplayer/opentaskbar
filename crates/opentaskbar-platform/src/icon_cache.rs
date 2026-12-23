@@ -2789,18 +2789,32 @@ fn get_class_long_ptr(hwnd: HWND, index: GET_CLASS_LONG_INDEX) -> usize {
     }
 }
 
-/// Extracts an application icon directly from a live top-level HWND via bounded
-/// `SendMessageTimeoutW(WM_GETICON)` and `GetClassLongPtrW(GCLP_HICON / GCLP_HICONSM)`.
-/// Rejects 0-alpha blank icons and normalizes to `size x size`. The returned
-/// [`RawIcon`] shares its pixel buffer with the caller instead of copying it.
-pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<RawIcon> {
-    if hwnd == 0 || size == 0 || size > MAX_DIM {
-        return None;
+/// Decodes every icon a window exposes and keeps the largest one.
+///
+/// `WM_GETICON(ICON_BIG)` is only answered after a window has applied its icon,
+/// so a freshly created window can report null there (or only a 16 px
+/// `ICON_SMALL2`) while its 32 px class icon is already set. Taking the first
+/// decodable source would freeze that low-resolution choice in the dock's icon
+/// cache; collecting all of them lets the caller see the native size and retry
+/// once the window publishes a bigger frame. Stops early as soon as a source
+/// reaches `wanted`, the normal case, so a 256 px `ICON_BIG` costs one decode.
+fn largest_hwnd_icon(handle: HWND, wanted: u32) -> Option<RawIcon> {
+    fn consider(best: &mut Option<RawIcon>, hicon: HICON, wanted: u32) -> bool {
+        if let Some(icon) = hicon_to_bgra(hicon) {
+            let edge = icon.width.max(icon.height);
+            if best.as_ref().is_none_or(|b| edge > b.width.max(b.height)) {
+                *best = Some(icon);
+            }
+        }
+        best.as_ref()
+            .is_some_and(|b| b.width.max(b.height) >= wanted)
     }
-    let handle = hwnd as HWND;
+
+    let mut best: Option<RawIcon> = None;
     // SAFETY: bounded timeout messages & class queries; returned HICONs are owned by the window
     // and must NOT be destroyed by us.
     unsafe {
+        let mut big_icon_seen = false;
         for wparam in [ICON_BIG as usize, ICON_SMALL2 as usize, ICON_SMALL as usize] {
             let mut result: usize = 0;
             let sent = SendMessageTimeoutW(
@@ -2813,25 +2827,59 @@ pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<RawIcon> {
                 &mut result,
             );
             if sent != 0 && result != 0 {
-                let hicon = result as HICON;
-                if let Some(icon) = hicon_to_bgra(hicon).and_then(|r| normalize_to_square(r, size))
-                {
-                    return Some(icon);
+                if wparam == ICON_BIG as usize {
+                    big_icon_seen = true;
+                }
+                if consider(&mut best, result as HICON, wanted) {
+                    break;
                 }
             }
         }
-        for index in [GCLP_HICON, GCLP_HICONSM] {
-            let result = get_class_long_ptr(handle, index);
-            if result != 0 {
-                let hicon = result as HICON;
-                if let Some(icon) = hicon_to_bgra(hicon).and_then(|r| normalize_to_square(r, size))
-                {
-                    return Some(icon);
+        if best.as_ref().is_none_or(|b| b.width.max(b.height) < wanted) {
+            for index in [GCLP_HICON, GCLP_HICONSM] {
+                let result = get_class_long_ptr(handle, index);
+                if result != 0 && consider(&mut best, result as HICON, wanted) {
+                    break;
+                }
+            }
+        }
+        // An absent `ICON_BIG` means the window has not applied its icon yet
+        // (a window that intentionally has only a small icon still answers),
+        // so poll briefly instead of freezing a small frame into the cache.
+        if !big_icon_seen && best.as_ref().is_none_or(|b| b.width.max(b.height) < wanted) {
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                let mut result: usize = 0;
+                let sent = SendMessageTimeoutW(
+                    handle,
+                    WM_GETICON,
+                    ICON_BIG as usize,
+                    0,
+                    SMTO_ABORTIFHUNG,
+                    HWND_ICON_TIMEOUT_MS,
+                    &mut result,
+                );
+                if sent != 0 && result != 0 && consider(&mut best, result as HICON, wanted) {
+                    break;
                 }
             }
         }
     }
-    None
+    best
+}
+
+/// Extracts an application icon directly from a live top-level HWND via bounded
+/// `SendMessageTimeoutW(WM_GETICON)` and `GetClassLongPtrW(GCLP_HICON / GCLP_HICONSM)`.
+/// Rejects 0-alpha blank icons and normalizes to `size x size` without ever
+/// upscaling: a result smaller than `size` is provisional and callers may retry
+/// once the window exposes a larger frame. The returned [`RawIcon`] shares its
+/// pixel buffer with the caller instead of copying it.
+pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<RawIcon> {
+    if hwnd == 0 || size == 0 || size > MAX_DIM {
+        return None;
+    }
+    let icon = largest_hwnd_icon(hwnd as HWND, size)?;
+    normalize_to_square_with_upscale(icon, size, false)
 }
 
 // ============================================================================================

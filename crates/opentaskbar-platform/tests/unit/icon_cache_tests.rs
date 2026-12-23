@@ -996,3 +996,133 @@ fn worker_leases_are_recycled_and_the_idle_pool_is_bounded() {
     );
     pool().idle.clear();
 }
+
+/// Builds a solid 32bpp HICON of `edge x edge` for window-icon tests.
+fn solid_hicon(edge: i32) -> HICON {
+    // SAFETY: creates a DIBSECTION and a mask bitmap, wraps them in an HICON via
+    // `CreateIconIndirect`, and deletes both source bitmaps afterwards.
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: edge,
+                biHeight: -edge,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            },
+            bmiColors: [std::mem::zeroed()],
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color = CreateDIBSection(
+            std::ptr::null_mut(),
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        assert!(!color.is_null());
+        assert!(!bits.is_null());
+        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (edge * edge * 4) as usize);
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[40, 90, 200, 255]);
+        }
+        let mask = CreateBitmap(edge, edge, 1, 1, std::ptr::null());
+        assert!(!mask.is_null());
+        let ii = ICONINFO {
+            fIcon: 1,
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let hicon = CreateIconIndirect(&ii);
+        SysDeleteObject(color);
+        SysDeleteObject(mask);
+        assert!(!hicon.is_null());
+        hicon
+    }
+}
+
+#[test]
+fn hwnd_icon_uses_the_largest_source_and_never_upscales() {
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SendMessageW,
+        UnregisterClassW, WM_SETICON, WNDCLASSW, WS_POPUP,
+    };
+    use windows_sys::w;
+
+    unsafe extern "system" fn probe_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: default handling for the fixture window's own messages.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    let class_icon = solid_hicon(32);
+    let small_icon = solid_hicon(16);
+    let big_icon = solid_hicon(48);
+    let class_name = w!("OpenTaskbarHwndIconProbe");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(probe_wndproc),
+        hIcon: class_icon,
+        lpszClassName: class_name,
+        // SAFETY: WNDCLASSW is plain data; zero is valid for every other field.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: the class name and window procedure are 'static and the window is
+    // hidden, queried, then destroyed below.
+    unsafe {
+        assert_ne!(RegisterClassW(&raw const class), 0);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name,
+            w!("probe"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!hwnd.is_null());
+
+        // Only a 16 px ICON_SMALL2 is published: the 32 px class icon must win
+        // instead of the smaller source being upscaled to the requested 64.
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            ICON_SMALL2 as WPARAM,
+            small_icon as LPARAM,
+        );
+        let icon = extract_hwnd_icon_bgra(hwnd as isize, 64).expect("class icon extracted");
+        assert_eq!((icon.width, icon.height), (32, 32));
+
+        // A window that publishes ICON_BIG later is preferred over the class icon.
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big_icon as LPARAM);
+        let icon = extract_hwnd_icon_bgra(hwnd as isize, 64).expect("big icon extracted");
+        assert_eq!((icon.width, icon.height), (48, 48));
+
+        // Larger sources are still downscaled to the requested size.
+        let icon = extract_hwnd_icon_bgra(hwnd as isize, 32).expect("downscaled icon");
+        assert_eq!((icon.width, icon.height), (32, 32));
+
+        assert_ne!(DestroyWindow(hwnd), 0);
+        assert_ne!(UnregisterClassW(class_name, std::ptr::null_mut()), 0);
+    }
+    // SAFETY: the icons are no longer referenced by any window.
+    unsafe {
+        DestroyIcon(class_icon);
+        DestroyIcon(small_icon);
+        DestroyIcon(big_icon);
+    }
+}
