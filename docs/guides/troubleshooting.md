@@ -31,6 +31,25 @@ If you hit GPU driver glitches, blank windows, or rendering issues, run the foll
 
 If software rendering avoids the issue, include your GPU model, driver version, monitor count, resolution, and DPI scaling when reporting the bug.
 
+## Safe Mode and Diagnostic Packages
+
+Safe Mode starts a read-only troubleshooting session: the native Windows taskbar stays visible, no global input hooks, hotkeys, widgets or Dynamic Island run, and the default theme is used. Settings are never written during the session, so a broken configuration is not made worse.
+
+```powershell
+.\OpenTaskBar.exe --safe-mode
+```
+
+The individual pieces can be disabled separately with `--disable-hooks`, `--disable-widgets` and `--no-hide-taskbar`. A previously hidden taskbar is restored by the normal startup recovery before the dock starts; `--restore` still works afterwards.
+
+To collect data for a bug report, open **Settings ▸ Troubleshooting** and choose which sections to include, create a preview, review the exact file contents, and save the package where you want. The same package can be produced without the UI:
+
+```powershell
+.\OpenTaskBar.exe --export-diagnostics
+.\OpenTaskBar.exe --export-diagnostics D:\tmp\opentaskbar-diagnostics.zip
+```
+
+A package contains system information, an allowlisted settings snapshot, redacted log files, a crash summary and a recovery-journal summary. Secrets, clipboard history, notes, todo data, personal documents, unknown settings keys and personal paths are excluded by design, and redaction is best-effort: **review the package before sharing it**. Nothing is uploaded automatically.
+
 ## Windows SmartScreen or Antivirus Warnings
 
 - Community **MSI**, **portable EXE**, and **portable ZIP** downloads from [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) are currently unsigned and may trigger Windows SmartScreen or antivirus heuristics (historically more common on `x86` builds).

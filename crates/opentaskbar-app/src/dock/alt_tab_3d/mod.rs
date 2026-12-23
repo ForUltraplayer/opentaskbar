@@ -369,6 +369,10 @@ pub(super) fn sync_enabled(settings: &DockSettings) -> Lifetime {
 }
 
 pub(super) fn apply_settings(settings: &DockSettings) {
+    if !crate::runtime_mode::hooks_enabled() {
+        disable();
+        return;
+    }
     STYLE.set(settings.alt_tab_style);
     WINDOW_SCOPE.set(settings.alt_tab_window_scope);
     if !settings.enable_3d_alt_tab {

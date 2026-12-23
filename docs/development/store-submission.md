@@ -104,7 +104,10 @@ the Store build is built around explicit, revocable consent:
   - `SetWindowCompositionAttribute` — comment-level mention only; the
     runtime path uses documented GPUI/DWM backdrop APIs.
   - `RtlGetVersion` — OS version detection via the supported version
-    helper pattern.
+    helper pattern, also used by the read-only diagnostics collector
+    (`crates/opentaskbar-platform/src/diagnostics/collect.rs`) to report the
+    Windows version and build in a support package. Nothing is changed by
+    the call.
 - **Flyout anchoring** (Start/Search/Quick Settings following the dock
   button) is a user-facing setting (`native_flyout_reposition`, default
   on) and is additionally gated by the taskbar-replacement consent

@@ -275,7 +275,9 @@ const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     // Second site: the URI-registration search row is catalogued only on the
     // channel that renders it (unpackaged), matching the preferences toggle.
     ("crates/opentaskbar-app/src/ui/settings_search.rs", 2),
-    ("crates/opentaskbar-platform/src/app_identity.rs", 6),
+    // The diagnostics package reports the install channel through the same
+    // package identity (one deliberate added site).
+    ("crates/opentaskbar-platform/src/app_identity.rs", 7),
     (
         "crates/opentaskbar-platform/src/notification_listener.rs",
         1,
@@ -397,6 +399,7 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/platform/win32.rs",
     "crates/opentaskbar-app/src/ui/settings/window_chrome.rs",
     "crates/opentaskbar-platform/src/core_audio.rs",
+    "crates/opentaskbar-platform/src/diagnostics/collect.rs",
     "crates/opentaskbar-platform/src/explorer_tray.rs",
     "crates/opentaskbar-platform/src/live_tray.rs",
     "crates/opentaskbar-platform/src/live_tray/spy.rs",

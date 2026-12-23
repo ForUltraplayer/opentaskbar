@@ -1246,7 +1246,31 @@ fn prune_invalid_backups(path: &Path) {
 /// the file's length, modification time and content hash short-circuits repeat loads,
 /// and a content hash dedups a rewrite with identical bytes. At most [`MAX_INVALID_BACKUPS`] backups
 /// are kept, so a permanently corrupt file cannot accumulate copies on every load.
+/// Process-wide settings write lock.
+///
+/// Safe Mode runs with in-memory overrides (taskbar replacement off, widgets
+/// off, built-in theme) that must never be written back to the user's file.
+/// Every settings writer checks this flag, including backups of rejected
+/// files, so a stray save from any dock code path fails with
+/// `PermissionDenied` instead of silently persisting the overrides.
+static SETTINGS_WRITES_BLOCKED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Blocks (`true`) or allows (`false`) settings writes for this process.
+pub fn set_settings_writes_blocked(blocked: bool) {
+    SETTINGS_WRITES_BLOCKED.store(blocked, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether settings writes are currently blocked in this process.
+#[must_use]
+pub fn settings_writes_blocked() -> bool {
+    SETTINGS_WRITES_BLOCKED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn backup_invalid_settings(path: &Path) {
+    if settings_writes_blocked() {
+        return;
+    }
     let metadata = fs::metadata(path).ok();
     let len = metadata.as_ref().map_or(0, fs::Metadata::len);
     let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
@@ -1768,6 +1792,12 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
 }
 
 fn write_canonical_settings_to_locked(path: &Path, canonical: &DockSettings) -> io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     let errors = canonical.validate();
     if !errors.is_empty() {
         return Err(io::Error::new(
@@ -1824,6 +1854,12 @@ pub fn save_to(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
 /// Use [`overwrite_rejected_settings`] for the explicit user decision to replace a
 /// rejected file; that path keeps a backup first.
 pub fn save_preserving_unreadable(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     // Check and write under the same lock: an unlocked check-then-write let a
     // concurrent writer swap in an unreadable file between the guard and the
     // write, which the guard then clobbered with the in-memory snapshot.
@@ -1844,6 +1880,12 @@ pub fn save_preserving_unreadable(path: &Path, settings: &DockSettings) -> std::
 /// Replaces a rejected settings file after copying it to a timestamped `*.replaced-*`
 /// backup, for the explicit "discard the broken file and start clean" decision.
 pub fn overwrite_rejected_settings(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     // Backup and replace under the write lock so the copied bytes are exactly
     // the file being superseded, never a concurrent writer's later state.
     let _lock = lock_settings_write(path)?;

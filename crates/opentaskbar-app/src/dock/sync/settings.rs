@@ -94,6 +94,8 @@ fn maximized_monitor_frame(monitor: usize) -> Option<(usize, RECT)> {
 impl DockState {
     fn replace_settings(&mut self, next: DockSettings) {
         let previous_show_desktop_mode = self.settings.show_desktop_mode;
+        let mut next = next;
+        crate::runtime_mode::apply_overrides(&mut next);
         if self.settings != next {
             self.cancel_genie(true);
             self.invalidate_layout();
@@ -319,7 +321,9 @@ impl DockState {
             Ok(Some(merged))
         })?
         .ok_or_else(|| std::io::Error::other("settings update did not produce a snapshot"))?;
-        self.settings = scoped_dock_settings(merged.clone(), &self.monitor, self.is_secondary);
+        let mut reloaded = scoped_dock_settings(merged.clone(), &self.monitor, self.is_secondary);
+        crate::runtime_mode::apply_overrides(&mut reloaded);
+        self.settings = reloaded;
         self.effective.refresh_widget_list(&self.settings);
         // Only a successful write becomes the new baseline: on failure memory and
         // disk still agree on the old baseline, so the next attempt re-merges.

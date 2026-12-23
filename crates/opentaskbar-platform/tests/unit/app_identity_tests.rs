@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn install_channel_prefers_package_identity_then_location() {
+    let exe = Path::new(r"C:\Program Files\OpenTaskbar\OpenTaskBar.exe");
+    let program_files = Path::new(r"C:\Program Files");
+    assert_eq!(
+        detect_install_channel(true, exe, Some(program_files)),
+        InstallChannel::Store
+    );
+    assert_eq!(
+        detect_install_channel(false, exe, Some(program_files)),
+        InstallChannel::Msi
+    );
+    assert_eq!(
+        detect_install_channel(
+            false,
+            Path::new(r"D:\apps\OpenTaskbar.exe"),
+            Some(program_files)
+        ),
+        InstallChannel::Portable
+    );
+    assert_eq!(
+        detect_install_channel(false, exe, None),
+        InstallChannel::Portable
+    );
+}
+
+#[test]
 fn constants_match_the_manifest_contract() {
     assert_eq!(startup_task_id(), "OpenTaskbarStartup");
     assert_eq!(store_update_uri(), STORE_UPDATES_URI);

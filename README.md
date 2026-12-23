@@ -169,6 +169,11 @@ A bottom dock reserves only its visible bar and bottom gap, on every monitor it 
 | *(none)* | Acquire the single-instance lock, repair a pending journal, load settings, run the dock |
 | `--settings` | Open only the Settings window; exit when it closes |
 | `--restore` | Replay the taskbar/flyout recovery journal and exit |
+| `--safe-mode` | Read-only troubleshooting session: no taskbar replacement, no global input hooks, no widgets, default theme; settings are never written |
+| `--disable-hooks` | Start without global input hooks, hotkeys or the 3D Alt+Tab switcher |
+| `--disable-widgets` | Start without widgets or the Dynamic Island |
+| `--no-hide-taskbar` | Keep the native Windows taskbar visible (no replacement, no consent prompt) |
+| `--export-diagnostics[=PATH]` | Write a redacted diagnostic package (default: `diagnostics\` folder) and exit |
 | `--extract-icons` | Icon extractor worker driven over stdin/stdout |
 | `--software-render` | Force software rendering for this launch |
 | `--uninstall-cleanup` | Remove app startup/data artifacts during uninstall |
@@ -186,6 +191,7 @@ Everything lives in `%LOCALAPPDATA%\OpenTaskbar\`:
 | `settings.json` | Preferences, dock geometry, pins, widget IDs, profiles |
 | `widget-data.json` | Quick Notes, recoverable note drafts, Todo tasks and File Drop path references |
 | `log.txt` | Diagnostics; rotated to `log.old.txt` |
+| `diagnostics\` | Default folder for exported diagnostic packages (user-chosen on save) |
 | `Themes\` | Installed theme packs |
 | `secrets\` | DPAPI-protected provider credentials |
 | `rust-cache\icon-cache\` | Extracted icons |

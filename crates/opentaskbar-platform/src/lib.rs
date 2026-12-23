@@ -27,6 +27,7 @@ pub mod connectivity;
 pub mod core_audio;
 pub mod country_city;
 pub mod cursor_auth;
+pub mod diagnostics;
 pub mod explorer_tray;
 pub mod file_dialog;
 pub mod google_auth;

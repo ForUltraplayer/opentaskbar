@@ -9,5 +9,6 @@ pub mod prayer;
 pub mod preferences;
 pub mod search;
 pub mod themes;
+pub mod troubleshooting;
 pub mod weather;
 pub mod widgets;

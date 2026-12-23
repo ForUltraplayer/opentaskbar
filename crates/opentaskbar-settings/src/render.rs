@@ -1094,6 +1094,7 @@ impl SettingsView {
                 detail
             }
             SettingsPage::Preferences => self.render_preferences(&t, cx),
+            SettingsPage::Troubleshooting => self.render_troubleshooting(&t, cx),
             SettingsPage::About => self.render_about(&t),
         };
 
