@@ -595,5 +595,7 @@ images use a solid capsule fill and exclude desktop glass composition.
   idle resources and frame pacing before claiming performance changes.
 - The policy gate checks direct hexadecimal `rgb` and `rgba` literals in Settings
   components and Group Editor code. Theme editing and palette construction remain
-  outside that check. Review new component families against PlainUI before adding
-  an application-specific control.
+  outside that check. It also flags Settings structs that reuse the names of
+  existing PlainUI controls. Application-specific controls can use names that
+  describe their purpose. Review their behavior against PlainUI before adding a
+  new component family, since the name check cannot identify every duplicate.

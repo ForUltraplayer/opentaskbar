@@ -110,14 +110,12 @@ fn check_source_rules(sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
     }
 }
 
-/// Settings controls resolve colours through their theme, and Group Editor text
-/// uses shared typography roles. Palette construction remains outside this check.
+/// Settings controls use theme roles and shared typography. Standard controls
+/// should come from PlainUI; application-specific wrappers keep their own names.
 fn check_settings_design(root: &Path, errors: &mut Vec<String>) {
     let settings = root.join("crates/opentaskbar-settings/src");
     let mut files = Vec::new();
-    for directory in ["components", "group_editor"] {
-        crate::sources::rust_files(&settings.join(directory), &mut files, errors);
-    }
+    crate::sources::rust_files(&settings, &mut files, errors);
     for file in files {
         let source = match fs::read_to_string(&file) {
             Ok(source) => source,
@@ -127,7 +125,17 @@ fn check_settings_design(root: &Path, errors: &mut Vec<String>) {
             }
         };
         for (index, line) in source.lines().enumerate() {
-            if has_literal_ui_color(line) {
+            if let Some(name) = plainui_control_definition(line) {
+                errors.push(format!(
+                    "{}:{}: use PlainUI's `{name}` or name the application-specific control for its purpose",
+                    file.display(),
+                    index + 1
+                ));
+            }
+            if (file.starts_with(settings.join("components"))
+                || file.starts_with(settings.join("group_editor")))
+                && has_literal_ui_color(line)
+            {
                 errors.push(format!(
                     "{}:{}: use a theme role for UI colours",
                     file.display(),
@@ -143,6 +151,44 @@ fn check_settings_design(root: &Path, errors: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// Detect local declarations that shadow the names of existing PlainUI controls.
+/// The rule deliberately leaves aliases, wrappers and domain-specific names alone.
+fn plainui_control_definition(line: &str) -> Option<&str> {
+    const CONTROLS: &[&str] = &[
+        "Accordion",
+        "Alert",
+        "Button",
+        "Checkbox",
+        "Combobox",
+        "Dialog",
+        "DropdownMenu",
+        "EmptyState",
+        "IconButton",
+        "LoadingOverlay",
+        "Popover",
+        "ProgressBar",
+        "ScrollArea",
+        "Select",
+        "Separator",
+        "SettingRow",
+        "Slider",
+        "Switch",
+        "Tabs",
+        "Tooltip",
+    ];
+    let mut declaration = line.trim_start();
+    if let Some(rest) = declaration.strip_prefix("pub(") {
+        declaration = rest.split_once(')')?.1.trim_start();
+    } else if let Some(rest) = declaration.strip_prefix("pub ") {
+        declaration = rest.trim_start();
+    }
+    let name = declaration
+        .strip_prefix("struct ")?
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .next()?;
+    CONTROLS.contains(&name).then_some(name)
 }
 
 fn has_literal_ui_color(line: &str) -> bool {
@@ -754,6 +800,28 @@ mod tests {
         ));
         assert!(!has_literal_type_size(".line_height(px(size))"));
         assert!(!has_literal_type_size("// .font_size(14.0)"));
+    }
+
+    #[test]
+    fn plainui_control_rule_detects_local_standard_controls() {
+        assert_eq!(
+            plainui_control_definition("pub(crate) struct Button<T> {"),
+            Some("Button")
+        );
+        assert_eq!(
+            plainui_control_definition("  struct Slider {"),
+            Some("Slider")
+        );
+        assert_eq!(
+            plainui_control_definition("pub(in crate::pages) struct Tooltip;"),
+            Some("Tooltip")
+        );
+        assert_eq!(plainui_control_definition("struct ButtonColors {"), None);
+        assert_eq!(
+            plainui_control_definition("use plainui::components::Button;"),
+            None
+        );
+        assert_eq!(plainui_control_definition("// struct Button {"), None);
     }
 
     #[test]
