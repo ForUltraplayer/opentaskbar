@@ -267,3 +267,29 @@ fn discovery_cache_invalidation_forces_rediscovery() {
     assert_eq!(resolve(&mut cache, &mut discoveries), 1);
     assert_eq!(discoveries, 2);
 }
+
+#[test]
+fn structure_readiness_requires_start_and_task_content() {
+    assert!(!structure_is_initialized(0));
+    assert!(!structure_is_initialized(START_CONTENT));
+    assert!(!structure_is_initialized(
+        TASK_LIST_CONTENT | TASK_BAND_CONTENT
+    ));
+    assert!(structure_is_initialized(START_CONTENT | TASK_LIST_CONTENT));
+    assert!(structure_is_initialized(START_CONTENT | TASK_BAND_CONTENT));
+    assert!(structure_is_initialized(
+        XAML_START_CONTENT | TASK_BAND_CONTENT
+    ));
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop with a running Explorer taskbar"]
+fn interactive_shell_structure_is_initialized() {
+    let lease = try_acquire().expect("native taskbar");
+    let present = primary_structure(&lease).expect("primary tray");
+    assert!(
+        structure_is_initialized(present),
+        "structure mask: {present}"
+    );
+    assert!(is_shell_initialized());
+}

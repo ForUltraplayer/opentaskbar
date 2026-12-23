@@ -244,6 +244,51 @@ pub(super) fn startup_interval(elapsed: Duration) -> Option<u32> {
     }
 }
 
+/// Longest bounded wait for Explorer's taskbar content before the forwarding
+/// spy is created anyway (fail-open to the previous behavior).
+pub(super) const STARTUP_SHELL_WAIT_MAX: Duration = Duration::from_secs(60);
+const STARTUP_SHELL_WAIT_SLICE: Duration = Duration::from_millis(250);
+
+/// Whether the spy startup keeps waiting for Explorer's taskbar content.
+/// A fake `Shell_TrayWnd` created above Explorer while the taskbar is still
+/// initializing intercepts the shell's own `FindWindow` lookups, and messages
+/// forwarded in that window have no usable target.
+#[must_use]
+pub(super) fn startup_should_wait(
+    elapsed: Duration,
+    shell_initialized: bool,
+    stopped: bool,
+) -> bool {
+    !stopped && !shell_initialized && elapsed < STARTUP_SHELL_WAIT_MAX
+}
+
+/// Bounded, stop-aware wait before creating the spy window. Returns whether
+/// Explorer's taskbar content was observed before the wait ended.
+fn wait_for_shell_content() -> bool {
+    let start = Instant::now();
+    let mut initialized = opentaskbar_shell::native_tray::is_shell_initialized();
+    while startup_should_wait(
+        start.elapsed(),
+        initialized,
+        STOP_REQUESTED.load(Ordering::Acquire),
+    ) {
+        std::thread::sleep(STARTUP_SHELL_WAIT_SLICE);
+        initialized = opentaskbar_shell::native_tray::is_shell_initialized();
+    }
+    opentaskbar_core::log::startup_mark(
+        "TraySpyWait",
+        &[
+            ("shell_initialized", initialized.to_string()),
+            (
+                "explorer_present",
+                opentaskbar_shell::native_tray::find().is_some().to_string(),
+            ),
+            ("waited_ms", start.elapsed().as_millis().to_string()),
+        ],
+    );
+    initialized
+}
+
 fn schedule_startup_check(hwnd: HWND, start: Instant) {
     let Some(delay) = startup_interval(start.elapsed()) else {
         STARTUP.set(None);
@@ -721,7 +766,7 @@ unsafe extern "system" fn spy_wnd_proc(
                 let _ = KillTimer(hwnd, TIMER_REBROADCAST);
             }
             mirror_explorer_rect(hwnd);
-            if taskbar_created != 0 {
+            if taskbar_created != 0 && opentaskbar_shell::native_tray::find().is_some() {
                 // SAFETY: asynchronous broadcast so late-starting tray apps
                 // register their icons through our spy.
                 unsafe {
@@ -799,6 +844,15 @@ pub fn start() -> bool {
 }
 
 fn run_spy_thread() {
+    // Do not publish a fake `Shell_TrayWnd` while Explorer is still building
+    // its taskbar (or between shell instances): early `FindWindow` lookups
+    // would hit this window while there is nothing to relay to. Bounded and
+    // fail-open, and the wait aborts as soon as the dock stops.
+    let shell_initialized = wait_for_shell_content();
+    if STOP_REQUESTED.load(Ordering::Acquire) {
+        SPY_RUNNING.store(false, Ordering::Release);
+        return;
+    }
     let class_name = wide("Shell_TrayWnd");
     // SAFETY: `GetModuleHandleW(null)` returns the current executable's HINSTANCE.
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -872,13 +926,25 @@ fn run_spy_thread() {
 
     // Ask already-running apps to re-register their tray icons through our spy
     // (which forwards every packet to Explorer so Explorer stays in sync).
-    if tc_msg != 0 {
+    // Without a real Explorer tray there is no relay target: broadcasting would
+    // only make apps send registrations into a window that must answer 0.
+    let explorer_present = opentaskbar_shell::native_tray::find().is_some();
+    if tc_msg != 0 && explorer_present {
         // SAFETY: asynchronous broadcast so a hung window cannot block startup.
         unsafe {
             SendNotifyMessageW(HWND_BROADCAST, tc_msg, SELF_BROADCAST_WPARAM, 0);
             let _ = SetTimer(hwnd, TIMER_REBROADCAST, REBROADCAST_DELAY_MS, None);
         }
     }
+    opentaskbar_core::log::startup_mark(
+        "TraySpyStarted",
+        &[
+            ("hwnd", format!("{:#x}", hwnd as usize)),
+            ("shell_initialized", shell_initialized.to_string()),
+            ("explorer_present", explorer_present.to_string()),
+            ("rebroadcast", (tc_msg != 0 && explorer_present).to_string()),
+        ],
+    );
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: standard Win32 message loop for this thread's window.

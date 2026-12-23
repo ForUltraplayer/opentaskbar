@@ -727,3 +727,28 @@ fn a_repeated_modify_with_the_same_hicon_cannot_change_artwork() {
     // An add always starts a new registration, even with a recycled handle.
     assert!(tray_icon_may_have_changed(NIM_ADD, 42, Some(42)));
 }
+
+#[test]
+fn startup_wait_ends_on_readiness_budget_or_stop() {
+    use std::time::Duration;
+
+    // Keep waiting while the shell is still initializing.
+    assert!(spy::startup_should_wait(Duration::ZERO, false, false));
+    // Stop as soon as the taskbar content exists.
+    assert!(!spy::startup_should_wait(Duration::ZERO, true, false));
+    // A dock stop must abort the wait immediately.
+    assert!(!spy::startup_should_wait(Duration::ZERO, false, true));
+    // The budget is bounded and fail-open at the deadline.
+    assert!(spy::startup_should_wait(
+        spy::STARTUP_SHELL_WAIT_MAX
+            .checked_sub(Duration::from_millis(1))
+            .expect("the startup wait budget is non-zero"),
+        false,
+        false
+    ));
+    assert!(!spy::startup_should_wait(
+        spy::STARTUP_SHELL_WAIT_MAX,
+        false,
+        false
+    ));
+}

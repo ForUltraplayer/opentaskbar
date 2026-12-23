@@ -528,6 +528,22 @@ fn reconcile_once_with_generation(
         log::result("Reconcile", reason, false, false, &[]);
         return false;
     }
+    // A `TaskbarCreated` arrives as soon as Explorer creates the taskbar
+    // window, before its content exists. Registering an AppBar against and
+    // hiding that half-built shell repeats the early-replacement race that
+    // `begin_replacement` avoids. Defer to the existing bounded worker; the
+    // native taskbar stays usable in the meantime.
+    if !native_tray::is_shell_initialized() {
+        log::result(
+            "Reconcile",
+            reason,
+            false,
+            false,
+            &[("cause", "shell-initializing".to_owned())],
+        );
+        start_degraded_reconcile_for(reason, token);
+        return false;
+    }
     // Verified state publication (GetState -> SETSTATE -> GetState) replaces the
     // old blind send so a failed Explorer reply cannot silently leave auto-hide off.
     // One send with the *desired* state: never publish `previous` and then flip

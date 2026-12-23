@@ -3234,18 +3234,23 @@ pub fn run(
         // inside `begin_replacement` (journal -> watchdog -> hide) is unchanged;
         // moving the whole call out of the monitor loop just stops it from
         // delaying the remaining monitors' window creation and first paint.
-        if main_created
-            && let Some((hwnd, auto_hide, appbar_px, ptr)) = main_replacement
-            && matches!(
-                opentaskbar_shell::taskbar::begin_replacement(hwnd, auto_hide, appbar_px),
+        if main_created && let Some((hwnd, auto_hide, appbar_px, ptr)) = main_replacement {
+            let replacement =
+                opentaskbar_shell::taskbar::begin_replacement(hwnd, auto_hide, appbar_px);
+            opentaskbar_core::log::startup_mark(
+                "ReplacementBegin",
+                &[("result", format!("{replacement:?}"))],
+            );
+            if matches!(
+                replacement,
                 opentaskbar_shell::taskbar::ReplacementStart::ShellPending
-            )
-        {
-            // SAFETY: The newly created dock owns this allocation on the UI
-            // thread, and no state borrow remains after startup.
-            unsafe {
-                (*ptr).taskbar_start_retries = TASKBAR_START_RETRY_ATTEMPTS;
-            };
+            ) {
+                // SAFETY: The newly created dock owns this allocation on the UI
+                // thread, and no state borrow remains after startup.
+                unsafe {
+                    (*ptr).taskbar_start_retries = TASKBAR_START_RETRY_ATTEMPTS;
+                }
+            }
         }
 
         opentaskbar_core::log::info(format!(

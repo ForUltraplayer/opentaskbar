@@ -766,6 +766,10 @@ pub fn run() {
         // while this background launch waits for Explorer.
         let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG)
             || args.as_slice() == [platform::startup_registration::PROMPT_ARG];
+        opentaskbar_core::log::startup_mark(
+            "ProcessStarted",
+            &[("logon", is_logon_launch.to_string())],
+        );
         let _lock = match acquire_after_logon_readiness(
             is_logon_launch,
             platform::logon_task::should_continue_logon_launch,

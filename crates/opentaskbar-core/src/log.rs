@@ -321,6 +321,27 @@ pub fn elapsed_ms(start: Instant) -> u128 {
     start.elapsed().as_millis()
 }
 
+static STARTUP_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+/// Monotonic milliseconds since this process's first startup mark. The origin
+/// is a process-local `Instant`, so the value never jumps with the wall clock.
+pub fn startup_elapsed_ms() -> u128 {
+    STARTUP_ORIGIN
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+}
+
+/// Emits one structured startup-lifecycle event with a monotonic timestamp.
+/// Call only at real transitions: one line per event, never in a loop.
+pub fn startup_mark(stage: &str, fields: &[(&str, String)]) {
+    let mut all: Vec<(&str, String)> = Vec::with_capacity(fields.len() + 2);
+    all.push(("stage", stage.to_owned()));
+    all.push(("ms", startup_elapsed_ms().to_string()));
+    all.extend(fields.iter().map(|(key, value)| (*key, value.clone())));
+    event("Startup", &all);
+}
+
 /// Builds `EVENT name key=value` fields with the same shape as `ShellTelemetry`.
 #[macro_export]
 macro_rules! shell_event {
