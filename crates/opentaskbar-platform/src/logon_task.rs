@@ -62,6 +62,12 @@ const ERROR_FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
 /// never becomes ready the process exits and the Run key starts it later.
 const EXPLORER_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const EXPLORER_WAIT_ATTEMPTS: u32 = 1_200; // 120 s
+/// Additional bounded wait for the taskbar's core content after the window is
+/// responsive. Explorer creates its taskbar window before it finishes building
+/// the taskbar, and starting the dock's shell interception in that window can
+/// disturb the shell's own startup. Fail-open: after this budget the dock
+/// starts anyway, exactly as before.
+const SHELL_CONTENT_WAIT_ATTEMPTS: u32 = 300; // 30 s
 
 pub(crate) fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -367,10 +373,30 @@ pub fn should_continue_logon_launch() -> bool {
         EXPLORER_WAIT_ATTEMPTS,
         || thread::sleep(EXPLORER_POLL_INTERVAL),
     );
+    log::startup_mark("LogonWaitBasic", &[("ready", ready.to_string())]);
     if !ready {
         log::warn("Logon task launch skipped: Explorer's taskbar did not become ready.");
+        return false;
     }
-    ready
+    // The window exists and answers; its content may still be under
+    // construction. Wait a bounded extra time so the dock does not start
+    // intercepting shell windows mid-initialization. Fail-open: the dock
+    // starting late is worse than starting during a slow shell startup.
+    let initialized = wait_until(
+        opentaskbar_shell::native_tray::is_shell_initialized,
+        SHELL_CONTENT_WAIT_ATTEMPTS,
+        || thread::sleep(EXPLORER_POLL_INTERVAL),
+    );
+    log::startup_mark(
+        "LogonWaitContent",
+        &[("initialized", initialized.to_string())],
+    );
+    if !initialized {
+        log::warn(
+            "Logon task launch: Explorer's taskbar content did not initialize within the bounded wait; continuing.",
+        );
+    }
+    true
 }
 
 #[cfg(test)]

@@ -49,6 +49,9 @@ impl DynamicIslandWindow {
                 } else {
                     // A second finger enters pan mode: cancel any single-finger
                     // press so its visual cannot linger through the gesture.
+                    // Drop the capture the first finger took first, otherwise
+                    // it stays owned until some later click.
+                    self.release_owned_capture();
                     self.handle_capture_changed();
                 }
             }
@@ -82,6 +85,11 @@ impl DynamicIslandWindow {
             && rect_contains(rect, mx, my)
         {
             return Some(IslandButton::Expand);
+        }
+        if let Some(rect) = header.maximize
+            && rect_contains(rect, mx, my)
+        {
+            return Some(IslandButton::Maximize);
         }
         if self.pin_visible()
             && let Some(rect) = header.pin
@@ -154,7 +162,11 @@ impl DynamicIslandWindow {
     pub(crate) fn can_scrub_media(&mut self) -> bool {
         let snap = self.runtime.get().media_snapshot();
         let dur = snap.effective_duration_secs_f64();
-        !snap.title.is_empty() && snap.can_seek && dur.is_finite() && dur > 0.0
+        !snap.title.is_empty()
+            && snap.can_seek
+            && snap.timeline_status.is_ready()
+            && dur.is_finite()
+            && dur > 0.0
     }
 
     /// Click target for the expanded Media card's timeline bar, returning the
@@ -182,7 +194,12 @@ impl DynamicIslandWindow {
     pub(crate) fn seek_media_to_ratio(&mut self, ratio: f32) {
         let snap = self.runtime.get().media_snapshot();
         let dur = snap.effective_duration_secs_f64();
-        if snap.title.is_empty() || !snap.can_seek || !dur.is_finite() || dur <= 0.0 {
+        if snap.title.is_empty()
+            || !snap.can_seek
+            || !snap.timeline_status.is_ready()
+            || !dur.is_finite()
+            || dur <= 0.0
+        {
             return;
         }
         let target_secs = (f64::from(ratio.clamp(0.0, 1.0)) * dur).clamp(0.0, dur);
@@ -422,6 +439,7 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_mouse_move(&mut self, mx_px: f32, my_px: f32) {
+        let had_maximize_focus = std::mem::take(&mut self.maximize_keyboard_focus);
         if !self.tracking_mouse {
             self.tracking_mouse = true;
             let mut tme = TRACKMOUSEEVENT {
@@ -589,7 +607,8 @@ impl DynamicIslandWindow {
             let id = self.page_ids.get(idx)?;
             chip_sub_zone(id, mx - rect.0, (rect.2 - rect.0).max(1.0), rect.3 - rect.1)
         });
-        if next_btn != self.hovered_btn
+        if had_maximize_focus
+            || next_btn != self.hovered_btn
             || next_action != self.hovered_action
             || next_chip != self.hovered_chip
             || next_sub != self.hovered_widget_sub
@@ -704,6 +723,9 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn handle_lbutton_down(&mut self, mx_px: f32, my_px: f32) {
+        if std::mem::take(&mut self.maximize_keyboard_focus) {
+            self.chrome_key.clear();
+        }
         let (mx, my) = self.to_local_dips(mx_px, my_px);
         if let Some(ref mut glass) = self.spatial_glass {
             glass.set_pointer(mx_px, my_px);
@@ -1461,16 +1483,15 @@ impl DynamicIslandWindow {
             return None;
         }
         let clock_layout = self.detail_layout.as_ref()?.clock.as_ref()?;
-        let info = widgets::telemetry::local_clock_info();
+        let (year, month, grid) = self.clock_calendar?;
         let day = hit_clock_calendar_day(
             clock_layout.cal_grid,
-            info.year,
-            info.month,
-            info.first_day_of_week % 7,
+            grid,
+            opentaskbar_ui::direction::direction().is_rtl(),
             mx,
             my,
         )?;
-        Some((info.year, info.month, day))
+        Some((year, month, day))
     }
 
     pub(crate) fn hit_clock_drawer(&self, mx: f32, my: f32) -> Option<ClockDrawerTarget> {
@@ -1571,7 +1592,7 @@ impl DynamicIslandWindow {
         }) else {
             return;
         };
-        if ch.is_control() || self.clock_note_draft.chars().count() >= 120 {
+        if ch.is_control() || self.clock_note_draft.chars().count() >= CLOCK_NOTE_MAX_CHARS {
             return;
         }
         self.clock_note_draft.push(ch);

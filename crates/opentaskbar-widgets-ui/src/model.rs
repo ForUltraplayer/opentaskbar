@@ -1478,6 +1478,7 @@ pub struct IslandTodoDetail {
 /// One horizontal file tile inside the expanded Dynamic Island FileDrop card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IslandFileTile {
+    pub id: u64,
     pub thumbnail: Option<opentaskbar_ui::file_thumbnail::Thumbnail>,
     pub index: usize,
     pub name: String,

@@ -515,7 +515,9 @@ impl SettingsView {
                 row.child(
                     div()
                         .text_color(rgba(t.text_secondary))
-                        .text_size(px(fonts::scaled_size(11.0)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Metadata,
+                        )))
                         .child(loc::t(loc::Key::WidgetUnavailable)),
                 )
             })

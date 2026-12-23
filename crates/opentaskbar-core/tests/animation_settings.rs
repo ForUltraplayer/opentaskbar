@@ -47,6 +47,35 @@ fn out_of_range_values_are_clamped_not_rejected() {
 }
 
 #[test]
+fn loading_clamps_icon_animation_limits_once() {
+    let raw = br#"{"IconAnimations":{"MagnifySize":5000,"PressDepth":-4}}"#;
+    let loaded = opentaskbar_core::settings::parse_settings_json(raw).expect("settings");
+    assert_eq!(
+        loaded.icon_animations.magnify_size,
+        Some(animation_limits::MAGNIFY_SIZE.1)
+    );
+    assert_eq!(loaded.icon_animations.press_depth, 0);
+
+    // The lower bound clamps symmetrically.
+    let below = br#"{"IconAnimations":{"MagnifySize":50}}"#;
+    let loaded = opentaskbar_core::settings::parse_settings_json(below).expect("settings");
+    assert_eq!(
+        loaded.icon_animations.magnify_size,
+        Some(animation_limits::MAGNIFY_SIZE.0)
+    );
+
+    // An absent value stays `None` so the peak keeps following `FisheyeIntensity`
+    // instead of being materialized by the sanitizer.
+    let unset = br#"{"IconAnimations":{"PressDepth":-4}}"#;
+    let loaded = opentaskbar_core::settings::parse_settings_json(unset).expect("settings");
+    assert_eq!(loaded.icon_animations.magnify_size, None);
+    assert_eq!(
+        loaded.icon_animations.magnify_size,
+        IconAnimationSettings::default().magnify_size
+    );
+}
+
+#[test]
 fn changing_effect_keeps_strength_in_its_range() {
     let mut event = EventAnimation::new(IconEffect::Hop, 600, 1);
     event.strength = 55;

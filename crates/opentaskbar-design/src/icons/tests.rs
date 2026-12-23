@@ -4,6 +4,21 @@ use super::{
 };
 
 #[test]
+fn group_editor_icons_keep_their_fluent_and_mdl2_glyphs() {
+    for (icon, glyph) in [
+        (AppIcon::Group, "\u{ECA5}"),
+        (AppIcon::Close, "\u{E711}"),
+        (AppIcon::Search, "\u{E721}"),
+        (AppIcon::Sort, "\u{E8CB}"),
+        (AppIcon::Check, "\u{E73E}"),
+        (AppIcon::Trash2, "\u{E74D}"),
+    ] {
+        assert_eq!(fluent_glyph(icon), glyph);
+        assert_eq!(mdl2_glyph(icon), glyph);
+    }
+}
+
+#[test]
 fn all_fluent_icons_map_to_private_use_codepoints() {
     let all = [
         AppIcon::Search,

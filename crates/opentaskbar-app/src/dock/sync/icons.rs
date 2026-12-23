@@ -241,9 +241,19 @@ impl DockState {
         }
     }
 
+    fn sync_tray_update_subscription(&self) {
+        // Unpinned tray artwork can change continuously. The dock only consumes
+        // these updates when it has pinned background apps.
+        if self.settings.user_pinned_background_apps.is_empty() {
+            crate::platform::live_tray::unsubscribe_updates(self.hwnd);
+        } else {
+            crate::platform::live_tray::subscribe_updates(self.hwnd, WM_APP_ICONS);
+        }
+    }
+
     /// Refresh actual notification-area artwork independently of executable icons.
     pub(crate) fn sync_live_tray_icons(&mut self) -> bool {
-        crate::platform::live_tray::subscribe_updates(self.hwnd, WM_APP_ICONS);
+        self.sync_tray_update_subscription();
         if let Some(rx) = &self.tray_refresh_rx {
             match rx.try_recv() {
                 Ok(active) => {
@@ -370,7 +380,7 @@ impl DockState {
     }
 
     pub(crate) fn request_missing_icons(&mut self) {
-        crate::platform::live_tray::subscribe_updates(self.hwnd, WM_APP_ICONS);
+        self.sync_tray_update_subscription();
         let now = Instant::now();
         let target_px = self.dock_icon_target_px();
         // Left empty on the steady path: tuples are only materialized for keys

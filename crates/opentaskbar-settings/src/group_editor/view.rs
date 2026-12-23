@@ -13,16 +13,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Div, Entity,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
-    MouseButton, ParentElement, Render, RenderImage, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, actions, div, img, point, prelude::FluentBuilder, px,
-    rgba,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, actions, div, img, point, prelude::FluentBuilder, px, rgba,
 };
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{self, AppGroupEditorArgs, AppTheme, DockSettings};
 use opentaskbar_design::fonts;
+use opentaskbar_design::icons::{AppIcon, glyph_for_icon};
+use opentaskbar_design::tokens::{ElevationTokens, TypeRole};
 use plainui::components::text_input::TextInputState;
 use plainui::components::{Button, ButtonVariant};
 use plainui::style::Style;
@@ -41,14 +42,6 @@ actions!(
 const WINDOW_TITLE: &str = "OpenTaskbar app group editor";
 /// Named mutex that keeps the editor single-instance per session.
 const INSTANCE_MUTEX: &str = "Local\\OpenTaskbarAppGroupEditor";
-
-// Fluent icon glyphs.
-const GLYPH_GROUP: &str = "\u{ECA5}";
-const GLYPH_CLOSE: &str = "\u{E711}";
-const GLYPH_SEARCH: &str = "\u{E721}";
-const GLYPH_SORT: &str = "\u{E8CB}";
-const GLYPH_CHECK: &str = "\u{E73E}";
-const GLYPH_DELETE: &str = "\u{E74D}";
 
 /// Opens the editor and runs until it closes. Returns immediately when an
 /// editor is already open (that one is focused) or the edited group is gone.
@@ -140,6 +133,8 @@ pub fn run_app_group_editor(args: AppGroupEditorArgs, snapshot: DockSettings) {
                     settings_path: settings::settings_path(),
                     palette,
                     family,
+                    tile_height: layout::tile_height(fonts::scaled_size(1.0)),
+                    text_scale: fonts::scaled_size(1.0),
                     reduced_motion,
                     dock_reserve_px,
                     target,
@@ -187,6 +182,7 @@ fn input_theme(palette: &Palette, is_dark: bool) -> plainui::theme::Theme {
     colors.muted_foreground = hsla(palette.placeholder);
     colors.selection = hsla((palette.accent & 0xffff_ff00) | 0x55);
     colors.primary = hsla(palette.accent);
+    colors.primary_foreground = hsla(palette.on_accent);
     theme
 }
 
@@ -227,6 +223,8 @@ struct EditorConfig {
     settings_path: std::path::PathBuf,
     palette: Palette,
     family: SharedString,
+    tile_height: f32,
+    text_scale: f32,
     reduced_motion: bool,
     dock_reserve_px: f32,
     target: Option<EditTarget>,
@@ -245,6 +243,20 @@ enum Control {
     Primary,
     ConfirmKeep,
     ConfirmDelete,
+}
+
+impl Control {
+    /// Direct child of the dialog scroll area containing this control.
+    fn dialog_section(self) -> Option<usize> {
+        match self {
+            Self::Close => Some(0),
+            Self::Name => Some(1),
+            Self::Search | Self::Sort => Some(2),
+            Self::Grid => Some(3),
+            Self::Delete | Self::Cancel | Self::Primary => Some(4),
+            Self::ConfirmKeep | Self::ConfirmDelete => None,
+        }
+    }
 }
 
 struct Handles {
@@ -268,7 +280,9 @@ pub(crate) struct EditorView {
     input_direction: plainui::text::text_engine::ParagraphDirection,
     handles: Handles,
     grid_scroll: ScrollHandle,
+    dialog_scroll: ScrollHandle,
     columns: usize,
+    grid_height: f32,
     error: Option<SharedString>,
     confirming_delete: bool,
     saving: bool,
@@ -345,7 +359,9 @@ impl EditorView {
                 confirm_delete: cx.focus_handle(),
             },
             grid_scroll: ScrollHandle::new(),
+            dialog_scroll: ScrollHandle::new(),
             columns: 5,
+            grid_height: 0.0,
             error: None,
             confirming_delete: false,
             saving: false,
@@ -499,6 +515,7 @@ impl EditorView {
 
     fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.name_input.focus_handle(cx);
+        self.dialog_scroll.scroll_to_item(1);
         handle.focus(window, cx);
     }
 
@@ -570,11 +587,45 @@ impl EditorView {
     }
 
     fn toggle_visible(&mut self, visible_index: usize, cx: &mut Context<Self>) {
-        let Some(model) = self.model.as_mut() else {
+        let Some(key) = self
+            .model
+            .as_ref()
+            .and_then(|model| model.visible_entry(visible_index))
+            .map(|entry| entry.key.clone())
+        else {
             return;
         };
+        self.toggle_tile(&key, Some(visible_index), cx);
+    }
+
+    fn toggle_tile(
+        &mut self,
+        key: &str,
+        visible_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(model) = self.model.as_mut() else {
+            return false;
+        };
         let was_filtered = model.selected_only();
-        if model.toggle_visible(visible_index).is_some() {
+        let focused = model
+            .focus_index()
+            .and_then(|index| model.visible_entry(index))
+            .is_some_and(|entry| entry.key == key);
+        let toggled = match visible_index {
+            Some(index)
+                if model
+                    .visible_entry(index)
+                    .is_some_and(|entry| entry.key == key) =>
+            {
+                model.toggle_visible(index)
+            }
+            None if model.selected_keys().iter().any(|selected| selected == key) => {
+                model.toggle_key(key)
+            }
+            _ => None,
+        };
+        if toggled.is_some() {
             if was_filtered && !model.selected_only() {
                 self.search_input.update(cx, |input, cx| {
                     if input.set_value("") {
@@ -583,8 +634,13 @@ impl EditorView {
                 });
             }
             self.error = None;
+            if focused {
+                self.scroll_focused_grid_item();
+            }
             cx.notify();
+            return true;
         }
+        false
     }
 
     fn request_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -615,15 +671,26 @@ impl EditorView {
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
     }
 
+    fn scroll_focused_grid_item(&self) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        if let Some(index) = model.focus_index() {
+            let columns = self.columns.max(1);
+            // The scroll container has a heading, member rows, another heading,
+            // and then catalog rows as its direct children.
+            let member_rows = model.selected_keys().len().div_ceil(columns);
+            self.grid_scroll
+                .scroll_to_item(2 + member_rows + index / columns);
+        }
+    }
+
     fn move_grid_focus(&mut self, direction: NavMove, cx: &mut Context<Self>) {
-        let columns = self.columns.max(1);
         let Some(model) = self.model.as_mut() else {
             return;
         };
-        if model.move_focus(direction)
-            && let Some(index) = model.focus_index()
-        {
-            self.grid_scroll.scroll_to_item(index / columns);
+        if model.move_focus(direction) {
+            self.scroll_focused_grid_item();
         }
         cx.notify();
     }
@@ -721,6 +788,12 @@ impl EditorView {
         {
             model.focus_visible(0);
         }
+        if control == Control::Grid {
+            self.scroll_focused_grid_item();
+        }
+        if let Some(section) = control.dialog_section() {
+            self.dialog_scroll.scroll_to_item(section);
+        }
         self.handle_for(control, cx).focus(window, cx);
         cx.notify();
     }
@@ -808,16 +881,23 @@ impl EditorView {
                 "close",
                 &self.handles.close,
                 true,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.cancel(cx),
             )
-            .style(Style::new().w(36.0).h(36.0).rounded(10.0).px(0.0).py(0.0))
+            .style(
+                Style::new()
+                    .w(36.0)
+                    .h(36.0)
+                    .rounded(layout::CONTROL_RADIUS)
+                    .px(0.0)
+                    .py(0.0),
+            )
             .hover_style(Style::new().bg(hsla(palette.hover).into()))
             .accessible_label(loc::t(loc::Key::Close))
             .tooltip(loc::t(loc::Key::Close))
-            .content(glyph(GLYPH_CLOSE, 15.0, palette.text));
+            .content(glyph(AppIcon::Close, 15.0, palette.text));
         div()
             .flex()
             .items_center()
@@ -825,12 +905,13 @@ impl EditorView {
             .pt(px(20.0))
             .pb(px(18.0))
             .px(px(layout::PAD))
-            .child(glyph(GLYPH_GROUP, 23.0, palette.accent))
+            .child(glyph(AppIcon::Group, 23.0, palette.accent))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(20.7))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::SectionTitle)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::SectionTitle)))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_ellipsis()
                     .child(title),
@@ -858,7 +939,7 @@ impl EditorView {
         let inner = div().relative().size(px(38.0));
         let inner = if slots.is_empty() {
             inner.flex().items_center().justify_center().child(glyph(
-                GLYPH_GROUP,
+                AppIcon::Group,
                 24.0,
                 palette.muted,
             ))
@@ -888,13 +969,10 @@ impl EditorView {
                 gpui::linear_color_stop(hsla(palette.tile_top), 0.0),
                 gpui::linear_color_stop(hsla(palette.tile_bottom), 1.0),
             ))
-            .shadow(vec![BoxShadow {
-                color: hsla(palette.shadow_near),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(vec![crate::components::shadow_layer(
+                hsla(palette.shadow_near),
+                ElevationTokens::PREVIEW,
+            )])
             .tooltip(tooltip(
                 loc::t(loc::Key::AppGroupEditorPreviewLabel),
                 palette,
@@ -906,7 +984,7 @@ impl EditorView {
     fn render_input(
         &self,
         input: &Entity<TextInputState>,
-        leading: Option<&'static str>,
+        leading: Option<AppIcon>,
         window: &Window,
         cx: &App,
     ) -> Div {
@@ -992,17 +1070,17 @@ impl EditorView {
                 "sort",
                 &self.handles.sort,
                 loaded,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.toggle_sort(cx),
             )
             .style(
                 Style::new()
-                    .h(42.0)
+                    .h(layout::input_height(42.0, 10.0, self.config.text_scale))
                     .px(13.0)
                     .py(0.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .bg(hsla(palette.tool_bg).into())
                     .border_width(1.0)
                     .border_color(hsla(palette.line).into()),
@@ -1024,7 +1102,7 @@ impl EditorView {
                     .gap(px(9.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(if loaded { palette.text } else { palette.muted }))
-                    .child(glyph(GLYPH_SORT, 16.0, palette.text))
+                    .child(glyph(AppIcon::Sort, 16.0, palette.text))
                     .child(label),
             );
         div()
@@ -1036,7 +1114,7 @@ impl EditorView {
             .gap(px(10.0))
             .child(div().flex_1().min_w_0().child(self.render_input(
                 &self.search_input,
-                Some(GLYPH_SEARCH),
+                Some(AppIcon::Search),
                 window,
                 cx,
             )))
@@ -1059,8 +1137,8 @@ impl EditorView {
         let selected = entry.selected;
         let key = entry.key.clone();
         let icon = self.icons.get(&key).cloned();
-        let tile_id = format!("{id_prefix}-{key}");
-        let group = SharedString::from(tile_id.clone());
+        let tile_id = SharedString::from(format!("{id_prefix}-{key}"));
+        let group = tile_id.clone();
         let icon_element = {
             let base = div()
                 .relative()
@@ -1072,7 +1150,7 @@ impl EditorView {
                 None => base
                     .rounded(px(9.0))
                     .bg(rgba(palette.hover))
-                    .child(glyph(GLYPH_GROUP, 18.0, palette.muted).size_full()),
+                    .child(glyph(AppIcon::Group, 18.0, palette.muted).size_full()),
             };
             if motion && selectable {
                 base.group_hover(group.clone(), |style| style.top(px(-2.0)))
@@ -1086,20 +1164,23 @@ impl EditorView {
             (0x0000_0000, palette.hover, 0x0000_0000)
         };
         let mut tile = div()
-            .id(SharedString::from(tile_id))
+            .id(tile_id.clone())
+            .when_some(visible_index, |tile, index| {
+                tile.debug_selector(move || format!("app-group-catalog-tile-{index}"))
+            })
             .group(group)
             .relative()
             .flex_1()
             .min_w_0()
-            .h(px(layout::TILE_HEIGHT))
+            .h(px(self.config.tile_height))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.0))
-            .pt(px(12.0))
+            .gap(px(layout::TILE_CONTENT_GAP))
+            .pt(px(layout::TILE_TOP))
             .px(px(3.0))
-            .pb(px(5.0))
-            .rounded(px(10.0))
+            .pb(px(layout::TILE_BOTTOM))
+            .rounded(px(layout::TILE_RADIUS))
             .border_1()
             .border_color(rgba(border))
             .bg(rgba(bg))
@@ -1108,8 +1189,8 @@ impl EditorView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(13.0))
-                    .line_height(px(16.0))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::Control)))
                     .line_clamp(if selectable { 2 } else { 1 })
                     .text_color(rgba(if selectable {
                         palette.text
@@ -1123,8 +1204,8 @@ impl EditorView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(11.5))
-                    .line_height(px(14.0))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
+                    .line_height(px(fonts::scaled_role_line_height(TypeRole::Caption)))
                     .line_clamp(1)
                     .text_color(rgba(palette.muted))
                     .child(loc::t(loc::Key::AppGroupEditorInOtherGroup.arg(owner))),
@@ -1136,17 +1217,7 @@ impl EditorView {
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgba(hover_bg)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(visible_index) = visible_index {
-                        this.toggle_visible(visible_index, cx);
-                    } else {
-                        let Some(model) = this.model.as_mut() else {
-                            return;
-                        };
-                        if model.toggle_key(&toggle_key).is_some() {
-                            this.error = None;
-                            cx.notify();
-                        }
-                    }
+                    this.toggle_tile(&toggle_key, visible_index, cx);
                 }));
             if let Some(visible_index) = visible_index {
                 tile = tile.on_mouse_down(
@@ -1175,9 +1246,9 @@ impl EditorView {
                 .justify_center()
                 .child(glyph(
                     if visible_index.is_none() {
-                        GLYPH_CLOSE
+                        AppIcon::Close
                     } else {
-                        GLYPH_CHECK
+                        AppIcon::Check
                     },
                     11.0,
                     palette.check_fg,
@@ -1196,9 +1267,45 @@ impl EditorView {
             });
         }
         if focused && ring {
-            tile = tile.child(focus_ring(10.0, palette.accent));
+            tile = tile.child(focus_ring(layout::TILE_RADIUS, palette.accent));
         }
-        tile.into_any_element()
+        use plainui::accessibility::{AccessibilityInfo, AccessibleElement, SemanticRole};
+        use plainui::semantic_actions::{ActionError, SemanticAction};
+
+        let mut info = AccessibilityInfo::for_role(SemanticRole::Checkbox);
+        info.name = Some(entry.display_name.into());
+        info.checked = Some(selected);
+        info.disabled = !selectable;
+        info.description = entry
+            .owner_group_name
+            .as_ref()
+            .map(|owner| loc::t(loc::Key::AppGroupEditorInOtherGroup.arg(owner)).into());
+        let entity = cx.entity().downgrade();
+        crate::a11y::IdentifiedAccessibleElement::new(
+            tile_id,
+            AccessibleElement::new(
+                tile.into_any_element(),
+                info,
+                focused.then(|| self.handles.grid.clone()),
+            )
+            .semantic_action(move |action, _, _, app| {
+                if !selectable {
+                    return Err(ActionError::Disabled);
+                }
+                if !matches!(action, SemanticAction::Toggle | SemanticAction::Invoke) {
+                    return Err(ActionError::Unsupported);
+                }
+                let toggled = entity
+                    .update(app, |this, cx| this.toggle_tile(&key, visible_index, cx))
+                    .map_err(|_| ActionError::NotRegistered)?;
+                if toggled {
+                    Ok(())
+                } else {
+                    Err(ActionError::NotRegistered)
+                }
+            }),
+        )
+        .into_any_element()
     }
 
     fn render_grid(
@@ -1211,8 +1318,13 @@ impl EditorView {
         let columns = self.columns.max(1);
         let grid_focused = self.handles.grid.is_focused(window);
         let ring = grid_focused && window.shows_focus_visible();
-        let body: AnyElement = match self.model.as_ref() {
-            None => self.render_loading(columns),
+        let rows: Vec<AnyElement> = match self.model.as_ref() {
+            None => vec![
+                div()
+                    .flex_none()
+                    .child(self.render_loading(columns))
+                    .into_any_element(),
+            ],
             Some(model) => {
                 let member_entries: Vec<_> = model
                     .selected_keys()
@@ -1259,62 +1371,47 @@ impl EditorView {
                     ring,
                     cx,
                 );
-                let catalog_body: AnyElement = if catalog_tiles.is_empty() {
+                let heading = |id: &'static str, selector: &'static str, label: String| {
                     div()
-                        .w_full()
-                        .pt(px(24.0))
-                        .pb(px(18.0))
-                        .text_center()
-                        .text_color(rgba(palette.muted))
-                        .child(loc::t(loc::Key::AppGroupEditorNoResults))
-                        .into_any_element()
-                } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(layout::TILE_GAP))
-                        .children(catalog_tiles)
-                        .into_any_element()
+                        .id(id)
+                        .debug_selector(move || selector.to_owned())
+                        .flex_none()
+                        .px(px(4.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::RowTitle)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba(palette.text))
+                        .child(label)
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .id("group-members-section")
-                            .debug_selector(|| "app-group-members".to_owned())
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(4.0))
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgba(palette.text))
-                                    .child(member_heading),
-                            )
-                            .children(member_tiles),
+                let mut rows = vec![
+                    heading("group-members-section", "app-group-members", member_heading)
+                        .into_any_element(),
+                ];
+                rows.extend(member_tiles);
+                rows.push(
+                    heading(
+                        "installed-apps-section",
+                        "app-group-installed-apps",
+                        loc::t(loc::Key::AppGroupEditorAppsLabel).to_owned(),
                     )
-                    .child(
+                    .mt(px(8.0))
+                    .into_any_element(),
+                );
+                if catalog_tiles.is_empty() {
+                    rows.push(
                         div()
-                            .id("installed-apps-section")
-                            .debug_selector(|| "app-group-installed-apps".to_owned())
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(4.0))
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgba(palette.text))
-                                    .child(loc::t(loc::Key::AppGroupEditorAppsLabel)),
-                            )
-                            .child(catalog_body),
-                    )
-                    .into_any_element()
+                            .flex_none()
+                            .w_full()
+                            .pt(px(24.0))
+                            .pb(px(18.0))
+                            .text_center()
+                            .text_color(rgba(palette.muted))
+                            .child(loc::t(loc::Key::AppGroupEditorNoResults))
+                            .into_any_element(),
+                    );
+                } else {
+                    rows.extend(catalog_tiles);
+                }
+                rows
             }
         };
         div()
@@ -1333,9 +1430,12 @@ impl EditorView {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.grid_scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(layout::TILE_GAP))
                     .px(px(12.0))
                     .py(px(layout::GRID_PADDING_Y / 2.0))
-                    .child(body),
+                    .children(rows),
             )
             .child(
                 div()
@@ -1372,7 +1472,8 @@ impl EditorView {
     ) -> Vec<AnyElement> {
         entries
             .chunks(columns)
-            .map(|row| {
+            .enumerate()
+            .map(|(row_index, row)| {
                 let tiles = (0..columns).map(|column| {
                     row.get(column).map_or_else(
                         || div().flex_1().min_w_0().into_any_element(),
@@ -1392,6 +1493,7 @@ impl EditorView {
                 });
                 let rtl = opentaskbar_core::i18n::direction().is_rtl();
                 div()
+                    .id(SharedString::from(format!("{id_prefix}-row-{row_index}")))
                     .flex()
                     .when(rtl, gpui::Styled::flex_row_reverse)
                     .flex_none()
@@ -1405,6 +1507,7 @@ impl EditorView {
     fn render_loading(&self, columns: usize) -> AnyElement {
         let palette = self.config.palette;
         let motion = !self.config.reduced_motion;
+        let tile_height = self.config.tile_height;
         let skeleton_row = |row: usize| {
             div()
                 .flex()
@@ -1413,7 +1516,7 @@ impl EditorView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(layout::TILE_HEIGHT))
+                        .h(px(tile_height))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1440,7 +1543,7 @@ impl EditorView {
             .gap(px(layout::TILE_GAP))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                     .text_color(rgba(palette.muted))
                     .pb(px(4.0))
                     .child(loc::t(loc::Key::AppGroupEditorLoading)),
@@ -1475,7 +1578,7 @@ impl EditorView {
             }
         };
         let summary = div()
-            .text_size(px(13.2))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
             .text_color(rgba(if selected > 0 {
                 palette.accent
             } else {
@@ -1498,7 +1601,7 @@ impl EditorView {
                 "primary",
                 &self.handles.primary,
                 can_submit,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 Self::submit,
@@ -1509,7 +1612,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .bg(hsla(if can_submit {
                         palette.accent
                     } else {
@@ -1541,7 +1644,7 @@ impl EditorView {
                 "cancel",
                 &self.handles.cancel,
                 true,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.cancel(cx),
@@ -1552,7 +1655,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .border_width(1.0)
                     .border_color(hsla(palette.line).into())
                     .bg(hsla(palette.action_bg).into()),
@@ -1570,16 +1673,23 @@ impl EditorView {
                 "delete",
                 &self.handles.delete,
                 !self.saving,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 Self::request_delete,
             )
-            .style(Style::new().w(36.0).h(36.0).rounded(10.0).px(0.0).py(0.0))
+            .style(
+                Style::new()
+                    .w(36.0)
+                    .h(36.0)
+                    .rounded(layout::CONTROL_RADIUS)
+                    .px(0.0)
+                    .py(0.0),
+            )
             .hover_style(Style::new().bg(hsla(palette.hover).into()))
             .accessible_label(loc::t(loc::Key::AppGroupEditorDelete))
             .tooltip(loc::t(loc::Key::AppGroupEditorDelete))
-            .content(glyph(GLYPH_DELETE, 15.0, palette.danger))
+            .content(glyph(AppIcon::Trash2, 15.0, palette.danger))
         });
         div()
             .flex()
@@ -1611,7 +1721,7 @@ impl EditorView {
                 "confirm-keep",
                 &self.handles.confirm_keep,
                 true,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 Self::close_delete_confirm,
@@ -1622,7 +1732,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .border_width(1.0)
                     .border_color(hsla(palette.line).into())
                     .bg(hsla(palette.action_bg).into()),
@@ -1640,7 +1750,7 @@ impl EditorView {
                 "confirm-delete",
                 &self.handles.confirm_delete,
                 !self.saving,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.confirm_delete(cx),
@@ -1651,7 +1761,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .border_width(1.0)
                     .border_color(hsla(palette.danger).into()),
             )
@@ -1681,7 +1791,7 @@ impl EditorView {
                     .flex_col()
                     .gap(px(18.0))
                     .p(px(22.0))
-                    .rounded(px(14.0))
+                    .rounded(px(crate::components::DIALOG_RADIUS))
                     .border_1()
                     .border_color(rgba(palette.dialog_border))
                     .bg(rgba(palette.surface))
@@ -1690,7 +1800,7 @@ impl EditorView {
                             .flex()
                             .items_start()
                             .gap(px(12.0))
-                            .child(glyph(GLYPH_DELETE, 20.0, palette.danger))
+                            .child(glyph(AppIcon::Trash2, 20.0, palette.danger))
                             .child(
                                 div().flex_1().min_w_0().child(loc::t(
                                     loc::Key::AppGroupEditorDeleteConfirm.arg(&name),
@@ -1806,10 +1916,20 @@ impl EditorView {
         };
         let dialog_width = layout::dialog_width(area_width);
         let max_height = layout::dialog_max_height(area_height, reserve);
-        let grid_height = layout::grid_height(max_height);
-        self.columns = layout::grid_columns(dialog_width);
+        let grid_height =
+            layout::grid_height(max_height - layout::additional_chrome(self.config.text_scale));
+        let columns = layout::grid_columns(dialog_width, self.config.text_scale);
+        let grid_resized = self.columns != columns || self.grid_height != grid_height;
+        self.columns = columns;
+        self.grid_height = grid_height;
         if let Some(model) = self.model.as_mut() {
-            model.set_grid_geometry(self.columns, layout::rows_per_page(grid_height));
+            model.set_grid_geometry(
+                self.columns,
+                layout::rows_per_page(grid_height, self.config.tile_height),
+            );
+        }
+        if grid_resized && self.handles.grid.is_focused(window) {
+            self.scroll_focused_grid_item();
         }
         let header = self.render_header(window, cx);
         let identity = self.render_identity(window, cx);
@@ -1826,6 +1946,27 @@ impl EditorView {
                 .text_color(rgba(palette.error))
                 .child(error)
         });
+        // On short work areas or at large text scales, the minimum grid and
+        // dialog chrome can exceed the viewport. Keep every section reachable.
+        let dialog_content = div()
+            .id("dialog-scroll")
+            .flex()
+            .flex_col()
+            .max_h(px(max_height))
+            .overflow_y_scroll()
+            .track_scroll(&self.dialog_scroll)
+            .child(div().flex_none().child(header))
+            .child(div().flex_none().child(identity))
+            .child(div().flex_none().child(tools))
+            .child(div().id("dialog-grid-section").flex_none().child(grid))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .children(error)
+                    .child(footer),
+            );
         let dialog = div()
             .id("dialog")
             .debug_selector(|| "app-group-dialog".to_owned())
@@ -1839,30 +1980,40 @@ impl EditorView {
             .border_color(rgba(palette.dialog_border))
             .bg(rgba(palette.surface))
             .shadow(vec![
-                BoxShadow {
-                    color: hsla(palette.shadow_far),
-                    offset: point(px(0.0), px(26.0)),
-                    blur_radius: px(80.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: hsla(palette.shadow_near),
-                    offset: point(px(0.0), px(3.0)),
-                    blur_radius: px(12.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
+                crate::components::shadow_layer(
+                    hsla(palette.shadow_far),
+                    ElevationTokens::DIALOG_LIFT,
+                ),
+                crate::components::shadow_layer(
+                    hsla(palette.shadow_near),
+                    ElevationTokens::DIALOG_CONTACT,
+                ),
             ])
             .overflow_hidden()
             // Clicks inside the dialog never reach the cancelling scrim.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(identity)
-            .child(tools)
-            .child(grid)
-            .children(error)
-            .child(footer)
+            .child(dialog_content)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .when(!opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                        d.right(px(1.0))
+                    })
+                    .when(opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                        d.left(px(1.0))
+                    })
+                    .child(
+                        plainui::components::Scrollbar::vertical(
+                            SharedString::from("dialog-scrollbar"),
+                            self.dialog_scroll.clone(),
+                        )
+                        .visibility(plainui::components::ScrollbarVisibility::Auto)
+                        .thickness(px(6.0))
+                        .thumb_color(hsla(palette.scrollbar)),
+                    ),
+            )
             .children(confirm);
         let dialog: AnyElement = if self.config.reduced_motion {
             dialog.into_any_element()
@@ -1882,8 +2033,8 @@ impl EditorView {
             .size_full()
             .relative()
             .font_family(self.config.family.clone())
-            .text_size(px(14.0))
-            .line_height(px(19.6))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Body)))
+            .line_height(px(fonts::scaled_role_line_height(TypeRole::Body)))
             .text_color(rgba(palette.text))
             .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
                 this.cycle_focus(true, window, cx);
@@ -1919,20 +2070,24 @@ impl EditorView {
 
 fn input_style(palette: &Palette, height: f32, padding_y: f32) -> plainui::style::Style {
     plainui::style::Style::new()
-        .h(height)
+        .h(layout::input_height(
+            height,
+            padding_y,
+            fonts::scaled_size(1.0),
+        ))
         .px(13.0)
         .py(padding_y)
-        .rounded(10.0)
-        .font_size(14.0)
+        .rounded(layout::CONTROL_RADIUS)
+        .font_size(fonts::scaled_role_size(TypeRole::Body))
         .bg(hsla(palette.field).into())
         .border_width(1.0)
         .border_color(hsla(palette.line).into())
         .text_color(hsla(palette.text).into())
 }
 
-fn glyph(code: &'static str, size: f32, color: u32) -> Div {
+fn glyph(icon: AppIcon, size: f32, color: u32) -> Div {
     // The editor uses a compact line box for glyphs inside its fixed-size tiles.
-    crate::components::icon_glyph(code, size, color)
+    crate::components::icon_glyph(glyph_for_icon(icon), size, color)
         .line_height(px(size))
         .flex_none()
 }
@@ -1973,7 +2128,7 @@ impl Render for TooltipView {
             .border_color(rgba(palette.dialog_border))
             .bg(rgba(palette.footer))
             .text_color(rgba(palette.text))
-            .text_size(px(12.0))
+            .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
             .child(self.text.clone())
     }
 }

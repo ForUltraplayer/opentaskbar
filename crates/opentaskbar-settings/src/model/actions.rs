@@ -864,6 +864,7 @@ impl SettingsView {
                     opentaskbar_design::d2d::release_thread_resources();
                     opentaskbar_design::spatial_glass::release_thread_resources();
                     opentaskbar_design::spatial_glass::release_shared_resources();
+                    opentaskbar_design::fonts::release_inter_fonts();
                     // Release this process's lock so the updater can replace the executable.
                     std::process::exit(0);
                 }

@@ -2127,6 +2127,9 @@ impl DockState {
     }
 
     fn refresh_widgets_inner(&mut self, poll: bool) -> bool {
+        if !crate::runtime_mode::widgets_enabled() {
+            return false;
+        }
         if dynamic_island::is_modal_flyout_active() {
             return false;
         }

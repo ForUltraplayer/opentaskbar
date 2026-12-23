@@ -18,16 +18,22 @@
 //! those primitives confined to this file.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use opentaskbar_shell::native_tray;
-use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, WAIT_TIMEOUT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM,
@@ -40,27 +46,51 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    LiveTrayIcon, LiveTrayKey, LiveTrayStore, MAX_LIVE_TRAY_ICONS, NIM_DELETE, ParsedTrayEvent,
-    SHELL_TRAY_MIN_BYTES, TrayValidationCandidate, parse_shell_tray_data, process_image_path,
-    tray_icon_may_have_changed, validated_visible_icons,
+    LiveTrayIcon, LiveTrayStore, NIM_DELETE, SHELL_TRAY_MIN_BYTES, TrayValidationCandidate,
+    parse_shell_tray_data, process_image_path, process_image_path_from_handle,
+    validated_visible_icons,
 };
 use crate::win32_helpers::wide;
 
 thread_local! {
-    /// Last successfully decoded `HICON` per tray identity, so a repeated
-    /// `NIM_MODIFY` neither decodes the same artwork again nor churns the
-    /// dock surface that already shows it.
-    static LAST_DECODED_HANDLES: RefCell<HashMap<LiveTrayKey, usize>> =
-        RefCell::new(HashMap::new());
+    /// The latest sender often submits animated icons at frame cadence.
+    static LAST_PROCESS_IMAGE: RefCell<Option<(u32, OwnedHandle, String)>> =
+        const { RefCell::new(None) };
 }
 
-fn tray_event_identity(event: &ParsedTrayEvent) -> LiveTrayKey {
-    event
-        .guid
-        .as_ref()
-        .map_or(LiveTrayKey::HwndUid(event.hwnd, event.uid), |guid| {
-            LiveTrayKey::Guid(guid.clone())
-        })
+fn tray_process_image_path(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    LAST_PROCESS_IMAGE.with(|cached| {
+        let mut cached = cached.borrow_mut();
+        if let Some((owner, handle, path)) = cached.as_ref()
+            && *owner == pid
+            // SAFETY: the owned handle remains open during the nonblocking wait.
+            && unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_TIMEOUT
+        {
+            return path.clone();
+        }
+        *cached = None;
+        // SAFETY: the returned handle is owned on success and only grants query and wait access.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZATION_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            return process_image_path(pid);
+        }
+        // SAFETY: OpenProcess returned a new handle whose ownership is transferred here.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let path = process_image_path_from_handle(handle.as_raw_handle());
+        if !path.is_empty() {
+            *cached = Some((pid, handle, path.clone()));
+        }
+        path
+    })
 }
 
 #[path = "cache.rs"]
@@ -69,6 +99,16 @@ pub use cache::recovered_callback;
 
 /// `COPYDATASTRUCT.dwData` value for `Shell_NotifyIconW` packets.
 const COPYDATA_TRAY_NOTIFY: usize = 1;
+
+/// Upper bound for a `SHELLTRAYDATA` payload. The largest documented
+/// `NOTIFYICONDATAW` (Vista+, 64-bit) is under 1 KiB; 4 KiB leaves room for
+/// layout growth while keeping a hostile sender from driving large parse work.
+const SHELL_TRAY_MAX_BYTES: u32 = 4 * 1024;
+
+/// Whether `size` can describe a real `SHELLTRAYDATA` notification packet.
+fn shell_tray_payload_size_supported(size: u32) -> bool {
+    (SHELL_TRAY_MIN_BYTES as u32..=SHELL_TRAY_MAX_BYTES).contains(&size)
+}
 
 /// Matches `opentaskbar_shell::taskbar::broadcast_wparam("self")`.
 const SELF_BROADCAST_WPARAM: usize = 1;
@@ -232,6 +272,51 @@ pub(super) fn startup_interval(elapsed: Duration) -> Option<u32> {
         30..120 => Some(2_000),
         _ => None,
     }
+}
+
+/// Longest bounded wait for Explorer's taskbar content before the forwarding
+/// spy is created anyway (fail-open to the previous behavior).
+pub(super) const STARTUP_SHELL_WAIT_MAX: Duration = Duration::from_secs(60);
+const STARTUP_SHELL_WAIT_SLICE: Duration = Duration::from_millis(250);
+
+/// Whether the spy startup keeps waiting for Explorer's taskbar content.
+/// A fake `Shell_TrayWnd` created above Explorer while the taskbar is still
+/// initializing intercepts the shell's own `FindWindow` lookups, and messages
+/// forwarded in that window have no usable target.
+#[must_use]
+pub(super) fn startup_should_wait(
+    elapsed: Duration,
+    shell_initialized: bool,
+    stopped: bool,
+) -> bool {
+    !stopped && !shell_initialized && elapsed < STARTUP_SHELL_WAIT_MAX
+}
+
+/// Bounded, stop-aware wait before creating the spy window. Returns whether
+/// Explorer's taskbar content was observed before the wait ended.
+fn wait_for_shell_content() -> bool {
+    let start = Instant::now();
+    let mut initialized = opentaskbar_shell::native_tray::is_shell_initialized();
+    while startup_should_wait(
+        start.elapsed(),
+        initialized,
+        STOP_REQUESTED.load(Ordering::Acquire),
+    ) {
+        std::thread::sleep(STARTUP_SHELL_WAIT_SLICE);
+        initialized = opentaskbar_shell::native_tray::is_shell_initialized();
+    }
+    opentaskbar_core::log::startup_mark(
+        "TraySpyWait",
+        &[
+            ("shell_initialized", initialized.to_string()),
+            (
+                "explorer_present",
+                opentaskbar_shell::native_tray::find().is_some().to_string(),
+            ),
+            ("waited_ms", start.elapsed().as_millis().to_string()),
+        ],
+    );
+    initialized
 }
 
 fn schedule_startup_check(hwnd: HWND, start: Instant) {
@@ -538,11 +623,9 @@ unsafe extern "system" fn spy_wnd_proc(
             let cds = unsafe { &*(lparam as *const CopyDataStruct) };
             // Cap WM_COPYDATA payload before forming a slice (max valid
             // SHELLTRAYDATA layout is < 1 KiB; avoids UB on x86 and huge reads).
-            const MAX_SHELL_TRAY_BYTES: u32 = 4096;
             if cds.tag == COPYDATA_TRAY_NOTIFY
                 && !cds.payload.is_null()
-                && cds.size >= SHELL_TRAY_MIN_BYTES as u32
-                && cds.size <= MAX_SHELL_TRAY_BYTES
+                && shell_tray_payload_size_supported(cds.size)
             {
                 // SAFETY: `payload` holds `size` readable bytes for `WM_COPYDATA`.
                 let bytes = unsafe {
@@ -557,12 +640,16 @@ unsafe extern "system" fn spy_wnd_proc(
                     // Skip our own hosted pinned-tray mirror icons so we never
                     // list OpenTaskbar's own duplicate icons.
                     if pid != std::process::id() && (pid != 0 || event.guid.is_some()) {
-                        let exe_path = process_image_path(pid);
-                        let identity = tray_event_identity(&event);
+                        let exe_path = tray_process_image_path(pid);
                         if event.message == NIM_DELETE {
-                            // A later registration may reuse the handle number.
-                            LAST_DECODED_HANDLES.with(|slot| {
-                                slot.borrow_mut().remove(&identity);
+                            LAST_PROCESS_IMAGE.with(|cached| {
+                                if cached
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|(owner, _, _)| *owner == pid)
+                                {
+                                    *cached.borrow_mut() = None;
+                                }
                             });
                         }
                         // The sender is still inside Shell_NotifyIcon. Read the icon
@@ -575,25 +662,9 @@ unsafe extern "system" fn spy_wnd_proc(
                                     pixels: std::sync::Arc::from([0; 4]),
                                 })
                             } else {
-                                let repeated = LAST_DECODED_HANDLES.with(|slot| {
-                                    let last = slot.borrow().get(&identity).copied();
-                                    !tray_icon_may_have_changed(event.message, handle, last)
-                                });
-                                if repeated {
-                                    // Same handle as the last decode: the artwork
-                                    // cannot have changed, so skip the GDI decode
-                                    // and the surface update that would follow.
-                                    return None;
-                                }
-                                let image = crate::icon_cache::tray_hicon_to_bgra(handle as _)?;
-                                LAST_DECODED_HANDLES.with(|slot| {
-                                    let mut handles = slot.borrow_mut();
-                                    if handles.len() >= MAX_LIVE_TRAY_ICONS {
-                                        handles.clear();
-                                    }
-                                    handles.insert(identity, handle);
-                                });
-                                Some(image)
+                                // A handle can be reused or its contents can change.
+                                // Compare owned pixels after decoding while it is valid.
+                                crate::icon_cache::tray_hicon_to_bgra(handle as _)
                             }
                         });
                         observed_event = Some((event, pid, exe_path));
@@ -629,11 +700,13 @@ unsafe extern "system" fn spy_wnd_proc(
                     if result == 0 {
                         return 0;
                     }
-                    store()
+                    let changed = store()
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .apply(event, pid, exe_path);
-                    notify_updates();
+                    if changed {
+                        notify_updates();
+                    }
                 }
                 return result as LRESULT;
             }
@@ -713,7 +786,7 @@ unsafe extern "system" fn spy_wnd_proc(
                 let _ = KillTimer(hwnd, TIMER_REBROADCAST);
             }
             mirror_explorer_rect(hwnd);
-            if taskbar_created != 0 {
+            if taskbar_created != 0 && opentaskbar_shell::native_tray::find().is_some() {
                 // SAFETY: asynchronous broadcast so late-starting tray apps
                 // register their icons through our spy.
                 unsafe {
@@ -791,6 +864,15 @@ pub fn start() -> bool {
 }
 
 fn run_spy_thread() {
+    // Do not publish a fake `Shell_TrayWnd` while Explorer is still building
+    // its taskbar (or between shell instances): early `FindWindow` lookups
+    // would hit this window while there is nothing to relay to. Bounded and
+    // fail-open, and the wait aborts as soon as the dock stops.
+    let shell_initialized = wait_for_shell_content();
+    if STOP_REQUESTED.load(Ordering::Acquire) {
+        SPY_RUNNING.store(false, Ordering::Release);
+        return;
+    }
     let class_name = wide("Shell_TrayWnd");
     // SAFETY: `GetModuleHandleW(null)` returns the current executable's HINSTANCE.
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -864,13 +946,25 @@ fn run_spy_thread() {
 
     // Ask already-running apps to re-register their tray icons through our spy
     // (which forwards every packet to Explorer so Explorer stays in sync).
-    if tc_msg != 0 {
+    // Without a real Explorer tray there is no relay target: broadcasting would
+    // only make apps send registrations into a window that must answer 0.
+    let explorer_present = opentaskbar_shell::native_tray::find().is_some();
+    if tc_msg != 0 && explorer_present {
         // SAFETY: asynchronous broadcast so a hung window cannot block startup.
         unsafe {
             SendNotifyMessageW(HWND_BROADCAST, tc_msg, SELF_BROADCAST_WPARAM, 0);
             let _ = SetTimer(hwnd, TIMER_REBROADCAST, REBROADCAST_DELAY_MS, None);
         }
     }
+    opentaskbar_core::log::startup_mark(
+        "TraySpyStarted",
+        &[
+            ("hwnd", format!("{:#x}", hwnd as usize)),
+            ("shell_initialized", shell_initialized.to_string()),
+            ("explorer_present", explorer_present.to_string()),
+            ("rebroadcast", (tc_msg != 0 && explorer_present).to_string()),
+        ],
+    );
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     // SAFETY: standard Win32 message loop for this thread's window.
@@ -944,3 +1038,7 @@ pub fn cached_snapshot() -> Vec<LiveTrayIcon> {
         .unwrap_or_else(PoisonError::into_inner)
         .visible_icons()
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/live_tray_spy_tests.rs"]
+mod tests;

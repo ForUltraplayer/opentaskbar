@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{
     self, AppTheme, AutoHideMode, DockContentAlignment, DockEdge, DockHeightMode, DockSettings,
-    DockWidthMode, IconAnimationSettings, IconEffect, MiddleClickAction, StartButtonAction,
-    StartButtonPlacement, SurfaceBackground,
+    DockWidthMode, IconAnimationSettings, IconEffect, MiddleClickAction, ShowDesktopMode,
+    StartButtonAction, StartButtonPlacement, SurfaceBackground,
 };
 use opentaskbar_shell::flyout_reposition::FlyoutKind;
 use opentaskbar_shell::tracker::{self, RunningWindow, WindowSnapshot};

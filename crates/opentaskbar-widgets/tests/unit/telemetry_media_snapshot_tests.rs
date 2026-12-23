@@ -18,6 +18,7 @@ fn artwork_revision_bumps_only_on_real_change() {
 
 #[test]
 fn clearing_media_invalidates_in_flight_publication() {
+    let _guard = source_cover_test_guard();
     let cache = Mutex::new(MediaSessionSnapshot {
         in_flight: true,
         cover_pixels: Some(Arc::new((1, 1, vec![0; 4]))),
@@ -92,6 +93,7 @@ fn previewing_a_listed_source_shows_its_track_at_once_and_drops_the_old_artwork(
 
 #[test]
 fn previewing_a_source_restores_its_cached_cover() {
+    let _guard = source_cover_test_guard();
     let cover: SmtcCoverPixels = Arc::new((2, 2, vec![7; 16]));
     remember_source_cover(
         SourceCoverKey::new("PreviewCover.exe", "Cached song", "Band"),

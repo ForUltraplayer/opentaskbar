@@ -40,7 +40,7 @@ used as decoration instead of meaning.
 | Core closed-form spring motion engine (`MotionChannel`, `MotionPreset`, `Curve`) | `crates/opentaskbar-ui/src/motion.rs` |
 | Shared FPS / refresh-rate capping (`target_fps_for_hz`, consumed by Dock and Dynamic Island) | `crates/opentaskbar-app/src/dock/metrics.rs` |
 | Dynamic Island single view mode (`IslandViewMode`, `derive_view_mode`) | `crates/opentaskbar-app/src/dock/dynamic_island/model.rs` |
-| Dynamic Island UIA/MSAA bridge (pooled child `BUTTON`s driven by `view_mode()`) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
+| Dynamic Island UIA/MSAA bridge (pooled child `BUTTON`s driven by `view_mode()`, plus bounded native edit and trackbar controls) | `crates/opentaskbar-app/src/dock/dynamic_island/accessible.rs` |
 | Localization catalogs (25 build-time compiled OTL4 catalogs in `catalogs.bin`, typed `Key` enum) | `crates/opentaskbar-core/src/i18n.rs` |
 | Windows accent/neutral palette layer | `crates/opentaskbar-design/src/windows_palette.rs` |
 | Theme layers, snapshot, surface roles, transition engine | `crates/opentaskbar-design/src/theme.rs` |
@@ -88,10 +88,13 @@ base metrics (DIP at the 13 px reference scale) live in `TypeRole::spec()`:
 
 | Role | Size | Line | Weight | Use |
 | --- | --- | --- | --- | --- |
+| `Display` | 30 | 40 | 600 | PlainUI's largest heading tier |
 | `PageTitle` | 24 | 32 | 600 | Page heading |
 | `SectionTitle` | 18 | 26 | 600 | Major section heading |
+| `Subheading` | 16 | 24 | 600 | PlainUI's supporting heading tier |
 | `Body` | 14 | 20 | 400 | Long-form body text |
 | `Control` | 13 | 18 | 500 | Buttons, dropdown triggers, segmented items, slider readouts |
+| `ControlNumeric` | 11.5 | 16 | 600 | Compact Settings stepper values |
 | `Compact` | 12 | 16 | 500 | Dense labels, chips |
 | `Caption` | 12 | 16 | 400 | Secondary captions, footer hints |
 | `Metadata` | 11 | 16 | 400 | Descriptions, values, timestamps |
@@ -107,6 +110,13 @@ Rules:
 - Read sizes through `fonts::scaled_role_size(role)`; the user font scale
   (9-24 px, stored in `fonts::font_size()`) multiplies every role.
 - Line height comes from the same role so scaled text never clips.
+- Use `gpui_role_weight` or `dwrite_role_weight` for role weights. Numeric roles
+  request tabular figures through the renderer's OpenType support. Fonts without
+  that feature retain their normal figures. Normal text uses default tracking.
+- UI text uses the selected family and the existing script fallback chain.
+  Monospace text uses the surface's existing monospace family and font fallback.
+  Icon glyphs use the separate icon catalog and fixed DIP sizes described in
+  the iconography section.
 - Weights in the semantic table are 400 (body), 500 (control) and 600 (titles).
   Inter-Bold (700) is bundled and used by explicit bold surfaces such as widget
   actions; it is not a new semantic `TypeRole` weight. Do not invent
@@ -114,11 +124,13 @@ Rules:
 - Settings values use the 13 px reference scale; `fonts::scaled_size(base)` is for
   the few authored sizes that have no role yet and should migrate to a role when
   one matches.
-- Recorded debt (2026-12): several native surfaces still pass raw sizes that equal
-  a role's reference size (menu labels/hints 13/11, prompt 13, dock DComp
-  13/14/18). They predate the role migration and are tracked in the native-UI
-  inventory; do not add new ones.
-- Never localize by concatenating sentence fragments; use typed `loc::Key` entries with positional `{0}` placeholders (`t(key.args(args))` or the compatibility wrapper `loc::t_fmt`) so translators control order and grammar.
+- Native menu labels and hints and the name prompt read the corresponding
+  `Control` and `Metadata` sizes. Dock DComp sizes remain surface-specific to
+  preserve the existing appearance; migrate a protected surface only with a
+  visual comparison at the same font scale and DPI, and do not add new raw sizes.
+- Never localize by concatenating sentence fragments; use typed `loc::Key`
+  entries with named placeholders (`t(key.args(args))` or the compatibility
+  wrapper `loc::t_fmt`) so translators control order and grammar.
 - Direction comes from the locale, never from a language check: use
   `i18n::{Direction, direction, direction_for}` and the logical-edge helpers in
   `opentaskbar_ui::direction`. Physical desktop positions (dock edge, monitor
@@ -161,9 +173,13 @@ Settings constants:
 | `CONTROL_RADIUS` | 8 | Inputs, buttons, dropdown triggers |
 | `CONTROL_INNER_RADIUS` | 5 | Items inside a segmented track or stepper |
 | `POPOVER_RADIUS` | 10 | Dropdown and popover menus |
-| Card radius | 12 | Settings cards, theme cards, widget cards |
-| Modal radius | 14 | Theme Studio and modal dialogs |
+| `CARD_RADIUS` | 12 | Settings cards, theme cards, widget cards |
+| `DIALOG_RADIUS` | 14 | Theme Studio and modal dialogs |
 | Window corner | 8 (Windows 11) / 0 (Windows 10) | Outer window |
+
+The PlainUI large and extra-large radius tokens use the same `RADIUS_LG` and
+`RADIUS_XL` scale as the Settings surface roles. Group Editor controls and
+tiles retain their own 10 DIP geometry, including the matching focus rings.
 
 Dock and widget radii come from `RadiusManager`: nine reference radii derived from
 the user's dock radius (reference dock 20, inner 19, control 12, popup 12, widget 12,
@@ -216,7 +232,8 @@ current, preserved behaviour.
 - Family: Segoe Fluent Icons (`opentaskbar_design::icons::icon_font_family()`).
   On Windows 10, where that family is not installed, the same semantic icons
   switch to the Segoe MDL2 Assets fallback table (`mdl2_glyph`); `glyph_for_icon`
-  is the only entry point that picks the matching table.
+  selects the matching table. Group Editor uses `AppIcon` for group, search,
+  sort, confirmation, close and delete actions.
 - Sizes in DIP: 12 for tool buttons, close buttons and inline affordances; 16 for
   setting-row glyphs (inside a 28 DIP slot); 20 for widget-card glyphs (inside a
   26 DIP slot). 10-11 is reserved for dense chip metadata, 13-15 for dock preview
@@ -252,12 +269,14 @@ Surface order, from back to front:
 3. `surface` - cards and dialogs.
 4. `surface_muted` - inputs, preview stages, inset wells.
 5. `surface_hover` - hover fill on interactive surfaces.
-6. `popover_bg` - floating menus and dropdowns; the only surfaces that also use a
-   shadow.
+6. `popover_bg` - floating menus and dropdowns.
 
-Elevation is expressed by surface tint and order first, shadow second. `shadow_lg`
-is reserved for genuinely floating elements (the save pill); ordinary cards have a
-1 DIP border and no shadow.
+Elevation is expressed by surface tint and order first, shadow second. Ordinary
+cards use a 1 DIP border. Floating Settings surfaces may use GPUI's `shadow_lg`.
+The Group Editor preview and dialog, and the theme brush popover, use the logical
+geometry in `ElevationTokens` through the shared GPUI shadow adapter. Their colours
+come from the active surface palette. Native glass retains its compositor-specific
+shadow geometry.
 
 ### Modal layers
 
@@ -392,6 +411,35 @@ header, and key widget flyouts (`tray` including `AppRow`, `screen_time_panel`,
 window previews, the Alt+Tab switcher, Dock edit mode, Dynamic Island expanded
 detail/HUD content, and other widget flyouts. This is a recorded gap, not an
 accepted design.
+The Island exposes header and overlay controls and the actions of generic and
+media detail cards through child buttons. Each detail action receives a token
+for its page and action lifetime. Removing the action retires the token so a
+queued invocation cannot activate a replacement. Keyboard traversal announces
+the focused action through the same bridge. System sliders and the seekable
+media timeline use native trackbars.
+Clock calendar days are exposed as named native controls using the same cell
+geometry as pointer hit testing. Tab traverses the days, arrow keys follow the
+layout direction, and Home/End select the first or last day. Calendar headers,
+painted cells, pointer targets and accessible bounds share the same RTL column
+mapping. Keyboard focus has its own visible outline, including on selected days.
+Changing the month
+retires the old day tokens. The notes drawer exposes close, edit-focus, save and
+delete actions. Delete tokens identify the underlying note, so replacing a note
+cannot redirect a queued action. The note input exposes a native edit control
+with a localized label and a value pattern. Its value is synchronized with the
+painted draft, with the same character limit as keyboard entry. A Windows UI
+Automation test verifies the control type, name and value change. Screen-reader
+editing and focus still require live verification. The clock gear and weather
+refresh action also use the native action bridge. Task, keyboard, screenshot,
+email and file shelf actions use this bridge as well. Physical screen-reader
+verification remains open.
+The Alt+Tab switcher exposes the selected caption as a native button. Its
+accessible bounds follow the painted caption, and changing the selection retires
+the previous invocation token. UI Automation verifies the name, button role and
+invocation. Screen-reader announcements, the remaining switcher controls and
+native accessibility on widget flyouts, HUD content, window previews and Dock
+edit mode still require verification and coverage.
+Windows screen-reader behavior requires a live test.
 
 ## 13. High contrast
 
@@ -409,6 +457,23 @@ accepted design.
   Alt+Tab, menus, prompts) still need a dedicated forced-colours pass; keep
   contrast in the chosen theme and do not hardcode colours that would survive a
   forced palette.
+- Settings and Group Editor project the Windows text and window colours when
+  `forced_window_colors` reports High Contrast. Group Editor removes its decorative
+  gradients and shadows in this mode and retains selection indicators. Settings
+  keeps the system background behind hover labels and uses the inverse pair for
+  solid warning surfaces. Native flyout atmosphere also queries the system pair.
+  The Island capsule uses an opaque system background and inverse colours for
+  hovered controls. Frameless widget chips use the same system foreground for
+  their primary and secondary text and glyphs. Standard detail cards use the
+  system foreground for text and inverse colours for active actions. Inset
+  outlines distinguish hover and press when only two system colours are available.
+  Clock calendar selection uses inverse colours, while today and hovered days
+  use outlines. Prayer detail text and progress also use the system foreground.
+  Media transport uses inverse system colours for active controls and outlines
+  the seek thumb against the progress track.
+  The capsule's glass host is released while forced colours are active and
+  restored from the saved settings when they end. Other native surfaces and live Windows
+  contrast themes still require verification.
 
 ## 14. DPI and scaling
 
@@ -480,3 +545,103 @@ Before shipping a settings surface:
   theme was opened for editing, save-as-new when the studio was opened to create
   or copy. The advanced token inspector and the technical contrast readout are
   removed.
+
+## 18. Island details and maximized presentation
+
+`IslandDetailLayout` owns the geometry used for painting and pointer hit testing.
+The generic detail card places its summary above full-width rows when the
+available height fits the rows and action bar. Dense cards use two columns on
+wide surfaces. Specialized media, clock, weather and developer layouts use the
+available host height, including the maximized state. Artwork retains its size
+limit. The existing Island host owns expansion, dismissal and the spring state.
+Maximized system statistics, wireless and storage cards use additional space
+for rows and tiles up to their bounded presentation sizes.
+Measured empty, quote and GitHub activity cards expand their panel with the
+maximized host. Empty messages remain between the header and actions, quote
+viewports expose additional rows, and GitHub item hit targets use the same
+column geometry as painting. The expanded card's measured height remains the
+host's sizing input throughout the transition.
+The maximized clock keeps its calendar grid at most 168 DIPs high and centres
+the heading, weekday labels and grid in the available space. Painting, hit testing
+and accessibility use the same calendar geometry.
+
+Expanded Island headers expose a maximize/restore button when the header has
+room for it. Its painted bounds, pointer target and native accessibility child
+share the header layout. Tab and Shift+Tab include the button in detail
+traversal, and Ctrl+M remains available. The action uses the existing
+maximization spring and respects the reduced-motion setting. Narrow headers
+retain the keyboard shortcut.
+
+The generic, media, system, Keep Awake, email, task, file shelf, keyboard and
+screenshot action accessibility bridge uses the displayed action's localized
+label and the same action model as pointer and keyboard dispatch. Changing the
+page or action retires its accessibility token. Task completion and the active
+keyboard layout are exposed as checked states. File shelf copy and remove actions
+use the saved reference ID, including after list reordering. System Quick Settings
+toggles expose their checked state. A queued detail invocation is accepted only
+when its page and action still match the visible control.
+System sliders follow the action buttons in keyboard traversal. Arrow keys adjust their
+values, and Home and End select the minimum and maximum. Horizontal keys follow
+the layout direction. Visible system sliders are mirrored as native trackbars
+with preceding localized labels. Windows UI Automation exposes a normalized
+range from 0 to 100, including for the opacity slider whose application range
+is 20 to 100 percent. Model updates synchronize the trackbar without forwarding
+another change. Accessible changes are applied only while the token still
+identifies a visible slider. A Windows UI Automation test verifies the name,
+range and value change. Screen-reader behavior still requires live verification.
+The media timeline participates in keyboard traversal when its current timeline
+is ready and seeking is supported. Changing the session, source, title or artist
+retires its token so a queued change cannot seek a replacement track.
+
+Weather detail mirrors the hero, forecast, refresh target and metric pills with
+the UI reading direction. The forecast day and icon follow that direction while
+the low and high labels stay on the corresponding sides of the numeric scale.
+The painter and hit testing consume the same layout snapshot.
+Quick Settings keeps each toggle and its picker adjacent in either reading
+direction. The action order stays stable while the tile bounds, glyphs and
+labels follow the logical start edge.
+
+Settings search highlights both inline and stacked rows. The Group Editor reduces
+its grid column count when the available width cannot fit the minimum tile width
+at the selected text scale. Tile height reserves two name lines and one group
+label using the shared typography roles. Keyboard navigation and page movement
+use the same column count and scaled row height. The repository policy checks
+Group Editor text sizes for direct numeric values.
+When the dialog chrome and minimum grid exceed the available height, the
+dialog content scrolls. Tab navigation brings the focused section into view,
+while the delete confirmation remains over the visible dialog.
+
+The Direct2D comparison test uses the production detail painter. Run
+`cargo test --locked -p opentaskbar-app export_island_detail_candidates --quiet -- --ignored`
+to export the two layout candidates in light and dark modes to the main
+repository's ignored `.reports/design-system-master/` directory. The exported
+images use a solid capsule fill and exclude desktop glass composition.
+
+## 19. Extension and verification
+
+- Resolve theme colours through the active snapshot and use the Settings
+  `UiTheme` or the PlainUI bridge for Settings controls. Group Editor uses the
+  same accent foreground contrast policy and projects Windows contrast colours
+  when available.
+- Choose an existing typography role before adding a size. Keep renderer-only
+  geometry local when it expresses a real surface constraint. Use one layout
+  snapshot for painting, hit testing and accessible bounds.
+- Preserve Dock and widget flyout appearance, theme pack data and user settings.
+  `DockSheenRadius` remains in the radius hierarchy for pack compatibility.
+  It currently has no direct Dock painting consumer. Connecting it can change
+  the protected appearance and needs a visual review.
+- Use the existing Dock golden render test and flyout offscreen tests when
+  changing shared code. The Dock test checks exact reference hashes where they
+  match and compares dominant colours across machines when rasterization differs.
+  A colour check alone cannot establish pixel-identical geometry.
+- Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --locked --workspace`, `cargo xtask gate locale` and
+  `cargo xtask gate policy` for integrated changes. Verify live Windows input,
+  screen readers, contrast themes and mixed-DPI displays separately. Measure
+  idle resources and frame pacing before claiming performance changes.
+- The policy gate checks direct hexadecimal `rgb` and `rgba` literals in Settings
+  components and Group Editor code. Theme editing and palette construction remain
+  outside that check. It also flags Settings structs that reuse the names of
+  existing PlainUI controls. Application-specific controls can use names that
+  describe their purpose. Review their behavior against PlainUI before adding a
+  new component family, since the name check cannot identify every duplicate.

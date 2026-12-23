@@ -18,6 +18,8 @@ build, and the latest stable build is always at
 Older releases keep their historical (versioned) file names; they are not renamed.
 
 Downloads are on the [releases page](https://github.com/alztrk/opentaskbar/releases).
+For every official channel and the current status of package-manager and
+third-party listings, see [Distribution and availability](distribution.md).
 
 ## Using the MSI installer
 
@@ -57,8 +59,11 @@ files are unchanged.)
 
 ## Silent installation (IT / scripts)
 
+Run this from the folder containing the downloaded MSI, or set `$msi` to its
+full path first:
+
 ```powershell
-$msi = 'OpenTaskbar-x64.msi'
+$msi = "$env:USERPROFILE\Downloads\OpenTaskbar-x64.msi"
 msiexec /i $msi /qn /norestart INSTALLFOLDER='D:\Apps\OpenTaskbar'
 ```
 
@@ -68,9 +73,21 @@ per-user, so it must be run as the user who will use the dock.
 
 ## Package managers
 
-OpenTaskbar is not yet published to winget-pkgs or a Scoop bucket, so there are
-no `winget install` / `scoop install` commands to give yet; they will be
-documented here once the listings are accepted.
+WinGet has two independent sources, and they are not interchangeable:
+
+- **Microsoft Store source (`msstore`).** OpenTaskbar is published in the
+  Microsoft Store, so the Store-backed source can install it:
+
+  ```powershell
+  winget install --id 9P9F67J3Q5H8 --source msstore
+  ```
+
+  This resolves to the official Store package (updated automatically by the
+  Store), not to a manifest in the community WinGet repository.
+- **Community repository (`winget-pkgs`).** Not yet published, so
+  `winget install --id OpenTaskbar.OpenTaskbar` does not work yet. The
+  manifests are generated during packaging, but submission is manual.
+- **Scoop.** Not yet published to a bucket.
 
 The three winget manifests (`OpenTaskbar.OpenTaskbar.yaml`,
 `OpenTaskbar.OpenTaskbar.installer.yaml`,
@@ -91,7 +108,16 @@ manual.
 - **"Destination Folder" is greyed out during repair/uninstall.** That is
   expected; the folder is restored from the recorded value. To move the app,
   uninstall it and install again into the new folder.
-- **The dock disappeared.** Run `OpenTaskbar.exe --restore`, or simply restart
+- **The dock disappeared.** Replay the recovery journal with the installed
+  executable, then see [Troubleshooting](troubleshooting.md#windows-taskbar-does-not-reappear)
+  if the taskbar stays hidden:
+
+  ```powershell
+  & "$env:LOCALAPPDATA\Programs\OpenTaskbar\OpenTaskBar.exe" --restore
+  ```
+
+  That is the MSI default folder; use the folder you chose, or the portable
+  EXE's path, if it is installed elsewhere. You can also simply restart
   OpenTaskbar; the native taskbar is restored automatically when the app exits.
 - **I want no installer at all.** Use the portable EXE from the same release;
   it behaves identically and has its own update check.

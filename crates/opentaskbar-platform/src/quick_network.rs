@@ -333,6 +333,18 @@ fn scan_wifi_wlanapi() -> Vec<WifiNetwork> {
         )
     };
     if status != ERROR_SUCCESS || raw_handle.is_null() {
+        // WlanOpenHandle documents a null handle on failure, but close a
+        // non-null handle anyway so a contract-violating callee cannot leak it.
+        if !raw_handle.is_null() {
+            // SAFETY: `raw_handle` was returned by `WlanOpenHandle` and is not
+            // owned anywhere else yet.
+            unsafe {
+                windows_sys::Win32::NetworkManagement::WiFi::WlanCloseHandle(
+                    raw_handle,
+                    std::ptr::null(),
+                );
+            }
+        }
         return Vec::new();
     }
     let handle = WlanHandle(raw_handle);

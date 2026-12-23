@@ -300,30 +300,26 @@ impl PdhGpu {
     }
 }
 
-/// Sums GPU load per engine node (`luid` + engine) and returns the busiest
-/// node's total with its engine label. Allocation-free: nodes are few, so
-/// pairwise sums over the instance list are cheaper than a per-sample map.
+/// Sums GPU load per engine node (luid + engine) and returns the busiest
+/// node's total with its engine label.
 fn busiest_engine_node(items: &[(String, f64)]) -> Option<(f64, &str)> {
+    let mut sums: HashMap<(&str, &str), f64> = HashMap::new();
+    for (name, value) in items {
+        if let Some(key) = gpu_engine_parts(name) {
+            *sums.entry(key).or_insert(0.0) += value;
+        }
+    }
+
     let mut best_sum = 0.0f64;
     let mut best_engine = None;
-    for (index, (name, _)) in items.iter().enumerate() {
-        let Some((luid, engine)) = gpu_engine_parts(name) else {
-            continue;
-        };
-        if items[..index]
-            .iter()
-            .any(|(earlier, _)| gpu_engine_parts(earlier) == Some((luid, engine)))
+    // Preserve the first-seen engine when multiple nodes have the same load.
+    for (name, _) in items {
+        if let Some(key) = gpu_engine_parts(name)
+            && let Some(&sum) = sums.get(&key)
+            && sum > best_sum
         {
-            continue;
-        }
-        let sum: f64 = items
-            .iter()
-            .filter(|(other, _)| gpu_engine_parts(other) == Some((luid, engine)))
-            .map(|(_, value)| value)
-            .sum();
-        if sum > best_sum {
             best_sum = sum;
-            best_engine = Some(engine);
+            best_engine = Some(key.1);
         }
     }
     best_engine.map(|engine| (best_sum, engine))

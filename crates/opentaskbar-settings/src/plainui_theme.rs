@@ -17,7 +17,9 @@ use plainui::semantic::SemanticColors;
 use plainui::theme::{self, Theme, ThemeMode};
 use plainui::tokens::{Tokens, TypographyTokens};
 
-use crate::components::{CONTROL_HEIGHT, CONTROL_RADIUS, DISABLED_OPACITY, UiTheme};
+use crate::components::{
+    CONTROL_HEIGHT, CONTROL_RADIUS, DISABLED_OPACITY, RADIUS_LG, RADIUS_XL, UiTheme,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 struct ThemeSyncKey {
@@ -145,13 +147,7 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
         success: rgba_u32_to_hsla(t.success),
         success_foreground: rgba_u32_to_hsla(t.success_fg),
         warning: rgba_u32_to_hsla(t.warning),
-        // High Contrast maps warning_fg == warning (for Warning buttons over warning_soft);
-        // keep PlainUI's (warning, warning_foreground) pair legible against canvas_bg.
-        warning_foreground: rgba_u32_to_hsla(if t.warning == t.warning_fg {
-            t.canvas_bg
-        } else {
-            t.warning_fg
-        }),
+        warning_foreground: rgba_u32_to_hsla(t.warning_solid_fg),
         info: rgba_u32_to_hsla(t.accent),
         info_foreground: rgba_u32_to_hsla(t.accent_fg),
         disabled: rgba_u32_to_hsla(t.surface_muted),
@@ -169,8 +165,8 @@ fn build_tokens(t: &UiTheme) -> Tokens {
         control_md: CONTROL_HEIGHT,
         radius_sm: 6.0,
         radius_md: CONTROL_RADIUS,
-        radius_lg: 10.0,
-        radius_xl: 14.0,
+        radius_lg: RADIUS_LG,
+        radius_xl: RADIUS_XL,
         border_thin: t.border_width,
         opacity_disabled: DISABLED_OPACITY,
         // Map the whole OpenTaskbar type ramp, not just the three smallest
@@ -182,11 +178,11 @@ fn build_tokens(t: &UiTheme) -> Tokens {
             size_xs: fonts::scaled_role_size(TypeRole::Metadata),
             size_sm: fonts::scaled_role_size(TypeRole::Compact),
             size_base: fonts::scaled_role_size(TypeRole::Control),
-            size_md: fonts::scaled_size(16.0),
+            size_md: fonts::scaled_role_size(TypeRole::Subheading),
             size_lg: fonts::scaled_role_size(TypeRole::SectionTitle),
             size_xl: fonts::scaled_size(20.0),
             size_2xl: fonts::scaled_role_size(TypeRole::PageTitle),
-            size_3xl: fonts::scaled_size(30.0),
+            size_3xl: fonts::scaled_role_size(TypeRole::Display),
             ..TypographyTokens::default()
         },
         ..Tokens::default()
@@ -500,6 +496,8 @@ mod tests {
         // Settings section cards render with `Radius::Lg`; lock the 10 DIP
         // corner the legacy section card used.
         assert_eq!(light.tokens.radius_lg, 10.0);
+        assert_eq!(light.tokens.radius_lg, RADIUS_LG);
+        assert_eq!(light.tokens.radius_xl, RADIUS_XL);
         assert_eq!(light.tokens.border_thin, light_ui.border_width);
         assert_eq!(light.tokens.opacity_disabled, DISABLED_OPACITY);
         assert_eq!(
@@ -555,6 +553,14 @@ mod tests {
         assert_eq!(hc.tokens.border_thin, 2.0);
         assert_eq!(hc.colors.border, rgba_u32_to_hsla(0xffff_ffff));
         assert_eq!(hc.colors.focus_ring, rgba_u32_to_hsla(0xffff_00ff));
+
+        hc_ui.apply_forced_colors(0xffff_ffff, 0x0000_00ff);
+        let forced = from_ui_theme(&hc_ui, true);
+        assert_eq!(forced.colors.warning, rgba_u32_to_hsla(0xffff_ffff));
+        assert_eq!(
+            forced.colors.warning_foreground,
+            rgba_u32_to_hsla(0x0000_00ff)
+        );
     }
 
     #[test]

@@ -28,3 +28,23 @@ fn queued_gpu_wakeups_coalesce_into_the_running_sample() {
         "wake-ups queued behind the running sample must be drained"
     );
 }
+
+#[test]
+fn busiest_engine_node_preserves_first_seen_ties() {
+    let items = [
+        ("pid_1_luid_A_phys_0_eng_0_engtype_Copy".to_owned(), 3.0),
+        ("pid_2_luid_B_phys_0_eng_0_engtype_3D".to_owned(), 5.0),
+        ("pid_3_luid_A_phys_0_eng_0_engtype_Copy".to_owned(), 2.0),
+    ];
+    assert_eq!(busiest_engine_node(&items), Some((5.0, "Copy")));
+}
+
+#[test]
+fn busiest_engine_node_ignores_invalid_and_nonpositive_groups() {
+    let items = [
+        ("_Total".to_owned(), 100.0),
+        ("pid_1_luid_A_phys_0_eng_0_engtype_Copy".to_owned(), 0.0),
+        ("pid_2_luid_B_phys_0_eng_0_engtype_3D".to_owned(), f64::NAN),
+    ];
+    assert_eq!(busiest_engine_node(&items), None);
+}

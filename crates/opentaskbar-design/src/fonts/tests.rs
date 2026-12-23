@@ -2,6 +2,30 @@
 use super::*;
 
 #[test]
+fn renderer_weights_and_numeric_features_follow_the_role() {
+    for role in [
+        TypeRole::Body,
+        TypeRole::Control,
+        TypeRole::RowTitle,
+        TypeRole::ControlNumeric,
+    ] {
+        assert_eq!(dwrite_role_weight(role).0, i32::from(role.spec().weight));
+        #[cfg(feature = "gpui")]
+        {
+            assert_eq!(gpui_role_weight(role).0, f32::from(role.spec().weight));
+            let features = gpui_role_features(role);
+            assert_eq!(
+                features
+                    .tag_value_list()
+                    .iter()
+                    .any(|(tag, value)| tag == "tnum" && *value == 1),
+                role.tabular_figures()
+            );
+        }
+    }
+}
+
+#[test]
 fn native_face_is_non_empty_and_list_has_fallbacks() {
     assert_eq!(native_ui_face(), INTER_FAMILY);
     assert_ne!(system_menu_face(), "");
@@ -136,4 +160,27 @@ fn dwrite_ui_family_is_single_installed_family_without_commas() {
             .any(|f| f.eq_ignore_ascii_case(&family)),
         "resolved DirectWrite family {family:?} must exist in installed fonts"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn font_registry_releases_only_recorded_paths_once() {
+    let registry = FontRegistry::new();
+    let released = registry.take();
+    assert!(
+        released.is_empty(),
+        "nothing was recorded yet: {released:?}"
+    );
+    registry.record(std::path::PathBuf::from("Inter-Regular.ttf"));
+    registry.record(std::path::PathBuf::from("Inter-Bold.ttf"));
+    assert_eq!(
+        registry.take(),
+        vec![
+            std::path::PathBuf::from("Inter-Regular.ttf"),
+            std::path::PathBuf::from("Inter-Bold.ttf"),
+        ]
+    );
+    // A repeated release must not remove a reference someone else owns.
+    let released = registry.take();
+    assert!(released.is_empty(), "second release: {released:?}");
 }

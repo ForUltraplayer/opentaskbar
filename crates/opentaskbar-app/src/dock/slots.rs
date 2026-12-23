@@ -2538,6 +2538,8 @@ pub(crate) fn profile_peak_with_animations(
     animations: &opentaskbar_core::settings::IconAnimationSettings,
 ) -> f32 {
     match animations.magnify_size {
+        // Saturating: a hand-edited i32::MIN must not overflow the subtraction
+        // (a debug panic) before the clamp bounds the result (#653 MAG-003).
         Some(percent) => {
             (percent.saturating_sub(100) as f32 / 100.0).clamp(0.0, MAX_FISHEYE_SCALE - 1.0)
         }

@@ -2,6 +2,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::assigning_clones, clippy::redundant_closure_for_method_calls)]
 use crate::*;
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{ButtonSize as PlainButtonSize, ButtonStyleOverride, IconButton};
 use plainui::style::{Style, StyleColor};
 
@@ -286,7 +287,7 @@ impl SettingsView {
                     .background(crate::plainui_theme::rgba_u32_to_hsla(t.surface))
                     .style(
                         plainui::style::Style::new()
-                            .rounded(12.0)
+                            .rounded(crate::components::CARD_RADIUS)
                             .border_width(1.0)
                             .border_color(
                                 crate::plainui_theme::rgba_u32_to_hsla(active_border).into(),
@@ -311,7 +312,7 @@ impl SettingsView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_size(px(fonts::scaled_size(12.5)))
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
                                     .font_weight(if active {
                                         gpui::FontWeight::SEMIBOLD
                                     } else {

@@ -35,8 +35,8 @@ use opentaskbar_core::settings::{
     ClockDateLayout, ClockDateStyle, DockContentAlignment, DockGapUnit, DockHeightMode,
     DockPosition, DockSettings, DockSize, DockWidthMode, DynamicIslandClosedDisplay,
     DynamicIslandIdleMode, DynamicIslandLayout, DynamicIslandStyle, DynamicIslandVisibilityMode,
-    MiddleClickAction, SecondaryAppScope, StartButtonPlacement, SurfaceBackground, TemperatureUnit,
-    WidgetDensityMode,
+    MiddleClickAction, SecondaryAppScope, ShowDesktopMode, StartButtonPlacement, SurfaceBackground,
+    TemperatureUnit, WidgetDensityMode,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Map, Value, json};

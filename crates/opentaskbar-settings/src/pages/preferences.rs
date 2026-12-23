@@ -6,6 +6,7 @@
     clippy::map_unwrap_or,
     clippy::unreadable_literal
 )]
+use opentaskbar_design::tokens::TypeRole;
 use plainui::components::{
     Button, ButtonSize, ButtonVariant as PlainButtonVariant, IconButton, Kbd,
 };
@@ -104,7 +105,7 @@ impl SettingsView {
                     .children(live_caps.into_iter().map(|cap| render_keycap(cap, true)))
                     .child(
                         div()
-                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::StatusText)))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(rgba(t.accent))
                             .child(loc::t(loc::Key::HotkeyRecording)),
@@ -177,7 +178,7 @@ impl SettingsView {
                 } else {
                     pill = pill.child(
                         div()
-                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                             .text_color(rgba(t.text_secondary))
                             .child(loc::t(loc::Key::HotkeyDisabled)),
                     );
@@ -267,7 +268,9 @@ impl SettingsView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(fonts::scaled_size(11.5)))
+                                        .text_size(px(fonts::scaled_role_size(
+                                            TypeRole::StatusText,
+                                        )))
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(rgba(fg))
                                         .child(msg),
@@ -293,7 +296,7 @@ impl SettingsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t(loc::Key::HotkeyCaptureHint)),
                 )
@@ -386,7 +389,7 @@ impl SettingsView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(fonts::scaled_size(11.5)))
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::StatusText)))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rgba(warn_fg))
                                     .child(loc::t(loc::Key::HotkeyConflictWithDetail.args(&[
@@ -398,6 +401,32 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+
+        // Win+D ownership lives beside the other shortcuts. The default keeps
+        // the native, global Windows Show Desktop.
+        let mode_options: Vec<(String, ShowDesktopMode)> = ShowDesktopMode::ALL
+            .into_iter()
+            .map(|mode| (loc::t(mode.locale_key()).to_owned(), mode))
+            .collect();
+        hotkey_rows.push(self.setting_row(
+            Some("SettingShowDesktopMode"),
+            t,
+            Some("\u{E7F4}"),
+            loc::t(loc::Key::SettingShowDesktopMode),
+            Some(loc::t(loc::Key::SettingDescShowDesktopMode).into()),
+            self.enum_dropdown(
+                "show-desktop-mode",
+                t,
+                mode_options,
+                self.settings.show_desktop_mode,
+                |this, mode, cx| {
+                    this.settings.show_desktop_mode = mode;
+                    this.auto_save(cx);
+                },
+                cx,
+            ),
+            SettingRowLayout::Inline,
+        ));
 
         setting_section(loc::t(loc::Key::SectionHotkeys), hotkey_rows)
     }
@@ -529,7 +558,9 @@ impl SettingsView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(fonts::scaled_size(12.0)))
+                                            .text_size(px(fonts::scaled_role_size(
+                                                TypeRole::Caption,
+                                            )))
                                             .text_color(rgba(t.text_secondary))
                                             .child(self.update_status.clone()),
                                     )
@@ -668,7 +699,7 @@ impl SettingsView {
                             .w_full()
                             .px(px(16.0))
                             .pb(px(8.0))
-                            .text_size(px(fonts::scaled_size(12.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                             .text_color(rgba(t.text_secondary))
                             .child(self.startup_status.clone())
                             .into_any_element(),
@@ -737,7 +768,7 @@ impl SettingsView {
                                 .w_full()
                                 .px(px(16.0))
                                 .pb(px(8.0))
-                                .text_size(px(fonts::scaled_size(12.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                                 .text_color(rgba(t.text_secondary))
                                 .child(self.uri_protocol_status.clone())
                                 .into_any_element(),

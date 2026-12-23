@@ -820,11 +820,6 @@ fn check_language_mix(
                     )
                     | (
                         "es-ES",
-                        "other.QuickBluetoothOff",
-                        "El Bluetooth está desactivado. Actívalo para ver dispositivos."
-                    )
-                    | (
-                        "es-ES",
                         "settings.SettingsFileUnreadableReason",
                         "No se pudo leer tu archivo de configuración ({0}). El guardado está en pausa para protegerlo."
                     )
@@ -842,6 +837,13 @@ fn check_language_mix(
                         "pt-BR",
                         "settings.SettingDescUriProtocolRegistration",
                         "Registra o esquema opentaskbar:// para o usuário atual para que inicializadores e o Executar do Windows acionem diretamente ações do OpenTaskBar."
+                    )
+                    // Correct Spanish; the shared Romance vocabulary trips the
+                    // pt-BR marker heuristic. Pinned text, so any edit is rechecked.
+                    | (
+                        "es-ES",
+                        "other.QuickBluetoothOff",
+                        "El Bluetooth está desactivado. Actívalo para ver dispositivos."
                     )
             ) {
                 continue;

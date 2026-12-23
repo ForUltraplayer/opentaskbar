@@ -33,6 +33,48 @@ pub(crate) fn slider_percent(kind: SystemSlider, ratio: f32) -> u8 {
     percent.round().clamp(0.0, 100.0) as u8
 }
 
+/// Converts a displayed percentage to the track's normalized position.
+pub(crate) fn slider_ratio(kind: SystemSlider, percent: u8) -> f32 {
+    match kind {
+        SystemSlider::Opacity => {
+            let minimum = f32::from(island_system::opacity_percent(
+                island_system::MIN_ISLAND_OPACITY,
+            ));
+            ((f32::from(percent) - minimum) / (100.0 - minimum)).clamp(0.0, 1.0)
+        }
+        SystemSlider::Volume | SystemSlider::Brightness => f32::from(percent) / 100.0,
+    }
+}
+
+/// The value currently presented by the card, including muted audio.
+pub(crate) fn slider_value(kind: SystemSlider, card: &island_system::SystemCard) -> Option<u8> {
+    match (kind, card) {
+        (SystemSlider::Volume, island_system::SystemCard::Audio(audio)) => Some(if audio.muted {
+            0
+        } else {
+            audio.volume.min(100) as u8
+        }),
+        (SystemSlider::Brightness, island_system::SystemCard::Quick(quick)) => quick.brightness,
+        (SystemSlider::Opacity, island_system::SystemCard::Quick(quick)) => Some(quick.opacity),
+        _ => None,
+    }
+}
+
+pub(crate) fn slider_key_percent(current: u8, key: u16, rtl: bool) -> Option<u8> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
+    };
+    Some(match key {
+        VK_HOME => 0,
+        VK_END => 100,
+        VK_UP => current.saturating_add(5).min(100),
+        VK_DOWN => current.saturating_sub(5),
+        VK_RIGHT | VK_LEFT if (key == VK_RIGHT) != rtl => current.saturating_add(5).min(100),
+        VK_RIGHT | VK_LEFT => current.saturating_sub(5),
+        _ => return None,
+    })
+}
+
 /// Quick Settings capsule region under `(x, y)`, in capsule-local DIPs.
 pub(crate) fn quick_pill_hit(width: f32, height: f32, x: f32, y: f32) -> Option<QuickPillHit> {
     let regions = quick_pill_layout(width, height);
@@ -53,6 +95,40 @@ pub(crate) fn quick_pill_hit(width: f32, height: f32, x: f32, y: f32) -> Option<
 }
 
 impl DynamicIslandWindow {
+    /// Keyboard traversal places sliders after the card's buttons.
+    pub(crate) fn focused_system_slider(&self) -> Option<SystemSlider> {
+        if !self.island.expanded || self.current_presentation() != Presentation::Full {
+            return None;
+        }
+        let layout = self.detail_layout.as_ref()?;
+        let index = self.hovered_action?.checked_sub(layout.buttons.len())?;
+        Some(layout.system.as_ref()?.sliders.get(index)?.kind)
+    }
+
+    pub(crate) fn adjust_focused_system_slider(&mut self, key: u16) -> bool {
+        let Some(kind) = self.focused_system_slider() else {
+            return false;
+        };
+        let Some((_, _, card)) = self.active_system_card() else {
+            return false;
+        };
+        let Some(current) = slider_value(kind, card) else {
+            return false;
+        };
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
+        let Some(next) = slider_key_percent(current, key, rtl) else {
+            return false;
+        };
+        let ratio = slider_ratio(kind, next);
+        if slider_percent(kind, ratio) != current {
+            self.apply_system_slider(kind, ratio);
+            if kind == SystemSlider::Opacity {
+                self.save_and_broadcast();
+            }
+        }
+        true
+    }
+
     /// Slider track of the expanded System & Controls card under the pointer.
     pub(crate) fn hit_system_slider(&self, mx: f32, my: f32) -> Option<(SystemSlider, DipRect)> {
         if !self.island.expanded || self.current_presentation() != Presentation::Full {
@@ -203,6 +279,36 @@ impl DynamicIslandWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slider_keyboard_steps_respect_direction_and_limits() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
+        };
+
+        assert_eq!(slider_key_percent(50, VK_RIGHT, false), Some(55));
+        assert_eq!(slider_key_percent(50, VK_RIGHT, true), Some(45));
+        assert_eq!(slider_key_percent(50, VK_LEFT, true), Some(55));
+        assert_eq!(slider_key_percent(98, VK_UP, false), Some(100));
+        assert_eq!(slider_key_percent(2, VK_DOWN, false), Some(0));
+        assert_eq!(slider_key_percent(50, VK_HOME, false), Some(0));
+        assert_eq!(slider_key_percent(50, VK_END, false), Some(100));
+        assert_eq!(
+            slider_percent(
+                SystemSlider::Opacity,
+                slider_ratio(SystemSlider::Opacity, 0)
+            ),
+            20
+        );
+        assert_eq!(
+            slider_percent(
+                SystemSlider::Opacity,
+                slider_ratio(SystemSlider::Opacity, 60)
+            ),
+            60
+        );
+        assert_eq!(slider_key_percent(50, 0, false), None);
+    }
 
     #[test]
     fn slider_percent_maps_opacity_onto_its_floor() {

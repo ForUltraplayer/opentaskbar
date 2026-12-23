@@ -51,6 +51,8 @@ mod dock;
 mod platform;
 #[cfg(windows)]
 mod preview_renderer;
+mod runtime_mode;
+mod startup_options;
 #[cfg(windows)]
 mod taskbar_consent;
 #[cfg(windows)]
@@ -413,6 +415,72 @@ fn acquire_after_logon_readiness<T>(
     acquire().ok_or(StartupAcquireError::AlreadyRunning)
 }
 
+/// How a manual `--restore` left the running dock.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreHandoff {
+    /// No dock held the session mutex.
+    NoDock,
+    /// A dock was asked to quit and released the session mutex.
+    DockStopped,
+    /// A dock still holds the session mutex (unreachable or did not exit).
+    DockRunning,
+}
+
+/// Bounded wait for a dock that accepted the quit command.
+#[cfg(windows)]
+const RESTORE_DOCK_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(windows)]
+const RESTORE_DOCK_EXIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Whether a manual `--restore` still has to replay the journal after the
+/// optional dock handoff.
+///
+/// A dock that stopped cleanly already verified its own restore and cleared
+/// the journal; replaying again would only rebroadcast `TaskbarCreated`. When
+/// no dock is running this is the only restore, and when a dock refused to
+/// stop the replay is still the best emergency effort (it may fight the dock,
+/// exactly as before this handoff existed).
+#[cfg(windows)]
+#[must_use]
+const fn restore_replays_journal(handoff: RestoreHandoff, journal_pending: bool) -> bool {
+    match handoff {
+        RestoreHandoff::NoDock | RestoreHandoff::DockRunning => true,
+        RestoreHandoff::DockStopped => journal_pending,
+    }
+}
+
+/// Hands `--restore` to a running dock before touching the shell state.
+///
+/// `--restore` does not acquire the single-instance mutex, so it used to run
+/// its journal replay in a second process while the dock kept replacing the
+/// taskbar, kept its input hooks installed and immediately re-hid what the
+/// replay had just shown. Asking the dock to quit makes the command mean what
+/// its users (and the issue report) expect: restore and exit.
+#[cfg(windows)]
+fn stop_running_dock_for_restore() -> RestoreHandoff {
+    use opentaskbar_core::single_instance::{MUTEX_NAME, SingleInstance};
+    // A free name means no dock owns the session; release it immediately.
+    if let Some(lease) = SingleInstance::acquire(MUTEX_NAME) {
+        drop(lease);
+        return RestoreHandoff::NoDock;
+    }
+    if !platform::command_bridge::send_command_to_running_dock(
+        &opentaskbar_core::external_command::ExternalCommand::Quit,
+    ) {
+        return RestoreHandoff::DockRunning;
+    }
+    let deadline = std::time::Instant::now() + RESTORE_DOCK_EXIT_WAIT;
+    while std::time::Instant::now() < deadline {
+        if let Some(lease) = SingleInstance::acquire(MUTEX_NAME) {
+            drop(lease);
+            return RestoreHandoff::DockStopped;
+        }
+        std::thread::sleep(RESTORE_DOCK_EXIT_POLL);
+    }
+    RestoreHandoff::DockRunning
+}
+
 /// Runs the elevated network monitor helper or its setup when `args` ask for
 /// either; returns the process exit code, or `None` for every other mode.
 #[cfg(windows)]
@@ -431,9 +499,68 @@ fn run_net_monitor_mode(args: &[String]) -> Option<i32> {
     Some(action.map_or(2, setup::run_elevated))
 }
 
+/// Collects and writes a diagnostic package for `--export-diagnostics`.
+/// Returns a process exit code; this is a one-shot mode with no dock or
+/// background state.
+#[cfg(windows)]
+fn export_diagnostics(
+    launch: &startup_options::LaunchOptions,
+    request: &startup_options::DiagnosticExportRequest,
+) -> i32 {
+    use opentaskbar_platform::diagnostics::{DiagnosticSnapshot, SectionSet};
+
+    let path = launch.export_path(request);
+    if !startup_options::export_path_is_usable(&path) {
+        let message = format!(
+            "Diagnostic export failed: cannot write to {} (missing parent directory or a directory was selected).",
+            path.display()
+        );
+        opentaskbar_core::log::error(&message);
+        platform::command_bridge::write_cli_stdout(&message);
+        return 1;
+    }
+    let snapshot = match DiagnosticSnapshot::collect(SectionSet::all()) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            let message = format!(
+                "Diagnostic collection failed: {}",
+                opentaskbar_platform::diagnostics::RedactionTerms::from_environment()
+                    .redact(&error.to_string())
+            );
+            opentaskbar_core::log::error(&message);
+            platform::command_bridge::write_cli_stdout(&message);
+            return 1;
+        }
+    };
+    match snapshot.write_archive(&path) {
+        Ok(()) => {
+            let message = format!(
+                "Diagnostic package written to {} ({} files, {} bytes). Redaction is best-effort: review before sharing.",
+                path.display(),
+                snapshot.files().len(),
+                snapshot.total_bytes()
+            );
+            opentaskbar_core::log::info(&message);
+            platform::command_bridge::write_cli_stdout(&message);
+            0
+        }
+        Err(error) => {
+            let message = format!(
+                "Diagnostic export failed: {}",
+                opentaskbar_platform::diagnostics::RedactionTerms::from_environment()
+                    .redact(&error.to_string())
+            );
+            opentaskbar_core::log::error(&message);
+            platform::command_bridge::write_cli_stdout(&message);
+            1
+        }
+    }
+}
+
 /// Entry point invoked by the thin `OpenTaskBar` binary wrapper.
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let launch = startup_options::LaunchOptions::parse(&args);
 
     // Initialize the shared log before every exit path — worker modes,
     // `--restore`, Settings and the dock — so a spawned helper or test
@@ -441,6 +568,12 @@ pub fn run() {
     // shared file instead of acting invisibly. Later init calls with the
     // same path are silent no-ops.
     opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+
+    #[cfg(windows)]
+    if let Some(request) = launch.export_diagnostics.as_ref() {
+        let code = export_diagnostics(&launch, request);
+        std::process::exit(code);
+    }
 
     #[cfg(windows)]
     if let Some(code) = run_net_monitor_mode(&args) {
@@ -525,7 +658,18 @@ pub fn run() {
             return;
         }
         if args.iter().any(|a| a == "--restore") {
-            opentaskbar_shell::taskbar::restore_from_journal();
+            // A live dock owns the taskbar replacement and its input hooks;
+            // replaying the journal underneath it would be undone by its next
+            // hide pass and would leave the hooks installed. Hand it the quit
+            // command first, exactly like the in-app "Restore taskbar" action.
+            let handoff = stop_running_dock_for_restore();
+            let journal_pending = opentaskbar_shell::journal::has_pending();
+            opentaskbar_core::log::info(format!(
+                "Manual restore: dock handoff {handoff:?}, journal pending {journal_pending}."
+            ));
+            if restore_replays_journal(handoff, journal_pending) {
+                opentaskbar_shell::taskbar::restore_from_journal();
+            }
             return;
         }
         if let Some(code) = run_net_monitor_mode(&args) {
@@ -561,6 +705,7 @@ pub fn run() {
                         opentaskbar_core::settings::AppGroupEditorArgs::default()
                     });
             ui::settings::run_app_group_editor(editor_args, settings);
+            design::fonts::release_inter_fonts();
             return;
         }
         if args.iter().any(|a| {
@@ -592,6 +737,7 @@ pub fn run() {
                 std::sync::Arc::new(crate::dock::notify_widget_data_ready),
             );
             ui::settings::run_settings_window(settings, startup.unreadable);
+            design::fonts::release_inter_fonts();
             return;
         }
     }
@@ -620,6 +766,10 @@ pub fn run() {
         // while this background launch waits for Explorer.
         let is_logon_launch = args.iter().any(|a| a == platform::logon_task::LOGON_ARG)
             || args.as_slice() == [platform::startup_registration::PROMPT_ARG];
+        opentaskbar_core::log::startup_mark(
+            "ProcessStarted",
+            &[("logon", is_logon_launch.to_string())],
+        );
         let _lock = match acquire_after_logon_readiness(
             is_logon_launch,
             platform::logon_task::should_continue_logon_launch,
@@ -628,7 +778,13 @@ pub fn run() {
             Ok(lock) => lock,
             Err(StartupAcquireError::LogonReadinessUnavailable) => return,
             Err(StartupAcquireError::AlreadyRunning) => {
-                opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
+                if launch.safe_mode {
+                    opentaskbar_core::log::warn(
+                        "Safe Mode: another OpenTaskBar instance is already running. Close it first; --settings and --export-diagnostics still work.",
+                    );
+                } else {
+                    opentaskbar_core::log::info("Another OpenTaskBar instance is already running.");
+                }
                 return;
             }
         };
@@ -653,17 +809,30 @@ pub fn run() {
         }
 
         let settings_path = opentaskbar_core::paths::settings_path();
+        // Safe Mode and the individual override flags are read-only sessions:
+        // block every settings writer before loading, so a rejected file is not
+        // backed up and a runtime migration cannot persist the in-memory overrides.
+        if launch.applies_session_overrides() {
+            opentaskbar_core::settings::set_settings_writes_blocked(true);
+        }
         let startup = opentaskbar_core::settings::load_with_recovery(&settings_path);
         // The dock keeps the untouched startup snapshot as its merge baseline:
         // the consent answer below may change (and persist) the running copy.
         let mut settings = startup.settings.clone();
+        launch.apply_to_settings(&mut settings);
+        runtime_mode::install(&launch);
         opentaskbar_core::i18n::init(Some(&settings.language));
         design::fonts::apply_settings(&settings);
         apply_startup_context(&settings);
         // Ask before the Windows taskbar is ever hidden (fresh installs only),
         // and before the watchdog is armed so a slow answer cannot look like a
-        // hung dock.
-        taskbar_consent::resolve_at_startup(&mut settings);
+        // hung dock. Safe Mode / `--no-hide-taskbar` keep the native taskbar
+        // without prompting and without recording an answer.
+        if launch.taskbar_replacement_allowed() {
+            taskbar_consent::resolve_at_startup(&mut settings);
+        } else {
+            taskbar_consent::keep_native_taskbar();
+        }
         // Materialize and verify the watchdog image on a worker now that the
         // replacement decision is known. `begin_replacement` stays the
         // fail-closed arming point, but its gate no longer pays for the image
@@ -671,7 +840,13 @@ pub fn run() {
         if taskbar_consent::replacement_enabled() {
             opentaskbar_shell::watchdog::prepare();
         }
-        platform::startup_registration::sync_on_startup(false, false);
+        if launch.safe_mode {
+            opentaskbar_core::log::info(
+                "Safe Mode: taskbar replacement, global input hooks and widgets are disabled; settings are read-only.",
+            );
+        } else {
+            platform::startup_registration::sync_on_startup(false, false);
+        }
         apply_native_flyout_reposition(&settings);
         // UNCLOAKED Start flyout: pin it above the dock Start button. If the
         // reposition thread cannot anchor it, `evaluate_auto_hide` hides the dock.
@@ -716,10 +891,17 @@ pub fn run() {
         opentaskbar_shell::session::install_shell_hooks(on_shell_change);
         // Non-blocking background update watcher: checks on startup and periodically,
         // applying silently via the native updater when AutoUpdate is enabled or
-        // showing an Action Center toast otherwise.
-        platform::update::start_background_watcher();
+        // showing an Action Center toast otherwise. Safe Mode starts no updater
+        // so a troubleshooting session cannot be interrupted by an update.
+        if launch.safe_mode {
+            opentaskbar_core::log::info("Safe Mode: background update watcher not started.");
+        } else {
+            platform::update::start_background_watcher();
+        }
         opentaskbar_core::log::info("Starting OpenTaskBar hybrid dock.");
-        let panicked = std::panic::catch_unwind(|| dock::run(settings, startup)).is_err();
+        let runtime_options = startup_options::DockRuntimeOptions::from_launch(&launch);
+        let panicked =
+            std::panic::catch_unwind(|| dock::run(settings, startup, runtime_options)).is_err();
         opentaskbar_core::log::info("Dock stopped; running final shutdown cleanup.");
         opentaskbar_widgets_ui::wireless_battery_flyout::flush_shared_wireless_history();
         // Idempotent backstop for the panic path, where `dock::run` teardown
@@ -764,6 +946,9 @@ pub fn run() {
                 "Shared worker pool did not stop within the shutdown budget; detaching.",
             );
         }
+        // The session font table outlives this process; drop the references
+        // this process added now that no window can render text anymore.
+        design::fonts::release_inter_fonts();
         drop(_lock);
         std::process::exit(if panicked { 1 } else { 0 });
     }
@@ -895,5 +1080,30 @@ mod startup_order_tests {
             acquire_after_logon_readiness(true, || true, || None);
 
         assert_eq!(result, Err(StartupAcquireError::AlreadyRunning));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod restore_handoff_tests {
+    use super::{RestoreHandoff, restore_replays_journal};
+
+    #[test]
+    fn no_running_dock_always_replays_the_journal() {
+        assert!(restore_replays_journal(RestoreHandoff::NoDock, false));
+        assert!(restore_replays_journal(RestoreHandoff::NoDock, true));
+    }
+
+    #[test]
+    fn a_stopped_dock_is_not_restored_twice_unless_recovery_is_pending() {
+        // The clean exit already verified the restore and cleared the journal.
+        assert!(!restore_replays_journal(RestoreHandoff::DockStopped, false));
+        // An unverified restore keeps the journal: the manual pass is the net.
+        assert!(restore_replays_journal(RestoreHandoff::DockStopped, true));
+    }
+
+    #[test]
+    fn a_dock_that_kept_running_still_gets_the_emergency_restore() {
+        assert!(restore_replays_journal(RestoreHandoff::DockRunning, false));
+        assert!(restore_replays_journal(RestoreHandoff::DockRunning, true));
     }
 }

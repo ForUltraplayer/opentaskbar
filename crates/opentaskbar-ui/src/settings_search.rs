@@ -26,6 +26,7 @@ pub enum SettingsPage {
     Themes,
     AiAccounts,
     Preferences,
+    Troubleshooting,
     About,
 }
 
@@ -37,7 +38,12 @@ impl SettingsPage {
         Self::Displays,
         Self::Themes,
     ];
-    pub const BOTTOM: [Self; 3] = [Self::AiAccounts, Self::Preferences, Self::About];
+    pub const BOTTOM: [Self; 4] = [
+        Self::AiAccounts,
+        Self::Preferences,
+        Self::Troubleshooting,
+        Self::About,
+    ];
 
     /// (page, title key, icon, description key) in declaration order; the
     /// single listing behind `title`/`icon`/`description`.
@@ -83,6 +89,12 @@ impl SettingsPage {
             "Preferences",
             opentaskbar_design::icons::AppIcon::Settings,
             "SettingsPagePreferencesDescription",
+        ),
+        (
+            Self::Troubleshooting,
+            "Troubleshooting",
+            opentaskbar_design::icons::AppIcon::Terminal,
+            "SettingsPageTroubleshootingDescription",
         ),
         (
             Self::About,
@@ -1609,6 +1621,11 @@ pub fn catalog(
                 "",
                 "hotkey shortcut dynamic island toggle show hide",
             ),
+            (
+                "SettingShowDesktopMode",
+                "",
+                "show desktop win+d win d minimize restore windows monitor cursor active screen shortcut",
+            ),
         ],
     );
     add(
@@ -1671,6 +1688,53 @@ pub fn catalog(
         &[
             ("SettingsBackup", "", "export import backup restore json"),
             ("ResetDefaults", "", "reset restore defaults factory"),
+        ],
+    );
+    // Troubleshooting
+    add(
+        SettingsPage::Troubleshooting,
+        "Diagnostics",
+        &[
+            (
+                "DiagnosticIncludeSystem",
+                "sw-diagnostic-system",
+                "system information windows version build cpu architecture gpu driver monitor dpi",
+            ),
+            (
+                "DiagnosticIncludeSettings",
+                "sw-diagnostic-settings",
+                "settings snapshot allowlist privacy",
+            ),
+            (
+                "DiagnosticIncludeLogs",
+                "sw-diagnostic-logs",
+                "logs log file redacted text",
+            ),
+            (
+                "DiagnosticIncludeCrash",
+                "sw-diagnostic-crash-summary",
+                "crash panic errors summary",
+            ),
+            (
+                "DiagnosticIncludeJournal",
+                "sw-diagnostic-recovery-journal",
+                "recovery journal taskbar state shutdown marker",
+            ),
+            (
+                "DiagnosticCreatePreview",
+                "btn-diagnostic-preview",
+                "create preview collect package",
+            ),
+            (
+                "DiagnosticSavePackage",
+                "btn-diagnostic-save",
+                "save export package zip archive",
+            ),
+            (
+                "DiagnosticSafeModeTitle",
+                "",
+                "safe mode no hooks no widgets no taskbar hide recovery",
+            ),
         ],
     );
     // About

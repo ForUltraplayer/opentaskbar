@@ -694,3 +694,17 @@ fn duplicate_down_refreshes_position_without_emitting() {
         Some(TouchGesture::Tap { x: 5.0, y: 6.0 })
     );
 }
+
+#[test]
+fn touch_hundredths_round_to_the_nearest_pixel() {
+    use super::win32::hundredths_to_px;
+    assert_eq!(hundredths_to_px(0), 0);
+    assert_eq!(hundredths_to_px(49), 0);
+    assert_eq!(hundredths_to_px(50), 1);
+    assert_eq!(hundredths_to_px(1950), 20);
+    // Negative screen coordinates (a monitor left of the primary) round
+    // symmetrically instead of collapsing toward zero.
+    assert_eq!(hundredths_to_px(-49), 0);
+    assert_eq!(hundredths_to_px(-50), -1);
+    assert_eq!(hundredths_to_px(-1950), -20);
+}

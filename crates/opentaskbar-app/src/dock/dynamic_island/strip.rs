@@ -10,6 +10,7 @@ pub enum IslandClickAction {
     NextPage,
     /// Toggles the in-place expanded detail card.
     ToggleDetails,
+    ToggleMaximized,
     /// Page indicator dot: jump straight to that page.
     GoToPage(usize),
     /// Pin toggle: a pinned island never auto-collapses.
@@ -89,6 +90,7 @@ pub fn island_button_click_action(button: IslandButton) -> IslandClickAction {
         IslandButton::Prev => IslandClickAction::PrevPage,
         IslandButton::Next => IslandClickAction::NextPage,
         IslandButton::Expand => IslandClickAction::ToggleDetails,
+        IslandButton::Maximize => IslandClickAction::ToggleMaximized,
         IslandButton::Pin => IslandClickAction::TogglePin,
         IslandButton::Dot(page) => IslandClickAction::GoToPage(usize::from(page)),
     }
@@ -109,6 +111,11 @@ impl DynamicIslandWindow {
             IslandClickAction::ToggleDetails => {
                 let expanded = self.island.expanded;
                 self.set_expanded(!expanded);
+            }
+            IslandClickAction::ToggleMaximized => {
+                if self.island.expanded && has_expandable_content(self.current_widget_id()) {
+                    self.set_maximized(!self.maximized);
+                }
             }
             IslandClickAction::TogglePin => self.toggle_pin(),
         }
@@ -249,9 +256,8 @@ pub fn page_chip_rects_into(
     }
 }
 
-/// Width of each symmetric detail control cluster (pin on the left, collapse on the right).
-/// Paging uses drag/scroll/dots rather than arrow buttons. Both sides reserve the
-/// same width so the content is always centered.
+/// Base width of each detail control cluster. The trailing cluster also
+/// reserves space for maximize when the header is wide enough.
 pub fn island_side_cluster_dips(_has_paging: bool, detail_controls: bool) -> f32 {
     if detail_controls {
         EXPAND_BUTTON_DIPS
@@ -268,7 +274,12 @@ pub fn island_width_for_content(content_dips: f32, has_paging: bool, detail_cont
     } else {
         0.0
     };
-    HEADER_PAD_X_DIPS * 2.0 + side * 2.0 + gaps + sanitize_width(content_dips)
+    let maximize = if detail_controls {
+        EXPAND_BUTTON_DIPS + CONTROL_GAP_DIPS
+    } else {
+        0.0
+    };
+    HEADER_PAD_X_DIPS * 2.0 + side * 2.0 + gaps + maximize + sanitize_width(content_dips)
 }
 
 fn page_dots_width(page_count: usize) -> f32 {
@@ -303,6 +314,8 @@ pub struct IslandHeaderLayout {
     pub prev: Option<DipRect>,
     pub next: Option<DipRect>,
     pub expand: Option<DipRect>,
+    /// Maximization control beside the collapse control in expanded details.
+    pub maximize: Option<DipRect>,
     /// Pin toggle slot mirrored opposite the collapse chevron in expanded details.
     pub pin: Option<DipRect>,
     /// `(absolute page index, visual rect)`; the active page is a 14×6 DIP pill.
@@ -369,6 +382,24 @@ pub fn island_header_layout_for_height(
     detail_controls: bool,
     controls_visible: bool,
 ) -> IslandHeaderLayout {
+    island_header_layout_for_direction(
+        (width_dips, header_h, total_h),
+        page_count,
+        current_page,
+        detail_controls,
+        controls_visible,
+        opentaskbar_ui::direction::direction(),
+    )
+}
+
+fn island_header_layout_for_direction(
+    (width_dips, header_h, total_h): (f32, f32, f32),
+    page_count: usize,
+    current_page: usize,
+    detail_controls: bool,
+    controls_visible: bool,
+    dir: opentaskbar_ui::direction::Direction,
+) -> IslandHeaderLayout {
     let width = if width_dips.is_finite() {
         width_dips.max(1.0)
     } else {
@@ -389,16 +420,22 @@ pub fn island_header_layout_for_height(
     let show_detail_controls = detail_controls && show_controls;
     let side = island_side_cluster_dips(has_paging, show_detail_controls);
     let gap = if side > 0.0 { CONTROL_GAP_DIPS } else { 0.0 };
-    let content_left = (HEADER_PAD_X_DIPS + side + gap).min(width * 0.5);
-    let content_right = (width - HEADER_PAD_X_DIPS - side - gap).max(content_left + 1.0);
+    let maximize_space = EXPAND_BUTTON_DIPS + CONTROL_GAP_DIPS;
+    let show_maximize =
+        show_detail_controls && width >= HEADER_PAD_X_DIPS * 2.0 + side * 3.0 + gap * 3.0 + 80.0;
     let btn_h = 32.0_f32.min(header_h - 8.0);
     let btn_top = (header_h - btn_h) * 0.5;
     let prev = None;
-    let dir = opentaskbar_ui::direction::direction();
     let flip = |r: (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
         let (l, right) = opentaskbar_ui::direction::mirror_span(dir, 0.0, width, r.0, r.2);
         (l, r.1, right, r.3)
     };
+    let content_start = (HEADER_PAD_X_DIPS + side + gap).min(width * 0.5);
+    let content_end =
+        (width - HEADER_PAD_X_DIPS - side - gap - if show_maximize { maximize_space } else { 0.0 })
+            .max(content_start + 1.0);
+    let (content_left, content_right) =
+        opentaskbar_ui::direction::mirror_span(dir, 0.0, width, content_start, content_end);
     let pin = show_detail_controls.then_some(flip((
         HEADER_PAD_X_DIPS,
         btn_top,
@@ -410,6 +447,12 @@ pub fn island_header_layout_for_height(
         right_x - EXPAND_BUTTON_DIPS,
         btn_top,
         right_x,
+        btn_top + btn_h,
+    )));
+    let maximize = show_maximize.then_some(flip((
+        right_x - EXPAND_BUTTON_DIPS * 2.0 - CONTROL_GAP_DIPS,
+        btn_top,
+        right_x - EXPAND_BUTTON_DIPS - CONTROL_GAP_DIPS,
         btn_top + btn_h,
     )));
     let next = None;
@@ -472,6 +515,7 @@ pub fn island_header_layout_for_height(
         prev,
         next,
         expand,
+        maximize,
         pin,
         dots,
         chip_top,
@@ -482,6 +526,67 @@ pub fn island_header_layout_for_height(
 #[cfg(test)]
 mod page_sync_tests {
     use super::*;
+
+    #[test]
+    fn maximize_control_is_separate_from_content_and_collapse_in_both_directions() {
+        use opentaskbar_ui::direction::Direction;
+
+        for width in [300.0, 440.0, 540.0] {
+            let layout = |dir| {
+                island_header_layout_for_direction((width, 50.0, 246.0), 4, 1, true, true, dir)
+            };
+            let ltr = layout(Direction::Ltr);
+            let rtl = layout(Direction::Rtl);
+            let maximize = ltr.maximize.expect("maximize");
+            let collapse = ltr.expand.expect("collapse");
+            let pin = ltr.pin.expect("pin");
+            assert!(pin.2 <= ltr.content_left);
+            assert!(ltr.content_right < maximize.0);
+            assert!(maximize.2 < collapse.0);
+            for (left, right) in [
+                (maximize, rtl.maximize.expect("RTL maximize")),
+                (collapse, rtl.expand.expect("RTL collapse")),
+                (pin, rtl.pin.expect("RTL pin")),
+            ] {
+                assert!((left.0 - (width - right.2)).abs() < 0.01);
+                assert!((left.2 - (width - right.0)).abs() < 0.01);
+            }
+            assert!((ltr.content_left - (width - rtl.content_right)).abs() < 0.01);
+            assert!((ltr.content_right - (width - rtl.content_left)).abs() < 0.01);
+        }
+        let compact = island_header_layout_for_direction(
+            (440.0, 50.0, 50.0),
+            1,
+            0,
+            false,
+            true,
+            Direction::Ltr,
+        );
+        let narrow = island_header_layout_for_direction(
+            (120.0, 50.0, 246.0),
+            1,
+            0,
+            true,
+            true,
+            Direction::Ltr,
+        );
+        assert!(compact.maximize.is_none());
+        assert!(narrow.maximize.is_none());
+        let width = island_width_for_content(200.0, true, true);
+        let measured = island_header_layout_for_direction(
+            (width, 50.0, 246.0),
+            4,
+            1,
+            true,
+            true,
+            Direction::Ltr,
+        );
+        assert!((measured.content_width() - 200.0).abs() < 0.01);
+        assert_eq!(
+            island_button_click_action(IslandButton::Maximize),
+            IslandClickAction::ToggleMaximized
+        );
+    }
 
     #[test]
     fn empty_widget_list_produces_no_groups_or_focus() {

@@ -4,6 +4,36 @@
 use crate::dock::dynamic_island::*;
 use crate::dock::{hiword_i16, loword_i16};
 
+pub(crate) fn clock_day_key(day: u32, days: u32, key: u16, rtl: bool) -> Option<u32> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_UP};
+    if !(1..=days).contains(&day) {
+        return None;
+    }
+    let next = match key {
+        VK_LEFT if rtl => day.saturating_add(1),
+        VK_RIGHT if !rtl => day.saturating_add(1),
+        VK_LEFT | VK_RIGHT => day.saturating_sub(1),
+        VK_UP => day.saturating_sub(7),
+        VK_DOWN => day.saturating_add(7),
+        VK_HOME => 1,
+        VK_END => days,
+        _ => return None,
+    };
+    Some(next.clamp(1, days))
+}
+
+/// The header control follows the detail controls in keyboard traversal.
+fn cycle_expanded_focus(
+    detail: Option<usize>,
+    maximize: bool,
+    count: usize,
+    backwards: bool,
+) -> (Option<usize>, bool) {
+    let current = if maximize { Some(count) } else { detail };
+    let next = island_key_cycle_index(current, count + 1, backwards);
+    (next.filter(|&index| index < count), next == Some(count))
+}
+
 impl DynamicIslandWindow {
     pub(crate) fn move_widget_order(&mut self, wid: &str, offset: i32) {
         let moved = policy::move_widget(&self.page_ids, wid, offset);
@@ -29,7 +59,15 @@ impl DynamicIslandWindow {
         let view_mode = self.view_mode();
         let pinned = self.pinned;
         let overlay_button = self.hovered_action;
+        let maximize_focus = self.maximize_keyboard_focus;
+        let input_focused = self.clock_note_input_focused;
         self.handle_key_inner(vk);
+        if self.maximize_keyboard_focus && !maximize_focus {
+            self.accessible.announce_focus(
+                self.hwnd as HWND,
+                AccessibleTarget::Header(IslandButton::Maximize),
+            );
+        }
         if self.current_page != page
             && let Ok(page) = u8::try_from(self.current_page)
         {
@@ -39,10 +77,16 @@ impl DynamicIslandWindow {
             );
         }
         if self.view_mode() != view_mode {
-            self.accessible.announce_focus(
-                self.hwnd as HWND,
-                AccessibleTarget::Header(IslandButton::Expand),
-            );
+            let button = if (view_mode == IslandViewMode::Maximized
+                || self.view_mode() == IslandViewMode::Maximized)
+                && self.header_layout().maximize.is_some()
+            {
+                IslandButton::Maximize
+            } else {
+                IslandButton::Expand
+            };
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::Header(button));
         }
         if self.pinned != pinned {
             self.accessible.announce_focus(
@@ -56,12 +100,63 @@ impl DynamicIslandWindow {
             self.accessible
                 .announce_focus(self.hwnd as HWND, AccessibleTarget::Overlay(button));
         }
+        if self.island.expanded
+            && self.current_presentation() == Presentation::Full
+            && self.hovered_action != overlay_button
+            && let Some(kind) = self.focused_system_slider()
+        {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::Slider(kind));
+        }
+        if self.hovered_action != overlay_button && self.focused_media_seek().is_some() {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::MediaSeek);
+        }
+        if self.hovered_action != overlay_button
+            && let Some((year, month, day)) = self.focused_clock_day()
+        {
+            self.accessible.announce_focus(
+                self.hwnd as HWND,
+                AccessibleTarget::ClockDay(year, month, day),
+            );
+        }
+        let drawer_focus = if self.clock_note_input_focused && !input_focused {
+            self.clock_selected_day
+                .map(|day| AccessibleTarget::ClockDrawer(day, AccessibleClockAction::Input))
+        } else if self.hovered_action != overlay_button {
+            self.focused_clock_drawer_accessible()
+        } else {
+            None
+        };
+        if let Some(target) = drawer_focus {
+            self.accessible.announce_focus(self.hwnd as HWND, target);
+        }
+        if self.island.expanded
+            && self.current_presentation() == Presentation::Full
+            && self.hovered_action != overlay_button
+            && let Some(index) = self.hovered_action
+            && self
+                .detail_layout
+                .as_ref()
+                .is_some_and(|layout| index < layout.buttons.len())
+        {
+            self.accessible
+                .announce_focus(self.hwnd as HWND, AccessibleTarget::Detail(index));
+        }
     }
 
     fn handle_key_inner(&mut self, vk: u16) {
         if self.clock_note_input_focused {
             if vk == VK_ESCAPE {
                 self.close_clock_notes_drawer();
+            } else if vk == VK_TAB {
+                self.set_clock_note_input_focused(false);
+                if let Some(start) = self.clock_drawer_start() {
+                    // SAFETY: plain key state query on the UI thread.
+                    let shift = unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0;
+                    self.hovered_action = Some(start + if shift { 0 } else { 2 });
+                }
+                self.render_all();
             } else if vk == VK_RETURN {
                 self.commit_clock_note();
             } else if vk == VK_BACK && self.clock_note_draft.pop().is_some() {
@@ -96,6 +191,13 @@ impl DynamicIslandWindow {
                 let maximize = self.view_mode() != IslandViewMode::Maximized;
                 self.set_maximized(maximize);
             }
+            return;
+        }
+        if self.current_presentation() == Presentation::Full
+            && (self.adjust_focused_system_slider(vk)
+                || self.adjust_focused_media_seek(vk)
+                || self.adjust_focused_clock_day(vk))
+        {
             return;
         }
         match self.current_presentation() {
@@ -143,11 +245,28 @@ impl DynamicIslandWindow {
                         self.set_current_page(last, true);
                     }
                 } else if vk == VK_TAB {
-                    let detail_btn_count = self
-                        .detail_layout
-                        .as_ref()
-                        .map_or(0, |layout| layout.buttons.len());
-                    if self.island.expanded && detail_btn_count > 0 {
+                    let detail_btn_count = self.detail_layout.as_ref().map_or(0, |layout| {
+                        layout.buttons.len()
+                            + layout
+                                .system
+                                .as_ref()
+                                .map_or(0, |system| system.sliders.len())
+                    });
+                    let detail_btn_count = detail_btn_count
+                        + usize::from(self.media_seek_value().is_some())
+                        + self
+                            .clock_calendar
+                            .map_or(0, |(_, _, grid)| grid.days_in_month as usize)
+                        + self.clock_drawer_control_count();
+                    if self.island.expanded && self.header_layout().maximize.is_some() {
+                        (self.hovered_action, self.maximize_keyboard_focus) = cycle_expanded_focus(
+                            self.hovered_action,
+                            self.maximize_keyboard_focus,
+                            detail_btn_count,
+                            shift,
+                        );
+                        self.render_all();
+                    } else if self.island.expanded && detail_btn_count > 0 {
                         self.hovered_action =
                             island_key_cycle_index(self.hovered_action, detail_btn_count, shift);
                         self.render_all();
@@ -165,6 +284,35 @@ impl DynamicIslandWindow {
                         self.move_page(if shift { -1 } else { 1 });
                     }
                 } else if vk == VK_RETURN || vk == VK_SPACE {
+                    if self.maximize_keyboard_focus && self.header_layout().maximize.is_some() {
+                        self.activate_island_button(IslandButton::Maximize);
+                        return;
+                    }
+                    if let Some(target) = self.focused_clock_drawer() {
+                        match target {
+                            ClockDrawerTarget::Close => self.close_clock_notes_drawer(),
+                            ClockDrawerTarget::Input => {
+                                self.set_clock_note_input_focused(true);
+                                self.render_all();
+                            }
+                            ClockDrawerTarget::Add => self.commit_clock_note(),
+                            ClockDrawerTarget::DeleteNote(index) => {
+                                if let Some(start) = self.clock_drawer_start() {
+                                    self.hovered_action = Some(start + 2);
+                                }
+                                self.delete_clock_note(index);
+                            }
+                        }
+                        return;
+                    }
+                    if let Some(day) = self.focused_clock_day() {
+                        self.toggle_clock_selected_day(day);
+                        return;
+                    }
+                    if self.focused_system_slider().is_some() || self.focused_media_seek().is_some()
+                    {
+                        return;
+                    }
                     let detail_btn_count = self
                         .detail_layout
                         .as_ref()
@@ -181,6 +329,119 @@ impl DynamicIslandWindow {
                 }
             }
         }
+    }
+
+    pub(crate) fn focused_clock_day(&self) -> Option<(i32, u32, u32)> {
+        if !self.island.expanded || self.current_presentation() != Presentation::Full {
+            return None;
+        }
+        let (year, month, grid) = self.clock_calendar?;
+        let first = self.detail_layout.as_ref()?.buttons.len();
+        let index = self.hovered_action?.checked_sub(first)?;
+        let day = u32::try_from(index).ok()?.checked_add(1)?;
+        (day <= grid.days_in_month).then_some((year, month, day))
+    }
+
+    fn clock_drawer_start(&self) -> Option<usize> {
+        if !self.island.expanded || self.current_presentation() != Presentation::Full {
+            return None;
+        }
+        self.clock_selected_day?;
+        let (_, _, grid) = self.clock_calendar?;
+        let layout = self.detail_layout.as_ref()?;
+        layout.clock.as_ref()?.notes_drawer.as_ref()?;
+        Some(layout.buttons.len() + grid.days_in_month as usize)
+    }
+
+    fn clock_drawer_control_count(&self) -> usize {
+        if self.clock_drawer_start().is_none() {
+            return 0;
+        }
+        let visible = self
+            .detail_layout
+            .as_ref()
+            .and_then(|layout| layout.clock.as_ref())
+            .and_then(|clock| clock.notes_drawer.as_ref())
+            .map_or(0, |drawer| {
+                drawer.note_chips.len().min(self.clock_note_ids.len())
+            });
+        3 + visible
+    }
+
+    pub(crate) fn focused_clock_drawer(&self) -> Option<ClockDrawerTarget> {
+        let index = self
+            .hovered_action?
+            .checked_sub(self.clock_drawer_start()?)?;
+        if index >= self.clock_drawer_control_count() {
+            return None;
+        }
+        Some(match index {
+            0 => ClockDrawerTarget::Close,
+            1 => ClockDrawerTarget::Input,
+            2 => ClockDrawerTarget::Add,
+            _ => ClockDrawerTarget::DeleteNote(index - 3),
+        })
+    }
+
+    fn focused_clock_drawer_accessible(&self) -> Option<AccessibleTarget> {
+        let day = self.clock_selected_day?;
+        let action = match self.focused_clock_drawer()? {
+            ClockDrawerTarget::Close => AccessibleClockAction::Close,
+            ClockDrawerTarget::Input => AccessibleClockAction::Input,
+            ClockDrawerTarget::Add => AccessibleClockAction::Add,
+            ClockDrawerTarget::DeleteNote(index) => {
+                AccessibleClockAction::Delete(*self.clock_note_ids.get(index)?)
+            }
+        };
+        Some(AccessibleTarget::ClockDrawer(day, action))
+    }
+
+    fn adjust_focused_clock_day(&mut self, key: u16) -> bool {
+        let Some((_, _, day)) = self.focused_clock_day() else {
+            return false;
+        };
+        let Some((_, _, grid)) = self.clock_calendar else {
+            return false;
+        };
+        let Some(next) = clock_day_key(
+            day,
+            grid.days_in_month,
+            key,
+            opentaskbar_ui::direction::direction().is_rtl(),
+        ) else {
+            return false;
+        };
+        if next != day
+            && let Some(layout) = self.detail_layout.as_ref()
+        {
+            self.hovered_action = Some(layout.buttons.len() + (next - 1) as usize);
+            self.render_all();
+        }
+        true
+    }
+
+    fn focused_media_seek(&mut self) -> Option<u8> {
+        let layout = self.detail_layout.as_ref()?;
+        layout.media.as_ref()?;
+        if self.hovered_action != Some(layout.buttons.len()) {
+            return None;
+        }
+        self.media_seek_value()
+    }
+
+    fn adjust_focused_media_seek(&mut self, key: u16) -> bool {
+        let Some(current) = self.focused_media_seek() else {
+            return false;
+        };
+        let rtl = opentaskbar_ui::direction::direction().is_rtl();
+        let Some(next) = super::system::slider_key_percent(current, key, rtl) else {
+            return false;
+        };
+        if next != current {
+            self.seek_media_to_ratio(f32::from(next) / 100.0);
+            self.render_all();
+        }
+        true
     }
 
     pub(crate) fn overlay_button_count(&self) -> usize {
@@ -576,6 +837,14 @@ pub unsafe extern "system" fn island_wnd_proc(
             state.invoke_accessible(wparam);
             0
         }
+        WM_APP_ISLAND_ACCESSIBLE_VALUE => {
+            state.set_accessible_slider(wparam, lparam);
+            0
+        }
+        WM_APP_ISLAND_ACCESSIBLE_NOTE => {
+            state.set_accessible_note(wparam);
+            0
+        }
         WM_KILLFOCUS => {
             if state.clock_note_input_focused {
                 state.set_clock_note_input_focused(false);
@@ -615,6 +884,21 @@ pub unsafe extern "system" fn island_wnd_proc(
             }
             0
         }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOLORCHANGE
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_THEMECHANGED => {
+            let system_colors = win32::forced_window_colors();
+            if state.system_colors != system_colors {
+                state.system_colors = system_colors;
+                state.apply_glass_config();
+                state.sync_glass_rect();
+                state.chrome_key.clear();
+                state.detail_key.clear();
+                state.page_keys.iter_mut().for_each(String::clear);
+                state.render_all();
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_DROPFILES => {
             if is_modal_flyout_active() {
                 // Still release the HDROP; the drop is ignored while a flyout is modal.
@@ -635,3 +919,22 @@ pub unsafe extern "system" fn island_wnd_proc(
 // Island visibility uses `opentaskbar_core::settings::DynamicIslandVisibilityMode`
 // directly; the old local `IslandVisibility` enum duplicated it and was only
 // used by a private copy of `should_show`.
+
+#[cfg(test)]
+mod focus_tests {
+    use super::cycle_expanded_focus;
+
+    #[test]
+    fn maximize_is_reachable_in_both_tab_directions() {
+        assert_eq!(cycle_expanded_focus(None, false, 0, false), (None, true));
+        assert_eq!(cycle_expanded_focus(None, true, 0, true), (None, true));
+        assert_eq!(cycle_expanded_focus(Some(2), false, 3, false), (None, true));
+        assert_eq!(cycle_expanded_focus(None, true, 3, false), (Some(0), false));
+        assert_eq!(cycle_expanded_focus(Some(0), false, 3, true), (None, true));
+        assert_eq!(cycle_expanded_focus(None, true, 3, true), (Some(2), false));
+        assert_eq!(
+            cycle_expanded_focus(Some(9), false, 3, false),
+            (Some(0), false)
+        );
+    }
+}

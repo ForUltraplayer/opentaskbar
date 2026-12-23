@@ -17,6 +17,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use opentaskbar_design::fonts;
+use opentaskbar_design::tokens::TypeRole;
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
@@ -475,7 +476,7 @@ pub fn ask_name(
     let s = |dips: f32| -> i32 { (dips * dpi).round() as i32 };
 
     // The font is created first: the button/label layout below is measured with it.
-    let font_px = s(fonts::scaled_size(13.0)).max(1);
+    let font_px = s(fonts::scaled_role_size(TypeRole::Control)).max(1);
     let font_face = wide(fonts::native_ui_face());
     let font: HFONT = unsafe {
         CreateFontW(

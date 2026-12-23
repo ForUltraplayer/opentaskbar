@@ -282,6 +282,21 @@ impl Drop for Com {
     }
 }
 
+/// Converts a COM out-parameter into an owned `Com`.
+///
+/// COM transfers ownership only on `SUCCEEDED(hr)`; the out pointer is
+/// contractually null on failure. Neutralize `out` in every case so a
+/// non-conforming value can never be released twice, but do not release it
+/// after failure: its validity is not proven (matching
+/// `windows_core::Interface::cast`).
+fn take_com_out(hr: i32, out: &mut ComPtr) -> Option<Com> {
+    let ptr = std::mem::replace(out, ptr::null_mut());
+    if hr < 0 {
+        return None;
+    }
+    Com::from_ptr(ptr)
+}
+
 /// Owns `IUIAutomation` created by `CUIAutomation`.
 pub struct Automation(Com);
 
@@ -298,11 +313,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 {
-            Com::from_ptr(out).map(Self)
-        } else {
-            None
-        }
+        take_com_out(hr, &mut out).map(Self)
     }
 
     /// `IUIAutomation::GetRootElement` (slot 5) — the desktop root element.
@@ -312,7 +323,7 @@ impl Automation {
         let hr = unsafe {
             (self.0.vtable::<AutomationVtbl>()?.get_root_element)(self.0.as_ptr(), &mut out)
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     #[allow(clippy::not_unsafe_ptr_arg_deref)] // `hwnd` is an opaque Win32 handle, not a Rust pointer.
@@ -326,7 +337,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     pub fn property_condition_i32(&self, property_id: i32, value: i32) -> Option<Com> {
@@ -340,7 +351,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     pub fn property_condition_text(&self, property_id: i32, value: &str) -> Option<Com> {
@@ -355,7 +366,7 @@ impl Automation {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 }
 
@@ -378,7 +389,7 @@ impl Element {
                 &mut out,
             )
         };
-        if hr >= 0 { Com::from_ptr(out) } else { None }
+        take_com_out(hr, &mut out)
     }
 
     pub fn current_name(&self) -> Option<String> {

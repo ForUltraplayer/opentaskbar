@@ -282,6 +282,161 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
 }
 
 #[test]
+fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
+    use PointerReconcile::{Leave, None as Nothing, RearmTracking};
+
+    // Pointer left while a modal loop owned the window procedure: the lost
+    // WM_MOUSELEAVE must still end the hover and clear the tracking flag.
+    assert_eq!(reconcile_pointer_action(true, true, true), Leave);
+    // Hover state was already empty, but tracking stayed set: also leave.
+    assert_eq!(reconcile_pointer_action(false, true, true), Leave);
+    // Pointer still over the dock: the one-shot leave notification was
+    // consumed by the modal loop, so re-arm it instead of dropping tracking.
+    assert_eq!(reconcile_pointer_action(true, true, false), RearmTracking);
+    assert_eq!(reconcile_pointer_action(false, true, false), RearmTracking);
+    // Nothing tracked: no work.
+    assert_eq!(reconcile_pointer_action(false, false, true), Nothing);
+    assert_eq!(reconcile_pointer_action(false, false, false), Nothing);
+}
+
+#[test]
+fn win_slot_latch_suppresses_only_the_held_digit() {
+    let bit = win_slot_latch_bit;
+    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(0x31), 1 << 1);
+    let mut latch = 0u16;
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    // A dispatched digit repeats until its key-up.
+    latch |= bit(0x31);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    // Another digit is still a fresh press (multi-digit chords).
+    assert!(!win_slot_is_repeat(latch, 0x32));
+    latch |= bit(0x32);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+    // Key-up releases exactly one digit.
+    latch &= !bit(0x31);
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
+fn show_desktop_win_d_interception_policy() {
+    const D: u32 = 0x44;
+    let event = |mode, vk: u32, phase, injected, win_held, modifier| ShowDesktopShortcutEvent {
+        mode,
+        vk,
+        d_vk: D,
+        phase,
+        injected,
+        win_held,
+        modifier,
+    };
+    use ShowDesktopKeyPhase::{Down, Repeat, Up};
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, WindowsDefault};
+    use ShowDesktopShortcutAction::{Dispatch, Pass, SwallowRepeat};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    // Native mode never owns the key.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(WindowsDefault, D, Down, false, true, false)),
+        Pass
+    );
+    // Both Win sides are equivalent: only the held modifier matters.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, false)),
+        Dispatch
+    );
+    // Other keys, key-ups, injected events and chords with a modifier pass.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, 0x45, Down, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Up, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, true, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, true)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, false, false)),
+        Pass
+    );
+    // Auto-repeat of an owned press is swallowed without dispatching again.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(ActiveWindowMonitor, D, Repeat, false, true, false)),
+        SwallowRepeat
+    );
+}
+
+#[test]
+fn show_desktop_win_d_targets_the_configured_monitor() {
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    assert_eq!(show_desktop_shortcut_target(WindowsDefault, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(Unknown, 1, 2), None);
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 1, 2),
+        Some(1)
+    );
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 2),
+        Some(2)
+    );
+    // No eligible active window: the cursor monitor is the fallback.
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 0),
+        Some(1)
+    );
+    // Unresolvable positions stay 0: the receiving dock uses its own monitor.
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 0, 0),
+        Some(0)
+    );
+}
+
+#[test]
+fn show_desktop_sessions_are_restored_only_when_interception_stops() {
+    use opentaskbar_core::settings::ShowDesktopMode::{
+        ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault,
+    };
+
+    // Leaving interception strands our minimized windows behind native Win+D.
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        ActiveWindowMonitor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        Unknown
+    ));
+    // Sessions stay reachable while interception continues.
+    assert!(!show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        ActiveWindowMonitor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        MonitorUnderCursor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        WindowsDefault
+    ));
+}
+
+#[test]
 fn win_tap_buffered_key_decision_table() {
     const LWIN: u32 = 0x5B;
     const RWIN: u32 = 0x5C;
@@ -573,6 +728,58 @@ fn no_overlap_max_scale_handles_small_peaks_and_non_finite_values() {
     }
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
         assert_eq!(compute_no_overlap_max_scale(45.0, 38.0, invalid), 1.0);
+    }
+}
+
+#[test]
+fn no_overlap_max_scale_survives_a_peak_below_the_default_floor() {
+    // #653: `(1.0 + delta).clamp(1.08, configured_max)` ters sınırlarla
+    // panikliyordu: configured_max 1.0..1.08 aralığındayken min > max olur
+    // (MagnifySize 101..107). Her değer sonlu ve [1.0, configured_max]
+    // içinde kalmalı.
+    for configured in [1.001, 1.01, 1.05, 1.079, 1.08] {
+        let max = compute_no_overlap_max_scale(45.0, 38.0, configured);
+        assert!(max.is_finite(), "{configured} -> {max}");
+        assert!((1.0..=configured).contains(&max), "{configured} -> {max}");
+        // Aynı tepe değeri hover bütçesi yolundan (capture_expansion_budget ->
+        // compute_effective_max_scale -> compute_no_overlap_max_scale) da
+        // paniklememeli.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(budget.effective_max_scale.is_finite());
+        assert!(budget.effective_max_scale <= configured);
+    }
+}
+
+#[test]
+fn no_overlap_max_scale_follows_the_real_magnify_size_setting() {
+    // #653 REV-MAG-001: drive the hover budget from the real `MagnifySize`
+    // setting instead of a hand-picked `configured_max`, so a broken
+    // setting -> peak mapping fails here too.
+    let mut settings = DockSettings::default();
+    for percent in 101..=107 {
+        settings.icon_animations.magnify_size = Some(percent);
+        let configured = crate::dock::slots::profile_max_scale_with_animations(
+            &settings,
+            &settings.icon_animations.sanitized(),
+        );
+        assert!(
+            (configured - percent as f32 / 100.0).abs() < 1e-6,
+            "{percent} -> {configured}"
+        );
+        assert!(configured < 1.08, "{percent} -> {configured}");
+        // No panic is the primary check: the old inverted clamp panicked for
+        // every peak in (1.0, 1.08). The budget must stay within the peak.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(
+            budget.effective_max_scale.is_finite(),
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+        assert!(
+            budget.effective_max_scale <= configured,
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
     }
 }
 

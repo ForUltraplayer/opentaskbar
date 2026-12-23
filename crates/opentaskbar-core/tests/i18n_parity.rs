@@ -445,6 +445,12 @@ const C3_NEW_KEYS: &[&str] = &[
     "AppGroupUngroup",
     "AppGroupRemoveMember",
     "DockEditUngroupItem",
+    // Per-monitor Show Desktop (Win+D) mode picker.
+    "SettingShowDesktopMode",
+    "SettingDescShowDesktopMode",
+    "SettingShowDesktopModeWindowsDefault",
+    "SettingShowDesktopModeMonitorUnderCursor",
+    "SettingShowDesktopModeActiveWindowMonitor",
 ];
 
 #[test]

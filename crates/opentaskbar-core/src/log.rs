@@ -12,7 +12,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +31,20 @@ static ROTATE_LOCK: Mutex<()> = Mutex::new(());
 static APPEND_HANDLE: Mutex<AppendHandle> = Mutex::new(AppendHandle { file: None });
 static WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Cached opt-in state of the startup trace: `u8::MAX` = not read yet.
+static STARTUP_TRACE: AtomicU8 = AtomicU8::new(u8::MAX);
+
+/// The startup trace is opt-in: unset `OPENTASKBAR_STARTUP_TRACE` keeps it off,
+/// so the default path does no formatting or allocation.
+fn startup_trace_enabled() -> bool {
+    let cached = STARTUP_TRACE.load(Ordering::Relaxed);
+    if cached != u8::MAX {
+        return cached == 1;
+    }
+    let enabled = std::env::var_os("OPENTASKBAR_STARTUP_TRACE").is_some();
+    STARTUP_TRACE.store(u8::from(enabled), Ordering::Relaxed);
+    enabled
+}
 
 /// If the default shared log does not exist yet but the former Rust-only log does,
 /// move it over once so users only ever see a single diagnostics file.
@@ -319,6 +333,30 @@ pub fn result(operation: &str, reason: &str, ok: bool, verified: bool, fields: &
 /// Returns elapsed whole milliseconds since `start`, for `ms=` telemetry fields.
 pub fn elapsed_ms(start: Instant) -> u128 {
     start.elapsed().as_millis()
+}
+
+static STARTUP_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+/// Monotonic milliseconds since this process's first startup mark. The origin
+/// is a process-local `Instant`, so the value never jumps with the wall clock.
+pub fn startup_elapsed_ms() -> u128 {
+    STARTUP_ORIGIN
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+}
+
+/// Emits one structured startup-lifecycle event with a monotonic timestamp.
+/// Call only at real transitions: one line per event, never in a loop.
+pub fn startup_mark(stage: &str, fields: &[(&str, String)]) {
+    if !startup_trace_enabled() {
+        return;
+    }
+    let mut all: Vec<(&str, String)> = Vec::with_capacity(fields.len() + 2);
+    all.push(("stage", stage.to_owned()));
+    all.push(("ms", startup_elapsed_ms().to_string()));
+    all.extend(fields.iter().map(|(key, value)| (*key, value.clone())));
+    event("Startup", &all);
 }
 
 /// Builds `EVENT name key=value` fields with the same shape as `ShellTelemetry`.

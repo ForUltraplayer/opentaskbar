@@ -1655,6 +1655,15 @@ static SOURCE_COVERS: std::sync::LazyLock<Mutex<Vec<(SourceCoverKey, CachedCover
 /// Players whose covers are kept; older entries are dropped first.
 const SOURCE_COVER_LIMIT: usize = 8;
 
+#[cfg(test)]
+pub(crate) fn source_cover_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    // Tests that clear the process-wide media cache must not race tests that populate it.
+    static GUARD: Mutex<()> = Mutex::new(());
+    GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn cached_source_cover(key: &SourceCoverKey) -> Option<CachedCover> {
     SOURCE_COVERS
         .lock()
@@ -3125,6 +3134,7 @@ mod smtc_policy_tests {
 
     #[test]
     fn clear_media_session_advances_generation_and_clears_event_state() {
+        let _guard = source_cover_test_guard();
         let cache = Mutex::new(MediaSessionSnapshot {
             title: "Song".into(),
             fetched_at: Some(Instant::now()),
@@ -3818,6 +3828,7 @@ mod smtc_policy_tests {
 
     #[test]
     fn clear_source_covers_releases_retained_buffers() {
+        let _guard = source_cover_test_guard();
         let key = SourceCoverKey::new("test.player", "Track", "Artist");
         remember_source_cover(
             key.clone(),

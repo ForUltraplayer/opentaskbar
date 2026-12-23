@@ -5881,6 +5881,23 @@ fn chip_hints_belong_to_the_thread_that_set_them() {
 }
 
 #[test]
+fn stats_process_gpu_is_sampled_only_for_an_open_flyout() {
+    let calls = std::cell::Cell::new(0);
+    let sample = || {
+        calls.set(calls.get() + 1);
+        Some(std::collections::HashMap::from([(42, 12.5)]))
+    };
+    assert!(crate::runtime::sample_process_gpu_if_visible(false, sample).is_none());
+    assert_eq!(calls.get(), 0);
+    assert_eq!(
+        crate::runtime::sample_process_gpu_if_visible(true, sample),
+        Some(std::collections::HashMap::from([(42, 12.5)]))
+    );
+    assert_eq!(calls.get(), 1);
+    assert!(crate::runtime::sample_process_gpu_if_visible(true, || None).is_none());
+}
+
+#[test]
 fn ai_styles_wrap_the_original_spec_and_leave_defaults_untouched() {
     use opentaskbar_core::settings::{AiWidgetFamily, AiWidgetStyle};
 

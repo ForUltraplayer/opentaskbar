@@ -1,6 +1,8 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 #![allow(clippy::struct_excessive_bools)]
 use crate::dock::dynamic_island::*;
+
+pub(crate) const CLOCK_NOTE_MAX_CHARS: usize = 120;
 pub use opentaskbar_platform::monitors::{
     resolve_dynamic_island_displays, resolve_effective_dynamic_island_displays,
     resolve_island_target_monitor,
@@ -434,6 +436,8 @@ pub struct DynamicIslandWindow {
     /// instead of overwritten (same contract as the dock's baseline).
     pub(crate) settings_baseline: DockSettings,
     pub(crate) is_dark: bool,
+    /// Windows contrast colours, refreshed when system colours change.
+    pub(crate) system_colors: Option<(Rgb, Rgb)>,
     pub(crate) reload_msg: u32,
     pub(crate) runtime: SharedRuntime,
     pub(crate) dcomp: DcompEngine,
@@ -453,6 +457,8 @@ pub struct DynamicIslandWindow {
     pub(crate) overlay_deadline: Option<Instant>,
     pub(crate) paused_overlay_ms: Option<u32>,
     pub(crate) chrome_node: VisualNode,
+    /// Long-lived texture behind `chrome_node`, reused across resize frames.
+    pub(crate) chrome_surface: Option<crate::dock::dcomp::OwnedSurface>,
     /// GPU-composited organic mesh gradient behind Media, Weather, and Clock pages.
     pub(crate) media_ambient: Option<Box<crate::dock::state::MediaAmbientVisuals>>,
     /// Atmospheric particle/celestial Direct2D visual behind Weather and Clock pages.
@@ -515,9 +521,13 @@ pub struct DynamicIslandWindow {
     pub(crate) hovered_widget_sub: Option<u8>,
     pub(crate) pressed_chip: Option<usize>,
     pub(crate) hovered_action: Option<usize>,
+    /// Keyboard focus on the header's maximize/restore control.
+    pub(crate) maximize_keyboard_focus: bool,
     pub(crate) pressed_action: Option<usize>,
     /// Selected calendar day `(year, month, day)` for the Dynamic Island Clock bottom note drawer.
     pub(crate) clock_selected_day: Option<(i32, u32, u32)>,
+    /// Calendar geometry from the last painted clock detail.
+    pub(crate) clock_calendar: Option<(i32, u32, widgets::telemetry::CalendarGridInfo)>,
     pub(crate) clock_hovered_day: Option<u32>,
     pub(crate) clock_note_draft: String,
     pub(crate) clock_note_input_focused: bool,
@@ -535,6 +545,8 @@ pub struct DynamicIslandWindow {
     /// paging follow one policy.
     pub(crate) island: IslandState,
     pub(crate) details_node: VisualNode,
+    /// Long-lived texture behind `details_node`, reused across resize frames.
+    pub(crate) detail_surface: Option<crate::dock::dcomp::OwnedSurface>,
     /// `VisualNode::hide()` only parks the node with a zero transform; an
     /// expand/collapse morph must not re-apply a live transform to a parked
     /// node or its stale expanded surface reappears over the collapsed chip.
@@ -542,6 +554,7 @@ pub struct DynamicIslandWindow {
     pub(crate) detail_page_id: Option<String>,
     pub(crate) detail_spec: Option<IslandDetailSpec>,
     pub(crate) detail_layout: Option<IslandDetailLayout>,
+    pub(crate) detail_pack7: Option<crate::dock::dcomp::IslandPack7Detail>,
     /// Pairs the hook-routed wheel notch with its `WM_MOUSEWHEEL` twin.
     pub(crate) wheel_dedup: WheelDedup,
     pub(crate) last_wheel_page: Option<Instant>,

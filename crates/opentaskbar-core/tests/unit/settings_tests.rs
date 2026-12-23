@@ -18,6 +18,33 @@ fn three_dimensional_alt_tab_is_opt_in_and_round_trips() {
 }
 
 #[test]
+fn show_desktop_mode_defaults_to_native_and_round_trips() {
+    assert_eq!(
+        DockSettings::default().show_desktop_mode,
+        ShowDesktopMode::WindowsDefault
+    );
+    for mode in ShowDesktopMode::ALL {
+        let settings = DockSettings {
+            show_desktop_mode: mode,
+            ..DockSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: DockSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.show_desktop_mode, mode);
+        assert_eq!(
+            mode.intercepts_win_d(),
+            !matches!(mode, ShowDesktopMode::WindowsDefault)
+        );
+    }
+    // A missing or unrecognised value keeps the native Windows behavior.
+    let missing: DockSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(missing.show_desktop_mode, ShowDesktopMode::WindowsDefault);
+    let unknown: DockSettings =
+        serde_json::from_str(r#"{"ShowDesktopMode":"FromAnotherBuild"}"#).unwrap();
+    assert!(!unknown.show_desktop_mode.intercepts_win_d());
+}
+
+#[test]
 fn alt_tab_style_round_trips_every_variant_and_capture_flags() {
     assert_eq!(AltTabStyle::ALL.len(), 5);
     for style in AltTabStyle::ALL {

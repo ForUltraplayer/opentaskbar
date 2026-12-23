@@ -110,6 +110,106 @@ fn check_source_rules(sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
     }
 }
 
+/// Settings controls use theme roles and shared typography. Standard controls
+/// should come from PlainUI; application-specific wrappers keep their own names.
+fn check_settings_design(root: &Path, errors: &mut Vec<String>) {
+    let settings = root.join("crates/opentaskbar-settings/src");
+    let mut files = Vec::new();
+    crate::sources::rust_files(&settings, &mut files, errors);
+    for file in files {
+        let source = match fs::read_to_string(&file) {
+            Ok(source) => source,
+            Err(error) => {
+                errors.push(format!("Cannot read {}: {error}", file.display()));
+                continue;
+            }
+        };
+        for (index, line) in source.lines().enumerate() {
+            if let Some(name) = plainui_control_definition(line) {
+                errors.push(format!(
+                    "{}:{}: use PlainUI's `{name}` or name the application-specific control for its purpose",
+                    file.display(),
+                    index + 1
+                ));
+            }
+            if (file.starts_with(settings.join("components"))
+                || file.starts_with(settings.join("group_editor")))
+                && has_literal_ui_color(line)
+            {
+                errors.push(format!(
+                    "{}:{}: use a theme role for UI colours",
+                    file.display(),
+                    index + 1
+                ));
+            }
+            if file.starts_with(settings.join("group_editor")) && has_literal_type_size(line) {
+                errors.push(format!(
+                    "{}:{}: use a typography role for Group Editor text sizes",
+                    file.display(),
+                    index + 1
+                ));
+            }
+        }
+    }
+}
+
+/// Detect local declarations that shadow the names of existing PlainUI controls.
+/// The rule deliberately leaves aliases, wrappers and domain-specific names alone.
+fn plainui_control_definition(line: &str) -> Option<&str> {
+    const CONTROLS: &[&str] = &[
+        "Accordion",
+        "Alert",
+        "Button",
+        "Checkbox",
+        "Combobox",
+        "Dialog",
+        "DropdownMenu",
+        "EmptyState",
+        "IconButton",
+        "LoadingOverlay",
+        "Popover",
+        "ProgressBar",
+        "ScrollArea",
+        "Select",
+        "Separator",
+        "SettingRow",
+        "Slider",
+        "Switch",
+        "Tabs",
+        "Tooltip",
+    ];
+    let mut declaration = line.trim_start();
+    if let Some(rest) = declaration.strip_prefix("pub(") {
+        declaration = rest.split_once(')')?.1.trim_start();
+    } else if let Some(rest) = declaration.strip_prefix("pub ") {
+        declaration = rest.trim_start();
+    }
+    let name = declaration
+        .strip_prefix("struct ")?
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .next()?;
+    CONTROLS.contains(&name).then_some(name)
+}
+
+fn has_literal_ui_color(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//") && (line.contains("rgba(0x") || line.contains("rgb(0x"))
+}
+
+fn has_literal_type_size(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//")
+        && [".text_size(px(", ".font_size(", ".line_height(px("]
+            .iter()
+            .any(|call| {
+                line.split_once(call).is_some_and(|(_, value)| {
+                    value
+                        .trim_start()
+                        .starts_with(|ch: char| ch.is_ascii_digit())
+                })
+            })
+}
+
 /// Shell-interception primitives that Microsoft Store builds must not contain.
 const STORE_FORBIDDEN_TRAY_APIS: [&str; 6] = [
     "ChangeWindowMessageFilterEx",
@@ -240,7 +340,10 @@ const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
     // The updater transport module is compiled only for the direct distribution
     // channel. Store builds retain their existing update-watcher exclusion.
-    ("crates/opentaskbar-platform/src/update.rs", 33),
+    // 32 (was 33): the signed-manifest work made `MAX_PAYLOAD_BYTES` shared with
+    // the manifest size bound, so its `not(feature = "store")` gate was removed.
+    // No updater transport code became reachable in Store builds.
+    ("crates/opentaskbar-platform/src/update.rs", 32),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
         1,
@@ -272,7 +375,9 @@ const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     // Second site: the URI-registration search row is catalogued only on the
     // channel that renders it (unpackaged), matching the preferences toggle.
     ("crates/opentaskbar-app/src/ui/settings_search.rs", 2),
-    ("crates/opentaskbar-platform/src/app_identity.rs", 6),
+    // The diagnostics package reports the install channel through the same
+    // package identity (one deliberate added site).
+    ("crates/opentaskbar-platform/src/app_identity.rs", 7),
     (
         "crates/opentaskbar-platform/src/notification_listener.rs",
         1,
@@ -394,6 +499,7 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/platform/win32.rs",
     "crates/opentaskbar-app/src/ui/settings/window_chrome.rs",
     "crates/opentaskbar-platform/src/core_audio.rs",
+    "crates/opentaskbar-platform/src/diagnostics/collect.rs",
     "crates/opentaskbar-platform/src/explorer_tray.rs",
     "crates/opentaskbar-platform/src/live_tray.rs",
     "crates/opentaskbar-platform/src/live_tray/spy.rs",
@@ -659,6 +765,7 @@ pub(crate) fn run_with_sources(
     let root = repo_root();
     check_flags(&root, &mut errors)?;
     check_source_rules(sources, &mut errors);
+    check_settings_design(&root, &mut errors);
     check_store_tray_isolation(&root, &mut errors)?;
     let (lifecycle_gates, pending_approval_gates) =
         check_feature_parity(&root, sources, &mut errors);
@@ -666,7 +773,7 @@ pub(crate) fn run_with_sources(
     crate::notice::check(&root, &mut errors);
     if errors.is_empty() {
         Ok(format!(
-            "Policy gate OK: flag assets, logging, path contract and Store tray isolation; \
+            "Policy gate OK: flag assets, logging, path contract, Settings design and Store tray isolation; \
              feature parity gate OK ({lifecycle_gates} lifecycle-differentiated gates, \
              {pending_approval_gates} PENDING_APPROVAL blockers tracked, none approved); \
              store compliance gate OK (manifest, licenses, privacy, inventories); \
@@ -680,6 +787,48 @@ pub(crate) fn run_with_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_color_rule_distinguishes_theme_roles_and_comments() {
+        assert!(has_literal_ui_color(".bg(rgba(0x1234_56ff))"));
+        assert!(has_literal_ui_color(".text_color(rgb(0x123456))"));
+        assert!(!has_literal_ui_color(".bg(rgba(theme.surface))"));
+        assert!(!has_literal_ui_color("// Example: rgba(0x123456ff)"));
+    }
+
+    #[test]
+    fn group_editor_type_rule_distinguishes_roles_and_glyph_metrics() {
+        assert!(has_literal_type_size(".text_size(px(13.0))"));
+        assert!(has_literal_type_size(".font_size(14.0)"));
+        assert!(has_literal_type_size(".line_height(px(16.0))"));
+        assert!(!has_literal_type_size(
+            ".text_size(px(fonts::scaled_role_size(TypeRole::Control)))"
+        ));
+        assert!(!has_literal_type_size(".line_height(px(size))"));
+        assert!(!has_literal_type_size("// .font_size(14.0)"));
+    }
+
+    #[test]
+    fn plainui_control_rule_detects_local_standard_controls() {
+        assert_eq!(
+            plainui_control_definition("pub(crate) struct Button<T> {"),
+            Some("Button")
+        );
+        assert_eq!(
+            plainui_control_definition("  struct Slider {"),
+            Some("Slider")
+        );
+        assert_eq!(
+            plainui_control_definition("pub(in crate::pages) struct Tooltip;"),
+            Some("Tooltip")
+        );
+        assert_eq!(plainui_control_definition("struct ButtonColors {"), None);
+        assert_eq!(
+            plainui_control_definition("use plainui::components::Button;"),
+            None
+        );
+        assert_eq!(plainui_control_definition("// struct Button {"), None);
+    }
 
     #[test]
     fn captured_sources_are_checked_and_test_directories_are_excluded_from_parity() {

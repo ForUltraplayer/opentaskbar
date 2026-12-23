@@ -109,6 +109,7 @@ pub(crate) fn run(all: bool, args: &[String]) -> Result<String, Vec<String>> {
         &mut failures,
     );
     drop(sources);
+    record("docs", crate::docs::run(), &mut passed, &mut failures);
     if all {
         record(
             "version",

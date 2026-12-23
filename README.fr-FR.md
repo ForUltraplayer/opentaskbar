@@ -1,6 +1,6 @@
 # OpenTaskbar
 
-[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md)
+[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md) · [العربية](README.ar.md) · [Български](README.bg-BG.md) · [हिन्दी](README.hi-IN.md) · [Bahasa Indonesia](README.id-ID.md) · [සිංහල](README.si-LK.md) · [Српски (ћирилица)](README.sr-Cyrl-RS.md) · [Srpski (latinica)](README.sr-Latn-RS.md) · [Svenska](README.sv-SE.md) · [தமிழ்](README.ta-LK.md) · [粵語 (香港)](README.yue-Hant-HK.md)
 
 <div align="center">
 
@@ -14,13 +14,16 @@
 [![Architecture](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/opentaskbar/)
+
+[![Get it from Microsoft Store](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9p9f67j3q5h8)
 
 <img src="docs/guides/screenshots/hero-desktop-2026-11.jpg" alt="OpenTaskbar sur le bureau" width="100%" />
 <img src="docs/guides/screenshots/hero-dock-crop-2026-11.png" alt="Le dock flottant" width="100%" />
 
 </div>
 
-OpenTaskbar remplace la barre des tâches Windows par une rangée flottante d’icônes d’applications. Survolez une icône, elle grandit ; cliquez, l’application s’ouvre. Il fonctionne sur Windows 10 et 11. Utilisez le programme d’installation MSI pour le placer dans le dossier de votre choix, ou lancez simplement l’EXE portable — aucune option n’exige de droits administrateur.
+OpenTaskbar remplace la barre des tâches Windows par une rangée flottante d’icônes d’applications. Survolez une icône, elle grandit ; cliquez, l’application s’ouvre. Il fonctionne sur Windows 10 et 11 et est aussi disponible sur le Microsoft Store. Utilisez le programme d’installation MSI pour le placer dans le dossier de votre choix, ou lancez simplement l’EXE portable — aucune option n’exige de droits administrateur.
 
 ## Ce que vous pouvez faire avec
 
@@ -28,9 +31,9 @@ OpenTaskbar remplace la barre des tâches Windows par une rangée flottante d’
 - **Gardez vos applications à portée de main.** Glissez une application sur le dock pour l’épingler. Déplacez les icônes, groupez les applications liées ou créez une pile de dossiers. Glissez une icône hors du dock pour la désépingler.
 - **Accédez aux contrôles Windows.** Démarrer, Rechercher, Vue des tâches et la Corbeille ont leurs propres boutons. Donnez leurs propres couleurs aux icônes Démarrer, Rechercher et Vue des tâches, ou laissez-les suivre votre thème. La Corbeille a la même taille que vos icônes d’applications et grossit et s’anime comme elles. Cliquez avec le bouton droit sur une application pour voir sa Jump List Windows (tâches épinglées et fichiers récents).
 - **Masquez-le quand vous voulez.** Choisissez de le garder toujours visible, de le masquer quand une fenêtre le couvre, ou de le masquer jusqu’à ce que la souris atteigne son bord. Il s’efface aussi devant les jeux et vidéos plein écran.
-- **Faites-le à votre image.** Déplacez-le en bas, à gauche ou à droite de votre écran ; changez sa taille, ses coins et sa transparence ; choisissez l’un des six thèmes de couleur ou ajoutez le vôtre. Rendez le dock bien plus petit ou plus grand, dimensionnez ses icônes séparément et rapprochez-les — voir [Personnalisez votre dock](#personnalisez-votre-dock). Vous pouvez même changer les icônes des applications — voir [Thèmes](docs/guides/themes.md).
+- **Faites-le à votre image.** Déplacez-le en bas, à gauche ou à droite de votre écran ; changez sa taille, ses coins et sa transparence ; choisissez l’un des douze thèmes de couleur ou ajoutez le vôtre. Rendez le dock bien plus petit ou plus grand, dimensionnez ses icônes séparément et rapprochez-les — voir [Personnalisez votre dock](#personnalisez-votre-dock). Vous pouvez même changer les icônes des applications — voir [Thèmes](docs/guides/themes.md).
 - **Animez vos icônes.** Réglez l’ampleur de l’agrandissement des icônes et choisissez ce qui se passe quand vous pointez, ouvrez, restaurez ou fermez une application, ou quand elle demande votre attention.
-- **Voyez ce qui compte d’un coup d’œil.** 25 widgets intégrés figurent au catalogue, dont l’horloge et la date, la météo, la progression du jour, le chronomètre, le compte à rebours, les statistiques système, la vitesse réseau, la batterie, la batterie Bluetooth, le stockage, neuf fournisseurs de quotas IA, les médias, l’audio, les réglages rapides, la disposition du clavier, la concentration et la capture d’écran. Folder Stacks et App Groups sont des aides réservées au dock ; Afficher le bureau est une action du shell. Vous pouvez aussi [ajouter des widgets personnalisés](docs/guides/custom-widgets.md), chargés dynamiquement. Activez **Utilisation IA compacte** pour réduire chaque quota IA à son logo et au reste de la limite de 5 heures ; pointez dessus pour l’étendre. **Média compact** fait de même pour le widget média : il se réduit à la pochette et à une onde sonore qui suit la musique, et s’ouvre sur le titre, l’artiste et le temps restant.
+- **Voyez ce qui compte d’un coup d’œil.** 62 widgets intégrés figurent au catalogue (65 au total, y compris les aides réservées au dock Folder Stacks et App Groups et l’action du shell Afficher le bureau), dont l’horloge et la date, la météo, la progression du jour, le chronomètre, le compte à rebours, les statistiques système, la vitesse réseau, la batterie, la batterie Bluetooth, le stockage, neuf fournisseurs de quotas IA, les médias, l’audio, les réglages rapides, la disposition du clavier, la concentration et la capture d’écran. Vous pouvez aussi [ajouter des widgets personnalisés](docs/guides/custom-widgets.md), chargés dynamiquement. Activez **Utilisation IA compacte** pour réduire chaque quota IA à son logo et au reste de la limite de 5 heures ; pointez dessus pour l’étendre. **Média compact** fait de même pour le widget média : il se réduit à la pochette et à une onde sonore qui suit la musique, et s’ouvre sur le titre, l’artiste et le temps restant.
 - **Utilisez tout votre écran.** Avec le dock en bas, les fenêtres maximisées s’arrêtent juste au-dessus de lui, même s’il est plus court que la barre des tâches Windows, et le suivent quand vous le redimensionnez.
 - **Utilisez chaque écran.** Ayez un dock sur chaque moniteur, ou utilisez la bande optionnelle en haut de l’écran.
 - **Le tactile et le stylet fonctionnent aussi.** Touchez pour ouvrir, appui long pour le menu contextuel, glissez pour réordonner, défilement à deux doigts et balayage sur le dock, Dynamic Island et les volets. Les stylets agissent comme des contacts précis, survol inclus. La fenêtre Paramètres conserve le comportement tactile classique en souris.
@@ -77,12 +80,18 @@ La fenêtre Paramètres elle-même a un aspect plat et neutre : petits coins, co
 
 ## Mise en route
 
+### Microsoft Store
+
+[Installez OpenTaskbar depuis le Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8).
+
+### GitHub Releases
+
 1. Allez sur [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) et téléchargez le programme d’installation MSI : [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (la plupart des PC) ou [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows 32 bits).
 2. Double-cliquez dessus et choisissez le dossier voulu sur la page **Destination Folder**. Il s’installe pour votre seul utilisateur, ajoute un raccourci au menu Démarrer et se désinstalle depuis Paramètres → Applications. Aucun droit administrateur ni logiciel supplémentaire n’est requis.
 
 Vous préférez ne rien installer ? Téléchargez plutôt [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (ou la version x86) et double-cliquez dessus — il s’exécute depuis l’endroit où vous le placez. Le build portable vérifie lui-même les nouvelles versions. Les versions incluent aussi un ZIP portable, un package MSIX prêt pour le Store et `checksums.txt` (SHA-256) pour la vérification.
 
-Il vous faut Windows 10 (version 2004 ou plus récente) ou Windows 11. Voir [Installation](docs/guides/installing.md) pour les transformations de langue, le déploiement silencieux et les notes des gestionnaires de paquets.
+Il vous faut Windows 10 (version 2004 ou plus récente) ou Windows 11. Voir [Installation](docs/guides/installing.md) pour les transformations de langue, le déploiement silencieux et les notes des gestionnaires de paquets. Voir [Distribution et disponibilité](docs/guides/distribution.md) pour tous les canaux officiels et l’état des catalogues tiers.
 
 Pour changer la langue ou l’apparence, ouvrez **Paramètres → Apparence**. Il y a 25 langues, dont le chinois traditionnel (Taïwan) ; voir [Langues](docs/guides/localization.md).
 
@@ -93,7 +102,7 @@ OpenTaskbar ne collecte rien sur vous. Le build portable vérifie les mises à j
 <details>
 <summary><strong>Détails techniques (pour les développeurs)</strong></summary>
 
-Version **v0.3.6-stable** (canal de développement ; les versions stables sont publiées sous `vX.Y.Z-stable`). La racine du dépôt est un workspace Cargo ; exécutez toutes les commandes ci-dessous depuis là.
+Version **v0.3.6-stable** (canal stable ; les versions de développement utilisent `vX.Y.Z-<SHA Git HEAD de 8 caractères>`). La racine du dépôt est un workspace Cargo ; exécutez toutes les commandes ci-dessous depuis là.
 
 ### Compiler et vérifier
 
@@ -116,6 +125,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 cargo xtask gate locale
+cargo xtask gate source
 cargo xtask gate version
 ```
 
@@ -161,6 +171,8 @@ Un dock inférieur ne réserve que sa barre visible et l’espace inférieur, su
 | `--restore` | Rejouer le journal de récupération barre des tâches/volets et quitter |
 | `--extract-icons` | Worker d’extraction d’icônes piloté via stdin/stdout |
 | `--software-render` | Forcer le rendu logiciel pour ce lancement |
+| `--uninstall-cleanup` | Supprime les artefacts de démarrage et les données de l’app lors de la désinstallation |
+| `--read-jumplist` | Worker auxiliaire chargé de lire la Jump List d’une app |
 | `--update*` / `action=update*` | Arguments d’activation du toast de mise à jour gérés par le programme de mise à jour intégré |
 
 Il n’y a aucun mode de lancement de gestionnaire de fichiers ou de panneau.
@@ -184,15 +196,11 @@ Les clés de paramètres inconnues sont conservées à l’enregistrement, le JS
 
 ### Catalogue de widgets
 
-Le catalogue intégré est généré depuis `crates/opentaskbar-app/src/widgets/registry.rs` et contient 43 cartes : Temps et Météo (Horloge et date, Prayer, Météo, Progression du jour, Chronomètre, Compte à rebours), Système et Matériel (Statistiques système, Vitesse réseau, Batterie, Batterie Bluetooth, Stockage), Quotas IA (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Média et Contrôles (Médias, Audio, Réglages rapides, Disposition du clavier), Productivité (Concentration, Capture d’écran, Quick Notes, Todo, File Drop, Historique du presse-papiers, Email), Finance (Devises, Crypto, Bourse) et Développeur (Git Status, GitHub Activity, Resend, Linear, Supabase, GitHub Notifications, GitHub Activity, GitHub Overview, LeetCode). Folder Stacks et App Groups sont des aides réservées au dock, pas des cartes du catalogue ; Afficher le bureau est une action du shell sans chip de dock. Les widgets personnalisés s’exécutent comme des processus locaux séparés et sont ajoutés dynamiquement au catalogue.
+Le catalogue intégré est généré depuis `crates/opentaskbar-widgets-ui/src/registry.rs` et contient 62 widgets de catalogue (65 au total, y compris Folder Stacks, App Groups et l’action du shell Afficher le bureau). Les widgets personnalisés s’exécutent comme des processus locaux séparés et sont ajoutés dynamiquement au catalogue.
 
 ### Structure du code
 
-| Crate | Responsabilité |
-| :--- | :--- |
-| `opentaskbar-core` | Schéma des paramètres, i18n (15 catalogues), chemins, journalisation, logique déterministe |
-| `opentaskbar-shell` | Journal de la barre des tâches, réservation AppBar, repositionnement des volets, watchdog |
-| `opentaskbar-app` | Dock DirectComposition et UI Paramètres GPUI, catalogue de widgets, couche plateforme Win32 |
+Le workspace comprend `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-settings`, `opentaskbar-ui`, `opentaskbar-widgets-ui`, `opentaskbar-platform`, `opentaskbar-widgets`, `opentaskbar-app` et `tools/xtask`.
 
 Les ressources embarquées vivent dans `resources/fonts/`, `resources/assets/` et `resources/themes/` ; la racine contient aussi `packaging/msix/`, et `tools/watchdog/`. Les guides utilisateur sont dans `docs/guides/`, les notes d’ingénierie dans `docs/development/`. La CI vit dans `.github/workflows/` : `ci.yml` (fmt, clippy, tests, build debug, vérification x86, MSRV, politique de dépendances, portes source et locale) et `release.yml` (packaging avec attestation SLSA et scan VirusTotal optionnel).
 

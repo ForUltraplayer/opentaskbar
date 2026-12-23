@@ -1633,20 +1633,23 @@ pub struct DockState {
     /// `CreateWindowEx` must not be retried on every frame.
     pub(crate) startup_corner_attempted: bool,
     /// Windows hidden by the last Show Desktop action on this dock. HWND/PID
-    /// pairs are retained so a recycled handle cannot be restored accidentally.
-    pub(crate) show_desktop_hidden: Vec<(usize, u32)>,
+    /// pairs plus a class identity are retained so a recycled handle cannot be
+    /// restored accidentally.
+    pub(crate) show_desktop_hidden: Vec<super::genie::HiddenWindow>,
     /// Remaining windows in the current Show Desktop Genie batch.
-    pub(crate) show_desktop_pending: Vec<(usize, u32)>,
+    pub(crate) show_desktop_pending: Vec<super::genie::HiddenWindow>,
     /// Window currently owned by the Show Desktop Genie batch, if any.
-    pub(crate) show_desktop_current: Option<(usize, u32)>,
+    pub(crate) show_desktop_current: Option<super::genie::HiddenWindow>,
+    /// Window that was foreground before the operation; restored last.
+    pub(crate) show_desktop_foreground: Option<(usize, u32)>,
     /// Whether the pending batch restores windows instead of minimizing them.
     pub(crate) show_desktop_restoring: bool,
     /// Monitor identity that owns the current Show Desktop restore set.
     pub(crate) show_desktop_restore_monitor_key: String,
     /// Whether the current restore set spans all monitors.
     pub(crate) show_desktop_restore_all_monitors: bool,
-    /// Monitor target waiting for a fresh worker snapshot before minimization.
-    pub(crate) show_desktop_snapshot_pending: Option<usize>,
+    /// Monitor and scope waiting for a fresh worker snapshot before minimization.
+    pub(crate) show_desktop_snapshot_pending: Option<super::genie::ShowDesktopRequest>,
     /// A snapshot was already in flight when Show Desktop was clicked, so one
     /// follow-up worker pass is required before using the result.
     pub(crate) show_desktop_snapshot_force_refresh: bool,
@@ -2213,25 +2216,27 @@ impl DockState {
         // are skipped while the Recycle Bin is not shown; enabling it recreates them
         // through the regular theme-surface rebuild.
         let bin_target_px = recycle_bin_surface_px(profile.icon, dpi);
-        let bin_is_full = widgets::is_recycle_bin_non_empty();
+        let bin_is_full = settings.show_recycle_bin && widgets::is_recycle_bin_non_empty();
         // Only the variant the Recycle Bin currently shows is built at startup;
         // the other one is created on the first state flip
         // (`sync_recycle_bin_state`), each one costs ~12 ms.
-        let (bin_empty_surf, bin_empty_surf_px) = if bin_is_full {
+        let (bin_empty_surf, bin_empty_surf_px) = if !settings.show_recycle_bin || bin_is_full {
             (None, glyph_px as f32)
         } else {
             let (surf, px) =
                 create_recycle_bin_surface(&dcomp, false, bin_target_px, glyph_px, is_dark)?;
             (Some(surf), px)
         };
-        let (bin_full_surf, bin_full_surf_px) = if bin_is_full {
+        let (bin_full_surf, bin_full_surf_px) = if settings.show_recycle_bin && bin_is_full {
             let (surf, px) =
                 create_recycle_bin_surface(&dcomp, true, bin_target_px, glyph_px, is_dark)?;
             (Some(surf), px)
         } else {
             (None, glyph_px as f32)
         };
-        let bin_paint_key = Some((bin_target_px, glyph_px, is_dark));
+        let bin_paint_key = settings
+            .show_recycle_bin
+            .then_some((bin_target_px, glyph_px, is_dark));
         if let Some(surf) = if bin_is_full {
             bin_full_surf.as_ref()
         } else {
@@ -2348,8 +2353,12 @@ impl DockState {
         );
         let target_fps = Arc::new(AtomicU32::new(initial_fps));
         let monitor_key = monitor.settings_id().to_owned();
-        let restored_show_desktop =
-            super::genie::take_show_desktop_restore_state(&monitor_key, !is_secondary, true);
+        let restored_show_desktop = super::genie::take_show_desktop_restore_state(
+            &monitor_key,
+            settings.show_desktop_all_monitors,
+            !is_secondary,
+            true,
+        );
         let show_desktop_hidden = restored_show_desktop
             .as_ref()
             .map_or_else(Vec::new, |state| state.windows.clone());
@@ -2359,13 +2368,30 @@ impl DockState {
         let show_desktop_restore_all_monitors = restored_show_desktop
             .as_ref()
             .is_some_and(|state| state.all_monitors);
+        let show_desktop_foreground = restored_show_desktop
+            .as_ref()
+            .and_then(|state| state.foreground);
         if let Some(state) = restored_show_desktop.as_ref() {
             super::genie::preserve_show_desktop_restore_state(
                 &state.monitor_key,
                 state.all_monitors,
                 &state.windows,
+                state.foreground,
             );
         }
+        // A display removed while its session was active must not strand its
+        // minimized windows: release sessions whose monitor is no longer
+        // connected. Runs after this dock re-owns its own session above.
+        let current_monitor_ids: Vec<String> = all_monitors
+            .iter()
+            .flat_map(|monitor| {
+                [
+                    monitor.settings_id().to_owned(),
+                    monitor.device_name.clone(),
+                ]
+            })
+            .collect();
+        super::genie::release_show_desktop_for_missing_monitors(&current_monitor_ids);
         let mut state = Self {
             hwnd,
             monitor,
@@ -2486,6 +2512,7 @@ impl DockState {
             show_desktop_hidden,
             show_desktop_pending: Vec::new(),
             show_desktop_current: None,
+            show_desktop_foreground,
             show_desktop_restoring: false,
             show_desktop_restore_monitor_key,
             show_desktop_restore_all_monitors,
@@ -2752,8 +2779,12 @@ impl DockState {
     /// Re-queries the Windows Recycle Bin state and swaps the visual surface if it changed.
     pub(crate) fn sync_recycle_bin_state(&mut self) -> bool {
         let full = widgets::is_recycle_bin_non_empty();
-        if full == self.bin_is_full && self.bin_empty_surf.is_some() && self.bin_full_surf.is_some()
-        {
+        let has_surface = if full {
+            self.bin_full_surf.is_some()
+        } else {
+            self.bin_empty_surf.is_some()
+        };
+        if recycle_bin_visual_is_current(self.bin_is_full, full, has_surface) {
             return false;
         }
         let Some((target_px, glyph_px, is_dark)) = self.bin_paint_key else {
@@ -2852,6 +2883,15 @@ pub(crate) fn dock_icon_surface_px(icon_dips: f32, dpi: f32, max_scale: f32) -> 
         .copied()
         .find(|&bucket| bucket >= desired)
         .unwrap_or(icon_cache::RECYCLE_BIN_ICON_PX)
+}
+
+/// The unused icon surface may be absent until the bin changes state.
+pub(crate) fn recycle_bin_visual_is_current(
+    displayed_full: bool,
+    queried_full: bool,
+    has_queried_surface: bool,
+) -> bool {
+    displayed_full == queried_full && has_queried_surface
 }
 
 /// Target physical pixel edge for the Recycle Bin GPU surface.

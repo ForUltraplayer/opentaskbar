@@ -131,8 +131,12 @@ impl SettingsView {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(fonts::scaled_size(12.0)))
-                            .line_height(px(fonts::scaled_size(15.0)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::Compact,
+                            )))
+                            .line_height(px(fonts::scaled_role_line_height(
+                                opentaskbar_design::tokens::TypeRole::Compact,
+                            )))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.text_primary))
                             .child(*title),
@@ -141,8 +145,12 @@ impl SettingsView {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_size(px(fonts::scaled_size(11.0)))
-                            .line_height(px(fonts::scaled_size(14.0)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::Metadata,
+                            )))
+                            .line_height(px(fonts::scaled_role_line_height(
+                                opentaskbar_design::tokens::TypeRole::Metadata,
+                            )))
                             .text_color(rgba(t.text_secondary))
                             .child(*description),
                     );
@@ -2761,7 +2769,9 @@ impl SettingsView {
                 })
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(11.5)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Caption,
+                        )))
                         .text_color(rgba(t.text_secondary))
                         .child(placeholder),
                 )
@@ -2778,7 +2788,7 @@ impl SettingsView {
                 raw_id,
                 self.social_id_selections.get(wid).cloned().unwrap_or(0..0),
                 focused,
-                fonts::scaled_size(12.0),
+                fonts::scaled_role_size(opentaskbar_design::tokens::TypeRole::Caption),
                 t.text_primary,
                 t.accent_soft,
             ))

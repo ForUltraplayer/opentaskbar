@@ -720,10 +720,118 @@ fn failed_update_posts_prune_only_the_attempted_subscription() {
 }
 
 #[test]
-fn a_repeated_modify_with_the_same_hicon_cannot_change_artwork() {
-    assert!(!tray_icon_may_have_changed(NIM_MODIFY, 42, Some(42)));
-    assert!(tray_icon_may_have_changed(NIM_MODIFY, 43, Some(42)));
-    assert!(tray_icon_may_have_changed(NIM_MODIFY, 42, None));
-    // An add always starts a new registration, even with a recycled handle.
-    assert!(tray_icon_may_have_changed(NIM_ADD, 42, Some(42)));
+fn a_reused_hicon_can_publish_different_pixels() {
+    let mut store = LiveTrayStore::default();
+    let packet = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            flags: NIF_ICON,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 42,
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    let image = |pixel| crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([pixel, 0, 0, 255]),
+    };
+    let mut add = packet(NIM_ADD);
+    add.image = Some(image(12));
+    store.apply(add, 1234, String::new());
+    let mut modify = packet(NIM_MODIFY);
+    assert_eq!(modify.icon_handle, Some(42));
+    modify.image = Some(image(34));
+    store.apply(modify, 1234, String::new());
+    assert_eq!(store.visible_icons()[0].image, Some(image(34)));
+}
+
+#[test]
+fn startup_wait_ends_on_readiness_budget_or_stop() {
+    use std::time::Duration;
+
+    // Keep waiting while the shell is still initializing.
+    assert!(spy::startup_should_wait(Duration::ZERO, false, false));
+    // Stop as soon as the taskbar content exists.
+    assert!(!spy::startup_should_wait(Duration::ZERO, true, false));
+    // A dock stop must abort the wait immediately.
+    assert!(!spy::startup_should_wait(Duration::ZERO, false, true));
+    // The budget is bounded and fail-open at the deadline.
+    assert!(spy::startup_should_wait(
+        spy::STARTUP_SHELL_WAIT_MAX
+            .checked_sub(Duration::from_millis(1))
+            .expect("the startup wait budget is non-zero"),
+        false,
+        false
+    ));
+    assert!(!spy::startup_should_wait(
+        spy::STARTUP_SHELL_WAIT_MAX,
+        false,
+        false
+    ));
+}
+
+#[test]
+fn updates_report_only_changed_registration_fields_and_pixels() {
+    let mut store = LiveTrayStore::default();
+    let event = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            flags: NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_STATE,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 42,
+            callback_message: 0x8001,
+            tooltip: Some("status"),
+            state: Some((0, NIS_HIDDEN)),
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    let image = |pixel| crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([pixel, 0, 0, 255]),
+    };
+    let mut add = event(NIM_ADD);
+    add.image = Some(image(12));
+    assert!(store.apply(add, 1234, String::new()));
+
+    let mut same = event(NIM_MODIFY);
+    same.image = Some(image(12));
+    assert!(!store.apply(same, 1234, String::new()));
+
+    let mut different = event(NIM_MODIFY);
+    different.image = Some(image(34));
+    assert!(store.apply(different, 1234, String::new()));
+    let mut tooltip = event(NIM_MODIFY);
+    tooltip.tooltip = Some("new status".into());
+    assert!(store.apply(tooltip, 1234, String::new()));
+    let mut hidden = event(NIM_MODIFY);
+    hidden.hidden = Some(true);
+    assert!(store.apply(hidden, 1234, String::new()));
+    assert!(store.apply(event(NIM_DELETE), 1234, String::new()));
+    assert!(!store.apply(event(NIM_DELETE), 1234, String::new()));
+}
+
+#[test]
+fn changing_a_sender_path_records_the_new_pin_keys() {
+    let mut store = LiveTrayStore::default();
+    let event = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 7,
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    assert!(store.apply(event(NIM_ADD), 1234, r"C:\Apps\First.exe".into()));
+    assert!(!store.apply(event(NIM_MODIFY), 1234, r"C:\Apps\First.exe".into()));
+    assert!(store.apply(event(NIM_MODIFY), 5678, r"C:\Apps\Second.exe".into()));
+    let keys = store.observed_pin_keys();
+    assert!(keys.contains(r"path:c:\apps\first.exe|7"));
+    assert!(keys.contains(r"path:c:\apps\second.exe|7"));
 }

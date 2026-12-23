@@ -14,7 +14,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, POINT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, POINT,
+};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -239,13 +241,6 @@ pub struct ParsedTrayEvent {
     pub guid: Option<String>,
 }
 
-/// Whether a tray notification can carry new artwork. A `NIM_MODIFY` that
-/// repeats the `HICON` decoded last time cannot: the application's icon handle
-/// is unchanged, so the pixels behind it are the same ones already retained.
-fn tray_icon_may_have_changed(message: u32, handle: usize, last_decoded: Option<usize>) -> bool {
-    message != NIM_MODIFY || last_decoded != Some(handle)
-}
-
 /// Outcome of sending a native tray context menu trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayContextMenuResult {
@@ -426,22 +421,36 @@ impl LiveTrayStore {
     ///   entries when tooltip, icon, or state changes.
     /// - `NIM_DELETE`: removes any matching entry by GUID or `(hwnd, uid)`.
     /// - `NIM_SETVERSION`: updates the protocol version of an existing icon.
-    pub fn apply(&mut self, event: ParsedTrayEvent, pid: u32, exe_path: String) {
+    ///
+    /// Returns whether the stored registration or observed pin keys changed.
+    pub fn apply(&mut self, event: ParsedTrayEvent, pid: u32, exe_path: String) -> bool {
+        let mut changed = false;
         let key = if let Some(ref guid) = event.guid {
             LiveTrayKey::Guid(guid.clone())
         } else {
             LiveTrayKey::HwndUid(event.hwnd, event.uid)
         };
 
-        if matches!(event.message, NIM_ADD | NIM_MODIFY | NIM_DELETE) {
+        // An existing registration already recorded these pin keys. Rebuilding
+        // them for each animation frame allocates and normalizes the same path.
+        let known_pin_keys = event.message == NIM_MODIFY
+            && self.icons.get(&key).is_some_and(|icon| {
+                icon.uid == event.uid && icon.exe_path == exe_path && icon.guid == event.guid
+            });
+        if !known_pin_keys && matches!(event.message, NIM_ADD | NIM_MODIFY | NIM_DELETE) {
             if !exe_path.is_empty() {
-                self.observed
+                changed |= self
+                    .observed
                     .insert(tray_host::pin_key(None, Some(&exe_path), None));
-                self.observed
-                    .insert(tray_host::pin_key(None, Some(&exe_path), Some(event.uid)));
+                changed |= self.observed.insert(tray_host::pin_key(
+                    None,
+                    Some(&exe_path),
+                    Some(event.uid),
+                ));
             }
             if let Some(guid) = event.guid.as_deref() {
-                self.observed
+                changed |= self
+                    .observed
                     .insert(tray_host::pin_key(Some(guid), None, None));
             }
         }
@@ -450,6 +459,7 @@ impl LiveTrayStore {
             NIM_DELETE if self.icons.remove(&key).is_none() => {
                 // Fallback: an icon may be deleted by GUID after being added
                 // with (hwnd, uid) or vice versa.
+                let before = self.icons.len();
                 self.icons.retain(|_, icon| {
                     let same_guid = event
                         .guid
@@ -459,15 +469,18 @@ impl LiveTrayStore {
                         event.hwnd != 0 && icon.hwnd == event.hwnd && icon.uid == event.uid;
                     !(same_guid || same_hwnd_uid)
                 });
+                changed |= before != self.icons.len();
             }
-            NIM_DELETE => {}
+            NIM_DELETE => changed = true,
             NIM_SETVERSION => {
                 if let Some(version) = event.version {
                     if let Some(icon) = self.icons.get_mut(&key) {
+                        changed |= icon.version != Some(version);
                         icon.version = Some(version);
                     } else if event.hwnd != 0 {
                         for icon in self.icons.values_mut() {
                             if icon.hwnd == event.hwnd && icon.uid == event.uid {
+                                changed |= icon.version != Some(version);
                                 icon.version = Some(version);
                                 break;
                             }
@@ -477,7 +490,7 @@ impl LiveTrayStore {
             }
             NIM_ADD | NIM_MODIFY => {
                 if event.hwnd == 0 && event.guid.is_none() {
-                    return;
+                    return changed;
                 }
                 // If an icon was previously tracked under `(hwnd, uid)` and now
                 // carries a GUID, migrate it cleanly rather than duplicating it.
@@ -490,6 +503,7 @@ impl LiveTrayStore {
                 {
                     old.guid = Some(guid.clone());
                     self.icons.insert(key.clone(), old);
+                    changed = true;
                 }
 
                 // Bound the table: at the cap, evict a hidden (orphan-prone)
@@ -504,25 +518,30 @@ impl LiveTrayStore {
                     match evictable {
                         Some(existing_key) => {
                             self.icons.remove(&existing_key);
+                            changed = true;
                         }
-                        None => return,
+                        None => return changed,
                     }
                 }
-                let entry = self.icons.entry(key).or_insert_with(|| LiveTrayIcon {
-                    hwnd: event.hwnd,
-                    uid: event.uid,
-                    guid: event.guid.clone(),
-                    callback_message: 0,
-                    version: None,
-                    tooltip: String::new(),
-                    image: None,
-                    hidden: false,
-                    pid,
-                    exe_path: exe_path.clone(),
+                let entry = self.icons.entry(key).or_insert_with(|| {
+                    changed = true;
+                    LiveTrayIcon {
+                        hwnd: event.hwnd,
+                        uid: event.uid,
+                        guid: event.guid.clone(),
+                        callback_message: 0,
+                        version: None,
+                        tooltip: String::new(),
+                        image: None,
+                        hidden: false,
+                        pid,
+                        exe_path: exe_path.clone(),
+                    }
                 });
                 // NIM_SETVERSION applies to the current registration. An add
                 // starts with the legacy default until its new version arrives.
                 if event.message == NIM_ADD {
+                    changed = true;
                     entry.version = Some(0);
                     entry.callback_message = 0;
                     entry.image = None;
@@ -531,37 +550,47 @@ impl LiveTrayStore {
                 }
 
                 if event.hwnd != 0 {
+                    changed |= entry.hwnd != event.hwnd;
                     entry.hwnd = event.hwnd;
                 }
                 if event.uid != 0 || entry.uid == 0 {
+                    changed |= entry.uid != event.uid;
                     entry.uid = event.uid;
                 }
                 if let Some(guid) = event.guid {
+                    changed |= entry.guid.as_ref() != Some(&guid);
                     entry.guid = Some(guid);
                 }
                 if let Some(cb) = event.callback_message {
+                    changed |= entry.callback_message != cb;
                     entry.callback_message = cb;
                 }
                 if let Some(image) = event.image
                     && entry.image.as_ref() != Some(&image)
                 {
+                    changed = true;
                     entry.image = Some(image);
                 }
                 if let Some(tip) = event.tooltip {
+                    changed |= entry.tooltip != tip;
                     entry.tooltip = tip;
                 }
                 if let Some(hidden) = event.hidden {
+                    changed |= entry.hidden != hidden;
                     entry.hidden = hidden;
                 }
                 if pid != 0 {
+                    changed |= entry.pid != pid;
                     entry.pid = pid;
                 }
                 if !exe_path.is_empty() {
+                    changed |= entry.exe_path != exe_path;
                     entry.exe_path = exe_path;
                 }
             }
             _ => {}
         }
+        changed
     }
 
     /// Copies the identity of every tracked icon so liveness validation can
@@ -703,15 +732,21 @@ pub(crate) fn process_image_path(pid: u32) -> String {
         if handle.is_null() {
             return String::new();
         }
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut len);
+        let path = process_image_path_from_handle(handle);
         CloseHandle(handle);
-        if ok != 0 && len > 0 {
-            String::from_utf16_lossy(&buf[..len as usize])
-        } else {
-            String::new()
-        }
+        path
+    }
+}
+
+fn process_image_path_from_handle(handle: HANDLE) -> String {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: the caller keeps the query handle open and both outputs are local.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut len) };
+    if ok != 0 && len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
     }
 }
 

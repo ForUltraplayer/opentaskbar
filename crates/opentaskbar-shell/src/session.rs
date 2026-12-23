@@ -17,7 +17,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -40,6 +40,14 @@ pub const RESTORE_ATTEMPTS: u32 = 3;
 pub const RESTORE_REQUIRED_CLEAN_PASSES: u32 = 2;
 pub const RECONCILE_PASS_COUNT: u32 = 2;
 pub const HIDE_RETRY_SETTLE_SLEEP_MS: u64 = 60;
+/// Restore settle re-check after a successful verification: at most this many
+/// reveal-free samples, one [`HIDE_RETRY_SETTLE_SLEEP_MS`] apart, still
+/// requiring [`RESTORE_REQUIRED_CLEAN_PASSES`] consecutive clean samples.
+pub const RESTORE_SETTLE_ATTEMPTS: u32 = 3;
+/// Total budget for the settle re-check. One sample can block up to ~900 ms in
+/// the XAML UIA path, so the deadline bounds sleeps and sample starts, not a
+/// sample already in flight.
+pub const RESTORE_SETTLE_BUDGET_MS: u64 = 1500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HideObservation {
@@ -247,6 +255,81 @@ pub const fn restore_observation(visible: bool, consecutive: u32) -> (u32, bool)
     (next, next >= RESTORE_REQUIRED_CLEAN_PASSES)
 }
 
+/// Sleep before the next settle sample, clamped to the remaining budget.
+///
+/// `None` means the budget is already spent, so no new sample may start. The
+/// deadline bounds sleeps and sample starts; a sample already running can
+/// still overshoot it by its own cost (up to ~900 ms in the XAML UIA path).
+#[must_use]
+fn settle_sleep_remaining(now: Instant, deadline: Instant, interval: Duration) -> Option<Duration> {
+    let remaining = deadline.checked_duration_since(now)?;
+    if remaining.is_zero() {
+        return None;
+    }
+    Some(interval.min(remaining))
+}
+
+/// Bounded, reveal-free settle re-check after [`verify_restored_with`] has
+/// reported success.
+///
+/// Explorer can re-hide the content right after the final reveal, so one
+/// positive sample must not authorize deleting the recovery journal or
+/// releasing the watchdog. Samples are taken one `interval` apart (the first
+/// one after the final reveal) and a non-clean sample resets the streak.
+/// `observe` returns `None` when the tray lease died, which counts as
+/// non-clean. Stops on two consecutive clean samples or once `deadline` has
+/// passed. Sleeps are clamped to the remaining budget and a sample never
+/// starts after the deadline; nothing is slept after the final sample.
+pub fn verify_settled(
+    attempts: u32,
+    interval: Duration,
+    deadline: Instant,
+    mut observe: impl FnMut() -> Option<bool>,
+) -> bool {
+    let total = attempts.max(1);
+    let mut consecutive = 0u32;
+    for _ in 0..total {
+        let Some(sleep_for) = settle_sleep_remaining(Instant::now(), deadline, interval) else {
+            return false;
+        };
+        thread::sleep(sleep_for);
+        // The budget may have expired while sleeping: starting an observation
+        // now would overshoot it by the observation's full cost.
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let (next, settled) = restore_observation(observe() == Some(true), consecutive);
+        consecutive = next;
+        if settled {
+            return true;
+        }
+    }
+    false
+}
+
+/// What a restore pass may do to the recovery journal and the watchdog after
+/// its observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestoreCommit {
+    pub clear_journal: bool,
+    pub authorize_exit: bool,
+}
+
+/// Journal/clean-exit policy: only a restored pass may clear the journal
+/// (unless this is the final shutdown, which leaves it to the watchdog) and
+/// authorize the watchdog exit.
+#[must_use]
+pub const fn restore_commit(
+    restored: bool,
+    shutdown: bool,
+    flyouts_restored: bool,
+) -> RestoreCommit {
+    RestoreCommit {
+        clear_journal: restored && !shutdown,
+        authorize_exit: restored && flyouts_restored,
+    }
+}
+
 /// Reveals the primary tray and asks for verification in one bounded pass.
 /// This is the shared engine for [`verify_restored`] and the restore loop in
 /// `taskbar`. `restore_once` re-applies AppBar state/geometry before each
@@ -443,6 +526,22 @@ fn reconcile_once_with_generation(
     }
     if native_tray::try_acquire().is_none() {
         log::result("Reconcile", reason, false, false, &[]);
+        return false;
+    }
+    // A `TaskbarCreated` arrives as soon as Explorer creates the taskbar
+    // window, before its content exists. Registering an AppBar against and
+    // hiding that half-built shell repeats the early-replacement race that
+    // `begin_replacement` avoids. Defer to the existing bounded worker; the
+    // native taskbar stays usable in the meantime.
+    if !native_tray::is_shell_initialized() {
+        log::result(
+            "Reconcile",
+            reason,
+            false,
+            false,
+            &[("cause", "shell-initializing".to_owned())],
+        );
+        start_degraded_reconcile_for(reason, token);
         return false;
     }
     // Verified state publication (GetState -> SETSTATE -> GetState) replaces the

@@ -8,11 +8,11 @@
 
 All paths are Rust-only, from the workspace root:
 
-- `crates/opentaskbar-app/src/platform/win32.rs`: `enumerate_monitors`, monitor selection, physical-pixel/DIP conversion, negative virtual-screen origins and fallback when a selected display disappears.
+- `crates/opentaskbar-platform/src/monitors.rs`: `enumerate_monitors`, monitor selection, physical-pixel/DIP conversion, negative virtual-screen origins and fallback when a selected display disappears.
 - `crates/opentaskbar-app/src/lib.rs`: startup modes (`--settings`, `--restore`, `--extract-icons`, `--update*`, default dock), single-instance lock, journal repair before launch, watchdog arming and panic-triggered restore.
 - `crates/opentaskbar-shell/src/taskbar.rs` and `appbar.rs`: native taskbar hide/restore, crash-recovery journal and app-bar reservations.
 - `crates/opentaskbar-shell/src/journal.rs` and `session.rs`: journal line parsing, recovery retries and single-owner shell session.
-- `crates/opentaskbar-app/src/platform/win32_ex.rs`: current-desktop check; failure currently falls back to showing windows.
+- `crates/opentaskbar-platform/src/win32_ex.rs`: current-desktop check; failure currently falls back to showing windows.
 - `crates/opentaskbar-app/src/dock/layout.rs` and `dock/mod.rs`: horizontal overflow, wheel scrolling, magnification and geometry measurement.
 - `crates/opentaskbar-shell/src/watchdog.rs` and `tools/watchdog/watchdog.c`: architecture-matched native watchdog embedded via `build.rs` (x64 `0x8664`, x86 `0x014C`).
 
@@ -68,7 +68,7 @@ All paths are Rust-only, from the workspace root:
 - **SEC-01:** Theme ZIP traversal, duplicate entries, reserved Windows names, size limits, import/export symmetry.
 - **SEC-02:** Update asset selection, SHA-256 verification, signing, atomic replacement, backup/rollback.
 - **SEC-03:** Shell command arguments, special-character paths, log privacy, permission boundaries.
-- **REL-01:** Reproducible release, checksums, pinned Actions, Windows test reporting. `cargo xtask gate version` gates tag ↔ Cargo `0.3.5` ↔ MSIX `0.3.5.0`; `cargo xtask release package` checks source commit and payload PE architecture, then verifies `checksums.txt` before SLSA attestation.
+- **REL-01:** Reproducible release, checksums, pinned Actions, Windows test reporting. `cargo xtask gate version` gates tag ↔ Cargo `0.3.6` ↔ MSIX `0.3.6.0`; `cargo xtask release package` checks source commit and payload PE architecture, then verifies `checksums.txt` before SLSA attestation.
 - **ARCH-01:** Reduce coupling between the DirectComposition dock, GPUI Settings and the shell taskbar session in small tested changes.
 
 ## Cross-cutting regression controls

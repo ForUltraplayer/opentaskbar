@@ -373,6 +373,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("widget_transfer.rs"),
         include_str!("window_move.rs"),
         include_str!("alt_tab_3d/cache.rs"),
+        include_str!("alt_tab_3d/accessible.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
         include_str!("alt_tab_3d/mod.rs"),
@@ -2204,6 +2205,7 @@ fn dock_production_sources() -> String {
     [
         include_str!("widget_overflow.rs"),
         include_str!("alt_tab_3d/cache.rs"),
+        include_str!("alt_tab_3d/accessible.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
         include_str!("alt_tab_3d/mod.rs"),
@@ -5352,6 +5354,23 @@ fn custom_magnification_overrides_the_preset_and_may_exceed_it() {
 }
 
 #[test]
+fn extreme_magnify_size_values_stay_in_range() {
+    let settings = DockSettings::default();
+    for percent in [i32::MIN, -100, 0, 100, 101, 200, i32::MAX] {
+        let animations = IconAnimationSettings {
+            magnify_size: Some(percent),
+            ..IconAnimationSettings::default()
+        };
+        let peak = profile_peak_with_animations(&settings, &animations);
+        assert!(peak.is_finite(), "{percent} -> {peak}");
+        assert!(
+            (0.0..=(MAX_FISHEYE_SCALE - 1.0)).contains(&peak),
+            "{percent} -> {peak}"
+        );
+    }
+}
+
+#[test]
 fn animation_edits_apply_live_and_survive_the_settings_file() {
     use opentaskbar_core::settings::{VanishEffect, load_from, save_to};
 
@@ -5398,6 +5417,18 @@ fn reserved_strip_ends_at_the_top_of_the_visible_bar() {
         auto.reserved_strip_px(&settings, 1.0),
         pill_height_dips(&settings).ceil() as i32
     );
+}
+
+#[test]
+fn recycle_bin_visual_only_updates_for_a_change_or_missing_active_surface() {
+    use crate::dock::state::recycle_bin_visual_is_current;
+
+    for full in [false, true] {
+        assert!(recycle_bin_visual_is_current(full, full, true));
+        assert!(!recycle_bin_visual_is_current(full, full, false));
+        assert!(!recycle_bin_visual_is_current(full, !full, true));
+        assert!(!recycle_bin_visual_is_current(full, !full, false));
+    }
 }
 
 #[test]

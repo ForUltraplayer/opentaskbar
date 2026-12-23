@@ -814,6 +814,9 @@ impl ComPtr {
             )
         };
         if hr < 0 {
+            // COM transfers ownership only on SUCCEEDED(hr). On failure the out
+            // pointer is contractually null and must not be released; its
+            // validity is not proven (matching windows_core::Interface::cast).
             return Err(hr);
         }
         if raw.is_null() {
@@ -875,15 +878,33 @@ fn take_typed_com<T: Interface>(com: ComPtr) -> Option<T> {
     Some(typed)
 }
 
-/// RAII wrapper for a `PIDLIST_ABSOLUTE` allocated by Shell COM APIs
-/// (`IShellLinkW::GetIDList`), freed via `CoTaskMemFree` on drop.
+/// RAII owner for a block allocated by the COM task allocator, such as a
+/// `PIDLIST_ABSOLUTE` from `IShellLinkW::GetIDList` or a shell-returned wide
+/// string. Frees it via `CoTaskMemFree` exactly once on drop.
 #[repr(transparent)]
-struct OwnedPidl(*mut c_void);
+struct OwnedCoTaskMem(*mut c_void);
 
-impl Drop for OwnedPidl {
+impl OwnedCoTaskMem {
+    /// An empty owner that frees nothing.
+    const fn none() -> Self {
+        Self(null_mut())
+    }
+
+    /// SAFETY: `raw` must be null or a task-allocator block owned by nobody else.
+    unsafe fn from_raw(raw: *mut c_void) -> Self {
+        Self(raw)
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for OwnedCoTaskMem {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: PIDL was allocated by the shell task allocator.
+            // SAFETY: the block was allocated by the COM task allocator and is
+            // owned solely by this wrapper.
             unsafe { CoTaskMemFree(self.0) };
             self.0 = null_mut();
         }
@@ -1102,6 +1123,26 @@ fn resolve_text(text: String) -> String {
 // Property store helpers
 // ---------------------------------------------------------------------------
 
+/// Maps the result of an `IPropertyStore::GetValue` call and clears the
+/// returned `PROPVARIANT` exactly once, including when `GetValue` fails.
+/// The COM contract leaves the variant empty on failure, but a non-conforming
+/// store could still have written contents; clearing them costs nothing.
+fn take_prop_variant<T>(
+    get_value_result: i32,
+    value: &mut PropVariant,
+    map: impl FnOnce(&PropVariant) -> Option<T>,
+) -> Option<T> {
+    let result = if get_value_result < 0 {
+        None
+    } else {
+        map(value)
+    };
+    // SAFETY: `value` was zero-initialized before `GetValue` and is cleared
+    // exactly once here; `PropVariantClear` resets it to `VT_EMPTY`.
+    let _ = unsafe { PropVariantClear(value) };
+    result
+}
+
 /// SAFETY: COM STA is initialized and `store` is a live IPropertyStore.
 unsafe fn read_prop_string(store: &ComPtr, key: &PropertyKey) -> Option<String> {
     let get_value: unsafe extern "system" fn(
@@ -1110,18 +1151,15 @@ unsafe fn read_prop_string(store: &ComPtr, key: &PropertyKey) -> Option<String> 
         *mut PropVariant,
     ) -> i32 = unsafe { com_method(store.as_ptr(), 5)? };
     let mut value: PropVariant = unsafe { zeroed() };
-    // SAFETY: `value` is correctly laid out and cleared below.
-    if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
-        return None;
-    }
-    let result = if value.vt == VT_LPWSTR || value.vt == VT_BSTR {
-        Some(from_wide(value.data[0] as *const u16))
-    } else {
-        None
-    };
-    // SAFETY: PROPVARIANT was zero-initialized before the call.
-    let _ = unsafe { PropVariantClear(&mut value) };
-    result
+    // SAFETY: `value` is correctly laid out and cleared by `take_prop_variant`.
+    let hr = unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) };
+    take_prop_variant(hr, &mut value, |value| {
+        if value.vt == VT_LPWSTR || value.vt == VT_BSTR {
+            Some(from_wide(value.data[0] as *const u16))
+        } else {
+            None
+        }
+    })
 }
 
 /// SAFETY: COM STA is initialized and `store` is a live IPropertyStore.
@@ -1132,14 +1170,131 @@ unsafe fn read_prop_bool(store: &ComPtr, key: &PropertyKey) -> Option<bool> {
         *mut PropVariant,
     ) -> i32 = unsafe { com_method(store.as_ptr(), 5)? };
     let mut value: PropVariant = unsafe { zeroed() };
-    // SAFETY: `value` is correctly laid out and cleared below.
-    if unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) } < 0 {
-        return None;
+    // SAFETY: `value` is correctly laid out and cleared by `take_prop_variant`.
+    let hr = unsafe { get_value(store.as_ptr(), key as *const PropertyKey, &mut value) };
+    take_prop_variant(hr, &mut value, |value| {
+        Some(value.vt == VT_BOOL && (value.data[0] as u16 as i16) != 0)
+    })
+}
+
+#[cfg(test)]
+mod prop_variant_tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::mem::zeroed;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use windows::core::{BSTR, GUID};
+
+    use super::*;
+
+    const VT_UNKNOWN: u16 = 13;
+
+    /// Builds a `VT_BSTR` variant that owns `text`, returning the variant and
+    /// the raw BSTR pointer so tests can verify the payload they handed over.
+    fn owned_bstr_variant(text: &str) -> (PropVariant, *const u16) {
+        let raw = BSTR::from(text).into_raw();
+        // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
+        let mut value: PropVariant = unsafe { zeroed() };
+        value.vt = VT_BSTR;
+        value.data[0] = raw as usize as u64;
+        (value, raw)
     }
-    let result = value.vt == VT_BOOL && (value.data[0] as u16 as i16) != 0;
-    // SAFETY: PROPVARIANT was zero-initialized before the call.
-    let _ = unsafe { PropVariantClear(&mut value) };
-    Some(result)
+
+    #[test]
+    fn failed_get_value_clears_the_variant_without_mapping() {
+        let (mut value, raw) = owned_bstr_variant("synthetic payload");
+        let mapped_called = Cell::new(false);
+        let mapped = take_prop_variant(E_FAIL, &mut value, |value| {
+            mapped_called.set(true);
+            assert_eq!(value.vt, VT_BSTR);
+            assert_eq!(value.data[0], raw as usize as u64);
+            Some(1)
+        });
+        assert!(!mapped_called.get());
+        assert_eq!(mapped, None);
+        // PropVariantClear resets vt to VT_EMPTY (0), proving it ran, and frees
+        // the owned BSTR.
+        assert_eq!(value.vt, 0);
+    }
+
+    #[test]
+    fn successful_get_value_maps_and_clears_the_variant() {
+        let (mut value, raw) = owned_bstr_variant("synthetic payload");
+        let mapped = take_prop_variant(0, &mut value, |value| {
+            assert_eq!(value.vt, VT_BSTR);
+            assert_eq!(value.data[0], raw as usize as u64);
+            Some(from_wide(value.data[0] as *const u16))
+        });
+        assert_eq!(mapped.as_deref(), Some("synthetic payload"));
+        assert_eq!(value.vt, 0);
+    }
+
+    // A minimal COM object whose Release is observable. A VT_UNKNOWN payload is
+    // an owned reference, so the release count distinguishes a leaked reference
+    // (0), a correct clear (1) and a double release (2).
+    #[repr(C)]
+    struct FakeUnknown {
+        vtable: *const FakeVtbl,
+    }
+
+    #[repr(C)]
+    struct FakeVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn query_interface(
+        _this: *mut c_void,
+        _iid: *const GUID,
+        _out: *mut *mut c_void,
+    ) -> i32 {
+        E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn add_ref(_this: *mut c_void) -> u32 {
+        1
+    }
+
+    unsafe extern "system" fn release(_this: *mut c_void) -> u32 {
+        RELEASES.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    static FAKE_VTBL: FakeVtbl = FakeVtbl {
+        query_interface,
+        add_ref,
+        release,
+    };
+
+    fn unknown_variant(fake: &FakeUnknown) -> PropVariant {
+        // SAFETY: a zeroed PROPVARIANT is VT_EMPTY and valid.
+        let mut value: PropVariant = unsafe { zeroed() };
+        value.vt = VT_UNKNOWN;
+        value.data[0] = (fake as *const FakeUnknown) as usize as u64;
+        value
+    }
+
+    #[test]
+    fn clear_releases_an_owned_interface_exactly_once() {
+        let fake = FakeUnknown { vtable: &FAKE_VTBL };
+
+        RELEASES.store(0, Ordering::SeqCst);
+        let mut value = unknown_variant(&fake);
+        assert_eq!(take_prop_variant(0, &mut value, |_| Some(())), Some(()));
+        assert_eq!(value.vt, 0);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+
+        RELEASES.store(0, Ordering::SeqCst);
+        let mut value = unknown_variant(&fake);
+        assert_eq!(take_prop_variant(E_FAIL, &mut value, |_| Some(())), None);
+        assert_eq!(value.vt, 0);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1323,7 +1478,15 @@ fn read_inner(
         let mut category: Category = unsafe { zeroed() };
         hr_ok(unsafe { get_category(destination.as_ptr(), index, 1, &mut category) })?;
 
-        let name_ptr: *mut u16;
+        // Only a custom category (type 0) owns the wide-string union member;
+        // hold it in an RAII owner so every exit path, including `?`, frees it.
+        let name = if category.category_type == 0 {
+            // SAFETY: the shell allocated this string with the task allocator
+            // and transfers its ownership to the caller.
+            unsafe { OwnedCoTaskMem::from_raw(category.name_or_kind as *mut c_void) }
+        } else {
+            OwnedCoTaskMem::none()
+        };
         match category.category_type {
             1 => {
                 let kind = category.name_or_kind as i32;
@@ -1351,21 +1514,10 @@ fn read_inner(
                 }
             }
             0 | 2 => {
-                struct OwnedCoTaskMem(*mut u16);
-                impl Drop for OwnedCoTaskMem {
-                    fn drop(&mut self) {
-                        if !self.0.is_null() {
-                            // SAFETY: Shell allocated this string via CoTaskMemAlloc for category_type == 0.
-                            unsafe { CoTaskMemFree(self.0.cast()) };
-                        }
-                    }
-                }
-                name_ptr = category.name_or_kind as *mut u16;
-                let _name_guard = (category.category_type == 0).then_some(OwnedCoTaskMem(name_ptr));
                 let title = if category.category_type == 2 {
                     loc::t(loc::Key::Tasks).to_owned()
                 } else {
-                    resolve_text(from_wide(name_ptr))
+                    resolve_text(from_wide(name.as_ptr() as *const u16))
                 };
                 // EnumerateCategory (slot 9) returns an IObjectArray.
                 let enumerate: unsafe extern "system" fn(
@@ -1829,7 +1981,7 @@ fn read_launch_and_icon(
             && let Ok(pidl_raw) = unsafe { link.GetIDList() }
             && !pidl_raw.is_null()
         {
-            let pidl = OwnedPidl(pidl_raw.cast());
+            let pidl = OwnedCoTaskMem(pidl_raw.cast());
             // SAFETY: `pidl.0` is a valid PIDL owned for the duration of the call.
             if let Ok(pidl_item) =
                 unsafe { SHCreateItemFromIDList::<IShellItem>(pidl.0.cast_const().cast()) }

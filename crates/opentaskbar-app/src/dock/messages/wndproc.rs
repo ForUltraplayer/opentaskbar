@@ -1043,6 +1043,10 @@ unsafe extern "system" fn dock_wnd_proc(
             }
             0
         }
+        WM_APP_SHOW_DESKTOP_SHORTCUT => {
+            state.toggle_show_desktop_from_shortcut(wparam);
+            0
+        }
         WM_APP_SHELL_WINDOW_EVENT => {
             state.handle_shell_hook(wparam, lparam as usize);
             0
@@ -1507,6 +1511,10 @@ unsafe extern "system" fn dock_wnd_proc(
                 // A keyup lost across the secure desktop can leave a synthetic
                 // modifier held down; release before the session is suspended.
                 opentaskbar_shell::taskbar::release_held_keys();
+                // Same for this process's hook bookkeeping and Alt+Tab
+                // gesture: the physical key-ups never arrive while locked.
+                crate::dock::run::reset_input_state_after_session();
+                crate::dock::alt_tab_3d::disable();
                 state.update_suspension_state(true, state.display_off);
             }
             if matches!(
@@ -1522,6 +1530,8 @@ unsafe extern "system" fn dock_wnd_proc(
                 // re-register both hotkeys and resync the cached state.
                 crate::platform::shell_shortcuts_ex::release_stuck_modifiers();
                 opentaskbar_shell::taskbar::release_held_keys();
+                // The switcher was dropped on lock; recreate it if enabled.
+                crate::dock::alt_tab_3d::apply_settings(&state.settings);
                 if !state.is_secondary {
                     register_global_hotkeys(hwnd, &state.settings);
                 }
@@ -2982,6 +2992,13 @@ impl DockState {
         let Some(cell) = index.and_then(|index| cells.get(index).cloned()) else {
             return;
         };
+        self.set_target_hidden(false);
+        self.raise_dock_topmost();
+        // SAFETY: the user pressed the dock hotkey, so this dock may request
+        // foreground; without it Tab/arrows stay with the focused application.
+        unsafe {
+            SetForegroundWindow(self.hwnd as HWND);
+        }
         self.set_keyboard_focus_cell(Some(cell), true);
     }
 
@@ -3710,7 +3727,9 @@ impl DockState {
             self.hidden_refresh_at = None;
             if !self.is_animating() {
                 if self.refresh_widgets() || alerts_changed {
-                    self.update_visuals();
+                    // Widget size and structure changes already invalidate layout
+                    // during refresh. A changed chip surface alone keeps hit testing valid.
+                    self.draw_frame(None);
                 }
                 deadlines_fresh = self.polls_widget_telemetry();
             }

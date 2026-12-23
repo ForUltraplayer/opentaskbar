@@ -585,7 +585,7 @@ fn settings_navigation_switches_to_an_icon_rail_at_the_design_breakpoints() {
         settings_layout_mode(f32::NAN),
         SettingsLayoutMode::FullSidebar
     );
-    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 8);
+    assert_eq!(SettingsPage::TOP.len() + SettingsPage::BOTTOM.len(), 9);
 }
 
 #[test]
@@ -648,6 +648,7 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("pages/themes/cards.rs"),
         include_str!("pages/themes/page.rs"),
         include_str!("pages/themes/studio.rs"),
+        include_str!("pages/troubleshooting.rs"),
         include_str!("pages/weather.rs"),
         include_str!("pages/widgets.rs"),
         include_str!("components.rs"),
@@ -688,7 +689,12 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         assert_eq!(hits[0].title, loc::t(row_id));
         assert_eq!(hits[0].section, loc::t(loc::Key::SectionInteractions));
     }
-    for row_id in ["LauncherHotkey", "DockHotkey", "HotkeyIslandToggle"] {
+    for row_id in [
+        "LauncherHotkey",
+        "DockHotkey",
+        "HotkeyIslandToggle",
+        "SettingShowDesktopMode",
+    ] {
         assert!(
             rendered_ids.contains(&row_id),
             "{row_id} is not a rendered setting_row id"
