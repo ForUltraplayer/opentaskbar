@@ -1493,16 +1493,14 @@ fn weather_layout_mirrors_controls_and_forecast_columns_without_changing_numeric
                     close(reflected(left), right);
                     let lc = weather_forecast_columns(left, Direction::Ltr);
                     let rc = weather_forecast_columns(right, Direction::Rtl);
-                    for (l, r) in [
-                        (lc.day, rc.day),
-                        (lc.icon, rc.icon),
-                        (lc.low, rc.low),
-                        (lc.high, rc.high),
-                    ] {
+                    for (l, r) in [(lc.day, rc.day), (lc.icon, rc.icon)] {
                         close(reflected(l), r);
                         assert!(r.0 >= right.0 - 0.001 && r.2 <= right.2 + 0.001);
                     }
                     assert!(rc.track.0 >= right.0 && rc.track.2 <= right.2);
+                    for cols in [lc, rc] {
+                        assert!(cols.low.2 <= cols.track.0 && cols.track.2 <= cols.high.0);
+                    }
                 }
             }
         }

@@ -967,13 +967,20 @@ pub(crate) fn weather_forecast_columns(
         let (l, r) = opentaskbar_ui::direction::mirror_span(direction, row.0, row.2, l, r);
         (l, row.1, r, row.3)
     };
+    // Keep low, track and high in numeric order even when the day and icon
+    // move to the opposite side of the row.
+    let (low, high) = if direction.is_rtl() {
+        (span(high_l, row.2), span(low_l, low_r))
+    } else {
+        (span(low_l, low_r), span(high_l, row.2))
+    };
     let track = span(track_l, track_r);
     let cy = (row.1 + row.3) * 0.5;
     WeatherForecastColumns {
         day: span(row.0, day_r),
         icon: span(icon_l, icon_r),
-        low: span(low_l, low_r),
-        high: span(high_l, row.2),
+        low,
+        high,
         track: (track.0, cy - 2.5, track.2, cy + 2.5),
     }
 }
