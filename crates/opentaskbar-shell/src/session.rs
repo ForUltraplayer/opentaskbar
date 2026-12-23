@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HANDLE, HMODULE, HWND};
+use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::ABS_AUTOHIDE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -361,6 +362,16 @@ pub(crate) fn verify_restored_content_with(
             if IsWindowVisible(tray_hwnd) == 0 {
                 ShowWindow(tray_hwnd, SW_SHOW);
             }
+            // The tray can be visible while Explorer keeps a stale paint state
+            // from when it was hidden externally (the reported blank-taskbar
+            // case). Invalidate the bar and every child so Explorer repaints
+            // them; no RDW_UPDATENOW here, a hung shell must not block restore.
+            RedrawWindow(
+                tray_hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
+            );
         }
         let mut presented_secondaries = 0usize;
         for secondary in native_tray::find_secondary_leases() {

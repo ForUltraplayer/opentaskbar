@@ -709,7 +709,12 @@ pub(crate) fn restore_from_journal_owned() {
             // One final reveal-free observation feeds the log only: a second query
             // could wait another 900 ms in the XAML UIA path.
             final_content = native_tray::primary_content(&lease, 0);
-            let ok = appbar_removed && state_verified && visible_verified;
+            // Explorer can re-apply its own taskbar state while the tray is
+            // revealed (auto-hide in particular), so assert the recorded state
+            // once more after the last reveal instead of trusting the value set
+            // before it.
+            let state_after_reveal = visible_verified && set_taskbar_state(prev);
+            let ok = appbar_removed && state_verified && state_after_reveal && visible_verified;
             let verified = ok
                 && can_commit
                 && session::replacement_workers_stopped()

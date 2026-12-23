@@ -16,6 +16,7 @@ gated against it by `cargo xtask gate version`.
 - Wait for the taskbar content on the logon launch instead of only a responsive `Shell_TrayWnd`.
 - Record monotonic startup marks for the logon wait, tray spy start, replacement start and process start.
 - Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.
+- Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
 - Retain recovery state through failed shell operations and recheck it after final process exit.
 - Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
 
