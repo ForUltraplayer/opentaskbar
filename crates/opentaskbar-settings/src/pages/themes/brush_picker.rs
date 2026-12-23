@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::*;
+use opentaskbar_design::tokens::{ElevationTokens, TypeRole};
 
 const SV_FIELD_W: f32 = 384.0;
 const SV_FIELD_H: f32 = 144.0;
@@ -491,22 +492,15 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::components::DIALOG_RADIUS))
             .bg(rgba(menu_fill))
             .when(menu_border_w > 0.0, |el| {
                 el.border(px(menu_border_w)).border_color(rgba(menu_border))
             })
-            .shadow(vec![gpui::BoxShadow {
-                color: crate::group_editor::shadow_hsla(if is_dark {
-                    0x0000_0073
-                } else {
-                    0x0000_0033
-                }),
-                blur_radius: px(28.0),
-                spread_radius: px(0.0),
-                offset: gpui::point(px(0.0), px(10.0)),
-                inset: false,
-            }])
+            .shadow(vec![crate::components::shadow_layer(
+                crate::group_editor::shadow_hsla(if is_dark { 0x0000_0073 } else { 0x0000_0033 }),
+                ElevationTokens::POPOVER,
+            )])
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             });
@@ -522,7 +516,7 @@ impl SettingsView {
                 .child(
                     div().flex().items_center().gap(px(8.0)).child(
                         div()
-                            .text_size(px(fonts::scaled_size(14.0)))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Body)))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(t.text_primary))
                             .child(modal_title),
@@ -755,7 +749,7 @@ impl SettingsView {
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                                 .text_color(rgba(t.text_secondary))
                                 .child(format!(
                                     "{}/{}",
@@ -772,7 +766,7 @@ impl SettingsView {
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(fonts::scaled_size(12.0)))
+                                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                                 .text_color(rgba(t.text_secondary))
                                 .child(loc::t(loc::Key::ColorAngle)),
                         )
@@ -796,6 +790,7 @@ impl SettingsView {
 
         // Editable HEX box + Opacity % readout
         let hex_focused = self.brush_hex_focus.is_focused(window);
+        let input_height = (fonts::scaled_role_line_height(TypeRole::Caption) + 12.0).max(30.0);
         let (hex_before, hex_selected, hex_after) = opentaskbar_ui::text_input::selection_slices(
             &self.brush_hex,
             self.brush_hex_selection.clone(),
@@ -803,7 +798,7 @@ impl SettingsView {
         let hex_span = |content: &str| {
             div()
                 .whitespace_nowrap()
-                .text_size(px(12.0))
+                .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgba(t.text_primary))
                 .child(content.to_owned())
@@ -847,7 +842,7 @@ impl SettingsView {
                             .track_focus(&self.brush_hex_focus)
                             .tab_index(0)
                             .flex_1()
-                            .h(px(30.0))
+                            .h(px(input_height))
                             .px(px(10.0))
                             .rounded(px(7.0))
                             .bg(rgba(t.surface_muted))
@@ -879,7 +874,7 @@ impl SettingsView {
                     }))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                             .text_color(rgba(t.text_secondary))
                             .child(loc::t(loc::Key::ColorHEX)),
                     )
@@ -887,8 +882,9 @@ impl SettingsView {
                 )
                 .child(
                     div()
-                        .w(px(54.0))
-                        .h(px(30.0))
+                        .min_w(px(54.0))
+                        .px(px(8.0))
+                        .h(px(input_height))
                         .rounded(px(7.0))
                         .bg(rgba(t.surface_muted))
                         .border_1()
@@ -896,7 +892,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(12.0))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t(loc::Key::Percent.arg(&alpha_pct.to_string()))),
                 ),
@@ -907,7 +903,7 @@ impl SettingsView {
         let channel_hsv = active_hsv;
         let channel_text = |text: String, t: &UiTheme| {
             div()
-                .text_size(px(fonts::scaled_size(11.0)))
+                .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                 .text_color(rgba(t.text_secondary))
                 .child(text)
         };
@@ -916,6 +912,8 @@ impl SettingsView {
                 .w_full()
                 .flex()
                 .items_center()
+                .flex_wrap()
+                .gap(px(4.0))
                 .justify_between()
                 .child(channel_text(
                     format!(

@@ -20,9 +20,26 @@ use gpui::{
 
 use opentaskbar_core::i18n as loc;
 
+use opentaskbar_design::tokens::ShadowLayer;
 use opentaskbar_design::{self, fonts, gpui_rgba};
 
-const POPOVER_RADIUS: f32 = 10.0;
+/// Translate shared logical shadow geometry into GPUI's surface representation.
+pub(crate) fn shadow_layer(color: gpui::Hsla, layer: ShadowLayer) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color,
+        offset: gpui::point(px(0.0), px(layer.offset_y)),
+        blur_radius: px(layer.blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
+
+/// Settings surface radii, independent of the user-configurable dock radii.
+pub(crate) const RADIUS_LG: f32 = 10.0;
+pub(crate) const RADIUS_XL: f32 = 14.0;
+pub(crate) const POPOVER_RADIUS: f32 = RADIUS_LG;
+pub(crate) const CARD_RADIUS: f32 = 12.0;
+pub(crate) const DIALOG_RADIUS: f32 = RADIUS_XL;
 pub(crate) const CONTROL_RADIUS: f32 = 8.0;
 /// One vertical rhythm for settings inputs, dropdown triggers, standard buttons and
 /// stepper rails. Controls stay optically aligned across a row instead of each tier
@@ -34,6 +51,8 @@ pub(crate) const INPUT_HEIGHT: f32 = 28.0;
 /// Concentric inner radius for controls nested inside a `CONTROL_RADIUS` container
 /// (segmented track items and stepper buttons).
 pub(crate) const CONTROL_INNER_RADIUS: f32 = CONTROL_RADIUS - 3.0;
+/// Corner radius for the small colour swatch inside a settings control.
+pub(crate) const SWATCH_RADIUS: f32 = 4.0;
 pub(crate) const ROW_INSET: f32 = 16.0;
 /// Descriptions wrap at a readable measure instead of stretching across a wide row.
 pub(crate) const SETTING_DESCRIPTION_MAX_WIDTH: f32 = 420.0;
@@ -59,8 +78,10 @@ pub(crate) mod spacing {
 
 pub(crate) mod widget_card {
     pub const COLUMN_GAP: f32 = 14.0;
-    pub const RADIUS: f32 = 12.0;
-    pub const STATUS_SIZE: f32 = 11.0;
+    pub const RADIUS: f32 = super::CARD_RADIUS;
+    pub const STATUS_SIZE: f32 = opentaskbar_design::tokens::TypeRole::Metadata
+        .spec()
+        .size_dip;
 }
 
 /// Base font size for standard GPUI controls (buttons, dropdown triggers/options,
@@ -137,7 +158,10 @@ pub struct UiTheme {
     pub warning: u32,
     pub warning_soft: u32,
     pub warning_hover: u32,
+    /// Readable text on the soft warning surface.
     pub warning_fg: u32,
+    /// Readable text on the solid warning surface used by PlainUI.
+    pub warning_solid_fg: u32,
     pub success: u32,
     pub success_fg: u32,
     pub scrollbar_thumb: u32,
@@ -148,14 +172,36 @@ pub(crate) fn modal_scrim(t: &UiTheme, alpha: u8) -> u32 {
     (t.canvas_bg & 0xffff_ff00) | u32::from(alpha)
 }
 
-/// General (non-dock) border role: an authored `StrokeSubtle`, then the stock
-/// neutral palette. `DockBorderMaterial` deliberately does not participate so
-/// the dock's border token cannot repaint Settings chrome.
-fn general_border_rgb(is_dark: bool) -> opentaskbar_design::Rgb {
-    opentaskbar_design::theme::resolve_custom_token_alias(&["StrokeSubtle"])
-        .and_then(|token| opentaskbar_design::theme::visible_rgba(&token))
-        .map(|color| (color.r, color.g, color.b))
-        .unwrap_or_else(|| opentaskbar_design::palette(is_dark).border_rgb)
+/// Settings and Group Editor colors resolved at one point in a theme transition.
+#[derive(Clone, Copy)]
+pub(crate) struct SettingsColors {
+    pub(crate) palette: opentaskbar_design::Palette,
+    pub(crate) accent_text: Option<opentaskbar_design::tokens::Rgba>,
+    border: opentaskbar_design::Rgb,
+    focus: Option<opentaskbar_design::tokens::Rgba>,
+    customized: bool,
+}
+
+impl SettingsColors {
+    pub(crate) fn active(is_dark: bool) -> Self {
+        use opentaskbar_design::theme;
+
+        theme::read(|reader| {
+            let visible =
+                |keys: &[&str]| reader.custom(keys).as_ref().and_then(theme::visible_rgba);
+            Self {
+                palette: opentaskbar_design::active_palette_in(reader, is_dark),
+                accent_text: opentaskbar_design::active_accent_text_in(reader),
+                // Dock border tokens must not repaint Settings chrome.
+                border: visible(&["StrokeSubtle"])
+                    .map(|color| (color.r, color.g, color.b))
+                    .unwrap_or(opentaskbar_design::palette(is_dark).border_rgb),
+                // Resolve layers before aliases, including during transitions.
+                focus: visible(&["StrokeFocus", "WidgetSelectedStroke"]),
+                customized: reader.has_customization(),
+            }
+        })
+    }
 }
 
 impl UiTheme {
@@ -163,15 +209,14 @@ impl UiTheme {
     ///
     /// Accent foreground and interaction colors are derived from the live accent.
     pub fn new(is_dark: bool) -> Self {
-        let p = opentaskbar_design::active_palette(is_dark);
-        Self::from_palette(&p, is_dark)
+        Self::from_colors(SettingsColors::active(is_dark), is_dark)
     }
 
-    fn from_palette(p: &opentaskbar_design::Palette, is_dark: bool) -> Self {
+    fn from_colors(colors: SettingsColors, is_dark: bool) -> Self {
         use opentaskbar_design::tokens::Rgba;
+        let p = &colors.palette;
         let accent = Rgba::from_rgb(p.accent.0, p.accent.1, p.accent.2);
-        let authored_fg = opentaskbar_design::active_accent_text();
-        let accent_fg = accent.best_foreground(authored_fg, 4.5);
+        let accent_fg = accent.best_foreground(colors.accent_text, 4.5);
         // Move hover/pressed away from the foreground luminance so contrast stays >= 4.5:1.
         let fg_is_light = accent_fg.luminance() > 0.5;
         let accent_hover = if fg_is_light {
@@ -218,20 +263,11 @@ impl UiTheme {
             }
         };
         let neutral_focus = if is_dark { 0xffff_ff73 } else { 0x7171_7aff };
-        let focus = if opentaskbar_design::theme::has_active_theme_customization() {
-            // Layer precedence before alias order: an editor override of the
-            // second alias must beat a pack value of the first.
-            opentaskbar_design::theme::resolve_custom_token_alias(&[
-                "StrokeFocus",
-                "WidgetSelectedStroke",
-            ])
-            .and_then(|token| opentaskbar_design::theme::visible_rgba(&token))
-            .map(focus_line)
-            .unwrap_or(neutral_focus)
+        let focus = if colors.customized {
+            colors.focus.map(focus_line).unwrap_or(neutral_focus)
         } else {
             neutral_focus
         };
-        let general_border = general_border_rgb(is_dark);
         Self {
             canvas_bg: gpui_rgba(p.canvas, 0xff),
             sidebar_bg: gpui_rgba(p.sidebar, 0xff),
@@ -239,7 +275,7 @@ impl UiTheme {
             surface_muted: gpui_rgba(p.elevated, 0xff),
             surface_hover: gpui_rgba(p.hover, 0xff),
             popover_bg: gpui_rgba(p.surface, 0xff),
-            border: gpui_rgba(general_border, 0xff),
+            border: gpui_rgba(colors.border, 0xff),
             border_width: 1.0,
             separator: gpui_rgba(p.sep_rgb, 0xff),
             line_strong: focus,
@@ -266,6 +302,7 @@ impl UiTheme {
             warning_soft: gpui_rgba(p.warning, 0x22),
             warning_hover: gpui_rgba(p.warning, 0x38),
             warning_fg: warning_fg.to_gpui(),
+            warning_solid_fg: warning.best_foreground(None, 4.5).to_gpui(),
             success: gpui_rgba(p.success, 0xff),
             success_fg: success_fg.to_gpui(),
             scrollbar_thumb: gpui_rgba(p.text_primary, 0x38),
@@ -304,8 +341,9 @@ impl UiTheme {
         self.sidebar_bg = background;
         self.surface = background;
         self.surface_muted = background;
-        // Buttons keep their foreground ink on hover, so forced-colors hover
-        // fills stay on the background role instead of collapsing to 1:1.
+        // Hover surfaces retain the system background because their labels use
+        // the system foreground; inverting only the fill would hide the label
+        // (or collapse it to 1:1 contrast).
         self.surface_hover = background;
         self.popover_bg = background;
         self.border = foreground;
@@ -331,6 +369,7 @@ impl UiTheme {
         self.warning_soft = background;
         self.warning_hover = background;
         self.warning_fg = foreground;
+        self.warning_solid_fg = background;
         self.success = foreground;
         self.success_fg = background;
         self.scrollbar_thumb = foreground;
@@ -347,6 +386,8 @@ impl UiTheme {
         // opacity is None. Otherwise the host detaches while this theme keeps
         // painting a transparent canvas over the window background.
         let background = opentaskbar_design::theme::background_for_opacity(background, opacity);
+        let palette_is_dark = matches!(background, SurfaceBackground::TrueBlack) || is_dark;
+        let colors = SettingsColors::active(palette_is_dark);
         // General surface opacity: in Solid/TrueBlack the canvas (and its
         // sidebar) carry the opacity alpha like the dock pill does; text and
         // controls stay opaque. At opacity 1.0 nothing changes.
@@ -359,7 +400,7 @@ impl UiTheme {
         match background {
             // Every surface/text/accent token follows the live palette.
             SurfaceBackground::Solid => {
-                let mut t = Self::new(is_dark);
+                let mut t = Self::from_colors(colors, is_dark);
                 t.canvas_bg = scale_alpha(t.canvas_bg);
                 t.sidebar_bg = scale_alpha(t.sidebar_bg);
                 t
@@ -368,10 +409,10 @@ impl UiTheme {
             // surface keeps its fixed neutral text/borders; a theme pack or editor
             // theme keeps its own surface/text tokens on top of the black canvas.
             SurfaceBackground::TrueBlack => {
-                let mut t = Self::new(true);
+                let mut t = Self::from_colors(colors, true);
                 t.canvas_bg = scale_alpha(0x0000_00ff);
                 t.sidebar_bg = scale_alpha(0x0000_00ff);
-                if !opentaskbar_design::theme::has_active_theme_customization() {
+                if !colors.customized {
                     t.surface = 0x0c0c_0eff;
                     t.surface_muted = 0x1414_18ff;
                     t.surface_hover = 0x1e1e_24ff;
@@ -387,17 +428,17 @@ impl UiTheme {
             // `None` means "no blur / no glass", not "no surface": the dialog keeps a fully
             // opaque flat canvas so text stays crisp and readable over the apps behind it.
             SurfaceBackground::None => {
-                let mut t = Self::new(is_dark);
-                t.canvas_bg = gpui_rgba(opentaskbar_design::active_palette(is_dark).canvas, 0xff);
-                t.sidebar_bg = gpui_rgba(opentaskbar_design::active_palette(is_dark).sidebar, 0xff);
+                let mut t = Self::from_colors(colors, is_dark);
+                t.canvas_bg = gpui_rgba(colors.palette.canvas, 0xff);
+                t.sidebar_bg = gpui_rgba(colors.palette.sidebar, 0xff);
                 t
             }
             SurfaceBackground::Glass | SurfaceBackground::Unknown => {
-                let mut t = Self::new(is_dark);
-                if opentaskbar_design::theme::has_active_theme_customization() {
+                let mut t = Self::from_colors(colors, is_dark);
+                if colors.customized {
                     // Themed glass: translucent palette tints over the transparent canvas
                     // so the tinted `SpatialGlassHost` keeps shining through.
-                    let p = opentaskbar_design::active_palette(is_dark);
+                    let p = colors.palette;
                     let (sidebar_a, surface_a, muted_a, hover_a, popover_a, line_a) = if is_dark {
                         (0x40, 0x66, 0x80, 0xa0, 0xf2, 0xcc)
                     } else {
@@ -409,7 +450,7 @@ impl UiTheme {
                     t.surface_muted = gpui_rgba(p.elevated, muted_a);
                     t.surface_hover = gpui_rgba(p.hover, hover_a);
                     t.popover_bg = gpui_rgba(p.surface, popover_a);
-                    t.border = gpui_rgba(general_border_rgb(is_dark), line_a);
+                    t.border = gpui_rgba(colors.border, line_a);
                     t.separator = gpui_rgba(p.sep_rgb, line_a);
                     t.text_primary = gpui_rgba(p.text_primary, 0xff);
                     t.text_secondary = gpui_rgba(p.text_secondary, 0xff);
@@ -427,14 +468,14 @@ impl UiTheme {
                     t.text_secondary = 0xe2e8_f0dc;
                     t.switch_off = 0xffff_ff36;
                 } else {
-                    let p = opentaskbar_design::active_palette(false);
+                    let p = colors.palette;
                     t.canvas_bg = 0x0000_0000;
                     t.sidebar_bg = gpui_rgba(p.sidebar, 0x66);
                     t.surface = gpui_rgba(p.surface, 0xa8);
                     t.surface_muted = gpui_rgba(p.elevated, 0x80);
                     t.surface_hover = gpui_rgba(p.hover, 0x99);
                     t.popover_bg = gpui_rgba(p.surface, 0xf7);
-                    t.border = gpui_rgba(general_border_rgb(false), 0xd8);
+                    t.border = gpui_rgba(colors.border, 0xd8);
                     t.separator = gpui_rgba(p.sep_rgb, 0xb8);
                     t.text_primary = gpui_rgba(p.text_primary, 0xff);
                     t.text_secondary = gpui_rgba(p.text_secondary, 0xff);

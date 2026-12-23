@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn bundled_packs_project_authored_colors_into_the_shared_palette() {
+    let _guard = theme_test_guard();
+    let root = std::path::Path::new(crate::resource!("themes"));
+    for &id in crate::theme_packs::built_in_ids() {
+        let pack = crate::theme_packs::ThemePack::load(&root.join(id))
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        for (mode, dark) in [(AppTheme::Dark, true), (AppTheme::Light, false)] {
+            let resolved = pack.resolve_widgets(mode);
+            assert!(
+                resolved.problems.is_empty(),
+                "{id} {mode:?}: {:?}",
+                resolved.problems
+            );
+            let snapshot = ThemeSnapshot {
+                base: default_palette(dark),
+                pack: resolved.tokens,
+                ..ThemeSnapshot::default()
+            };
+            let reader = ThemeReader {
+                from: &snapshot,
+                to: &snapshot,
+                t: None,
+            };
+            let palette = crate::active_palette_in(&reader, dark);
+            for (key, actual) in [
+                ("AccentBrush", palette.accent),
+                ("TextPrimary", palette.text_primary),
+                ("TextSecondary", palette.text_secondary),
+            ] {
+                if let Some(color) = snapshot.pack.get(key).and_then(visible_rgba) {
+                    assert_eq!(actual, (color.r, color.g, color.b), "{id} {mode:?} {key}");
+                }
+            }
+            let accent_text = snapshot.pack.get("AccentText").and_then(visible_rgba);
+            assert_eq!(
+                crate::active_accent_text_in(&reader),
+                accent_text,
+                "{id} {mode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn palette_and_accent_text_share_the_transition_position() {
+    let mut from = ThemeSnapshot::default();
+    let mut to = from.clone();
+    for (snapshot, accent, ink) in [
+        (
+            &mut from,
+            Rgba::from_rgb(20, 40, 60),
+            Rgba::from_rgb(200, 210, 220),
+        ),
+        (
+            &mut to,
+            Rgba::from_rgb(100, 120, 140),
+            Rgba::from_rgb(40, 50, 60),
+        ),
+    ] {
+        snapshot
+            .pack
+            .insert("AccentBrush".into(), TokenValue::Solid(accent));
+        snapshot
+            .pack
+            .insert("AccentText".into(), TokenValue::Solid(ink));
+    }
+    let reader = ThemeReader {
+        from: &from,
+        to: &to,
+        t: Some(0.5),
+    };
+    assert_eq!(
+        crate::active_palette_in(&reader, true).accent,
+        (60, 80, 100)
+    );
+    assert_eq!(
+        crate::active_accent_text_in(&reader),
+        Some(Rgba::from_rgb(120, 130, 140))
+    );
+}
+
+#[test]
 fn dock_material_token_helpers_distinguish_defaults_from_overrides() {
     let default = default_palette(true);
     let dock_material = default.get("DockMaterial").expect("dock material token");

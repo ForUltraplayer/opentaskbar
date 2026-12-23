@@ -345,7 +345,7 @@ impl DcompEngine {
                             0.9,
                         )?;
                     }
-                    for slider in &sys.sliders {
+                    for (index, slider) in sys.sliders.iter().enumerate() {
                         let value = if audio.muted { 0 } else { audio.volume };
                         ink.text(&audio.volume_label, 13.0, false, 1, slider.label, fg, 0.98)?;
                         ink.text(
@@ -358,6 +358,9 @@ impl DcompEngine {
                             0.98,
                         )?;
                         paint_thumb_slider(&ink, slider.track, value as f32 / 100.0, accent)?;
+                        if hovered(layout.buttons.len() + index) {
+                            ink.outline(slider.track, 10.0, accent, 1.0)?;
+                        }
                     }
                 }
                 SystemCard::Quick(quick) => {
@@ -369,7 +372,10 @@ impl DcompEngine {
                         else {
                             continue;
                         };
-                        let whole = (main.0, main.1, more.2, more.3);
+                        let whole = (main.0.min(more.0), main.1, main.2.max(more.2), main.3);
+                        let main_span = |left, right| {
+                            opentaskbar_ui::direction::mirror_span(dir, main.0, main.2, left, right)
+                        };
                         ink.button(whole, 12.0, tile.on, false, false)?;
                         if !tile.on {
                             ink.outline(whole, 12.0, pal.border_rgb, 0.8)?;
@@ -385,20 +391,23 @@ impl DcompEngine {
                                 )?;
                             }
                         }
-                        ink.vline(more.0, more.1 + 8.0, more.3 - 8.0, ink_c, 0.28)?;
+                        let divider = if dir.is_rtl() { more.2 } else { more.0 };
+                        ink.vline(divider, more.1 + 8.0, more.3 - 8.0, ink_c, 0.28)?;
+                        let (glyph_left, glyph_right) = main_span(main.0 + 10.0, main.0 + 28.0);
                         ink.glyph(
                             tile.glyph,
-                            (main.0 + 10.0, main.1, main.0 + 28.0, main.3),
+                            (glyph_left, main.1, glyph_right, main.3),
                             15.0,
                             ink_c,
                             0.95,
                         )?;
+                        let (text_left, text_right) = main_span(main.0 + 34.0, main.2 - 4.0);
                         ink.text(
                             tile.label,
                             13.0,
                             true,
                             1,
-                            (main.0 + 34.0, main.1, main.2 - 4.0, main.3),
+                            (text_left, main.1, text_right, main.3),
                             ink_c,
                             0.98,
                         )?;
@@ -423,24 +432,29 @@ impl DcompEngine {
                             ink.outline(rect, 12.0, pal.border_rgb, 0.8)?;
                         }
                         let ink_c = if tile.on { pal.selected_fg } else { fg };
+                        let span = |left, right| {
+                            opentaskbar_ui::direction::mirror_span(dir, rect.0, rect.2, left, right)
+                        };
+                        let (glyph_left, glyph_right) = span(rect.0 + 10.0, rect.0 + 28.0);
                         ink.glyph(
                             tile.glyph,
-                            (rect.0 + 10.0, rect.1, rect.0 + 28.0, rect.3),
+                            (glyph_left, rect.1, glyph_right, rect.3),
                             15.0,
                             ink_c,
                             0.95,
                         )?;
+                        let (text_left, text_right) = span(rect.0 + 34.0, rect.2 - 6.0);
                         ink.text(
                             tile.label,
                             13.0,
                             true,
                             1,
-                            (rect.0 + 34.0, rect.1, rect.2 - 6.0, rect.3),
+                            (text_left, rect.1, text_right, rect.3),
                             ink_c,
                             0.98,
                         )?;
                     }
-                    for slider in &sys.sliders {
+                    for (index, slider) in sys.sliders.iter().enumerate() {
                         let (label, value, ratio, glyph_s) = match slider.kind {
                             SystemSlider::Brightness => {
                                 let value = quick.brightness.unwrap_or(0);
@@ -469,6 +483,9 @@ impl DcompEngine {
                             0.98,
                         )?;
                         paint_pill_slider(&ink, slider.track, ratio, glyph_s)?;
+                        if hovered(layout.buttons.len() + index) {
+                            ink.outline(slider.track, 10.0, accent, 1.0)?;
+                        }
                     }
                 }
                 SystemCard::Timer { clock, countdown } => {

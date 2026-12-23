@@ -352,6 +352,58 @@ fn file_drop_specs_use_only_saved_references_and_enforce_configured_limits() {
 }
 
 #[test]
+fn island_file_drop_actions_follow_reference_ids_after_reordering() {
+    use crate::WidgetRuntime;
+    use opentaskbar_core::settings::DockSettings;
+
+    let path = temp_store_path();
+    let mut store = LocalWidgetStore::at(path.clone());
+    let first = store
+        .transact(|data| data.add_file_reference(r"C:\Temp\first.txt".into(), 1, 5))
+        .expect("save first reference");
+    let mut runtime = WidgetRuntime {
+        local_widget_store: std::sync::Mutex::new(store),
+        ..Default::default()
+    };
+    let settings = DockSettings::default();
+    let spec = runtime.island_detail_spec("filedrop", &settings);
+    assert!(
+        spec.actions
+            .iter()
+            .any(|action| action.id == format!("remove_id:{first}"))
+    );
+    assert!(
+        spec.actions
+            .iter()
+            .any(|action| action.id == format!("copy_id:{first}"))
+    );
+    let second = runtime
+        .local_widget_store
+        .lock()
+        .expect("store lock")
+        .transact(|data| data.add_file_reference(r"C:\Temp\second.txt".into(), 2, 5))
+        .expect("save second reference");
+    assert!(runtime.handle_island_detail_action(
+        "filedrop",
+        &format!("remove_id:{first}"),
+        &settings
+    ));
+    assert!(!runtime.handle_island_detail_action(
+        "filedrop",
+        &format!("remove_id:{first}"),
+        &settings
+    ));
+    let store = runtime.local_widget_store.lock().expect("store lock");
+    let entries = store.data().expect("loaded store").file_drop_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, second);
+    drop(store);
+    drop(fs::remove_dir_all(
+        path.parent().expect("temporary directory"),
+    ));
+}
+
+#[test]
 fn clipboard_history_requires_consent_and_filters_saved_entries() {
     let path = temp_store_path();
     let mut store = LocalWidgetStore::at(path.clone());

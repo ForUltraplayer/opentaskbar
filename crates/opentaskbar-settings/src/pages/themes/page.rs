@@ -3,6 +3,7 @@
 #![allow(clippy::assigning_clones)]
 use crate::components::{CONTROL_INNER_RADIUS, setting_section};
 use crate::*;
+use opentaskbar_design::tokens::TypeRole;
 #[cfg(test)]
 use plainui::components::{Button, ButtonStyleOverride};
 use plainui::components::{ButtonVariant as PlainButtonVariant, SegmentedControl};
@@ -85,7 +86,7 @@ pub(crate) fn theme_preset_card(
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_size(px(fonts::scaled_size(12.5)))
+                .text_size(px(fonts::scaled_role_size(TypeRole::Control)))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgba(t.text_primary))
                 .child(label.clone()),
@@ -333,7 +334,7 @@ impl SettingsView {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(fonts::scaled_size(14.5)))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::SectionHeader)))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgba(t.text_primary))
                         .child(loc::t(loc::Key::ThemePack)),
@@ -363,7 +364,9 @@ impl SettingsView {
             if !self.theme_status.is_empty() {
                 pack_head = pack_head.child(
                     div()
-                        .text_size(px(fonts::scaled_size(12.0)))
+                        .text_size(px(fonts::scaled_role_size(
+                            opentaskbar_design::tokens::TypeRole::Caption,
+                        )))
                         .text_color(rgba(t.text_secondary))
                         .child(self.theme_status.clone()),
                 );
@@ -381,7 +384,7 @@ impl SettingsView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(fonts::scaled_size(12.5)))
+                        .text_size(px(fonts::scaled_role_size(TypeRole::Caption)))
                         .text_color(rgba(t.text_secondary))
                         .child(loc::t(loc::Key::SettingsSearchEmpty)),
                 );
@@ -1192,7 +1195,7 @@ impl SettingsView {
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(fonts::scaled_size(14.5)))
+                                    .text_size(px(fonts::scaled_role_size(TypeRole::SectionHeader)))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgba(t.text_primary))
                                     .child(loc::t(loc::Key::SectionSurfaces)),

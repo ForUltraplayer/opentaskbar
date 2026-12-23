@@ -854,6 +854,8 @@
         "DynamicIslandDisplayDisconnected": "nije povezan",
         "DynamicIslandExpand": "Proširi vidžet",
         "DynamicIslandCollapse": "Skupi vidžet",
+        "DynamicIslandMaximize": "Maksimizuj vidžet",
+        "DynamicIslandRestoreSize": "Vrati veličinu vidžeta",
         "DynamicIslandShowOn": "Prikaži u Dynamic Island-u",
         "DynamicIslandMoveToTaskbar": "Premesti na traku zadataka",
         "DynamicIslandAllDisplays": "Svi ekrani",

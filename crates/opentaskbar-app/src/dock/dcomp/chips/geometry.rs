@@ -12,6 +12,8 @@ pub struct IslandChromeRender<'a> {
     pub height_dips: f32,
     pub dpi: f32,
     pub is_dark: bool,
+    /// Windows text and window colours when forced colours are enabled.
+    pub system_colors: Option<(Rgb, Rgb)>,
     pub opacity: f32,
     pub background: SurfaceBackground,
     /// Solid / tint fill (custom `#RRGGBB`, active theme surface or neutral pill).
@@ -23,6 +25,7 @@ pub struct IslandChromeRender<'a> {
     pub layout: &'a crate::dock::dynamic_island::IslandHeaderLayout,
     pub current_page: usize,
     pub expanded: bool,
+    pub maximized: bool,
     pub hovered_btn: Option<IslandButton>,
     pub pressed_btn: Option<IslandButton>,
     /// Hover / expanded / pinned: draw navigation and any detail controls in the layout.
@@ -124,6 +127,7 @@ pub struct IslandClockDetail {
     pub note_empty_label: String,
     pub note_add_label: String,
     pub hovered_day: Option<u32>,
+    pub focused_day: Option<u32>,
     pub hovered_close: bool,
     pub hovered_input: bool,
     pub hovered_add: bool,
@@ -175,6 +179,7 @@ pub struct IslandDetailRender<'a> {
     pub layout: &'a crate::dock::dynamic_island::IslandDetailLayout,
     pub dpi: f32,
     pub is_dark: bool,
+    pub system_colors: Option<(Rgb, Rgb)>,
     pub hovered_button: Option<usize>,
     pub pressed_button: Option<usize>,
     /// Localized label of the trailing "open the full flyout" button.

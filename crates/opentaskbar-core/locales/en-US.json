@@ -854,6 +854,8 @@
     "DynamicIslandDisplayDisconnected": "disconnected",
     "DynamicIslandExpand": "Expand widget",
     "DynamicIslandCollapse": "Collapse widget",
+    "DynamicIslandMaximize": "Maximize widget",
+    "DynamicIslandRestoreSize": "Restore widget size",
     "DynamicIslandShowOn": "Show in Dynamic Island",
     "DynamicIslandMoveToTaskbar": "Move to taskbar",
     "DynamicIslandAllDisplays": "All displays",

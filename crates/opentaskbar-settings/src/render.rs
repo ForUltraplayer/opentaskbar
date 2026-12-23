@@ -237,6 +237,7 @@ fn settings_caption_buttons(
         .items_center()
         .h_full()
         .child(crate::a11y::invoke_button(
+            "settings-caption-minimize-a11y",
             div()
                 .id("cap-min")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
@@ -252,6 +253,7 @@ fn settings_caption_buttons(
             |window, _| window.minimize_window(),
         ))
         .child(crate::a11y::invoke_button(
+            "settings-caption-close-a11y",
             div()
                 .id("cap-close")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
@@ -471,7 +473,7 @@ impl EntityInputHandler for SettingsView {
         });
         let font_size = match field {
             ActiveTextField::Search => fonts::scaled_role_size(TypeRole::Compact),
-            _ => fonts::scaled_size(12.0),
+            _ => fonts::scaled_role_size(TypeRole::Caption),
         };
         let run = style.to_run(prefix.len());
         let width = window
@@ -1523,6 +1525,7 @@ impl SettingsView {
         if !self.search_text.is_empty() {
             let entity = cx.entity().downgrade();
             search_inner = search_inner.child(crate::a11y::invoke_button(
+                "settings-search-clear-a11y",
                 div()
                     .id("settings-search-clear")
                     .flex_shrink_0()
@@ -1635,6 +1638,8 @@ impl SettingsView {
                                 .tab_index(0)
                                 .cursor_pointer()
                                 .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgba(if selected { t.line_strong } else { 0 }))
                                 .px(px(12.0))
                                 .h(px(32.0))
                                 .flex()
@@ -1643,7 +1648,10 @@ impl SettingsView {
                                 .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
                                 .text_color(rgba(fg))
                                 .when(selected, |item| item.bg(rgba(t.surface_hover)))
-                                .hover(move |s| s.bg(rgba(t.surface_hover))),
+                                .hover(move |s| {
+                                    s.bg(rgba(t.surface_hover))
+                                        .border_color(rgba(t.line_strong))
+                                }),
                             &t,
                             FocusPolicy::FocusVisible,
                         )

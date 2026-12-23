@@ -204,10 +204,16 @@ impl From<crate::Rgb> for Rgba {
 /// Semantic typography roles shared across GPUI Settings, DirectComposition chips, and flyouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeRole {
+    /// Large display text used by PlainUI's largest heading tier.
+    Display,
     PageTitle,
     SectionTitle,
+    /// Supporting headings between body and section titles.
+    Subheading,
     Body,
     Control,
+    /// Compact numeric values in Settings controls.
+    ControlNumeric,
     Compact,
     Caption,
     Metadata,
@@ -232,8 +238,18 @@ pub struct TypeSpec {
 }
 
 impl TypeRole {
+    /// Numeric roles request equal-width figures from the renderer when the font supports them.
+    pub const fn tabular_figures(self) -> bool {
+        matches!(self, Self::ControlNumeric | Self::ChipNumeric)
+    }
+
     pub const fn spec(self) -> TypeSpec {
         match self {
+            Self::Display => TypeSpec {
+                size_dip: 30.0,
+                line_dip: 40.0,
+                weight: 600,
+            },
             Self::PageTitle => TypeSpec {
                 size_dip: 24.0,
                 line_dip: 32.0,
@@ -242,6 +258,11 @@ impl TypeRole {
             Self::SectionTitle => TypeSpec {
                 size_dip: 18.0,
                 line_dip: 26.0,
+                weight: 600,
+            },
+            Self::Subheading => TypeSpec {
+                size_dip: 16.0,
+                line_dip: 24.0,
                 weight: 600,
             },
             Self::Body => TypeSpec {
@@ -253,6 +274,11 @@ impl TypeRole {
                 size_dip: 13.0,
                 line_dip: 18.0,
                 weight: 500,
+            },
+            Self::ControlNumeric => TypeSpec {
+                size_dip: 11.5,
+                line_dip: 16.0,
+                weight: 600,
             },
             Self::Compact => TypeSpec {
                 size_dip: 12.0,
@@ -299,6 +325,37 @@ impl TypeRole {
             },
         }
     }
+}
+
+/// Geometry of a horizontally centred shadow layer, in logical DIPs.
+/// Colour remains owned by the active surface palette.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowLayer {
+    pub offset_y: f32,
+    pub blur: f32,
+}
+
+/// Elevation geometry for floating Settings surfaces. Native glass retains its
+/// own compositor geometry and protected Dock and flyout surfaces are unchanged.
+pub struct ElevationTokens;
+
+impl ElevationTokens {
+    pub const PREVIEW: ShadowLayer = ShadowLayer {
+        offset_y: 2.0,
+        blur: 4.0,
+    };
+    pub const POPOVER: ShadowLayer = ShadowLayer {
+        offset_y: 10.0,
+        blur: 28.0,
+    };
+    pub const DIALOG_LIFT: ShadowLayer = ShadowLayer {
+        offset_y: 26.0,
+        blur: 80.0,
+    };
+    pub const DIALOG_CONTACT: ShadowLayer = ShadowLayer {
+        offset_y: 3.0,
+        blur: 12.0,
+    };
 }
 
 /// Standardized animation duration tokens (milliseconds). Under reduced motion these collapse to 0.

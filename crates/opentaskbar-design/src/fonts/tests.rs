@@ -2,6 +2,30 @@
 use super::*;
 
 #[test]
+fn renderer_weights_and_numeric_features_follow_the_role() {
+    for role in [
+        TypeRole::Body,
+        TypeRole::Control,
+        TypeRole::RowTitle,
+        TypeRole::ControlNumeric,
+    ] {
+        assert_eq!(dwrite_role_weight(role).0, i32::from(role.spec().weight));
+        #[cfg(feature = "gpui")]
+        {
+            assert_eq!(gpui_role_weight(role).0, f32::from(role.spec().weight));
+            let features = gpui_role_features(role);
+            assert_eq!(
+                features
+                    .tag_value_list()
+                    .iter()
+                    .any(|(tag, value)| tag == "tnum" && *value == 1),
+                role.tabular_figures()
+            );
+        }
+    }
+}
+
+#[test]
 fn native_face_is_non_empty_and_list_has_fallbacks() {
     assert_eq!(native_ui_face(), INTER_FAMILY);
     assert_ne!(system_menu_face(), "");

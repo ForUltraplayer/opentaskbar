@@ -21,6 +21,7 @@ pub(crate) struct ClockDetailInputs<'a> {
     pub(crate) note_draft: &'a str,
     pub(crate) note_input_focused: bool,
     pub(crate) hovered_day: Option<u32>,
+    pub(crate) focused_day: Option<u32>,
     pub(crate) hovered_drawer_target: Option<ClockDrawerTarget>,
 }
 
@@ -32,6 +33,8 @@ pub(crate) struct DetailInputs<'a> {
     pub(crate) is_dark: bool,
     pub(crate) width_dips: f32,
     pub(crate) height_dips: f32,
+    /// Progress of the expanded-to-maximized transition, including the reverse transition.
+    pub(crate) maximized_progress: f32,
     pub(crate) header_height_dips: f32,
     pub(crate) bottom_inset: f32,
     pub(crate) scroll_offset: f32,
@@ -287,6 +290,7 @@ fn clock_detail(
         note_empty_label: loc::t(loc::Key::StickyNotesNone).to_owned(),
         note_add_label: loc::t(loc::Key::ReminderSave).to_owned(),
         hovered_day: clock.hovered_day,
+        focused_day: clock.focused_day,
         hovered_close: clock.hovered_drawer_target == Some(ClockDrawerTarget::Close),
         hovered_input: clock.hovered_drawer_target == Some(ClockDrawerTarget::Input),
         hovered_add: clock.hovered_drawer_target == Some(ClockDrawerTarget::Add),
@@ -538,7 +542,7 @@ fn build_model(
         None
     };
     let measured_height = measured.as_ref().map(|(_, height)| *height);
-    let layout = if let Some((layout, _)) = measured {
+    let mut layout = if let Some((layout, _)) = measured {
         layout
     } else if let Some(rows) = &quotes {
         island_quote_layout(
@@ -576,40 +580,25 @@ fn build_model(
             spec.actions.len(),
         )
     } else if is_media {
-        island_media_detail_layout(
-            width,
-            MEDIA_EXPANDED_HEADER_DIPS,
-            MEDIA_EXPANDED_HEIGHT_DIPS,
-            bottom_inset,
-        )
+        island_media_detail_layout(width, MEDIA_EXPANDED_HEADER_DIPS, height, bottom_inset)
     } else if is_clock {
         let drawer_count = clock
             .as_ref()
             .and_then(|c| c.selected_day.map(|_| c.selected_day_notes.len()));
-        let total_h = if drawer_count.is_some() {
-            CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS
-        } else {
-            CLOCK_EXPANDED_HEIGHT_DIPS
-        };
         island_clock_detail_layout_with_notes(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
-            total_h,
+            height,
             bottom_inset,
             drawer_count,
         )
     } else if is_prayer {
-        island_clock_detail_layout(
-            width,
-            MEDIA_EXPANDED_HEADER_DIPS,
-            CLOCK_EXPANDED_HEIGHT_DIPS,
-            bottom_inset,
-        )
+        island_clock_detail_layout(width, MEDIA_EXPANDED_HEADER_DIPS, height, bottom_inset)
     } else if is_weather {
         island_weather_detail_layout(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
-            WEATHER_EXPANDED_HEIGHT_DIPS,
+            height,
             bottom_inset,
             weather.as_ref().map_or(0, |w| w.forecast.len()),
         )
@@ -617,7 +606,7 @@ fn build_model(
         let mut layout = island_dev_detail_layout(
             width,
             MEDIA_EXPANDED_HEADER_DIPS,
-            DEV_EXPANDED_HEIGHT_DIPS,
+            height,
             bottom_inset,
             spec.actions.len().min(3) + usize::from(open_full),
         );
@@ -659,6 +648,35 @@ fn build_model(
             spec.actions.len().min(3) + usize::from(open_full),
         )
     };
+    if let Some(measured_height) = measured_height {
+        let extra = card_kit::expand_measured_panel(
+            &mut layout,
+            measured_height,
+            height,
+            inputs.maximized_progress,
+        );
+        if extra > 0.0 {
+            if spec.empty.is_some() {
+                card_kit::expand_empty_content(&mut layout, extra);
+            } else if matches!(canonical_id, "crypto" | "currency") && quotes.is_some() {
+                let row_height = if canonical_id == "crypto" {
+                    card_kit::CRYPTO_ROW_H
+                } else {
+                    card_kit::CURRENCY_ROW_H
+                };
+                card_kit::expand_quote_content(
+                    &mut layout,
+                    extra,
+                    row_height,
+                    inputs.scroll_offset,
+                );
+            } else if let Some(crate::widgets::IslandDevBody::GitHubColumns { columns }) =
+                spec.dev.as_ref().map(|dev| &dev.body)
+            {
+                card_kit::expand_github_content(&mut layout, extra, columns);
+            }
+        }
+    }
     DetailModel {
         spec,
         quotes,
@@ -732,7 +750,7 @@ impl DetailModel {
         if let Some(ref clock) = self.clock {
             let _ = write!(
                 key,
-                "|clock={}|{}|{}|{}|{}|{}-{}-{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+                "|clock={}|{}|{}|{}|{}|{}-{}-{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}",
                 clock.time_text,
                 clock.date_text,
                 clock.tz_label,
@@ -748,6 +766,7 @@ impl DetailModel {
                 clock.note_draft,
                 clock.note_input_focused,
                 clock.hovered_day,
+                clock.focused_day,
                 clock_hovered_drawer_target,
             );
         }
@@ -798,6 +817,7 @@ impl DetailModel {
         open_full_label: &'a str,
         dpi: f32,
         is_dark: bool,
+        system_colors: Option<(Rgb, Rgb)>,
         hovered_button: Option<usize>,
         pressed_button: Option<usize>,
     ) -> IslandDetailRender<'a> {
@@ -806,6 +826,7 @@ impl DetailModel {
             layout: &self.layout,
             dpi,
             is_dark,
+            system_colors,
             hovered_button,
             pressed_button,
             open_full_label,
@@ -822,5 +843,75 @@ impl DetailModel {
             live: shown.live.as_ref(),
             pack7: self.pack7.as_ref(),
         }
+    }
+}
+
+#[cfg(test)]
+mod maximized_tests {
+    use super::*;
+
+    #[test]
+    fn measured_quote_model_uses_maximized_height_without_changing_its_base_measurement() {
+        let settings = DockSettings::default();
+        let inputs = DetailInputs {
+            settings: &settings,
+            is_dark: true,
+            width_dips: 440.0,
+            height_dips: 500.0,
+            maximized_progress: 0.0,
+            header_height_dips: MEDIA_EXPANDED_HEADER_DIPS,
+            bottom_inset: 16.0,
+            scroll_offset: 0.0,
+            notch_stats: false,
+            allow_open_full: false,
+            copied_clip: None,
+            media_scrub_ratio: None,
+            hovered_media_bar: false,
+            clock: ClockDetailInputs::default(),
+        };
+        let spec = IslandDetailSpec {
+            widget_id: "crypto".to_owned(),
+            title: "Crypto".to_owned(),
+            headline: String::new(),
+            subtitle: String::new(),
+            rows: Vec::new(),
+            actions: Vec::new(),
+            has_full_flyout: false,
+            stats: None,
+            live: None,
+            productivity: None,
+            dev: None,
+            empty: None,
+        };
+        let quotes = || {
+            (0..12)
+                .map(|index| widgets::island_quotes::QuoteRow {
+                    ticker: format!("T{index}"),
+                    price: "1".to_owned(),
+                    change: None,
+                })
+                .collect()
+        };
+        let mut runtime = WidgetRuntime::default();
+        let expanded = build_model(
+            &mut runtime,
+            "crypto",
+            &inputs,
+            Some((spec.clone(), quotes())),
+        );
+        let maximized = build_model(
+            &mut runtime,
+            "crypto",
+            &DetailInputs {
+                maximized_progress: 1.0,
+                ..inputs
+            },
+            Some((spec, quotes())),
+        );
+        assert_eq!(expanded.measured_height, maximized.measured_height);
+        assert!((maximized.layout.panel.3 - 484.0).abs() < 0.01);
+        let (_, expanded_scroll) = expanded.layout.quote_viewport.expect("expanded viewport");
+        let (_, maximized_scroll) = maximized.layout.quote_viewport.expect("maximized viewport");
+        assert!(maximized_scroll < expanded_scroll);
     }
 }

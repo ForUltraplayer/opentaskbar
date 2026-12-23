@@ -6,6 +6,55 @@ use super::{
 };
 
 #[test]
+fn shadow_layer_preserves_palette_colour_and_logical_geometry() {
+    use opentaskbar_design::tokens::ElevationTokens;
+
+    let color = gpui::hsla(0.0, 0.0, 0.0, 0.45);
+    let shadow = super::shadow_layer(color, ElevationTokens::POPOVER);
+    assert_eq!(shadow.color, color);
+    assert_eq!(shadow.offset, gpui::point(gpui::px(0.0), gpui::px(10.0)));
+    assert_eq!(shadow.blur_radius, gpui::px(28.0));
+    assert_eq!(shadow.spread_radius, gpui::px(0.0));
+    assert!(!shadow.inset);
+}
+
+fn stock_colors(is_dark: bool) -> super::SettingsColors {
+    let palette = opentaskbar_design::palette(is_dark);
+    super::SettingsColors {
+        palette,
+        accent_text: None,
+        border: palette.border_rgb,
+        focus: None,
+        customized: false,
+    }
+}
+
+#[test]
+fn authored_settings_colors_respect_contrast_and_customization() {
+    use opentaskbar_design::tokens::Rgba;
+
+    let mut colors = stock_colors(true);
+    colors.palette.accent = (255, 255, 255);
+    colors.accent_text = Some(Rgba::from_rgb(0, 0, 0));
+    colors.border = (12, 34, 56);
+    colors.focus = Some(Rgba::from_rgb(120, 200, 255));
+    colors.customized = true;
+    let theme = super::UiTheme::from_colors(colors, true);
+    assert_eq!(theme.accent_fg, 0x0000_00ff);
+    assert_eq!(theme.border, 0x0c22_38ff);
+    assert_eq!(theme.focus_indicator, 0x78c8_ffff);
+    assert_eq!(theme.line_strong, theme.focus_indicator);
+
+    colors.focus = Some(Rgba::from_rgb(24, 24, 28));
+    let low_contrast = super::UiTheme::from_colors(colors, true);
+    assert_eq!(low_contrast.focus_indicator, 0xffff_ff73);
+    colors.focus = Some(Rgba::from_rgb(120, 200, 255));
+    colors.customized = false;
+    let stock = super::UiTheme::from_colors(colors, true);
+    assert_eq!(stock.focus_indicator, 0xffff_ff73);
+}
+
+#[test]
 fn button_variants_have_distinct_semantics_and_readable_fills() {
     use opentaskbar_design::{self, tokens::Rgba};
 
@@ -18,8 +67,7 @@ fn button_variants_have_distinct_semantics_and_readable_fills() {
         )
     };
     for is_dark in [false, true] {
-        let palette = opentaskbar_design::palette(is_dark);
-        let theme = super::UiTheme::from_palette(&palette, is_dark);
+        let theme = super::UiTheme::from_colors(stock_colors(is_dark), is_dark);
         let primary = super::button_colors(&theme, super::ButtonVariant::Primary);
         let secondary = super::button_colors(&theme, super::ButtonVariant::Secondary);
         let danger = super::button_colors(&theme, super::ButtonVariant::Danger);
@@ -63,10 +111,10 @@ fn primary_button_colors_keep_text_contrast_on_hover() {
     let unpack =
         |color: u32| Rgba::from_rgb((color >> 24) as u8, (color >> 16) as u8, (color >> 8) as u8);
     for is_dark in [false, true] {
-        let mut palette = opentaskbar_design::palette(is_dark);
-        for accent in [palette.accent, (128, 128, 128), (42, 161, 152)] {
-            palette.accent = accent;
-            let theme = super::UiTheme::from_palette(&palette, is_dark);
+        let mut colors = stock_colors(is_dark);
+        for accent in [colors.palette.accent, (128, 128, 128), (42, 161, 152)] {
+            colors.palette.accent = accent;
+            let theme = super::UiTheme::from_colors(colors, is_dark);
             let foreground = unpack(theme.accent_fg);
             assert!(unpack(theme.accent).contrast_ratio(foreground) >= 4.5);
             assert!(unpack(theme.accent_hover).contrast_ratio(foreground) >= 4.5);
@@ -1016,5 +1064,38 @@ fn forced_colors_project_onto_every_semantic_role() {
             colors.hover_bg, colors.fg,
             "{variant:?} hover contrast collapsed"
         );
+    }
+}
+
+#[test]
+fn forced_colors_keep_button_labels_readable_in_every_state() {
+    use opentaskbar_design::tokens::Rgba;
+
+    let unpack = |color: u32| {
+        let [r, g, b, a] = color.to_be_bytes();
+        Rgba::new(r, g, b, a)
+    };
+    for (foreground, background) in [
+        (0xffff_ffff, 0x0000_00ff),
+        (0x0000_00ff, 0xffff_ffff),
+        (0xffff_00ff, 0x0000_80ff),
+    ] {
+        let mut theme = super::UiTheme::new(true);
+        theme.apply_forced_colors(foreground, background);
+        for variant in [
+            super::ButtonVariant::Primary,
+            super::ButtonVariant::Secondary,
+            super::ButtonVariant::Danger,
+            super::ButtonVariant::DangerSubtle,
+            super::ButtonVariant::Warning,
+        ] {
+            let colors = super::button_colors(&theme, variant);
+            for fill in [colors.bg, colors.hover_bg, colors.pressed_bg] {
+                let fill = unpack(fill).composite_over(unpack(background));
+                assert!(unpack(colors.fg).contrast_ratio(fill) >= 4.5);
+            }
+        }
+        assert_eq!(theme.warning_solid_fg, background);
+        assert_eq!(theme.warning, foreground);
     }
 }

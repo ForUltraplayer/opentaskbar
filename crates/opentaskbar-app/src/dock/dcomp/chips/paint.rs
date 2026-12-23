@@ -1327,6 +1327,59 @@ impl DcompEngine {
             &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
         ) -> Result<R>,
     ) -> Result<R> {
+        // Bare chrome belongs to the Island. Its text must match the opaque
+        // system-colour capsule even for widgets without atmospheric artwork.
+        let uses_system_colors = chrome == ChipChrome::Bare
+            || spec.live_ambient().is_some()
+            || matches!(
+                spec,
+                WidgetChipSpec::Prayer { .. }
+                    | WidgetChipSpec::Clock { .. }
+                    | WidgetChipSpec::Weather { .. }
+                    | WidgetChipSpec::Kick { .. }
+                    | WidgetChipSpec::Twitch { .. }
+            );
+        let system_colors = uses_system_colors
+            .then(crate::platform::win32::forced_window_colors)
+            .flatten();
+        self.paint_widget_chip_surface_with_colors(
+            spec,
+            width_dips,
+            height_dips,
+            dpi,
+            is_dark,
+            interaction,
+            border_rgb,
+            border_width_dips,
+            chrome,
+            data,
+            system_colors,
+            target,
+        )
+    }
+
+    /// Paint with the resolved system palette when the host requires it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::dock::dcomp) fn paint_widget_chip_surface_with_colors<R>(
+        &self,
+        spec: &WidgetChipSpec,
+        width_dips: f32,
+        height_dips: f32,
+        dpi: f32,
+        is_dark: bool,
+        interaction: WidgetInteraction,
+        border_rgb: Option<Rgb>,
+        border_width_dips: f32,
+        chrome: ChipChrome,
+        data: &ChipPaintData,
+        system_colors: Option<(Rgb, Rgb)>,
+        target: impl FnOnce(
+            &DcompEngine,
+            u32,
+            u32,
+            &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
+        ) -> Result<R>,
+    ) -> Result<R> {
         let pal = design::active_palette_with_border(is_dark, border_rgb);
         let card_style = ChipCardStyle::resolve(chrome);
         // A frameless island chip never paints the per-widget card border.
@@ -1347,9 +1400,6 @@ impl DcompEngine {
                 | WidgetChipSpec::Kick { .. }
                 | WidgetChipSpec::Twitch { .. }
         );
-        let system_colors = (has_sky_chrome || live_active)
-            .then(crate::platform::win32::forced_window_colors)
-            .flatten();
         let forced_colors = system_colors.is_some();
         let dark_sky = is_dark || card_style.surface.background == SurfaceBackground::TrueBlack;
         let atmosphere = sky
@@ -1467,7 +1517,10 @@ impl DcompEngine {
                 draw_fluent_str_d2d(self, dc, glyph, r, sz, col, alpha)
             };
             let draw_brand = |id: &str, r: D2D_RECT_F, col: Rgb| {
-                design::brand_paths::draw_brand_logo(&self.d2d_factory, dc, id, r, col, 0.98)
+                let (col, alpha) = system_colors
+                    .filter(|_| chrome == ChipChrome::Bare)
+                    .map_or((col, 0.98), |(ink, _)| (ink, 1.0));
+                design::brand_paths::draw_brand_logo(&self.d2d_factory, dc, id, r, col, alpha)
             };
             let measure_text_w = |text: &str, fmt: &IDWriteTextFormat| {
                 self.measure_chip_text(text, fmt, height_dips)

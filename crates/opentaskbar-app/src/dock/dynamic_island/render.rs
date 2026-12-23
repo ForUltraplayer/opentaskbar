@@ -37,6 +37,27 @@ impl Drop for IslandWindowCleanup {
     }
 }
 
+/// Forced colours require an opaque system-colour capsule without a glass host.
+pub(super) fn island_glass_config(
+    settings: &DockSettings,
+    is_dark: bool,
+    top_flush: bool,
+    forced_colors: bool,
+) -> design::spatial_glass::SpatialGlassConfig {
+    if forced_colors {
+        return design::spatial_glass::SpatialGlassConfig::disabled(is_dark);
+    }
+    let (tint, rim) = island_theme_tint(settings);
+    design::spatial_glass::SpatialGlassConfig::from_settings(
+        settings,
+        settings.dynamic_island_background,
+        settings.dynamic_island_opacity,
+        is_dark,
+        top_flush,
+    )
+    .with_theme_tint(tint, rim)
+}
+
 impl DynamicIslandWindow {
     #[allow(clippy::too_many_arguments)] // explicit construction inputs keep the Win32 setup readable
     pub(crate) fn create(
@@ -141,15 +162,8 @@ impl DynamicIslandWindow {
         entrance_node.add_child(&details_node);
 
         let top_flush = settings.dynamic_island_style() == DynamicIslandStyle::Notch;
-        let (tint, rim) = island_theme_tint(settings);
-        let glass_cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
-            settings,
-            settings.dynamic_island_background,
-            settings.dynamic_island_opacity,
-            is_dark,
-            top_flush,
-        )
-        .with_theme_tint(tint, rim);
+        let system_colors = win32::forced_window_colors();
+        let glass_cfg = island_glass_config(settings, is_dark, top_flush, system_colors.is_some());
         let spatial_glass = if glass_cfg.enabled {
             design::spatial_glass::SpatialGlassHost::attach(hwnd_val, false, glass_cfg)
         } else {
@@ -164,6 +178,7 @@ impl DynamicIslandWindow {
             settings: settings.clone(),
             settings_baseline: settings.clone(),
             is_dark,
+            system_colors,
             reload_msg,
             runtime,
             dcomp,
@@ -180,6 +195,7 @@ impl DynamicIslandWindow {
             overlay_deadline: None,
             paused_overlay_ms: None,
             chrome_node,
+            chrome_surface: None,
             media_ambient,
             atmosphere_node,
             atmosphere_clip,
@@ -217,8 +233,10 @@ impl DynamicIslandWindow {
             hovered_widget_sub: None,
             pressed_chip: None,
             hovered_action: None,
+            maximize_keyboard_focus: false,
             pressed_action: None,
             clock_selected_day: None,
+            clock_calendar: None,
             clock_hovered_day: None,
             clock_note_draft: String::new(),
             clock_note_input_focused: false,
@@ -232,10 +250,12 @@ impl DynamicIslandWindow {
             hide_last_tick: None,
             island: IslandState::new(widget_ids.clone()),
             details_node,
+            detail_surface: None,
             details_visible: false,
             detail_page_id: None,
             detail_spec: None,
             detail_layout: None,
+            detail_pack7: None,
             wheel_dedup: WheelDedup::default(),
             last_wheel_page: None,
             refresh_hz,
@@ -475,10 +495,12 @@ impl DynamicIslandWindow {
         }
         if !self.chrome_key.is_empty() && self.chrome_node.try_set_content(None).is_ok() {
             self.chrome_key.clear();
+            self.chrome_surface = None;
             dirty = true;
         }
         if !self.detail_key.is_empty() && self.details_node.try_set_content(None).is_ok() {
             self.detail_key.clear();
+            self.detail_surface = None;
             dirty = true;
         }
         if let Some(ambient) = self.media_ambient.as_deref_mut()
@@ -509,15 +531,12 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn glass_config(&self) -> design::spatial_glass::SpatialGlassConfig {
-        let (tint, rim) = island_theme_tint(&self.settings);
-        design::spatial_glass::SpatialGlassConfig::from_settings(
+        island_glass_config(
             &self.settings,
-            self.settings.dynamic_island_background,
-            self.settings.dynamic_island_opacity,
             self.is_dark,
             self.top_flush(),
+            self.system_colors.is_some(),
         )
-        .with_theme_tint(tint, rim)
     }
 
     pub(crate) fn apply_glass_config(&mut self) {
@@ -1271,7 +1290,7 @@ impl DynamicIslandWindow {
         let minutes_of_day = info.hour * 60 + info.minute;
         // Forced Colors (system High Contrast) removes every atmospheric sky in favor
         // of the system palette.
-        if crate::platform::win32::forced_colors_enabled() {
+        if self.system_colors.is_some() {
             return None;
         }
         if self.is_weather_page_active() {
@@ -1313,6 +1332,15 @@ impl DynamicIslandWindow {
         use crate::widgets::media_ambient::{
             AmbientModeInput, AmbientRenderMode, resolve_ambient_mode,
         };
+
+        // Artwork and atmospheric colours must not cover the system palette.
+        if self.system_colors.is_some() {
+            if let Some(ambient) = self.media_ambient.as_deref_mut() {
+                ambient.hide_and_pause();
+            }
+            self.stop_atmosphere();
+            return;
+        }
         let scene = self.current_atmosphere_scene();
         let is_media = self.is_visible && self.is_media_page_active();
         let live = self
@@ -1321,7 +1349,6 @@ impl DynamicIslandWindow {
                 self.is_visible
                     && self.current_presentation() != Presentation::Overlay
                     && widgets::LivePlatform::from_widget_id(id).is_some()
-                    && !win32::forced_colors_enabled()
             })
             .and_then(|id| self.island_chip_spec(id).live_ambient());
         if !is_media && scene.is_none() && live.is_none() {
@@ -1637,6 +1664,7 @@ impl DynamicIslandWindow {
         }
         self.render_scratch.page_rects = rects;
         let fill_rgb = island_fill_rgb(&self.settings, self.is_dark);
+        let system_colors = self.system_colors;
         let border_rgb = self
             .settings
             .widget_border_color
@@ -1680,7 +1708,10 @@ impl DynamicIslandWindow {
             ))
         };
         if waveform_active {
-            let color = design::active_palette(self.is_dark).widget_accent;
+            let color = system_colors.map_or_else(
+                || design::active_palette(self.is_dark).widget_accent,
+                |(text, _)| text,
+            );
             if self.wave_color != Some(color)
                 && let Ok(surface) = self.dcomp.create_rounded_rect_surface(
                     8,
@@ -1713,7 +1744,7 @@ impl DynamicIslandWindow {
         );
         let _ = write!(
             key,
-            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{:?}",
+            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{system_colors:?}|{:?}|{}|{}",
             self.capsule_width(),
             self.height_dips(),
             self.is_dark,
@@ -1726,6 +1757,8 @@ impl DynamicIslandWindow {
             self.hovered_btn,
             self.pressed_btn,
             self.render_scratch.dividers,
+            self.maximized,
+            self.maximize_keyboard_focus,
         );
         if key == self.chrome_key {
             self.render_scratch.chrome_key = key;
@@ -1736,6 +1769,7 @@ impl DynamicIslandWindow {
             height_dips: self.height_dips(),
             dpi,
             is_dark: self.is_dark,
+            system_colors,
             opacity: self.settings.dynamic_island_opacity as f32,
             background: self.settings.dynamic_island_background,
             fill_rgb,
@@ -1744,7 +1778,12 @@ impl DynamicIslandWindow {
             layout: header,
             current_page: self.current_page,
             expanded: self.island.expanded,
-            hovered_btn: self.hovered_btn,
+            maximized: self.maximized,
+            hovered_btn: if self.maximize_keyboard_focus {
+                Some(IslandButton::Maximize)
+            } else {
+                self.hovered_btn
+            },
             pressed_btn: self.pressed_btn,
             controls_visible,
             border_rgb,
@@ -1758,13 +1797,21 @@ impl DynamicIslandWindow {
             lyric_pill,
             bare: presentation == Presentation::Overlay,
         };
-        let rendered = match self.dcomp.create_island_chrome_surface(&render) {
-            Ok(surf) => {
-                if self.chrome_node.try_set_content(Some(&surf)).is_err() {
-                    false
-                } else {
-                    std::mem::swap(&mut self.chrome_key, &mut key);
-                    true
+        let rendered = match self
+            .dcomp
+            .create_island_chrome_surface_into(&mut self.chrome_surface, &render)
+        {
+            Ok(_) => {
+                let surface = self
+                    .chrome_surface
+                    .as_ref()
+                    .map(crate::dock::dcomp::OwnedSurface::surface);
+                match surface {
+                    Some(surface) if self.chrome_node.try_set_content(Some(surface)).is_ok() => {
+                        std::mem::swap(&mut self.chrome_key, &mut key);
+                        true
+                    }
+                    _ => false,
                 }
             }
             Err(_) => false,
@@ -1996,6 +2043,7 @@ impl DynamicIslandWindow {
         spec: widgets::IslandDetailSpec,
         card: &widgets::island_system::SystemCard,
     ) -> bool {
+        self.clock_calendar = None;
         let dpi = self.dpi();
         let bottom_inset = if self.groups.len() > 1 {
             DETAILS_BOTTOM_WITH_DOTS_DIPS
@@ -2060,6 +2108,7 @@ impl DynamicIslandWindow {
         self.detail_page_id = Some(id);
         self.detail_spec = Some(spec);
         self.detail_layout = Some(layout);
+        self.detail_pack7 = None;
         dirty
     }
 
@@ -2070,6 +2119,7 @@ impl DynamicIslandWindow {
             is_dark: self.is_dark,
             width_dips: self.width_dips,
             height_dips,
+            maximized_progress: self.maximize_motion.value,
             header_height_dips: self.header_height_dips(),
             bottom_inset: self.detail_bottom_inset(),
             scroll_offset: self.detail_scroll_offset,
@@ -2077,13 +2127,23 @@ impl DynamicIslandWindow {
             allow_open_full: true,
             copied_clip: self.copied_clip.map(|(entry, _)| entry),
             media_scrub_ratio: self.media_scrub_ratio,
-            hovered_media_bar: self.hovered_media_bar,
+            hovered_media_bar: self.hovered_media_bar
+                || self.detail_layout.as_ref().is_some_and(|layout| {
+                    layout.media.is_some() && self.hovered_action == Some(layout.buttons.len())
+                }),
             clock: ClockDetailInputs {
                 selected_day: self.clock_selected_day,
                 note_draft: &self.clock_note_draft,
                 note_input_focused: self.clock_note_input_focused,
                 hovered_day: self.clock_hovered_day,
-                hovered_drawer_target: self.clock_hovered_drawer_target,
+                focused_day: if self.clock_note_input_focused {
+                    None
+                } else {
+                    self.focused_clock_day().map(|(_, _, day)| day)
+                },
+                hovered_drawer_target: self
+                    .clock_hovered_drawer_target
+                    .or_else(|| self.focused_clock_drawer()),
             },
         }
     }
@@ -2111,6 +2171,17 @@ impl DynamicIslandWindow {
             let inputs = self.detail_inputs(self.height_dips());
             let mut runtime = self.runtime;
             let model = build_detail_model(runtime.get(), &id, &inputs);
+            self.clock_calendar = model.clock.as_ref().map(|clock| {
+                (
+                    clock.year,
+                    clock.month,
+                    widgets::telemetry::CalendarGridInfo::new(
+                        clock.year,
+                        clock.month,
+                        clock.first_day_of_week,
+                    ),
+                )
+            });
             if model.clock.is_some() {
                 self.clock_note_ids.clone_from(&model.clock_note_ids);
             }
@@ -2136,12 +2207,24 @@ impl DynamicIslandWindow {
                     label,
                     dpi,
                     self.is_dark,
+                    self.system_colors,
                     self.hovered_action,
                     self.pressed_action,
                 );
-                match self.dcomp.create_island_detail_surface(&render) {
-                    Ok(surf) => {
-                        if self.details_node.try_set_content(Some(&surf)).is_err() {
+                match self
+                    .dcomp
+                    .create_island_detail_surface_into(&mut self.detail_surface, &render)
+                {
+                    Ok(_) => {
+                        let surface = self
+                            .detail_surface
+                            .as_ref()
+                            .map(crate::dock::dcomp::OwnedSurface::surface);
+                        let Some(surface) = surface else {
+                            self.render_scratch.detail_key = key;
+                            return false;
+                        };
+                        if self.details_node.try_set_content(Some(surface)).is_err() {
                             self.render_scratch.detail_key = key;
                             return false;
                         }
@@ -2171,12 +2254,15 @@ impl DynamicIslandWindow {
             self.detail_page_id = Some(id);
             self.detail_spec = Some(model.spec);
             self.detail_layout = Some(model.layout);
+            self.detail_pack7 = model.pack7;
             return dirty;
         }
 
         self.detail_page_id = None;
+        self.clock_calendar = None;
         self.detail_spec = None;
         self.detail_layout = None;
+        self.detail_pack7 = None;
         if self.page_ids.is_empty() {
             let mut key = std::mem::take(&mut self.render_scratch.detail_key);
             key.clear();

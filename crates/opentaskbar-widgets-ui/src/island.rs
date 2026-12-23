@@ -997,6 +997,7 @@ impl WidgetRuntime {
                                 };
                                 let size_label = ext_badge.clone();
                                 IslandFileTile {
+                                    id: entry.id,
                                     thumbnail: opentaskbar_ui::file_thumbnail::request(entry, None),
                                     index,
                                     name,
@@ -2046,7 +2047,7 @@ impl WidgetRuntime {
                             .unwrap_or_default()
                             .into_iter()
                             .take(3)
-                            .map(|e| e.path.clone())
+                            .map(|e| (e.id, e.path.clone()))
                             .collect::<Vec<_>>()
                     },
                 );
@@ -2055,14 +2056,18 @@ impl WidgetRuntime {
                     act("open_flyout", loc::t(loc::Key::FileDropDropHere), false),
                 ];
                 let mut rows = Vec::new();
-                for (idx, path) in entries.iter().enumerate() {
+                for (entry_id, path) in &entries {
                     let name = std::path::Path::new(path)
                         .file_name()
                         .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
                     rows.push(row(name.clone(), String::new(), None));
                     // Order matches `island_pack7_detail_layout`: remove-x before tile copy.
-                    actions.push(act(format!("remove:{idx}"), "×", false));
-                    actions.push(act(format!("copy:{idx}"), name, false));
+                    actions.push(act(
+                        format!("remove_id:{entry_id}"),
+                        loc::t(loc::Key::DockEditRemoveItem.arg(&name)),
+                        false,
+                    ));
+                    actions.push(act(format!("copy_id:{entry_id}"), name, false));
                 }
                 let count_label = if entries.is_empty() {
                     loc::t(loc::Key::FileDropEmpty).to_owned()
@@ -3218,40 +3223,35 @@ impl WidgetRuntime {
                 }
                 false
             }
-            ("filedrop", act_id) if act_id.starts_with("remove:") => {
-                let Some(index) = act_id
-                    .strip_prefix("remove:")
-                    .and_then(|s| s.parse::<usize>().ok())
+            ("filedrop", act_id) if act_id.starts_with("remove_id:") => {
+                let Some(entry_id) = act_id
+                    .strip_prefix("remove_id:")
+                    .and_then(|s| s.parse::<u64>().ok())
                 else {
                     return false;
                 };
                 if let Ok(mut store) = self.local_widget_store.lock() {
-                    let target_id = store.data().and_then(|d| {
-                        local_widgets::ordered_file_drop_entries(d)
-                            .get(index)
-                            .map(|e| e.id)
-                    });
-                    if let Some(entry_id) = target_id {
-                        let _ = store.transact(|data| {
-                            let _ = data.delete_file_reference(entry_id);
-                            Ok(())
-                        });
-                        return true;
-                    }
+                    return store
+                        .transact(|data| data.delete_file_reference(entry_id))
+                        .is_ok();
                 }
                 false
             }
-            ("filedrop", act_id) if act_id.starts_with("copy:") => {
-                let Some(index) = act_id
-                    .strip_prefix("copy:")
-                    .and_then(|s| s.parse::<usize>().ok())
+            ("filedrop", act_id) if act_id.starts_with("copy_id:") => {
+                let Some(entry_id) = act_id
+                    .strip_prefix("copy_id:")
+                    .and_then(|s| s.parse::<u64>().ok())
                 else {
                     return false;
                 };
                 if let Ok(store) = self.local_widget_store.lock()
-                    && let Ok(path) = local_widgets::file_drop_path_at(&store, index)
+                    && let Some(entry) = store.data().and_then(|data| {
+                        data.file_drop_entries()
+                            .iter()
+                            .find(|entry| entry.id == entry_id)
+                    })
                 {
-                    copy_to_clipboard(&path);
+                    copy_to_clipboard(&entry.path);
                     return true;
                 }
                 false

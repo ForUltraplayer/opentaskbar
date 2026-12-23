@@ -151,6 +151,7 @@ impl DynamicIslandWindow {
         self.hovered_chip = None;
         self.hovered_widget_sub = None;
         self.hovered_action = None;
+        self.maximize_keyboard_focus = false;
         self.pressed_action = None;
         self.relayout();
         self.position_window();
@@ -351,6 +352,7 @@ impl DynamicIslandWindow {
             self.restore_expanded_focus();
         }
         self.hovered_action = None;
+        self.maximize_keyboard_focus = false;
         self.pressed_action = None;
         if let Some(tooltip) = self.chip_tooltip.as_mut() {
             tooltip.hide();

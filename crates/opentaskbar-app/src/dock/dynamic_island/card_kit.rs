@@ -238,6 +238,106 @@ fn stacked_layout(width: f32, height: f32, bottom_inset: f32) -> IslandDetailLay
     }
 }
 
+/// Extends a measured card into the maximized host as the transition progresses.
+/// The measured height remains unchanged so the expanded host can still size itself.
+pub(crate) fn expand_measured_panel(
+    layout: &mut IslandDetailLayout,
+    measured_height: f32,
+    host_height: f32,
+    progress: f32,
+) -> f32 {
+    if !host_height.is_finite() || !progress.is_finite() {
+        return 0.0;
+    }
+    let extra = (host_height - measured_height).max(0.0) * progress.clamp(0.0, 1.0);
+    layout.panel.3 += extra;
+    extra
+}
+
+fn move_down(rect: &mut DipRect, distance: f32) {
+    rect.1 += distance;
+    rect.3 += distance;
+}
+
+/// Keep the header and its badge fixed, center the message, and anchor actions below it.
+pub(crate) fn expand_empty_content(layout: &mut IslandDetailLayout, extra: f32) {
+    move_down(&mut layout.headline, extra * 0.5);
+    move_down(&mut layout.subtitle, extra * 0.5);
+    for button in &mut layout.buttons {
+        move_down(button, extra);
+    }
+}
+
+/// Grow the scrolling viewport before allocating any remaining space above the footer.
+pub(crate) fn expand_quote_content(
+    layout: &mut IslandDetailLayout,
+    extra: f32,
+    row_height: f32,
+    offset: f32,
+) {
+    let Some((viewport, _)) = layout.quote_viewport else {
+        return;
+    };
+    let content_height = layout.rows.len() as f32 * row_height;
+    let viewport_height = ((viewport.3 - viewport.1) + extra).min(content_height);
+    let max_scroll = (content_height - viewport_height).max(0.0);
+    let offset = crate::dock::dynamic_island::island_detail_scroll_offset(offset, max_scroll, 0.0);
+    layout.quote_viewport = Some((
+        (
+            viewport.0,
+            viewport.1,
+            viewport.2,
+            viewport.1 + viewport_height,
+        ),
+        max_scroll,
+    ));
+    for (index, row) in layout.rows.iter_mut().enumerate() {
+        let top = viewport.1 + index as f32 * row_height - offset;
+        row.1 = top;
+        row.3 = top + row_height;
+    }
+    for button in &mut layout.buttons {
+        move_down(button, extra);
+    }
+}
+
+/// Rebuild the clickable GitHub rows from the same geometry used to paint the columns.
+pub(crate) fn expand_github_content(
+    layout: &mut IslandDetailLayout,
+    extra: f32,
+    columns: &[crate::widgets::IslandGitHubColumn],
+) {
+    let Some(mut refresh) = layout.buttons.first().copied() else {
+        return;
+    };
+    let row_count: usize = columns
+        .iter()
+        .take(3)
+        .map(|column| {
+            column
+                .items
+                .len()
+                .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN)
+        })
+        .sum();
+    let open = layout.buttons.get(1 + row_count).copied();
+    move_down(&mut refresh, extra);
+    let geometry = crate::dock::dynamic_island::island_github_columns_geometry(
+        layout.panel,
+        refresh.1,
+        columns,
+    );
+    layout.buttons.clear();
+    layout.buttons.push(refresh);
+    for column in geometry.columns {
+        layout.buttons.extend(column.item_rects);
+    }
+    if let Some(mut open) = open {
+        move_down(&mut open, extra);
+        layout.buttons.push(open);
+    }
+}
+
 /// The shared empty, setup and paused card: glyph badge, name and meta, one message with an
 /// optional caption, then the spec's actions and the island's full-flyout button.
 /// `rows` hold the badge and the meta.
@@ -405,6 +505,91 @@ mod tests {
 
     fn inside(outer: DipRect, inner: DipRect) -> bool {
         inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3
+    }
+
+    #[test]
+    fn maximized_empty_card_centers_message_and_anchors_actions() {
+        let spec = spec(&["Set up calendar"]);
+        let (base, height) = empty_state_layout(
+            &spec,
+            &empty("Setup required", "Details"),
+            None,
+            440.0,
+            12.0,
+        );
+        let mut layout = base.clone();
+        assert_eq!(
+            expand_measured_panel(&mut layout, height, f32::NAN, 1.0),
+            0.0
+        );
+        assert_eq!(expand_measured_panel(&mut layout, height, 400.0, 0.0), 0.0);
+        let extra = expand_measured_panel(&mut layout, height, 400.0, 1.0);
+        expand_empty_content(&mut layout, extra);
+        assert_eq!(layout.title, base.title);
+        assert_eq!(layout.rows, base.rows);
+        assert_eq!(layout.headline.1, base.headline.1 + extra * 0.5);
+        assert_eq!(layout.buttons[0].3, base.buttons[0].3 + extra);
+        assert!((layout.panel.3 - (400.0 - 12.0)).abs() < 0.01);
+        assert!(layout.headline.3 <= layout.buttons[0].1);
+        assert!(inside(layout.panel, layout.buttons[0]));
+    }
+
+    #[test]
+    fn maximized_quotes_reclaim_scroll_space_and_keep_footer_separate() {
+        let (mut layout, height) =
+            quote_card_layout(440.0, 12.0, 12, CRYPTO_ROW_H, None, true, 1000.0);
+        let (_, previous_scroll) = layout.quote_viewport.expect("quote viewport");
+        let extra = expand_measured_panel(&mut layout, height, 500.0, 1.0);
+        expand_quote_content(&mut layout, extra, CRYPTO_ROW_H, 1000.0);
+        let (viewport, max_scroll) = layout.quote_viewport.expect("expanded viewport");
+        assert!(max_scroll < previous_scroll);
+        assert!((layout.rows[11].3 - viewport.3).abs() < 0.01);
+        assert!(viewport.3 < layout.buttons[0].1);
+        assert!(inside(layout.panel, layout.buttons[0]));
+        assert!((layout.panel.3 - 488.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn maximized_github_rows_use_the_painted_column_geometry() {
+        use crate::widgets::IslandGitHubColumn;
+        use crate::widgets::telemetry::GitHubItemSummary;
+
+        let columns = vec![IslandGitHubColumn {
+            label: "Issues".to_owned(),
+            count: 1,
+            items: vec![GitHubItemSummary {
+                number: 1,
+                title: "Issue".to_owned(),
+                html_url: String::new(),
+            }],
+        }];
+        let (mut layout, height) = crate::dock::dynamic_island::island_github_columns_layout(
+            440.0,
+            34.0,
+            12.0,
+            &columns,
+            "Refresh",
+            Some("Open"),
+        );
+        assert_eq!(
+            layout.buttons[1].3 - layout.buttons[1].1,
+            crate::dock::dynamic_island::GITHUB_COLUMNS_ROW_HEIGHT_DIPS
+        );
+        let extra = expand_measured_panel(&mut layout, height, 440.0, 1.0);
+        expand_github_content(&mut layout, extra, &columns);
+        let geometry = crate::dock::dynamic_island::island_github_columns_geometry(
+            layout.panel,
+            layout.buttons[0].1,
+            &columns,
+        );
+        assert_eq!(layout.buttons[1], geometry.columns[0].item_rects[0]);
+        let row_height = layout.buttons[1].3 - layout.buttons[1].1;
+        assert!(row_height > crate::dock::dynamic_island::GITHUB_COLUMNS_ROW_HEIGHT_DIPS);
+        assert!(row_height <= 36.0);
+        assert!(geometry.columns[0].box_rect.1 > layout.title.3);
+        assert!(layout.buttons[1].3 < layout.buttons[0].1);
+        assert!(inside(layout.panel, layout.buttons[0]));
+        assert!((layout.panel.3 - 428.0).abs() < 0.01);
     }
 
     #[test]

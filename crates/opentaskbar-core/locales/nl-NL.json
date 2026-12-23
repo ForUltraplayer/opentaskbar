@@ -854,6 +854,8 @@
     "DynamicIslandDisplayDisconnected": "niet verbonden",
     "DynamicIslandExpand": "Widget uitvouwen",
     "DynamicIslandCollapse": "Widget samenvouwen",
+    "DynamicIslandMaximize": "Widget maximaliseren",
+    "DynamicIslandRestoreSize": "Widgetgrootte herstellen",
     "DynamicIslandShowOn": "Tonen in Dynamic Island",
     "DynamicIslandMoveToTaskbar": "Verplaatsen naar taakbalk",
     "DynamicIslandAllDisplays": "Alle beeldschermen",

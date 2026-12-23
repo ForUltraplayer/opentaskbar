@@ -854,6 +854,8 @@
         "DynamicIslandDisplayDisconnected": "прекъснат",
         "DynamicIslandExpand": "Разгъни приспособлението",
         "DynamicIslandCollapse": "Сгъни приспособлението",
+        "DynamicIslandMaximize": "Увеличи приспособлението до максимум",
+        "DynamicIslandRestoreSize": "Възстанови размера на приспособлението",
         "DynamicIslandShowOn": "Покажи в Dynamic Island",
         "DynamicIslandMoveToTaskbar": "Премести в лентата на задачите",
         "DynamicIslandAllDisplays": "Всички дисплеи",

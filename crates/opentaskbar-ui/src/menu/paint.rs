@@ -25,7 +25,7 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                fonts::scaled_size(13.0),
+                fonts::scaled_role_size(TypeRole::Control),
                 &locale,
             )
             .ok()?;
@@ -46,10 +46,10 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
             .CreateTextFormat(
                 &ui_font,
                 None,
-                DWRITE_FONT_WEIGHT_NORMAL,
+                fonts::dwrite_role_weight(TypeRole::Metadata),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                fonts::scaled_size(11.0),
+                fonts::scaled_role_size(TypeRole::Metadata),
                 &locale,
             )
             .ok()?;
@@ -240,8 +240,8 @@ pub fn compute_menu_width_dips_with_formats(
     max_w: f32,
     formats: Option<&MenuTextFormats>,
 ) -> f32 {
-    let label_size = fonts::scaled_size(13.0);
-    let hint_size = fonts::scaled_size(11.0);
+    let label_size = fonts::scaled_role_size(TypeRole::Control);
+    let hint_size = fonts::scaled_role_size(TypeRole::Metadata);
     if let Some(fmts) = formats {
         compute_menu_width_dips_with(
             entries,
@@ -652,7 +652,10 @@ pub fn draw_menu_entries_rt(
                             shortcut.as_deref().filter(|sc| !sc.is_empty()).map(|sc| {
                                 measure_text_width_dwrite(&fmts.dwrite, &fmts.hint_fmt, sc)
                                     .unwrap_or_else(|| {
-                                        estimate_text_width_dips(sc, fonts::scaled_size(11.0))
+                                        estimate_text_width_dips(
+                                            sc,
+                                            fonts::scaled_role_size(TypeRole::Metadata),
+                                        )
                                     })
                             });
                         let label_rect = match shortcut_width {

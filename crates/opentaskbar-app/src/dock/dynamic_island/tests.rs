@@ -60,6 +60,61 @@ fn island_key_cycle_index_wraps_forward_and_backward() {
     assert_eq!(island_key_cycle_index(None, 3, true), Some(2));
     assert_eq!(island_key_cycle_index(Some(2), 3, false), Some(0));
     assert_eq!(island_key_cycle_index(Some(0), 3, true), Some(2));
+    assert_eq!(island_key_cycle_index(Some(3), 3, false), Some(0));
+    assert_eq!(island_key_cycle_index(Some(3), 3, true), Some(2));
+    assert_eq!(island_key_cycle_index(Some(usize::MAX), 3, false), Some(0));
+    assert_eq!(island_key_cycle_index(Some(usize::MAX), 0, true), None);
+}
+
+#[test]
+fn clock_day_navigation_respects_month_boundaries_and_direction() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_UP,
+    };
+    assert_eq!(clock_day_key(1, 29, VK_LEFT, false), Some(1));
+    assert_eq!(clock_day_key(29, 29, VK_RIGHT, false), Some(29));
+    assert_eq!(clock_day_key(10, 29, VK_LEFT, true), Some(11));
+    assert_eq!(clock_day_key(10, 29, VK_RIGHT, true), Some(9));
+    assert_eq!(clock_day_key(10, 29, VK_UP, false), Some(3));
+    assert_eq!(clock_day_key(25, 29, VK_DOWN, false), Some(29));
+    assert_eq!(clock_day_key(12, 29, VK_HOME, false), Some(1));
+    assert_eq!(clock_day_key(12, 29, VK_END, false), Some(29));
+    assert_eq!(clock_day_key(0, 29, VK_RIGHT, false), None);
+    assert_eq!(clock_day_key(30, 29, VK_RIGHT, false), None);
+    assert_eq!(clock_day_key(1, 29, 0, false), None);
+}
+
+#[test]
+fn clock_day_accessible_rects_match_pointer_hit_testing() {
+    let rect = (13.0, 27.0, 248.0, 173.0);
+    for year in [2024, 2025, 2026] {
+        for month in 1..=12 {
+            for first in 0..7 {
+                let grid = widgets::telemetry::CalendarGridInfo::new(year, month, first);
+                for rtl in [false, true] {
+                    assert!(clock_calendar_day_rect(rect, grid, 0, rtl).is_none());
+                    assert!(
+                        clock_calendar_day_rect(rect, grid, grid.days_in_month + 1, rtl).is_none()
+                    );
+                    for day in 1..=grid.days_in_month {
+                        let (left, top, right, bottom) =
+                            clock_calendar_day_rect(rect, grid, day, rtl).expect("valid day");
+                        assert_eq!(
+                            hit_clock_calendar_day(
+                                rect,
+                                grid,
+                                rtl,
+                                (left + right) / 2.0,
+                                (top + bottom) / 2.0
+                            ),
+                            Some(day),
+                            "{year}-{month}-{day}, first weekday {first}, RTL {rtl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn pages() -> Vec<String> {
@@ -360,9 +415,17 @@ fn island_pointer_input_does_not_move_or_save_window_position() {
     );
 }
 
+// Test modules in one file must not hide production code in the next file.
+fn island_production_sources(sources: &[&str]) -> String {
+    sources
+        .iter()
+        .map(|source| source.split("#[cfg(test)]").next().unwrap_or(source))
+        .collect()
+}
+
 #[test]
 fn position_window_is_the_single_placement_source() {
-    let src = concat!(
+    let code = island_production_sources(&[
         include_str!("accessible.rs"),
         include_str!("atmosphere.rs"),
         include_str!("geometry.rs"),
@@ -370,8 +433,7 @@ fn position_window_is_the_single_placement_source() {
         include_str!("input/pointer.rs"),
         include_str!("tooltip.rs"),
         include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
-    );
-    let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+    ]);
     let body = code
         .split("pub(crate) fn position_window(&mut self)")
         .nth(1)
@@ -392,7 +454,7 @@ fn position_window_is_the_single_placement_source() {
 
 #[test]
 fn island_flyouts_and_menus_open_below_the_island() {
-    let src = concat!(
+    let code = island_production_sources(&[
         include_str!("accessible.rs"),
         include_str!("atmosphere.rs"),
         include_str!("geometry.rs"),
@@ -409,10 +471,8 @@ fn island_flyouts_and_menus_open_below_the_island() {
         include_str!("../dynamic_island.rs"),
         include_str!("../../../../opentaskbar-ui/src/atmosphere.rs"),
         include_str!("suspension.rs"),
-        // Last: its unit tests would truncate the files after it.
         include_str!("card_kit.rs"),
-    );
-    let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+    ]);
     assert!(code.contains("open_widget_flyout_on_edge("));
     assert!(code.contains("crate::ui::flyout::FlyoutEdge::Top"));
     assert!(code.contains("crate::ui::menu::MenuEdge::Top"));
@@ -886,6 +946,50 @@ fn detail_layout_fits_the_expanded_island() {
 }
 
 #[test]
+fn detail_rows_use_full_width_when_the_summary_and_actions_fit() {
+    let spacious = island_detail_layout(440.0, 34.0, 246.0, 2, 1);
+    assert!(spacious.rows[0].1 > spacious.subtitle.3);
+    assert_eq!(spacious.rows[0].0, spacious.title.0);
+    assert_eq!(spacious.rows[0].2, spacious.title.2);
+    assert!(spacious.rows[1].3 < spacious.buttons[0].1);
+
+    let dense = island_detail_layout(440.0, 34.0, 246.0, 4, 1);
+    assert!(dense.rows[0].0 > dense.title.2);
+    assert!(dense.rows[3].3 < dense.buttons[0].1);
+}
+
+#[test]
+fn maximized_detail_layouts_use_available_height_without_stretching_artwork() {
+    let height = 360.0;
+    let inset = island_geo::DETAILS_PADDING_BOTTOM_DIPS;
+    let media = island_media_detail_layout(560.0, MEDIA_EXPANDED_HEADER_DIPS, height, inset);
+    let media_body = media.media.as_ref().unwrap();
+    assert_eq!(media.panel.3, height - inset);
+    assert!(media_body.artwork.3 - media_body.artwork.1 <= 108.0);
+    assert!(media_body.artwork.3 < media_body.progress_bar.1);
+    assert!(media_body.progress_bar.3 <= media.panel.3);
+
+    let clock = island_clock_detail_layout_with_notes(
+        540.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        height,
+        inset,
+        Some(2),
+    );
+    let clock_body = clock.clock.as_ref().unwrap();
+    let drawer = clock_body.notes_drawer.as_ref().unwrap();
+    assert_eq!(clock.panel.3, height - inset);
+    assert!(clock_body.divider_bottom < drawer.heading_rect.1);
+    assert!(drawer.add_btn.3 <= clock.panel.3);
+
+    let weather = island_weather_detail_layout(540.0, MEDIA_EXPANDED_HEADER_DIPS, height, inset, 3);
+    let weather_body = weather.weather.as_ref().unwrap();
+    assert_eq!(weather.panel.3, height - inset);
+    assert_eq!(weather_body.forecast_rows.len(), 3);
+    assert!(weather_body.forecast_rows[2].3 <= weather.panel.3);
+}
+
+#[test]
 fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     use crate::widgets::island_system::{
         AudioCard, NetCard, ProcessList, ProcessRow, QuickCard, QuickTile, StatsCard, StatsMetric,
@@ -934,6 +1038,17 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     assert!(sys.tiles[0].2 < sys.tiles[1].0);
     assert_eq!(sys.rows.len(), 2);
     assert!(sys.row_header.is_some());
+    let maximized = island_system_detail_layout(
+        &stats_card,
+        360.0,
+        MEDIA_EXPANDED_HEADER_DIPS,
+        MEDIA_EXPANDED_HEADER_DIPS + stats_card.expanded_height() + 200.0,
+        island_geo::DETAILS_PADDING_BOTTOM_DIPS,
+    );
+    let max_sys = maximized.system.as_ref().unwrap();
+    assert!(max_sys.tiles[0].3 > sys.tiles[0].3);
+    assert!(max_sys.rows[0].3 - max_sys.rows[0].1 > sys.rows[0].3 - sys.rows[0].1);
+    assert!(max_sys.rows[1].3 < maximized.panel.3);
 
     let net_card = SystemCard::Net(NetCard {
         down_label: "Download".into(),
@@ -1009,6 +1124,29 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
     assert_eq!(island_detail_scroll_offset(50.0, 100.0, f32::NAN), 50.0);
     assert_eq!(island_detail_scroll_offset(50.0, 100.0, 80.0), 100.0);
     assert_eq!(island_detail_scroll_offset(50.0, 100.0, -80.0), 0.0);
+}
+
+#[test]
+fn quick_settings_buttons_follow_reading_direction_in_action_order() {
+    use opentaskbar_ui::direction::Direction;
+
+    for (left, right) in [(12.0, 332.0), (24.0, 520.0)] {
+        let ltr = quick_tile_buttons(left, right, 48.0, Direction::Ltr);
+        let rtl = quick_tile_buttons(left, right, 48.0, Direction::Rtl);
+        for (normal, mirrored) in ltr.iter().zip(rtl.iter()) {
+            assert_eq!(mirrored.0, left + right - normal.2);
+            assert_eq!(mirrored.2, left + right - normal.0);
+            assert_eq!((mirrored.1, mirrored.3), (normal.1, normal.3));
+            assert!(mirrored.0 >= left && mirrored.2 <= right);
+            assert!(mirrored.0 < mirrored.2);
+        }
+        // Each picker stays adjacent to its own toggle after mirroring.
+        assert_eq!(rtl[0].0, rtl[1].2);
+        assert_eq!(rtl[2].0, rtl[3].2);
+        assert!(rtl[0].0 > rtl[2].2);
+        assert!(rtl[4].0 > rtl[5].2);
+        assert!(rtl[4].1 > rtl[0].3);
+    }
 }
 
 #[test]
@@ -1337,6 +1475,64 @@ fn screen_capture_overlay_detection_matches_snipping_and_topmost_overlays_only()
         (1400, 700, 1900, 1000),
         &mon,
     ));
+}
+
+#[test]
+fn weather_layout_mirrors_controls_and_forecast_columns_without_changing_numeric_scale() {
+    use opentaskbar_ui::direction::Direction;
+
+    for width in [320.0, 440.0, 540.0] {
+        for height in [220.0, 500.0] {
+            for count in 0..=3 {
+                let layout = |direction| {
+                    island_weather_detail_layout_for_direction(
+                        width,
+                        MEDIA_EXPANDED_HEADER_DIPS,
+                        height,
+                        DETAILS_BOTTOM_WITH_DOTS_DIPS,
+                        count,
+                        direction,
+                    )
+                };
+                let ltr = layout(Direction::Ltr);
+                let rtl = layout(Direction::Rtl);
+                let a = ltr.weather.as_ref().expect("LTR weather layout");
+                let b = rtl.weather.as_ref().expect("RTL weather layout");
+                let reflected = |r: DipRect| (width - r.2, r.1, width - r.0, r.3);
+                let close = |a: DipRect, b: DipRect| {
+                    assert!((a.0 - b.0).abs() < 0.001 && (a.2 - b.2).abs() < 0.001);
+                    assert!((a.1 - b.1).abs() < 0.001 && (a.3 - b.3).abs() < 0.001);
+                };
+                for (left, right) in [
+                    (a.hero_icon, b.hero_icon),
+                    (a.hero_temp, b.hero_temp),
+                    (a.city_rect, b.city_rect),
+                    (a.cond_rect, b.cond_rect),
+                    (a.pills_rect, b.pills_rect),
+                    (a.forecast_title, b.forecast_title),
+                    (a.forecast_today_range, b.forecast_today_range),
+                    (ltr.buttons[0], rtl.buttons[0]),
+                ] {
+                    close(reflected(left), right);
+                }
+                assert!((a.divider_x + b.divider_x - width).abs() < 0.001);
+                assert_eq!(a.forecast_rows.len(), count);
+                for (&left, &right) in a.forecast_rows.iter().zip(&b.forecast_rows) {
+                    close(reflected(left), right);
+                    let lc = weather_forecast_columns(left, Direction::Ltr);
+                    let rc = weather_forecast_columns(right, Direction::Rtl);
+                    for (l, r) in [(lc.day, rc.day), (lc.icon, rc.icon)] {
+                        close(reflected(l), r);
+                        assert!(r.0 >= right.0 - 0.001 && r.2 <= right.2 + 0.001);
+                    }
+                    assert!(rc.track.0 >= right.0 && rc.track.2 <= right.2);
+                    for cols in [lc, rc] {
+                        assert!(cols.low.2 <= cols.track.0 && cols.track.2 <= cols.high.0);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -2241,17 +2437,71 @@ fn clock_notes_drawer_keeps_upper_columns_stable_and_fits_inside_panel() {
     let (gl, gt, gr, gb) = exp_c.cal_grid;
     let mid_day = hit_clock_calendar_day(
         exp_c.cal_grid,
-        2026,
-        12,
-        1,
+        widgets::telemetry::CalendarGridInfo::new(2026, 12, 1),
+        false,
         (gl + gr) * 0.5,
         (gt + gb) * 0.5,
     );
     assert!(mid_day.is_some_and(|d| (1..=31).contains(&d)));
     assert_eq!(
-        hit_clock_calendar_day(exp_c.cal_grid, 2026, 12, 1, gl - 4.0, gt),
+        hit_clock_calendar_day(
+            exp_c.cal_grid,
+            widgets::telemetry::CalendarGridInfo::new(2026, 12, 1),
+            false,
+            gl - 4.0,
+            gt
+        ),
         None
     );
+}
+
+#[test]
+fn maximized_clock_centres_calendar_and_keeps_hit_bounds_in_its_grid() {
+    let inset = DETAILS_BOTTOM_WITH_DOTS_DIPS;
+    for height in [CLOCK_EXPANDED_HEIGHT_DIPS, 360.0, 500.0, 900.0] {
+        let base =
+            island_clock_detail_layout(FIXED_WIDTH_DIPS, MEDIA_EXPANDED_HEADER_DIPS, height, inset);
+        let with_notes = island_clock_detail_layout_with_notes(
+            FIXED_WIDTH_DIPS,
+            MEDIA_EXPANDED_HEADER_DIPS,
+            height + CLOCK_NOTES_DRAWER_HEIGHT_DIPS,
+            inset,
+            Some(1),
+        );
+        let clock = base.clock.as_ref().expect("clock layout");
+        let drawer_clock = with_notes.clock.as_ref().expect("clock with notes");
+        assert_eq!(clock.cal_grid, drawer_clock.cal_grid);
+        assert_eq!(clock.cal_header, drawer_clock.cal_header);
+        let grid_height = clock.cal_grid.3 - clock.cal_grid.1;
+        assert!(grid_height <= 168.0);
+        let top_space = clock.cal_header.1 - 4.0 - (base.panel.1 + 4.0);
+        let bottom_space = base.panel.3 - 6.0 - 2.0 - clock.cal_grid.3;
+        assert!((top_space - bottom_space).abs() < 0.01);
+        let month = widgets::telemetry::CalendarGridInfo::new(2026, 12, 1);
+        for rtl in [false, true] {
+            let rect = clock_calendar_day_rect(clock.cal_grid, month, 12, rtl).expect("day");
+            assert_eq!(
+                hit_clock_calendar_day(
+                    clock.cal_grid,
+                    month,
+                    rtl,
+                    (rect.0 + rect.2) * 0.5,
+                    (rect.1 + rect.3) * 0.5,
+                ),
+                Some(12)
+            );
+            assert_eq!(
+                hit_clock_calendar_day(
+                    clock.cal_grid,
+                    month,
+                    rtl,
+                    clock.cal_grid.0 + 1.0,
+                    clock.cal_grid.3 + 1.0,
+                ),
+                None
+            );
+        }
+    }
 }
 
 #[test]
@@ -2636,6 +2886,7 @@ fn detail_inputs(settings: &DockSettings, day: Option<(i32, u32, u32)>) -> Detai
         is_dark: true,
         width_dips: FIXED_WIDTH_DIPS,
         height_dips: 320.0,
+        maximized_progress: 0.0,
         header_height_dips: MEDIA_EXPANDED_HEADER_DIPS,
         bottom_inset: 16.0,
         scroll_offset: 0.0,
@@ -2649,6 +2900,7 @@ fn detail_inputs(settings: &DockSettings, day: Option<(i32, u32, u32)>) -> Detai
             note_draft: "",
             note_input_focused: false,
             hovered_day: None,
+            focused_day: None,
             hovered_drawer_target: None,
         },
     }
@@ -2711,6 +2963,25 @@ fn detail_cache_key_reuses_the_caller_buffer() {
     write(&mut out);
     assert_eq!(out, expected);
     assert_eq!(out.capacity(), capacity, "the second key reused the buffer");
+}
+
+#[test]
+fn clock_focus_invalidates_the_render_cache_independently_of_hover() {
+    let settings = DockSettings::default();
+    let mut runtime = WidgetRuntime::default();
+    let mut model = build_detail_model(&mut runtime, "clock", &detail_inputs(&settings, None));
+    let mut key = String::new();
+    model.write_cache_key(&mut key, "clock", 1.0, true, false, None, None, None);
+    let resting = key.clone();
+    model.clock.as_mut().expect("clock detail").focused_day = Some(12);
+    model.write_cache_key(&mut key, "clock", 1.0, true, false, None, None, None);
+    assert_ne!(key, resting);
+    let focused = key.clone();
+    let clock = model.clock.as_mut().expect("clock detail");
+    clock.focused_day = None;
+    clock.hovered_day = Some(12);
+    model.write_cache_key(&mut key, "clock", 1.0, true, false, None, None, None);
+    assert_ne!(key, focused);
 }
 
 #[test]
@@ -3279,4 +3550,27 @@ fn visibility_tick_stays_fast_while_pointer_or_activity_needs_it() {
         );
     }
     assert_eq!(VISIBILITY_FAST_INTERVAL_MS, 120);
+}
+
+#[test]
+fn forced_colours_disable_only_the_island_glass_host() {
+    use opentaskbar_core::settings::{DockSettings, SurfaceBackground};
+
+    let settings = DockSettings {
+        dynamic_island_background: SurfaceBackground::Glass,
+        dynamic_island_opacity: 0.5,
+        ..DockSettings::default()
+    };
+    let normal = super::render::island_glass_config(&settings, true, true, false);
+    let forced = super::render::island_glass_config(&settings, true, true, true);
+    assert!(normal.enabled);
+    assert!(!forced.enabled);
+    assert_eq!(forced.tint_rgb, None);
+    assert_eq!(forced.rim_rgb, None);
+    assert_eq!(settings.dynamic_island_background, SurfaceBackground::Glass);
+    assert_eq!(settings.dynamic_island_opacity, 0.5);
+    assert_eq!(
+        super::render::island_glass_config(&settings, true, true, false),
+        normal
+    );
 }

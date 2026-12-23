@@ -104,7 +104,7 @@ impl SettingsView {
                         raw_site,
                         self.plausible_site_id_selection.clone(),
                         site_focused,
-                        fonts::scaled_size(12.0),
+                        fonts::scaled_role_size(opentaskbar_design::tokens::TypeRole::Caption),
                         t.text_primary,
                         t.accent_soft,
                     ))
@@ -124,7 +124,9 @@ impl SettingsView {
                     })
                     .child(
                         div()
-                            .text_size(px(fonts::scaled_size(11.5)))
+                            .text_size(px(fonts::scaled_role_size(
+                                opentaskbar_design::tokens::TypeRole::Caption,
+                            )))
                             .text_color(rgba(t.text_secondary))
                             .child(loc::t(loc::Key::AnalyticsSiteDomainHint)),
                     )

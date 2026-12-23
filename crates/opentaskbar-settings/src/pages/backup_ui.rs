@@ -1,5 +1,6 @@
 #![allow(clippy::implicit_clone, clippy::map_unwrap_or)]
 use crate::*;
+use opentaskbar_design::tokens::TypeRole;
 
 impl SettingsView {
     pub(crate) fn render_backup_ui(&self, t: &UiTheme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -206,7 +207,7 @@ impl SettingsView {
                     .w_full()
                     .px(px(16.0))
                     .pb(px(8.0))
-                    .text_size(px(11.0))
+                    .text_size(px(fonts::scaled_role_size(TypeRole::Metadata)))
                     .text_color(rgba(t.text_primary))
                     .child(loc::t(
                         loc::Key::BackupSummary.args(&[

@@ -854,6 +854,8 @@
         "DynamicIslandDisplayDisconnected": "විසන්ධියි",
         "DynamicIslandExpand": "විජට් දිගහරින්න",
         "DynamicIslandCollapse": "විජට් හකුළන්න",
+        "DynamicIslandMaximize": "විජට් උපරිම කරන්න",
+        "DynamicIslandRestoreSize": "විජට් ප්‍රමාණය යළි පිහිටුවන්න",
         "DynamicIslandShowOn": "Dynamic Island හි පෙන්වන්න",
         "DynamicIslandMoveToTaskbar": "කාර්ය තීරුවට ගෙන යන්න",
         "DynamicIslandAllDisplays": "සියලු සංදර්ශක",

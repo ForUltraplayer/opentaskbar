@@ -8,11 +8,21 @@ fn dialog_width_follows_the_prototype() {
 
 #[test]
 fn grid_columns_match_the_breakpoints() {
-    assert_eq!(layout::grid_columns(674.0), 5);
-    assert_eq!(layout::grid_columns(620.0), 5);
-    assert_eq!(layout::grid_columns(619.0), 4);
-    assert_eq!(layout::grid_columns(450.0), 4);
-    assert_eq!(layout::grid_columns(449.0), 3);
+    assert_eq!(layout::grid_columns(674.0, 1.0), 5);
+    assert_eq!(layout::grid_columns(626.0, 1.0), 5);
+    assert_eq!(layout::grid_columns(625.0, 1.0), 4);
+    assert_eq!(layout::grid_columns(510.0, 1.0), 4);
+    assert_eq!(layout::grid_columns(509.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(450.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(449.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(394.0, 1.0), 3);
+    assert_eq!(layout::grid_columns(393.0, 1.0), 2);
+    assert_eq!(layout::grid_columns(278.0, 1.0), 2);
+    assert_eq!(layout::grid_columns(277.0, 1.0), 1);
+    assert_eq!(layout::grid_columns(674.0, 24.0 / 13.0), 3);
+    assert_eq!(layout::grid_columns(f32::NAN, 1.0), 1);
+    assert_eq!(layout::grid_columns(f32::INFINITY, 1.0), 1);
+    assert_eq!(layout::grid_columns(674.0, f32::NAN), 1);
 }
 
 #[test]
@@ -34,9 +44,20 @@ fn grid_height_shrinks_on_short_areas_and_drops_the_dock_reserve() {
 
 #[test]
 fn page_size_counts_whole_rows() {
-    assert_eq!(layout::rows_per_page(320.0), 3);
-    assert_eq!(layout::rows_per_page(128.0), 1);
-    assert_eq!(layout::rows_per_page(10.0), 1);
+    let normal = layout::tile_height(1.0);
+    assert_eq!(normal, 125.0);
+    assert_eq!(layout::rows_per_page(320.0, normal), 2);
+    assert_eq!(layout::rows_per_page(128.0, normal), 1);
+    assert_eq!(layout::rows_per_page(10.0, normal), 1);
+    let large = layout::tile_height(24.0 / 13.0);
+    assert!(large > normal);
+    assert_eq!(layout::rows_per_page(320.0, large), 1);
+    let small = layout::tile_height(9.0 / 13.0);
+    assert!(small < normal);
+    assert_eq!(layout::rows_per_page(320.0, small), 2);
+    assert_eq!(layout::additional_chrome(1.0), 0.0);
+    assert!(layout::additional_chrome(24.0 / 13.0) > 0.0);
+    assert!(layout::input_height(42.0, 10.0, 24.0 / 13.0) > 42.0);
 }
 
 #[test]
@@ -96,6 +117,38 @@ fn dialog_palette_follows_the_active_palette() {
     assert_ne!(light, dark);
 }
 
+#[test]
+fn accent_foreground_matches_settings_and_rejects_low_contrast_overrides() {
+    use opentaskbar_design::tokens::{Rgba, TokenMap, TokenValue};
+
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    let mut tokens = TokenMap::new();
+    tokens.insert(
+        "AccentBrush".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0x76, 0x76, 0x76)),
+    );
+    tokens.insert(
+        "AccentText".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(255, 255, 255)),
+    );
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(&tokens);
+    let preferred = Palette::for_dark(true).on_accent;
+    let settings = crate::components::UiTheme::new(true);
+    assert_eq!(preferred, 0xffff_ffff);
+    assert_eq!(preferred, settings.accent_fg);
+
+    tokens.insert(
+        "AccentText".to_owned(),
+        TokenValue::Solid(Rgba::from_rgb(0x76, 0x76, 0x76)),
+    );
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(&tokens);
+    let readable = Palette::for_dark(true).on_accent;
+    assert_eq!(readable, crate::components::UiTheme::new(true).accent_fg);
+    assert!(contrast(readable, 0x7676_76ff) >= 4.5);
+    assert_ne!(readable, 0x7676_76ff);
+    opentaskbar_design::theme::apply_pack_tokens_to_palette(TokenMap::new());
+}
+
 fn luminance(color: u32) -> f64 {
     let channel = |shift: u32| {
         let value = f64::from((color >> shift) & 0xff) / 255.0;
@@ -124,5 +177,21 @@ fn text_pairs_stay_readable_in_both_palettes() {
         assert!(contrast(palette.disabled_fg, palette.disabled_bg) >= 4.5);
         assert!(contrast(palette.text, palette.selected_bg) >= 4.5);
         assert!(contrast(palette.danger, palette.footer) >= 4.5);
+    }
+}
+
+#[test]
+fn forced_colors_preserve_text_and_selection_contrast() {
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    let palette = Palette::for_dark(true);
+    for (foreground, background) in [((255, 255, 255), (0, 0, 0)), ((0, 0, 0), (255, 255, 255))] {
+        let forced = palette.with_forced_colors(foreground, background);
+        assert!(contrast(forced.text, forced.surface) >= 4.5);
+        assert!(contrast(forced.muted, forced.field) >= 4.5);
+        assert!(contrast(forced.text, forced.selected_bg) >= 4.5);
+        assert!(contrast(forced.check_fg, forced.accent) >= 4.5);
+        assert_eq!(forced.tile_top, 0);
+        assert_eq!(forced.shadow_far, 0);
+        assert_eq!(forced.dialog_border, forced.text);
     }
 }

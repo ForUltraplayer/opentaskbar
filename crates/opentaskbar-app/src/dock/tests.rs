@@ -373,6 +373,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("widget_transfer.rs"),
         include_str!("window_move.rs"),
         include_str!("alt_tab_3d/cache.rs"),
+        include_str!("alt_tab_3d/accessible.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
         include_str!("alt_tab_3d/mod.rs"),
@@ -2132,6 +2133,7 @@ fn dock_production_sources() -> String {
     [
         include_str!("widget_overflow.rs"),
         include_str!("alt_tab_3d/cache.rs"),
+        include_str!("alt_tab_3d/accessible.rs"),
         include_str!("alt_tab_3d/capture.rs"),
         include_str!("alt_tab_3d/layout.rs"),
         include_str!("alt_tab_3d/mod.rs"),

@@ -854,6 +854,8 @@
     "DynamicIslandDisplayDisconnected": "연결되지 않음",
     "DynamicIslandExpand": "위젯 펼치기",
     "DynamicIslandCollapse": "위젯 접기",
+    "DynamicIslandMaximize": "위젯 최대화",
+    "DynamicIslandRestoreSize": "위젯 크기 복원",
     "DynamicIslandShowOn": "Dynamic Island에 표시",
     "DynamicIslandMoveToTaskbar": "작업 표시줄로 이동",
     "DynamicIslandAllDisplays": "모든 디스플레이",

@@ -606,7 +606,7 @@ impl SettingsView {
                 &edit.value,
                 edit.selection.clone(),
                 true,
-                fonts::scaled_size(11.5),
+                fonts::scaled_role_size(opentaskbar_design::tokens::TypeRole::ControlNumeric),
                 t.text_primary,
                 t.accent_soft,
             ))

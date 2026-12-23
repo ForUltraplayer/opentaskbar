@@ -21,6 +21,75 @@ use gpui::{
     IntoElement, LayoutId, Pixels, SharedString, Window,
 };
 
+/// PlainUI registers the supplied element's global ID as its automation path.
+/// Pin that ID so retained UI Automation clients can act across redraws.
+pub(crate) struct IdentifiedAccessibleElement {
+    id: SharedString,
+    element: plainui::accessibility::AccessibleElement,
+}
+
+impl IdentifiedAccessibleElement {
+    pub(crate) fn new(
+        id: impl Into<SharedString>,
+        element: plainui::accessibility::AccessibleElement,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            element,
+        }
+    }
+}
+
+impl Element for IdentifiedAccessibleElement {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone().into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        self.element.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .prepaint(id, inspector, bounds, layout, window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut LayoutId,
+        prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+}
+
 thread_local! {
     static NAME_SCOPE: RefCell<Vec<SharedString>> = const { RefCell::new(Vec::new()) };
 }
@@ -212,26 +281,24 @@ impl Element for Labelled {
 /// Exposes a pointer-only element (a painted caption or clear button) as a
 /// named UI Automation button whose Invoke runs `invoke`.
 pub(crate) fn invoke_button(
+    id: &'static str,
     element: impl IntoElement,
     name: impl Into<SharedString>,
     invoke: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    use plainui::accessibility::{AccessibilityInfo, SemanticRole, wrap_accessible_with_actions};
+    use plainui::accessibility::{AccessibilityInfo, AccessibleElement, SemanticRole};
     use plainui::semantic_actions::{ActionError, SemanticAction};
     let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
     info.name = Some(name.into());
-    wrap_accessible_with_actions(
-        element.into_any_element(),
-        info,
-        None,
-        std::rc::Rc::new(move |action, _, window, cx| {
+    let accessible = AccessibleElement::new(element.into_any_element(), info, None)
+        .semantic_action(move |action, _, window, cx| {
             if action != SemanticAction::Invoke {
                 return Err(ActionError::Unsupported);
             }
             invoke(window, cx);
             Ok(())
-        }),
-    )
+        });
+    IdentifiedAccessibleElement::new(id, accessible).into_any_element()
 }
 
 impl crate::SettingsView {
@@ -278,9 +345,7 @@ impl crate::SettingsView {
         focus: FocusHandle,
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        use plainui::accessibility::{
-            AccessibilityInfo, SemanticRole, wrap_accessible_with_actions,
-        };
+        use plainui::accessibility::{AccessibilityInfo, AccessibleElement, SemanticRole};
         use plainui::semantic_actions::{ActionError, SemanticAction};
         let (text, _) = self.text_field_ref(field);
         let value: SharedString = if field.is_secret() {
@@ -293,11 +358,8 @@ impl crate::SettingsView {
         info.value_text = Some(value.clone());
         info.text_value = Some(value);
         let entity = cx.entity().downgrade();
-        wrap_accessible_with_actions(
-            element.into_any_element(),
-            info,
-            Some(focus),
-            std::rc::Rc::new(move |action, _, window, app| {
+        let element = AccessibleElement::new(element.into_any_element(), info, Some(focus))
+            .semantic_action(move |action, _, window, app| {
                 let SemanticAction::SetText(text) = action else {
                     return Err(ActionError::Unsupported);
                 };
@@ -307,8 +369,13 @@ impl crate::SettingsView {
                         this.apply_text_edit(field, 0..len, &text, window, cx);
                     })
                     .map_err(|_| ActionError::NotRegistered)
-            }),
-        )
+            });
+        if field == crate::ActiveTextField::Search {
+            IdentifiedAccessibleElement::new("settings-search-accessibility", element)
+                .into_any_element()
+        } else {
+            element.into_any_element()
+        }
     }
 }
 
@@ -476,6 +543,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn caption_buttons_keep_identity_when_search_opens(cx: &mut TestAppContext) {
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
+        let (_view, cx) = open(cx);
+        let nodes = tree(cx);
+        let minimize = named(&nodes, SemanticRole::Button, loc::t(loc::Key::Minimize));
+        let close = named(&nodes, SemanticRole::Button, loc::t(loc::Key::Close));
+        let search = named(
+            &nodes,
+            SemanticRole::TextInput,
+            loc::t(loc::Key::SettingsSearchPlaceholder),
+        );
+
+        dispatch(cx, &search, SemanticAction::SetText("scale".into()));
+        let nodes = tree(cx);
+        assert_eq!(by_path(&nodes, &minimize).info.name, minimize.info.name);
+        assert_eq!(by_path(&nodes, &close).info.name, close.info.name);
+        for button in [&minimize, &close] {
+            let result = cx.update(|window, app| {
+                dispatch_to_path(
+                    window,
+                    app,
+                    &button.path,
+                    SemanticAction::SetText("x".into()),
+                )
+            });
+            assert_eq!(
+                result,
+                Err(plainui::semantic_actions::ActionError::Unsupported)
+            );
+        }
+        crate::window_chrome::reset_window_change_signal();
+    }
+
+    #[gpui::test]
     fn semantic_actions_drive_settings_controls(cx: &mut TestAppContext) {
         let _window_guard = crate::window_chrome::settings_view_test_guard();
         let (view, cx) = open(cx);
@@ -528,8 +629,7 @@ mod tests {
         );
         dispatch(cx, &search, SemanticAction::Focus);
         assert!(cx.update(|window, app| view.read(app).search_focus.is_focused(window)));
-        // PlainUI paths carry a per-frame generated segment, so a re-rendered
-        // field may register under a new path; match by role and name.
+        // An automation client may retain the search field across focus changes.
         let search_name = loc::t(loc::Key::SettingsSearchPlaceholder);
         let focused = tree(cx)
             .into_iter()
@@ -539,12 +639,58 @@ mod tests {
                     && node.focused
             })
             .expect("the focused search field reports keyboard focus");
-        dispatch(cx, &focused, SemanticAction::SetText("scale".into()));
+        assert_eq!(focused.path, search.path, "search identity survives focus");
+        dispatch(cx, &search, SemanticAction::SetText("scale".into()));
         assert_eq!(
             cx.update(|_, app| view.read(app).search_text.clone()),
             "scale"
         );
 
+        crate::window_chrome::reset_window_change_signal();
+    }
+
+    #[gpui::test]
+    fn gallery_search_accepts_actions_after_layout_changes(cx: &mut TestAppContext) {
+        use opentaskbar_ui::settings_search::SettingsPage;
+
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
+        let (view, cx) = open(cx);
+        for (page, label) in [
+            (SettingsPage::Widgets, loc::t(loc::Key::WidgetGallerySearch)),
+            (
+                SettingsPage::Themes,
+                loc::t(loc::Key::SettingsSearchPlaceholder),
+            ),
+        ] {
+            cx.update(|_, app| {
+                view.update(app, |view, cx| {
+                    view.page = page;
+                    cx.notify();
+                });
+            });
+            redraw(cx);
+            let search = named(&tree(cx), SemanticRole::TextInput, label);
+            dispatch(cx, &search, SemanticAction::Focus);
+            let focused = tree(cx)
+                .into_iter()
+                .find(|node| node.info.role == SemanticRole::TextInput && node.focused)
+                .expect("focused gallery search");
+            // A gallery can move the field into the floating search layer.
+            redraw(cx);
+            let current = tree(cx)
+                .into_iter()
+                .find(|node| node.info.role == SemanticRole::TextInput && node.focused)
+                .expect("focused gallery search after redraw");
+            assert_eq!(
+                current.path, focused.path,
+                "identity is stable in the active layer"
+            );
+            dispatch(cx, &current, SemanticAction::SetText("scale".into()));
+            assert_eq!(
+                cx.update(|_, app| view.read(app).search_text.clone()),
+                "scale"
+            );
+        }
         crate::window_chrome::reset_window_change_signal();
     }
 }

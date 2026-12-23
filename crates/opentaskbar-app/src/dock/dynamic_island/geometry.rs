@@ -924,6 +924,7 @@ pub struct IslandClockLayout {
 /// Weather-specific sub-rects inside an expanded Dynamic Island detail card.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IslandWeatherLayout {
+    pub direction: opentaskbar_ui::direction::Direction,
     pub hero_icon: DipRect,
     pub hero_temp: DipRect,
     pub city_rect: DipRect,
@@ -936,6 +937,52 @@ pub struct IslandWeatherLayout {
     pub forecast_today_range: DipRect,
     pub forecast_sep_y: f32,
     pub forecast_rows: Vec<DipRect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WeatherForecastColumns {
+    pub day: DipRect,
+    pub icon: DipRect,
+    pub low: DipRect,
+    pub high: DipRect,
+    pub track: DipRect,
+}
+
+/// The numeric temperature scale runs left to right in either UI direction.
+pub(crate) fn weather_forecast_columns(
+    row: DipRect,
+    direction: opentaskbar_ui::direction::Direction,
+) -> WeatherForecastColumns {
+    let width = (row.2 - row.0).max(0.0);
+    let scale = (width / 146.0).min(1.0);
+    let day_r = row.0 + 38.0 * scale;
+    let icon_l = day_r + 2.0 * scale;
+    let icon_r = icon_l + 20.0 * scale;
+    let low_l = icon_r + 4.0 * scale;
+    let low_r = low_l + 28.0 * scale;
+    let high_l = (row.2 - 28.0 * scale).max(low_r + 24.0 * scale);
+    let track_l = low_r + 7.0 * scale;
+    let track_r = (high_l - 7.0 * scale).max(track_l + 12.0 * scale);
+    let span = |l, r| {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(direction, row.0, row.2, l, r);
+        (l, row.1, r, row.3)
+    };
+    // Keep low, track and high in numeric order even when the day and icon
+    // move to the opposite side of the row.
+    let (low, high) = if direction.is_rtl() {
+        (span(high_l, row.2), span(low_l, low_r))
+    } else {
+        (span(low_l, low_r), span(high_l, row.2))
+    };
+    let track = span(track_l, track_r);
+    let cy = (row.1 + row.3) * 0.5;
+    WeatherForecastColumns {
+        day: span(row.0, day_r),
+        icon: span(icon_l, icon_r),
+        low,
+        high,
+        track: (track.0, cy - 2.5, track.2, cy + 2.5),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1017,6 +1064,8 @@ pub fn island_key_cycle_index(
     if count == 0 {
         return None;
     }
+    // The focused item may have disappeared when the card or overlay changed.
+    let current = current.filter(|&index| index < count);
     Some(match (current, backwards) {
         (None, false) => 0,
         (None, true) => count - 1,
@@ -1031,7 +1080,8 @@ pub fn island_key_cycle_index(
     })
 }
 
-/// `[title / bold headline / subtitle | up to 4 stat rows]` above a row of buttons.
+/// A summary and up to four stat rows above the action bar. When space permits,
+/// rows span the panel beneath the summary; compact panels use two columns.
 pub fn island_detail_layout(
     width_dips: f32,
     header_h: f32,
@@ -1116,9 +1166,13 @@ pub fn island_detail_layout_with_bottom_inset(
         inner_b
     };
 
-    // Below 360 DIP, stack title/headline/subtitle above full-width stat rows so the right
-    // column never collapses on narrow / high-DPI monitors.
-    let single_column = width < 360.0 || inner_w < 260.0;
+    // Prefer full-width rows for translated labels and values when they fit above
+    // the action bar. Keep the two-column layout for dense cards.
+    let summary_height = 68.0;
+    let row_spacing = 6.0;
+    let single_column = width < 360.0
+        || inner_w < 260.0
+        || (rows > 0 && content_b - inner_t >= summary_height + row_spacing + rows as f32 * 20.0);
     let left_w = if rows > 0 && !single_column {
         (inner_w * 0.38).clamp(120.0, 220.0).min(inner_w)
     } else {
@@ -1632,6 +1686,7 @@ pub fn dev_heatmap_month_labels(first_day: i64, cols: usize) -> Vec<(usize, u32)
 }
 
 pub const GITHUB_COLUMNS_ROW_HEIGHT_DIPS: f32 = 22.0;
+const GITHUB_COLUMNS_MAX_ROW_HEIGHT_DIPS: f32 = 36.0;
 pub const GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS: f32 = 30.0;
 pub const GITHUB_COLUMNS_GAP_DIPS: f32 = 8.0;
 
@@ -1681,8 +1736,31 @@ pub fn island_github_columns_geometry(
     let inner_l = panel.0 + 14.0;
     let inner_r = (panel.2 - 14.0).max(inner_l + 40.0);
     let inner_t = panel.1 + 10.0;
-    let body_t = inner_t + 20.0 + 8.0;
-    let body_b = (footer_top - 10.0).max(body_t + 40.0);
+    let available_top = inner_t + 20.0 + 8.0;
+    let available_bottom = (footer_top - 10.0).max(available_top + 40.0);
+    let visible_rows = columns
+        .iter()
+        .take(3)
+        .map(|column| column.items.len())
+        .max()
+        .unwrap_or(0)
+        .clamp(2, crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
+    let available_height = available_bottom - available_top;
+    // The expanded card may already have spare space from its minimum height.
+    // Distribute only space beyond that baseline to maximized rows.
+    let expanded_available = (island_github_columns_height(columns, 0.0)
+        - panel.1
+        - 20.0
+        - GITHUB_COLUMNS_BUTTON_HEIGHT_DIPS)
+        .max(40.0);
+    let extra = (available_height - expanded_available).max(0.0);
+    let row_height = (GITHUB_COLUMNS_ROW_HEIGHT_DIPS + extra / visible_rows as f32)
+        .min(GITHUB_COLUMNS_MAX_ROW_HEIGHT_DIPS);
+    let box_height = (available_height - extra
+        + (row_height - GITHUB_COLUMNS_ROW_HEIGHT_DIPS) * visible_rows as f32)
+        .min(available_height);
+    let body_t = available_top + (available_height - box_height) * 0.5;
+    let body_b = body_t + box_height;
     let col_count = columns.len().clamp(1, 3);
     let mut col_boxes = crate::dock::dynamic_island::card_kit::split(
         (inner_l, body_t, inner_r, body_b),
@@ -1707,9 +1785,7 @@ pub fn island_github_columns_geometry(
             cl,
             rows_t,
             cr,
-            (rows_t + GITHUB_COLUMNS_ROW_HEIGHT_DIPS)
-                .min(rows_b)
-                .max(rows_t),
+            (rows_t + row_height).min(rows_b).max(rows_t),
         );
         let item_count = col
             .items
@@ -1717,8 +1793,8 @@ pub fn island_github_columns_geometry(
             .min(crate::widgets::telemetry::GITHUB_MAX_ITEMS_PER_COLUMN);
         let mut item_rects = Vec::with_capacity(item_count);
         for i in 0..item_count {
-            let rt = rows_t + i as f32 * GITHUB_COLUMNS_ROW_HEIGHT_DIPS;
-            let rb = (rt + GITHUB_COLUMNS_ROW_HEIGHT_DIPS).min(rows_b).max(rt);
+            let rt = rows_t + i as f32 * row_height;
+            let rb = (rt + row_height).min(rows_b).max(rt);
             item_rects.push((
                 box_rect.0 + 4.0,
                 rt,
@@ -2444,7 +2520,18 @@ pub fn island_clock_detail_layout_with_notes(
 
     let cal_l = (divider_x + 12.0).min(inner_r - 20.0);
     let cal_r = inner_r;
-    let cal_header = (cal_l, inner_t + 4.0, cal_r, (inner_t + 22.0).min(inner_b));
+    // Keep the calendar compact on a maximized host. The extra space is shared
+    // above and below the calendar, including its heading and weekday labels.
+    const MAX_CALENDAR_GRID_HEIGHT: f32 = 6.0 * 28.0;
+    let grid_top = inner_t + 42.0;
+    let calendar_inset = ((inner_b - 2.0 - grid_top - MAX_CALENDAR_GRID_HEIGHT).max(0.0)) * 0.5;
+    let calendar_top = inner_t + calendar_inset;
+    let cal_header = (
+        cal_l,
+        calendar_top + 4.0,
+        cal_r,
+        (calendar_top + 22.0).min(inner_b),
+    );
     let cal_weekdays = (
         cal_l,
         cal_header.3 + 2.0,
@@ -2455,7 +2542,7 @@ pub fn island_clock_detail_layout_with_notes(
         cal_l,
         cal_weekdays.3 + 3.0,
         cal_r,
-        (inner_b - 2.0).max(cal_weekdays.3 + 20.0),
+        (inner_b - 2.0 - calendar_inset).max(cal_weekdays.3 + 20.0),
     );
 
     let notes_drawer = drawer_note_count.map(|note_count| {
@@ -2544,21 +2631,42 @@ pub fn island_clock_detail_layout_with_notes(
     }
 }
 
+/// Maps between logical and visual calendar columns. The mapping is its own inverse.
+pub(crate) fn clock_calendar_column(column: u32, rtl: bool) -> u32 {
+    if rtl { 6 - column } else { column }
+}
+
+/// Bounds of an in-month calendar cell, using the same grid as painting and hit testing.
+pub(crate) fn clock_calendar_day_rect(
+    cal_grid: DipRect,
+    grid: crate::widgets::telemetry::CalendarGridInfo,
+    day: u32,
+    rtl: bool,
+) -> Option<DipRect> {
+    if !(1..=grid.days_in_month).contains(&day) {
+        return None;
+    }
+    let cell = grid.leading_blanks + day - 1;
+    let width = (cal_grid.2 - cal_grid.0) / 7.0;
+    let height = (cal_grid.3 - cal_grid.1) / grid.week_rows as f32;
+    let left = cal_grid.0 + clock_calendar_column(cell % 7, rtl) as f32 * width;
+    let top = cal_grid.1 + (cell / 7) as f32 * height;
+    Some((left, top, left + width, top + height))
+}
+
 /// Maps a DIP point inside `cal_grid` to the in-month day (`1..=days_in_month`),
 /// or `None` when the pointer is outside the grid or over an adjacent-month cell.
 #[must_use]
 pub fn hit_clock_calendar_day(
     cal_grid: DipRect,
-    year: i32,
-    month: u32,
-    first_day_of_week: u32,
+    grid: crate::widgets::telemetry::CalendarGridInfo,
+    rtl: bool,
     mx: f32,
     my: f32,
 ) -> Option<u32> {
     if !rect_contains(cal_grid, mx, my) {
         return None;
     }
-    let grid = crate::widgets::telemetry::CalendarGridInfo::new(year, month, first_day_of_week);
     let week_rows = grid.week_rows as i32;
     let grid_w = (cal_grid.2 - cal_grid.0).max(1.0);
     let grid_h = (cal_grid.3 - cal_grid.1).max(1.0);
@@ -2567,18 +2675,35 @@ pub fn hit_clock_calendar_day(
     if !(0..7).contains(&col) || !(0..week_rows).contains(&row) {
         return None;
     }
-    grid.day_at(row, col)
+    grid.day_at(row, clock_calendar_column(col as u32, rtl) as i32)
 }
 
 /// Dedicated expanded layout for the Dynamic Island Weather card:
-/// left column with hero icon + temperature, city, condition, compact metric pills,
-/// and refresh button; right column with 3-day thermal-bar forecast.
+/// inline-start column with weather details and refresh, and inline-end forecast.
 pub fn island_weather_detail_layout(
     width_dips: f32,
     header_h: f32,
     total_h: f32,
     bottom_inset: f32,
     forecast_count: usize,
+) -> IslandDetailLayout {
+    island_weather_detail_layout_for_direction(
+        width_dips,
+        header_h,
+        total_h,
+        bottom_inset,
+        forecast_count,
+        opentaskbar_ui::direction::direction(),
+    )
+}
+
+pub(crate) fn island_weather_detail_layout_for_direction(
+    width_dips: f32,
+    header_h: f32,
+    total_h: f32,
+    bottom_inset: f32,
+    forecast_count: usize,
+    direction: opentaskbar_ui::direction::Direction,
 ) -> IslandDetailLayout {
     let width = if width_dips.is_finite() {
         width_dips.max(80.0)
@@ -2663,28 +2788,39 @@ pub fn island_weather_detail_layout(
         }
     }
 
+    let mirror = |rect: DipRect| -> DipRect {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(direction, 0.0, width, rect.0, rect.2);
+        (l, rect.1, r, rect.3)
+    };
+    let hero_temp = mirror(hero_temp);
+    let cond_rect = mirror(cond_rect);
     IslandDetailLayout {
         panel,
         title: (0.0, 0.0, 0.0, 0.0),
         headline: hero_temp,
         subtitle: cond_rect,
         rows: Vec::new(),
-        buttons: vec![refresh_btn],
+        buttons: vec![mirror(refresh_btn)],
         media: None,
         clock: None,
         weather: Some(IslandWeatherLayout {
-            hero_icon,
+            direction,
+            hero_icon: mirror(hero_icon),
             hero_temp,
-            city_rect,
+            city_rect: mirror(city_rect),
             cond_rect,
-            pills_rect,
-            divider_x,
+            pills_rect: mirror(pills_rect),
+            divider_x: if direction.is_rtl() {
+                width - divider_x
+            } else {
+                divider_x
+            },
             divider_top,
             divider_bottom,
-            forecast_title,
-            forecast_today_range,
+            forecast_title: mirror(forecast_title),
+            forecast_today_range: mirror(forecast_today_range),
             forecast_sep_y,
-            forecast_rows,
+            forecast_rows: forecast_rows.into_iter().map(mirror).collect(),
         }),
         quote_viewport: None,
         notch_stats: None,
@@ -2896,6 +3032,39 @@ pub(crate) struct IslandSystemLayout {
     pub(crate) timeline_labels: Option<DipRect>,
 }
 
+/// Quick Settings actions retain their semantic order in both reading directions.
+pub(crate) fn quick_tile_buttons(
+    left: f32,
+    right: f32,
+    top: f32,
+    direction: opentaskbar_ui::direction::Direction,
+) -> [DipRect; 6] {
+    let mid = (left + right) * 0.5;
+    let half_gap = 4.0;
+    let more_width = 32.0;
+    let height = 40.0;
+    let split_bottom = top + height;
+    let second_top = split_bottom + 8.0;
+    let second_bottom = second_top + height;
+    [
+        (left, top, mid - half_gap - more_width, split_bottom),
+        (
+            mid - half_gap - more_width,
+            top,
+            mid - half_gap,
+            split_bottom,
+        ),
+        (mid + half_gap, top, right - more_width, split_bottom),
+        (right - more_width, top, right, split_bottom),
+        (left, second_top, mid - half_gap, second_bottom),
+        (mid + half_gap, second_top, right, second_bottom),
+    ]
+    .map(|(l, t, r, b)| {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(direction, left, right, l, r);
+        (l, t, r, b)
+    })
+}
+
 /// Position of `x` along a slider track as `0..=1`, with no thumb inset:
 /// system sliders fill edge-to-edge, unlike the media seek bar whose thumb
 /// travels inset by its radius (see `media_ext::island_slider_ratio_at`).
@@ -2943,21 +3112,30 @@ pub(crate) fn island_system_detail_layout(
     let mut buttons = Vec::new();
     let half_gap = 4.0;
     let mid = l + w * 0.5;
+    // Maximized cards can use extra room for readable rows without stretching
+    // controls indefinitely on tall monitors. Expanded geometry stays unchanged.
+    let extra_height = (total_h - header_h - card.expanded_height()).max(0.0);
     match card {
         SystemCard::Wireless { devices, .. } => {
-            for i in 0..devices.len().clamp(1, 4) {
-                let t = y + i as f32 * 30.0;
-                system.rows.push((l, t, r, t + 26.0));
+            let count = devices.len().clamp(1, 4);
+            let extra = (extra_height / count as f32).min(8.0);
+            for i in 0..count {
+                let t = y + i as f32 * (30.0 + extra);
+                system.rows.push((l, t, r, t + 26.0 + extra));
             }
         }
         SystemCard::Storage { drives, .. } => {
-            for i in 0..drives.len().clamp(1, 4) {
-                let t = y + i as f32 * 40.0;
-                system.rows.push((l, t, r, t + 32.0));
+            let count = drives.len().clamp(1, 4);
+            let extra = (extra_height / count as f32).min(8.0);
+            for i in 0..count {
+                let t = y + i as f32 * (40.0 + extra);
+                system.rows.push((l, t, r, t + 32.0 + extra));
             }
         }
         SystemCard::Stats(stats) => {
-            let tile_h = 104.0;
+            let tile_rows = stats.metrics.len().div_ceil(2).max(1);
+            let tile_extra = (extra_height / (tile_rows as f32 + 2.0)).min(16.0);
+            let tile_h = 104.0 + tile_extra;
             if stats.metrics.len() == 1 {
                 system.tiles.push((l, y, r, y + tile_h));
             } else {
@@ -2978,9 +3156,11 @@ pub(crate) fn island_system_detail_layout(
                 ProcessList::Ready(rows) => rows.len().max(1),
                 ProcessList::Status(_) => 1,
             };
+            let remaining = (extra_height - tile_extra * tile_rows as f32).max(0.0);
+            let row_extra = (remaining / rows as f32).min(6.0);
             for i in 0..rows {
-                let t = y + i as f32 * 26.0;
-                system.rows.push((l, t, r, t + 22.0));
+                let t = y + i as f32 * (26.0 + row_extra);
+                system.rows.push((l, t, r, t + 22.0 + row_extra));
             }
         }
         SystemCard::Net(_) => {
@@ -3007,23 +3187,9 @@ pub(crate) fn island_system_detail_layout(
             });
         }
         SystemCard::Quick(quick) => {
-            let tile_h = 40.0;
-            let more_w = 32.0;
-            for row in 0..2 {
-                let t = y + row as f32 * (tile_h + 8.0);
-                let b = t + tile_h;
-                if row == 0 {
-                    // Split tiles: toggle on the left, picker chevron on the right.
-                    buttons.push((l, t, mid - half_gap - more_w, b));
-                    buttons.push((mid - half_gap - more_w, t, mid - half_gap, b));
-                    buttons.push((mid + half_gap, t, r - more_w, b));
-                    buttons.push((r - more_w, t, r, b));
-                } else {
-                    buttons.push((l, t, mid - half_gap, b));
-                    buttons.push((mid + half_gap, t, r, b));
-                }
-            }
-            y += tile_h * 2.0 + 8.0 + 14.0;
+            let tiles = quick_tile_buttons(l, r, y, opentaskbar_ui::direction::direction());
+            y = tiles[5].3 + 14.0;
+            buttons.extend(tiles);
             let mut push_slider = |kind| {
                 system.sliders.push(IslandSliderLayout {
                     kind,
