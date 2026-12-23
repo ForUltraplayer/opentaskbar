@@ -1122,6 +1122,29 @@ fn system_detail_layout_places_stats_net_audio_and_quick_controls_in_panel() {
 }
 
 #[test]
+fn quick_settings_buttons_follow_reading_direction_in_action_order() {
+    use opentaskbar_ui::direction::Direction;
+
+    for (left, right) in [(12.0, 332.0), (24.0, 520.0)] {
+        let ltr = quick_tile_buttons(left, right, 48.0, Direction::Ltr);
+        let rtl = quick_tile_buttons(left, right, 48.0, Direction::Rtl);
+        for (normal, mirrored) in ltr.iter().zip(rtl.iter()) {
+            assert_eq!(mirrored.0, left + right - normal.2);
+            assert_eq!(mirrored.2, left + right - normal.0);
+            assert_eq!((mirrored.1, mirrored.3), (normal.1, normal.3));
+            assert!(mirrored.0 >= left && mirrored.2 <= right);
+            assert!(mirrored.0 < mirrored.2);
+        }
+        // Each picker stays adjacent to its own toggle after mirroring.
+        assert_eq!(rtl[0].0, rtl[1].2);
+        assert_eq!(rtl[2].0, rtl[3].2);
+        assert!(rtl[0].0 > rtl[2].2);
+        assert!(rtl[4].0 > rtl[5].2);
+        assert!(rtl[4].1 > rtl[0].3);
+    }
+}
+
+#[test]
 fn system_detail_layout_handles_non_finite_dimensions() {
     use crate::widgets::island_system::SystemCard;
 

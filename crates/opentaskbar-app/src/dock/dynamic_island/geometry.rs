@@ -3010,6 +3010,39 @@ pub(crate) struct IslandSystemLayout {
     pub(crate) timeline_labels: Option<DipRect>,
 }
 
+/// Quick Settings actions retain their semantic order in both reading directions.
+pub(crate) fn quick_tile_buttons(
+    left: f32,
+    right: f32,
+    top: f32,
+    direction: opentaskbar_ui::direction::Direction,
+) -> [DipRect; 6] {
+    let mid = (left + right) * 0.5;
+    let half_gap = 4.0;
+    let more_width = 32.0;
+    let height = 40.0;
+    let split_bottom = top + height;
+    let second_top = split_bottom + 8.0;
+    let second_bottom = second_top + height;
+    [
+        (left, top, mid - half_gap - more_width, split_bottom),
+        (
+            mid - half_gap - more_width,
+            top,
+            mid - half_gap,
+            split_bottom,
+        ),
+        (mid + half_gap, top, right - more_width, split_bottom),
+        (right - more_width, top, right, split_bottom),
+        (left, second_top, mid - half_gap, second_bottom),
+        (mid + half_gap, second_top, right, second_bottom),
+    ]
+    .map(|(l, t, r, b)| {
+        let (l, r) = opentaskbar_ui::direction::mirror_span(direction, left, right, l, r);
+        (l, t, r, b)
+    })
+}
+
 /// Position of `x` along a slider track as `0..=1`, with no thumb inset:
 /// system sliders fill edge-to-edge, unlike the media seek bar whose thumb
 /// travels inset by its radius (see `media_ext::island_slider_ratio_at`).
@@ -3132,23 +3165,13 @@ pub(crate) fn island_system_detail_layout(
             });
         }
         SystemCard::Quick(quick) => {
-            let tile_h = 40.0;
-            let more_w = 32.0;
-            for row in 0..2 {
-                let t = y + row as f32 * (tile_h + 8.0);
-                let b = t + tile_h;
-                if row == 0 {
-                    // Split tiles: toggle on the left, picker chevron on the right.
-                    buttons.push((l, t, mid - half_gap - more_w, b));
-                    buttons.push((mid - half_gap - more_w, t, mid - half_gap, b));
-                    buttons.push((mid + half_gap, t, r - more_w, b));
-                    buttons.push((r - more_w, t, r, b));
-                } else {
-                    buttons.push((l, t, mid - half_gap, b));
-                    buttons.push((mid + half_gap, t, r, b));
-                }
-            }
-            y += tile_h * 2.0 + 8.0 + 14.0;
+            buttons.extend(quick_tile_buttons(
+                l,
+                r,
+                y,
+                opentaskbar_ui::direction::direction(),
+            ));
+            y += 40.0 * 2.0 + 8.0 + 14.0;
             let mut push_slider = |kind| {
                 system.sliders.push(IslandSliderLayout {
                     kind,
