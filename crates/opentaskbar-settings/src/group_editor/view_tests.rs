@@ -283,6 +283,79 @@ fn keyboard_navigation_scrolls_catalog_rows_past_group_members(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn catalog_tiles_expose_selection_and_reject_disabled_actions(cx: &mut TestAppContext) {
+    use plainui::accessibility::{SemanticRole, accessibility_tree};
+    use plainui::semantic_actions::{ActionError, SemanticAction, dispatch_to_path};
+
+    let settings = settings_with_media();
+    let path = temp_settings("tile-accessibility", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+    cx.simulate_keystrokes("tab tab tab right");
+    cx.run_until_parked();
+    let nodes = cx.update(|window, _| accessibility_tree(window.window_handle().window_id()));
+    let tile = |name: &str| {
+        nodes
+            .iter()
+            .find(|node| {
+                node.info.role == SemanticRole::Checkbox && node.info.name.as_deref() == Some(name)
+            })
+            .unwrap_or_else(|| panic!("missing checkbox for {name}"))
+    };
+    let browser = tile("Browser");
+    assert!(
+        tile("Editor").focused,
+        "the keyboard-focused tile is announced"
+    );
+    assert!(!browser.focused);
+    assert_eq!(browser.info.checked, Some(false));
+    assert!(!browser.info.disabled);
+    let player = tile("Player");
+    assert!(player.info.disabled);
+    let result = cx
+        .update(|window, app| dispatch_to_path(window, app, &player.path, SemanticAction::Toggle));
+    assert_eq!(result, Err(ActionError::Disabled));
+    assert_eq!(selected_names(cx, &view), Vec::<String>::new());
+
+    cx.update(|window, app| dispatch_to_path(window, app, &browser.path, SemanticAction::Toggle))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(selected_names(cx, &view), vec!["Browser"]);
+    let nodes = cx.update(|window, _| accessibility_tree(window.window_handle().window_id()));
+    assert!(
+        nodes.iter().any(|node| {
+            node.info.role == SemanticRole::Checkbox
+                && node.info.name.as_deref() == Some("Browser")
+                && node.info.checked == Some(true)
+                && node.path == browser.path
+        }),
+        "original {:?}, current {:?}",
+        browser.path,
+        nodes
+            .iter()
+            .filter(|node| node.info.name.as_deref() == Some("Browser"))
+            .map(|node| &node.path)
+            .collect::<Vec<_>>()
+    );
+    cx.update(|window, app| dispatch_to_path(window, app, &browser.path, SemanticAction::Toggle))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(selected_names(cx, &view), Vec::<String>::new());
+
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.model.as_mut().unwrap().set_query("Terminal");
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let stale = cx
+        .update(|window, app| dispatch_to_path(window, app, &browser.path, SemanticAction::Toggle));
+    assert_eq!(stale, Err(ActionError::NotRegistered));
+    assert_eq!(selected_names(cx, &view), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
 fn short_dialog_scrolls_focused_sections_into_view(cx: &mut TestAppContext) {
     let settings = settings_with_media();
     let path = temp_settings("short-dialog", &settings);

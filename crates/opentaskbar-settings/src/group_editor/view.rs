@@ -33,6 +33,62 @@ use super::layout::{self, Palette};
 use super::model::{EditorModel, Entry, NavMove, SelectionSummary};
 use super::persist::{self, EditorCommit};
 
+/// Give PlainUI's accessible tile a stable identity when member rows are inserted.
+struct AccessibleEditorTile {
+    id: SharedString,
+    element: plainui::accessibility::AccessibleElement,
+}
+
+impl gpui::Element for AccessibleEditorTile {
+    type RequestLayoutState = gpui::LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        Some(self.id.clone().into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, gpui::LayoutId) {
+        self.element.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        layout: &mut gpui::LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .prepaint(id, inspector, bounds, layout, window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        layout: &mut gpui::LayoutId,
+        prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element
+            .paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+}
+
 actions!(
     app_group_editor,
     [FocusNextControl, FocusPreviousControl, DismissEditor]
@@ -587,12 +643,45 @@ impl EditorView {
     }
 
     fn toggle_visible(&mut self, visible_index: usize, cx: &mut Context<Self>) {
-        let Some(model) = self.model.as_mut() else {
+        let Some(key) = self
+            .model
+            .as_ref()
+            .and_then(|model| model.visible_entry(visible_index))
+            .map(|entry| entry.key.clone())
+        else {
             return;
         };
+        self.toggle_tile(&key, Some(visible_index), cx);
+    }
+
+    fn toggle_tile(
+        &mut self,
+        key: &str,
+        visible_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(model) = self.model.as_mut() else {
+            return false;
+        };
         let was_filtered = model.selected_only();
-        let focused = model.focus_index() == Some(visible_index);
-        if model.toggle_visible(visible_index).is_some() {
+        let focused = model
+            .focus_index()
+            .and_then(|index| model.visible_entry(index))
+            .is_some_and(|entry| entry.key == key);
+        let toggled = match visible_index {
+            Some(index)
+                if model
+                    .visible_entry(index)
+                    .is_some_and(|entry| entry.key == key) =>
+            {
+                model.toggle_visible(index)
+            }
+            None if model.selected_keys().iter().any(|selected| selected == key) => {
+                model.toggle_key(key)
+            }
+            _ => None,
+        };
+        if toggled.is_some() {
             if was_filtered && !model.selected_only() {
                 self.search_input.update(cx, |input, cx| {
                     if input.set_value("") {
@@ -605,7 +694,9 @@ impl EditorView {
                 self.scroll_focused_grid_item();
             }
             cx.notify();
+            return true;
         }
+        false
     }
 
     fn request_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1102,8 +1193,8 @@ impl EditorView {
         let selected = entry.selected;
         let key = entry.key.clone();
         let icon = self.icons.get(&key).cloned();
-        let tile_id = format!("{id_prefix}-{key}");
-        let group = SharedString::from(tile_id.clone());
+        let tile_id = SharedString::from(format!("{id_prefix}-{key}"));
+        let group = tile_id.clone();
         let icon_element = {
             let base = div()
                 .relative()
@@ -1129,7 +1220,7 @@ impl EditorView {
             (0x0000_0000, palette.hover, 0x0000_0000)
         };
         let mut tile = div()
-            .id(SharedString::from(tile_id))
+            .id(tile_id.clone())
             .when_some(visible_index, |tile, index| {
                 tile.debug_selector(move || format!("app-group-catalog-tile-{index}"))
             })
@@ -1182,17 +1273,7 @@ impl EditorView {
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgba(hover_bg)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(visible_index) = visible_index {
-                        this.toggle_visible(visible_index, cx);
-                    } else {
-                        let Some(model) = this.model.as_mut() else {
-                            return;
-                        };
-                        if model.toggle_key(&toggle_key).is_some() {
-                            this.error = None;
-                            cx.notify();
-                        }
-                    }
+                    this.toggle_tile(&toggle_key, visible_index, cx);
                 }));
             if let Some(visible_index) = visible_index {
                 tile = tile.on_mouse_down(
@@ -1244,7 +1325,43 @@ impl EditorView {
         if focused && ring {
             tile = tile.child(focus_ring(layout::TILE_RADIUS, palette.accent));
         }
-        tile.into_any_element()
+        use plainui::accessibility::{AccessibilityInfo, AccessibleElement, SemanticRole};
+        use plainui::semantic_actions::{ActionError, SemanticAction};
+
+        let mut info = AccessibilityInfo::for_role(SemanticRole::Checkbox);
+        info.name = Some(entry.display_name.into());
+        info.checked = Some(selected);
+        info.disabled = !selectable;
+        info.description = entry
+            .owner_group_name
+            .as_ref()
+            .map(|owner| loc::t(loc::Key::AppGroupEditorInOtherGroup.arg(owner)).into());
+        let entity = cx.entity().downgrade();
+        AccessibleEditorTile {
+            id: tile_id,
+            element: AccessibleElement::new(
+                tile.into_any_element(),
+                info,
+                focused.then(|| self.handles.grid.clone()),
+            )
+            .semantic_action(move |action, _, _, app| {
+                if !selectable {
+                    return Err(ActionError::Disabled);
+                }
+                if !matches!(action, SemanticAction::Toggle | SemanticAction::Invoke) {
+                    return Err(ActionError::Unsupported);
+                }
+                let toggled = entity
+                    .update(app, |this, cx| this.toggle_tile(&key, visible_index, cx))
+                    .map_err(|_| ActionError::NotRegistered)?;
+                if toggled {
+                    Ok(())
+                } else {
+                    Err(ActionError::NotRegistered)
+                }
+            }),
+        }
+        .into_any_element()
     }
 
     fn render_grid(
@@ -1411,7 +1528,8 @@ impl EditorView {
     ) -> Vec<AnyElement> {
         entries
             .chunks(columns)
-            .map(|row| {
+            .enumerate()
+            .map(|(row_index, row)| {
                 let tiles = (0..columns).map(|column| {
                     row.get(column).map_or_else(
                         || div().flex_1().min_w_0().into_any_element(),
@@ -1431,6 +1549,7 @@ impl EditorView {
                 });
                 let rtl = opentaskbar_core::i18n::direction().is_rtl();
                 div()
+                    .id(SharedString::from(format!("{id_prefix}-row-{row_index}")))
                     .flex()
                     .when(rtl, gpui::Styled::flex_row_reverse)
                     .flex_none()
@@ -1895,7 +2014,7 @@ impl EditorView {
             .child(div().flex_none().child(header))
             .child(div().flex_none().child(identity))
             .child(div().flex_none().child(tools))
-            .child(div().flex_none().child(grid))
+            .child(div().id("dialog-grid-section").flex_none().child(grid))
             .child(
                 div()
                     .flex_none()
