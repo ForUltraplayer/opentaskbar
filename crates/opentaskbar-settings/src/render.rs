@@ -237,6 +237,7 @@ fn settings_caption_buttons(
         .items_center()
         .h_full()
         .child(crate::a11y::invoke_button(
+            "settings-caption-minimize-a11y",
             div()
                 .id("cap-min")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
@@ -252,6 +253,7 @@ fn settings_caption_buttons(
             |window, _| window.minimize_window(),
         ))
         .child(crate::a11y::invoke_button(
+            "settings-caption-close-a11y",
             div()
                 .id("cap-close")
                 .w(px(TITLEBAR_CAPTION_BUTTON_WIDTH))
@@ -1522,6 +1524,7 @@ impl SettingsView {
         if !self.search_text.is_empty() {
             let entity = cx.entity().downgrade();
             search_inner = search_inner.child(crate::a11y::invoke_button(
+                "settings-search-clear-a11y",
                 div()
                     .id("settings-search-clear")
                     .flex_shrink_0()

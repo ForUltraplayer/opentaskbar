@@ -281,26 +281,24 @@ impl Element for Labelled {
 /// Exposes a pointer-only element (a painted caption or clear button) as a
 /// named UI Automation button whose Invoke runs `invoke`.
 pub(crate) fn invoke_button(
+    id: &'static str,
     element: impl IntoElement,
     name: impl Into<SharedString>,
     invoke: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    use plainui::accessibility::{AccessibilityInfo, SemanticRole, wrap_accessible_with_actions};
+    use plainui::accessibility::{AccessibilityInfo, AccessibleElement, SemanticRole};
     use plainui::semantic_actions::{ActionError, SemanticAction};
     let mut info = AccessibilityInfo::for_role(SemanticRole::Button);
     info.name = Some(name.into());
-    wrap_accessible_with_actions(
-        element.into_any_element(),
-        info,
-        None,
-        std::rc::Rc::new(move |action, _, window, cx| {
+    let accessible = AccessibleElement::new(element.into_any_element(), info, None)
+        .semantic_action(move |action, _, window, cx| {
             if action != SemanticAction::Invoke {
                 return Err(ActionError::Unsupported);
             }
             invoke(window, cx);
             Ok(())
-        }),
-    )
+        });
+    IdentifiedAccessibleElement::new(id, accessible).into_any_element()
 }
 
 impl crate::SettingsView {
@@ -541,6 +539,40 @@ mod tests {
             )
         );
 
+        crate::window_chrome::reset_window_change_signal();
+    }
+
+    #[gpui::test]
+    fn caption_buttons_keep_identity_when_search_opens(cx: &mut TestAppContext) {
+        let _window_guard = crate::window_chrome::settings_view_test_guard();
+        let (_view, cx) = open(cx);
+        let nodes = tree(cx);
+        let minimize = named(&nodes, SemanticRole::Button, loc::t(loc::Key::Minimize));
+        let close = named(&nodes, SemanticRole::Button, loc::t(loc::Key::Close));
+        let search = named(
+            &nodes,
+            SemanticRole::TextInput,
+            loc::t(loc::Key::SettingsSearchPlaceholder),
+        );
+
+        dispatch(cx, &search, SemanticAction::SetText("scale".into()));
+        let nodes = tree(cx);
+        assert_eq!(by_path(&nodes, &minimize).info.name, minimize.info.name);
+        assert_eq!(by_path(&nodes, &close).info.name, close.info.name);
+        for button in [&minimize, &close] {
+            let result = cx.update(|window, app| {
+                dispatch_to_path(
+                    window,
+                    app,
+                    &button.path,
+                    SemanticAction::SetText("x".into()),
+                )
+            });
+            assert_eq!(
+                result,
+                Err(plainui::semantic_actions::ActionError::Unsupported)
+            );
+        }
         crate::window_chrome::reset_window_change_signal();
     }
 
