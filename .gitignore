@@ -1,22 +1,3 @@
-*.user
-*.suo
-*.log
-# Unified build and package output root
-/artifacts/
-# Existing workspaces may still contain pre-consolidation outputs.
-/target/
-/release/
-
-# Other local and temporary data
-dist/
-release-ui-review/
-tmp/
-/.reports/
-.local/
-.notes/
-.research/
-**/*.rs.bk
-*.pdb
-
-# Maintainer-only documents (kept locally under .local/private/, never committed)
-.local/private/
+# Ignore audit temporary files and reports
+*.reports/**
+TODO.md
