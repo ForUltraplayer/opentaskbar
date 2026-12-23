@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Entity, KeyBinding, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, KeyBinding, TestAppContext, VisualTestContext, px, size};
 use opentaskbar_core::settings::{self, AppGroupEditorArgs, DockAppGroup, DockSettings};
 use opentaskbar_platform::installed_apps::{AppIdentityKeys, InstalledApp};
 
@@ -194,6 +194,42 @@ fn narrow_grid_keyboard_navigation_follows_the_rendered_columns(cx: &mut TestApp
     assert_eq!(focused_visible(cx, &view).as_deref(), Some("Browser"));
     cx.simulate_keystrokes("down");
     assert_eq!(focused_visible(cx, &view).as_deref(), Some("Player"));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn short_dialog_scrolls_focused_sections_into_view(cx: &mut TestAppContext) {
+    let settings = settings_with_media();
+    let path = temp_settings("short-dialog", &settings);
+    let (view, cx) = open(cx, config(path.clone(), None, true), &settings, true);
+    cx.simulate_resize(size(px(400.0), px(340.0)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab tab tab tab");
+    cx.run_until_parked();
+    let (cancel_focused, footer_offset) = cx.update(|window, app| {
+        let view = view.read(app);
+        (
+            view.handles.cancel.is_focused(window),
+            f32::from(view.dialog_scroll.offset().y),
+        )
+    });
+    assert!(cancel_focused);
+    assert!(footer_offset < 0.0, "footer must scroll into view");
+
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab");
+    cx.run_until_parked();
+    let (name_focused, name_offset) = cx.update(|window, app| {
+        let view = view.read(app);
+        (
+            view.name_input.focus_handle(app).is_focused(window),
+            f32::from(view.dialog_scroll.offset().y),
+        )
+    });
+    assert!(name_focused);
+    assert!(
+        name_offset > footer_offset,
+        "name must scroll back into view"
+    );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

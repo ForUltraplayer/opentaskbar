@@ -253,6 +253,20 @@ enum Control {
     ConfirmDelete,
 }
 
+impl Control {
+    /// Direct child of the dialog scroll area containing this control.
+    fn dialog_section(self) -> Option<usize> {
+        match self {
+            Self::Close => Some(0),
+            Self::Name => Some(1),
+            Self::Search | Self::Sort => Some(2),
+            Self::Grid => Some(3),
+            Self::Delete | Self::Cancel | Self::Primary => Some(4),
+            Self::ConfirmKeep | Self::ConfirmDelete => None,
+        }
+    }
+}
+
 struct Handles {
     close: FocusHandle,
     sort: FocusHandle,
@@ -274,6 +288,7 @@ pub(crate) struct EditorView {
     input_direction: plainui::text::text_engine::ParagraphDirection,
     handles: Handles,
     grid_scroll: ScrollHandle,
+    dialog_scroll: ScrollHandle,
     columns: usize,
     error: Option<SharedString>,
     confirming_delete: bool,
@@ -351,6 +366,7 @@ impl EditorView {
                 confirm_delete: cx.focus_handle(),
             },
             grid_scroll: ScrollHandle::new(),
+            dialog_scroll: ScrollHandle::new(),
             columns: 5,
             error: None,
             confirming_delete: false,
@@ -505,6 +521,7 @@ impl EditorView {
 
     fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.name_input.focus_handle(cx);
+        self.dialog_scroll.scroll_to_item(1);
         handle.focus(window, cx);
     }
 
@@ -726,6 +743,9 @@ impl EditorView {
             && model.focus_index().is_none()
         {
             model.focus_visible(0);
+        }
+        if let Some(section) = control.dialog_section() {
+            self.dialog_scroll.scroll_to_item(section);
         }
         self.handle_for(control, cx).focus(window, cx);
         cx.notify();
@@ -1838,6 +1858,27 @@ impl EditorView {
                 .text_color(rgba(palette.error))
                 .child(error)
         });
+        // On short work areas or at large text scales, the minimum grid and
+        // dialog chrome can exceed the viewport. Keep every section reachable.
+        let dialog_content = div()
+            .id("dialog-scroll")
+            .flex()
+            .flex_col()
+            .max_h(px(max_height))
+            .overflow_y_scroll()
+            .track_scroll(&self.dialog_scroll)
+            .child(div().flex_none().child(header))
+            .child(div().flex_none().child(identity))
+            .child(div().flex_none().child(tools))
+            .child(div().flex_none().child(grid))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .children(error)
+                    .child(footer),
+            );
         let dialog = div()
             .id("dialog")
             .debug_selector(|| "app-group-dialog".to_owned())
@@ -1869,12 +1910,28 @@ impl EditorView {
             .overflow_hidden()
             // Clicks inside the dialog never reach the cancelling scrim.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(identity)
-            .child(tools)
-            .child(grid)
-            .children(error)
-            .child(footer)
+            .child(dialog_content)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .when(!opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                        d.right(px(1.0))
+                    })
+                    .when(opentaskbar_ui::direction::direction().is_rtl(), |d| {
+                        d.left(px(1.0))
+                    })
+                    .child(
+                        plainui::components::Scrollbar::vertical(
+                            SharedString::from("dialog-scrollbar"),
+                            self.dialog_scroll.clone(),
+                        )
+                        .visibility(plainui::components::ScrollbarVisibility::Auto)
+                        .thickness(px(6.0))
+                        .thumb_color(hsla(palette.scrollbar)),
+                    ),
+            )
             .children(confirm);
         let dialog: AnyElement = if self.config.reduced_motion {
             dialog.into_any_element()

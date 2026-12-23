@@ -561,6 +561,9 @@ at the selected text scale. Tile height reserves two name lines and one group
 label using the shared typography roles. Keyboard navigation and page movement
 use the same column count and scaled row height. The repository policy checks
 Group Editor text sizes for direct numeric values.
+When the dialog chrome and minimum grid exceed the available height, the
+dialog content scrolls. Tab navigation brings the focused section into view,
+while the delete confirmation remains over the visible dialog.
 
 The Direct2D comparison test uses the production detail painter. Run
 `cargo test --locked -p opentaskbar-app export_island_detail_candidates --quiet -- --ignored`
