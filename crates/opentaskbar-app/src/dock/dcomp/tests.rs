@@ -956,10 +956,11 @@ fn pill_repaint_reuses_surfaces_until_geometry_changes() {
     );
 }
 
-/// Theme frames repaint existing surfaces: the same pixel size must reuse the
-/// GPU surface, and only a real size change allocates a new one.
+/// Theme frames and transitions repaint existing surfaces: a size change
+/// inside the same capacity step must reuse the GPU surface, and only a real
+/// step change allocates a new one.
 #[test]
-fn owned_surface_repaint_reuses_the_surface_until_the_size_changes() {
+fn owned_surface_repaint_reuses_the_surface_until_the_capacity_changes() {
     let engine = DcompEngine::for_previews().expect("DcompEngine::for_previews");
     let mut slot = None;
     assert!(
@@ -977,13 +978,32 @@ fn owned_surface_repaint_reuses_the_surface_until_the_size_changes() {
         "the repaint reuses the same GPU surface"
     );
     assert!(
-        OwnedSurface::draw_into(&mut slot, &engine, 12, 8, |_dc| Ok(())).expect("resize"),
-        "a size change allocates once"
+        !OwnedSurface::draw_into(&mut slot, &engine, 12, 8, |_dc| Ok(())).expect("grow in step"),
+        "a size change inside the capacity step must reuse the surface"
     );
-    assert_ne!(
+    assert_eq!(
         slot.as_ref().expect("surface").surface().as_raw(),
         first,
-        "the resized surface is a new GPU surface"
+        "the grown draw reuses the same GPU surface"
+    );
+    assert!(
+        OwnedSurface::draw_into(&mut slot, &engine, 64, 8, |_dc| Ok(())).expect("step change"),
+        "crossing the capacity step allocates once"
+    );
+    let grown = slot.as_ref().expect("surface").surface().as_raw();
+    assert_ne!(grown, first, "the capacity change is a new GPU surface");
+    assert!(
+        !OwnedSurface::draw_into(&mut slot, &engine, 40, 8, |_dc| Ok(())).expect("shrink"),
+        "a surface within the retention bound serves a smaller draw"
+    );
+    assert_eq!(
+        slot.as_ref().expect("surface").surface().as_raw(),
+        grown,
+        "the shrunken draw reuses the same GPU surface"
+    );
+    assert!(
+        OwnedSurface::draw_into(&mut slot, &engine, 8, 8, |_dc| Ok(())).expect("far shrink"),
+        "a surface beyond the retention bound is released"
     );
 }
 

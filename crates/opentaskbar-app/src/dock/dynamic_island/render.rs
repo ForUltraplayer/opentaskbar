@@ -195,6 +195,7 @@ impl DynamicIslandWindow {
             overlay_deadline: None,
             paused_overlay_ms: None,
             chrome_node,
+            chrome_surface: None,
             media_ambient,
             atmosphere_node,
             atmosphere_clip,
@@ -249,6 +250,7 @@ impl DynamicIslandWindow {
             hide_last_tick: None,
             island: IslandState::new(widget_ids.clone()),
             details_node,
+            detail_surface: None,
             details_visible: false,
             detail_page_id: None,
             detail_spec: None,
@@ -493,10 +495,12 @@ impl DynamicIslandWindow {
         }
         if !self.chrome_key.is_empty() && self.chrome_node.try_set_content(None).is_ok() {
             self.chrome_key.clear();
+            self.chrome_surface = None;
             dirty = true;
         }
         if !self.detail_key.is_empty() && self.details_node.try_set_content(None).is_ok() {
             self.detail_key.clear();
+            self.detail_surface = None;
             dirty = true;
         }
         if let Some(ambient) = self.media_ambient.as_deref_mut()
@@ -1793,13 +1797,21 @@ impl DynamicIslandWindow {
             lyric_pill,
             bare: presentation == Presentation::Overlay,
         };
-        let rendered = match self.dcomp.create_island_chrome_surface(&render) {
-            Ok(surf) => {
-                if self.chrome_node.try_set_content(Some(&surf)).is_err() {
-                    false
-                } else {
-                    std::mem::swap(&mut self.chrome_key, &mut key);
-                    true
+        let rendered = match self
+            .dcomp
+            .create_island_chrome_surface_into(&mut self.chrome_surface, &render)
+        {
+            Ok(_) => {
+                let surface = self
+                    .chrome_surface
+                    .as_ref()
+                    .map(crate::dock::dcomp::OwnedSurface::surface);
+                match surface {
+                    Some(surface) if self.chrome_node.try_set_content(Some(surface)).is_ok() => {
+                        std::mem::swap(&mut self.chrome_key, &mut key);
+                        true
+                    }
+                    _ => false,
                 }
             }
             Err(_) => false,
@@ -2199,9 +2211,20 @@ impl DynamicIslandWindow {
                     self.hovered_action,
                     self.pressed_action,
                 );
-                match self.dcomp.create_island_detail_surface(&render) {
-                    Ok(surf) => {
-                        if self.details_node.try_set_content(Some(&surf)).is_err() {
+                match self
+                    .dcomp
+                    .create_island_detail_surface_into(&mut self.detail_surface, &render)
+                {
+                    Ok(_) => {
+                        let surface = self
+                            .detail_surface
+                            .as_ref()
+                            .map(crate::dock::dcomp::OwnedSurface::surface);
+                        let Some(surface) = surface else {
+                            self.render_scratch.detail_key = key;
+                            return false;
+                        };
+                        if self.details_node.try_set_content(Some(surface)).is_err() {
                             self.render_scratch.detail_key = key;
                             return false;
                         }

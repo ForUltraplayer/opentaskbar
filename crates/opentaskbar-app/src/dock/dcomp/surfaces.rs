@@ -1158,12 +1158,16 @@ impl DcompEngine {
     /// Draws the Dynamic Island capsule (Notch: top-flush with rounded bottom corners,
     /// Floating: fully rounded pill), border, symmetric `‹`/`›` navigation, clickable page
     /// dots, the compact expand chevron and the Strip layout hairline dividers.
-    pub fn create_island_chrome_surface(
+    /// Draws the capsule into a long-lived slot, reusing its texture while the
+    /// size stays inside the same capacity step. Returns whether a new surface
+    /// was allocated (the caller must then set it as the visual's content).
+    pub(crate) fn create_island_chrome_surface_into(
         &self,
+        slot: &mut Option<OwnedSurface>,
         r: &IslandChromeRender<'_>,
-    ) -> Result<IDCompositionSurface> {
+    ) -> Result<bool> {
         self.with_island_chrome_paint(r, |width, height, paint| {
-            self.draw_surface(width, height, |dc, _, _| paint(dc))
+            OwnedSurface::draw_into_context(slot, self, width, height, |dc| paint(dc))
         })
     }
 
@@ -1708,12 +1712,15 @@ impl DcompEngine {
     /// up to four stat rows with rounded progress bars and up to three quick actions plus
     /// an "open full flyout" button. Geometry comes from `IslandDetailLayout` so the
     /// island's hit testing always matches what is drawn.
-    pub fn create_island_detail_surface(
+    /// Draws the expanded detail card into a long-lived slot, reusing its
+    /// texture while the size stays inside the same capacity step.
+    pub(crate) fn create_island_detail_surface_into(
         &self,
+        slot: &mut Option<OwnedSurface>,
         r: &IslandDetailRender<'_>,
-    ) -> Result<IDCompositionSurface> {
+    ) -> Result<bool> {
         self.with_island_detail_paint(r, |width, height, paint| {
-            self.draw_surface(width, height, |dc, _, _| paint(dc))
+            OwnedSurface::draw_into_context(slot, self, width, height, |dc| paint(dc))
         })
     }
 
@@ -5041,12 +5048,41 @@ impl DcompEngine {
     }
 }
 
+/// Rounds a drawn surface size up to the next capacity step.
+///
+/// A transition (Dynamic Island expand/maximize, theme morph) changes a
+/// surface's pixel size on almost every frame. Allocating one GPU texture per
+/// frame churns DirectComposition surfaces for no visual gain. Capacity grows
+/// in 25 % steps aligned to 8 px, so the retained texture is at most about
+/// 1.25x the drawn size per dimension while a whole transition allocates only
+/// once per crossed step.
+fn surface_capacity(value: u32) -> u32 {
+    let value = value.max(1);
+    (value + value / 4).max(8).next_multiple_of(8)
+}
+
+/// Whether a retained texture of `capacity` may serve a draw of `requested`
+/// pixels. It must cover the draw, and it is released once it is more than
+/// twice the drawn size (plus alignment slack) so shrinking transitions reuse
+/// one texture instead of stepping down through every capacity bucket. The
+/// retention is therefore bounded at 2x per dimension.
+fn surface_serves(capacity: u32, requested: u32) -> bool {
+    let requested = requested.max(1);
+    requested <= capacity && capacity <= requested.saturating_mul(2).saturating_add(16)
+}
+
 /// A DirectComposition surface owned by a long-lived dock visual.
 ///
 /// Keeps the pixel size it was created with so a theme repaint can redraw the
 /// same texture in place instead of allocating a new GPU surface. Recreation
 /// only happens when the size really changed (DPI, pill height, geometry), or
 /// when the caller replaces the surface explicitly.
+///
+/// Surfaces created through [`draw_into`](Self::draw_into) store a capacity
+/// rounded up by [`surface_capacity`] instead of the exact drawn size; the
+/// pixels outside the drawn area stay transparent. Slots created with
+/// [`new`](Self::new) keep the exact size that [`update`](Self::update)
+/// depends on.
 #[derive(Clone)]
 pub(crate) struct OwnedSurface {
     surface: IDCompositionSurface,
@@ -5067,9 +5103,10 @@ impl OwnedSurface {
         &self.surface
     }
 
-    /// Repaints `slot` in place when the existing surface matches `(width, height)`,
-    /// otherwise allocates a new `IDCompositionSurface`. Returns `Ok(true)` when a
-    /// new surface was created and the owning `VisualNode` must call `set_content`.
+    /// Repaints `slot` in place when the existing surface is still the right
+    /// capacity for `(width, height)`, otherwise allocates a new
+    /// `IDCompositionSurface`. Returns `Ok(true)` when a new surface was created
+    /// and the owning `VisualNode` must call `set_content`.
     pub(crate) fn draw_into<F>(
         slot: &mut Option<Self>,
         engine: &DcompEngine,
@@ -5080,12 +5117,30 @@ impl OwnedSurface {
     where
         F: FnOnce(&windows::Win32::Graphics::Direct2D::ID2D1RenderTarget) -> Result<()>,
     {
+        Self::draw_into_context(slot, engine, width, height, |dc| draw(dc))
+    }
+
+    /// [`draw_into`](Self::draw_into) for painters that need the device context.
+    pub(crate) fn draw_into_context<F>(
+        slot: &mut Option<Self>,
+        engine: &DcompEngine,
+        width: u32,
+        height: u32,
+        draw: F,
+    ) -> Result<bool>
+    where
+        F: FnOnce(&windows::Win32::Graphics::Direct2D::ID2D1DeviceContext) -> Result<()>,
+    {
         let (w, h) = (width.max(1), height.max(1));
         if let Some(existing) = slot.as_ref()
-            && (w, h) == (existing.width, existing.height)
+            && surface_serves(existing.width, w)
+            && surface_serves(existing.height, h)
         {
             match engine.repaint_surface(&existing.surface, w, h, |dc, _, _| draw(dc)) {
-                Ok(()) => return Ok(false),
+                Ok(()) => {
+                    record(Counter::SurfaceReused);
+                    return Ok(false);
+                }
                 Err(error) => {
                     // Drop the dead surface so the next retry allocates a fresh one
                     // instead of looping on an invalidated swap backing.
@@ -5094,8 +5149,9 @@ impl OwnedSurface {
                 }
             }
         }
-        let surface = engine.draw_surface(w, h, |dc, _, _| draw(dc))?;
-        *slot = Some(Self::new(surface, w, h));
+        let (cw, ch) = (surface_capacity(w), surface_capacity(h));
+        let surface = engine.draw_surface(cw, ch, |dc, _, _| draw(dc))?;
+        *slot = Some(Self::new(surface, cw, ch));
         Ok(true)
     }
 

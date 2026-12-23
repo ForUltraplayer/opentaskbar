@@ -457,6 +457,8 @@ pub struct DynamicIslandWindow {
     pub(crate) overlay_deadline: Option<Instant>,
     pub(crate) paused_overlay_ms: Option<u32>,
     pub(crate) chrome_node: VisualNode,
+    /// Long-lived texture behind `chrome_node`, reused across resize frames.
+    pub(crate) chrome_surface: Option<crate::dock::dcomp::OwnedSurface>,
     /// GPU-composited organic mesh gradient behind Media, Weather, and Clock pages.
     pub(crate) media_ambient: Option<Box<crate::dock::state::MediaAmbientVisuals>>,
     /// Atmospheric particle/celestial Direct2D visual behind Weather and Clock pages.
@@ -543,6 +545,8 @@ pub struct DynamicIslandWindow {
     /// paging follow one policy.
     pub(crate) island: IslandState,
     pub(crate) details_node: VisualNode,
+    /// Long-lived texture behind `details_node`, reused across resize frames.
+    pub(crate) detail_surface: Option<crate::dock::dcomp::OwnedSurface>,
     /// `VisualNode::hide()` only parks the node with a zero transform; an
     /// expand/collapse morph must not re-apply a live transform to a parked
     /// node or its stale expanded surface reappears over the collapsed chip.
