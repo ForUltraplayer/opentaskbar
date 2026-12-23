@@ -263,12 +263,14 @@ Surface order, from back to front:
 3. `surface` - cards and dialogs.
 4. `surface_muted` - inputs, preview stages, inset wells.
 5. `surface_hover` - hover fill on interactive surfaces.
-6. `popover_bg` - floating menus and dropdowns; the only surfaces that also use a
-   shadow.
+6. `popover_bg` - floating menus and dropdowns.
 
-Elevation is expressed by surface tint and order first, shadow second. `shadow_lg`
-is reserved for genuinely floating elements (the save pill); ordinary cards have a
-1 DIP border and no shadow.
+Elevation is expressed by surface tint and order first, shadow second. Ordinary
+cards use a 1 DIP border. Floating Settings surfaces may use GPUI's `shadow_lg`.
+The Group Editor preview and dialog, and the theme brush popover, use the logical
+geometry in `ElevationTokens` through the shared GPUI shadow adapter. Their colours
+come from the active surface palette. Native glass retains its compositor-specific
+shadow geometry.
 
 ### Modal layers
 

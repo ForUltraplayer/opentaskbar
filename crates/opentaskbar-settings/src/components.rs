@@ -20,7 +20,19 @@ use gpui::{
 
 use opentaskbar_core::i18n as loc;
 
+use opentaskbar_design::tokens::ShadowLayer;
 use opentaskbar_design::{self, fonts, gpui_rgba};
+
+/// Translate shared logical shadow geometry into GPUI's surface representation.
+pub(crate) fn shadow_layer(color: gpui::Hsla, layer: ShadowLayer) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color,
+        offset: gpui::point(px(0.0), px(layer.offset_y)),
+        blur_radius: px(layer.blur),
+        spread_radius: px(0.0),
+        inset: false,
+    }
+}
 
 const POPOVER_RADIUS: f32 = 10.0;
 pub(crate) const CONTROL_RADIUS: f32 = 8.0;

@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn elevation_layers_preserve_the_settings_surface_geometry() {
+    let geometry = |layer: ShadowLayer| (layer.offset_y, layer.blur);
+    assert_eq!(geometry(ElevationTokens::PREVIEW), (2.0, 4.0));
+    assert_eq!(geometry(ElevationTokens::POPOVER), (10.0, 28.0));
+    assert_eq!(geometry(ElevationTokens::DIALOG_CONTACT), (3.0, 12.0));
+    assert_eq!(geometry(ElevationTokens::DIALOG_LIFT), (26.0, 80.0));
+}
+
+#[test]
 fn parses_argb_and_rrggbb_hex() {
     assert_eq!(
         Rgba::from_hex("#FF112233"),

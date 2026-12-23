@@ -13,17 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, BoxShadow, Context, Div, Entity,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent,
-    MouseButton, ParentElement, Render, RenderImage, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, actions, div, img, point, prelude::FluentBuilder, px,
-    rgba,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, actions, div, img, point, prelude::FluentBuilder, px, rgba,
 };
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{self, AppGroupEditorArgs, AppTheme, DockSettings};
 use opentaskbar_design::fonts;
-use opentaskbar_design::tokens::TypeRole;
+use opentaskbar_design::tokens::{ElevationTokens, TypeRole};
 use plainui::components::text_input::TextInputState;
 use plainui::components::{Button, ButtonVariant};
 use plainui::style::Style;
@@ -915,13 +914,10 @@ impl EditorView {
                 gpui::linear_color_stop(hsla(palette.tile_top), 0.0),
                 gpui::linear_color_stop(hsla(palette.tile_bottom), 1.0),
             ))
-            .shadow(vec![BoxShadow {
-                color: hsla(palette.shadow_near),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(4.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(vec![crate::components::shadow_layer(
+                hsla(palette.shadow_near),
+                ElevationTokens::PREVIEW,
+            )])
             .tooltip(tooltip(
                 loc::t(loc::Key::AppGroupEditorPreviewLabel),
                 palette,
@@ -1892,20 +1888,14 @@ impl EditorView {
             .border_color(rgba(palette.dialog_border))
             .bg(rgba(palette.surface))
             .shadow(vec![
-                BoxShadow {
-                    color: hsla(palette.shadow_far),
-                    offset: point(px(0.0), px(26.0)),
-                    blur_radius: px(80.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
-                BoxShadow {
-                    color: hsla(palette.shadow_near),
-                    offset: point(px(0.0), px(3.0)),
-                    blur_radius: px(12.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                },
+                crate::components::shadow_layer(
+                    hsla(palette.shadow_far),
+                    ElevationTokens::DIALOG_LIFT,
+                ),
+                crate::components::shadow_layer(
+                    hsla(palette.shadow_near),
+                    ElevationTokens::DIALOG_CONTACT,
+                ),
             ])
             .overflow_hidden()
             // Clicks inside the dialog never reach the cancelling scrim.

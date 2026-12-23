@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::*;
-use opentaskbar_design::tokens::TypeRole;
+use opentaskbar_design::tokens::{ElevationTokens, TypeRole};
 
 const SV_FIELD_W: f32 = 384.0;
 const SV_FIELD_H: f32 = 144.0;
@@ -497,17 +497,10 @@ impl SettingsView {
             .when(menu_border_w > 0.0, |el| {
                 el.border(px(menu_border_w)).border_color(rgba(menu_border))
             })
-            .shadow(vec![gpui::BoxShadow {
-                color: crate::group_editor::shadow_hsla(if is_dark {
-                    0x0000_0073
-                } else {
-                    0x0000_0033
-                }),
-                blur_radius: px(28.0),
-                spread_radius: px(0.0),
-                offset: gpui::point(px(0.0), px(10.0)),
-                inset: false,
-            }])
+            .shadow(vec![crate::components::shadow_layer(
+                crate::group_editor::shadow_hsla(if is_dark { 0x0000_0073 } else { 0x0000_0033 }),
+                ElevationTokens::POPOVER,
+            )])
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             });

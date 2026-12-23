@@ -5,6 +5,19 @@ use super::{
     scroll_top_from_wheel, step_amount, step_index, visible_row_range,
 };
 
+#[test]
+fn shadow_layer_preserves_palette_colour_and_logical_geometry() {
+    use opentaskbar_design::tokens::ElevationTokens;
+
+    let color = gpui::hsla(0.0, 0.0, 0.0, 0.45);
+    let shadow = super::shadow_layer(color, ElevationTokens::POPOVER);
+    assert_eq!(shadow.color, color);
+    assert_eq!(shadow.offset, gpui::point(gpui::px(0.0), gpui::px(10.0)));
+    assert_eq!(shadow.blur_radius, gpui::px(28.0));
+    assert_eq!(shadow.spread_radius, gpui::px(0.0));
+    assert!(!shadow.inset);
+}
+
 fn stock_colors(is_dark: bool) -> super::SettingsColors {
     let palette = opentaskbar_design::palette(is_dark);
     super::SettingsColors {

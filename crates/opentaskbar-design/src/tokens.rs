@@ -327,6 +327,37 @@ impl TypeRole {
     }
 }
 
+/// Geometry of a horizontally centred shadow layer, in logical DIPs.
+/// Colour remains owned by the active surface palette.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowLayer {
+    pub offset_y: f32,
+    pub blur: f32,
+}
+
+/// Elevation geometry for floating Settings surfaces. Native glass retains its
+/// own compositor geometry and protected Dock and flyout surfaces are unchanged.
+pub struct ElevationTokens;
+
+impl ElevationTokens {
+    pub const PREVIEW: ShadowLayer = ShadowLayer {
+        offset_y: 2.0,
+        blur: 4.0,
+    };
+    pub const POPOVER: ShadowLayer = ShadowLayer {
+        offset_y: 10.0,
+        blur: 28.0,
+    };
+    pub const DIALOG_LIFT: ShadowLayer = ShadowLayer {
+        offset_y: 26.0,
+        blur: 80.0,
+    };
+    pub const DIALOG_CONTACT: ShadowLayer = ShadowLayer {
+        offset_y: 3.0,
+        blur: 12.0,
+    };
+}
+
 /// Standardized animation duration tokens (milliseconds). Under reduced motion these collapse to 0.
 pub struct MotionTokens;
 
