@@ -1407,7 +1407,11 @@ impl DcompEngine {
             (0x00_u8, 0x00_u8, 0x00_u8)
         };
         let fmt_small = self.cached_text_format(design::fonts::scaled_size(10.5), false, 1)?;
-        let fmt_title = self.cached_text_format(design::fonts::scaled_size(13.0), true, 1)?;
+        let fmt_title = self.cached_text_format(
+            design::fonts::scaled_role_size(design::tokens::TypeRole::SectionHeader),
+            true,
+            1,
+        )?;
         let fmt_body = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
         let fmt_button = self.cached_text_format(design::fonts::scaled_size(11.0), true, 0)?;

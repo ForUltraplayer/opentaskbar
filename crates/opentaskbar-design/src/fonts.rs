@@ -442,6 +442,31 @@ pub fn scaled_role_line_height(role: TypeRole) -> f32 {
     scaled_size(role.spec().line_dip)
 }
 
+/// DirectWrite weight for the same semantic role used by Settings.
+pub fn dwrite_role_weight(
+    role: TypeRole,
+) -> windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT {
+    windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT(i32::from(role.spec().weight))
+}
+
+#[cfg(feature = "gpui")]
+pub fn gpui_role_weight(role: TypeRole) -> gpui::FontWeight {
+    gpui::FontWeight(f32::from(role.spec().weight))
+}
+
+/// Request tabular figures for numeric roles. Font fallback remains controlled by the renderer.
+#[cfg(feature = "gpui")]
+pub fn gpui_role_features(role: TypeRole) -> gpui::FontFeatures {
+    if role.tabular_figures() {
+        static TABULAR: OnceLock<gpui::FontFeatures> = OnceLock::new();
+        TABULAR
+            .get_or_init(|| gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+            .clone()
+    } else {
+        gpui::FontFeatures::default()
+    }
+}
+
 /// Minimum control height in logical DIPs so text scaled to the user's font size (9..=24 DIP)
 /// never clips inside fixed-height controls.
 pub fn control_min_height(base_height: f32, text_base_size: f32, vertical_inset: f32) -> f32 {

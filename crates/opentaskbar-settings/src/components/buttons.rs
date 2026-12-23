@@ -572,8 +572,9 @@ fn stepper_shell_content(
                 .items_center()
                 .justify_center()
                 .whitespace_nowrap()
-                .text_size(px(fonts::scaled_size(11.5)))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(fonts::scaled_role_size(TypeRole::ControlNumeric)))
+                .font_weight(fonts::gpui_role_weight(TypeRole::ControlNumeric))
+                .font_features(fonts::gpui_role_features(TypeRole::ControlNumeric))
                 .text_color(rgba(theme.text_primary))
                 .child(value),
         )

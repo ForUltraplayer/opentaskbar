@@ -46,7 +46,7 @@ pub fn create_menu_formats() -> Option<MenuTextFormats> {
             .CreateTextFormat(
                 &ui_font,
                 None,
-                DWRITE_FONT_WEIGHT_NORMAL,
+                fonts::dwrite_role_weight(TypeRole::Metadata),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 fonts::scaled_role_size(TypeRole::Metadata),

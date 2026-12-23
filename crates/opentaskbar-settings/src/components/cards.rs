@@ -93,7 +93,9 @@ fn setting_row_labels(
                 .text_size(px(fonts::scaled_role_size(
                     opentaskbar_design::tokens::TypeRole::RowTitle,
                 )))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(fonts::gpui_role_weight(
+                    opentaskbar_design::tokens::TypeRole::RowTitle,
+                ))
                 .text_color(rgba(theme.text_primary))
                 .overflow_hidden()
                 .child(title.into()),

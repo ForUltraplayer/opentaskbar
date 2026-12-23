@@ -204,10 +204,16 @@ impl From<crate::Rgb> for Rgba {
 /// Semantic typography roles shared across GPUI Settings, DirectComposition chips, and flyouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeRole {
+    /// Large display text used by PlainUI's largest heading tier.
+    Display,
     PageTitle,
     SectionTitle,
+    /// Supporting headings between body and section titles.
+    Subheading,
     Body,
     Control,
+    /// Compact numeric values in Settings controls.
+    ControlNumeric,
     Compact,
     Caption,
     Metadata,
@@ -232,8 +238,18 @@ pub struct TypeSpec {
 }
 
 impl TypeRole {
+    /// Numeric roles request equal-width figures from the renderer when the font supports them.
+    pub const fn tabular_figures(self) -> bool {
+        matches!(self, Self::ControlNumeric | Self::ChipNumeric)
+    }
+
     pub const fn spec(self) -> TypeSpec {
         match self {
+            Self::Display => TypeSpec {
+                size_dip: 30.0,
+                line_dip: 40.0,
+                weight: 600,
+            },
             Self::PageTitle => TypeSpec {
                 size_dip: 24.0,
                 line_dip: 32.0,
@@ -242,6 +258,11 @@ impl TypeRole {
             Self::SectionTitle => TypeSpec {
                 size_dip: 18.0,
                 line_dip: 26.0,
+                weight: 600,
+            },
+            Self::Subheading => TypeSpec {
+                size_dip: 16.0,
+                line_dip: 24.0,
                 weight: 600,
             },
             Self::Body => TypeSpec {
@@ -253,6 +274,11 @@ impl TypeRole {
                 size_dip: 13.0,
                 line_dip: 18.0,
                 weight: 500,
+            },
+            Self::ControlNumeric => TypeSpec {
+                size_dip: 11.5,
+                line_dip: 16.0,
+                weight: 600,
             },
             Self::Compact => TypeSpec {
                 size_dip: 12.0,

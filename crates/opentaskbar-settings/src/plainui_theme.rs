@@ -176,11 +176,11 @@ fn build_tokens(t: &UiTheme) -> Tokens {
             size_xs: fonts::scaled_role_size(TypeRole::Metadata),
             size_sm: fonts::scaled_role_size(TypeRole::Compact),
             size_base: fonts::scaled_role_size(TypeRole::Control),
-            size_md: fonts::scaled_size(16.0),
+            size_md: fonts::scaled_role_size(TypeRole::Subheading),
             size_lg: fonts::scaled_role_size(TypeRole::SectionTitle),
             size_xl: fonts::scaled_size(20.0),
             size_2xl: fonts::scaled_role_size(TypeRole::PageTitle),
-            size_3xl: fonts::scaled_size(30.0),
+            size_3xl: fonts::scaled_role_size(TypeRole::Display),
             ..TypographyTokens::default()
         },
         ..Tokens::default()

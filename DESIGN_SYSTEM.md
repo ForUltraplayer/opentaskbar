@@ -88,10 +88,13 @@ base metrics (DIP at the 13 px reference scale) live in `TypeRole::spec()`:
 
 | Role | Size | Line | Weight | Use |
 | --- | --- | --- | --- | --- |
+| `Display` | 30 | 40 | 600 | PlainUI's largest heading tier |
 | `PageTitle` | 24 | 32 | 600 | Page heading |
 | `SectionTitle` | 18 | 26 | 600 | Major section heading |
+| `Subheading` | 16 | 24 | 600 | PlainUI's supporting heading tier |
 | `Body` | 14 | 20 | 400 | Long-form body text |
 | `Control` | 13 | 18 | 500 | Buttons, dropdown triggers, segmented items, slider readouts |
+| `ControlNumeric` | 11.5 | 16 | 600 | Compact Settings stepper values |
 | `Compact` | 12 | 16 | 500 | Dense labels, chips |
 | `Caption` | 12 | 16 | 400 | Secondary captions, footer hints |
 | `Metadata` | 11 | 16 | 400 | Descriptions, values, timestamps |
@@ -107,6 +110,13 @@ Rules:
 - Read sizes through `fonts::scaled_role_size(role)`; the user font scale
   (9-24 px, stored in `fonts::font_size()`) multiplies every role.
 - Line height comes from the same role so scaled text never clips.
+- Use `gpui_role_weight` or `dwrite_role_weight` for role weights. Numeric roles
+  request tabular figures through the renderer's OpenType support. Fonts without
+  that feature retain their normal figures. Normal text uses default tracking.
+- UI text uses the selected family and the existing script fallback chain.
+  Monospace text uses the surface's existing monospace family and font fallback.
+  Icon glyphs use the separate icon catalog and fixed DIP sizes described in
+  the iconography section.
 - Weights in the semantic table are 400 (body), 500 (control) and 600 (titles).
   Inter-Bold (700) is bundled and used by explicit bold surfaces such as widget
   actions; it is not a new semantic `TypeRole` weight. Do not invent
