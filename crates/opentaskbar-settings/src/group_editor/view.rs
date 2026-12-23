@@ -22,6 +22,7 @@ use gpui::{
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{self, AppGroupEditorArgs, AppTheme, DockSettings};
 use opentaskbar_design::fonts;
+use opentaskbar_design::icons::{AppIcon, glyph_for_icon};
 use opentaskbar_design::tokens::{ElevationTokens, TypeRole};
 use plainui::components::text_input::TextInputState;
 use plainui::components::{Button, ButtonVariant};
@@ -41,14 +42,6 @@ actions!(
 const WINDOW_TITLE: &str = "OpenTaskbar app group editor";
 /// Named mutex that keeps the editor single-instance per session.
 const INSTANCE_MUTEX: &str = "Local\\OpenTaskbarAppGroupEditor";
-
-// Fluent icon glyphs.
-const GLYPH_GROUP: &str = "\u{ECA5}";
-const GLYPH_CLOSE: &str = "\u{E711}";
-const GLYPH_SEARCH: &str = "\u{E721}";
-const GLYPH_SORT: &str = "\u{E8CB}";
-const GLYPH_CHECK: &str = "\u{E73E}";
-const GLYPH_DELETE: &str = "\u{E74D}";
 
 /// Opens the editor and runs until it closes. Returns immediately when an
 /// editor is already open (that one is focused) or the edited group is gone.
@@ -842,7 +835,7 @@ impl EditorView {
             .hover_style(Style::new().bg(hsla(palette.hover).into()))
             .accessible_label(loc::t(loc::Key::Close))
             .tooltip(loc::t(loc::Key::Close))
-            .content(glyph(GLYPH_CLOSE, 15.0, palette.text));
+            .content(glyph(AppIcon::Close, 15.0, palette.text));
         div()
             .flex()
             .items_center()
@@ -850,7 +843,7 @@ impl EditorView {
             .pt(px(20.0))
             .pb(px(18.0))
             .px(px(layout::PAD))
-            .child(glyph(GLYPH_GROUP, 23.0, palette.accent))
+            .child(glyph(AppIcon::Group, 23.0, palette.accent))
             .child(
                 div()
                     .flex_1()
@@ -884,7 +877,7 @@ impl EditorView {
         let inner = div().relative().size(px(38.0));
         let inner = if slots.is_empty() {
             inner.flex().items_center().justify_center().child(glyph(
-                GLYPH_GROUP,
+                AppIcon::Group,
                 24.0,
                 palette.muted,
             ))
@@ -929,7 +922,7 @@ impl EditorView {
     fn render_input(
         &self,
         input: &Entity<TextInputState>,
-        leading: Option<&'static str>,
+        leading: Option<AppIcon>,
         window: &Window,
         cx: &App,
     ) -> Div {
@@ -1047,7 +1040,7 @@ impl EditorView {
                     .gap(px(9.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(if loaded { palette.text } else { palette.muted }))
-                    .child(glyph(GLYPH_SORT, 16.0, palette.text))
+                    .child(glyph(AppIcon::Sort, 16.0, palette.text))
                     .child(label),
             );
         div()
@@ -1059,7 +1052,7 @@ impl EditorView {
             .gap(px(10.0))
             .child(div().flex_1().min_w_0().child(self.render_input(
                 &self.search_input,
-                Some(GLYPH_SEARCH),
+                Some(AppIcon::Search),
                 window,
                 cx,
             )))
@@ -1095,7 +1088,7 @@ impl EditorView {
                 None => base
                     .rounded(px(9.0))
                     .bg(rgba(palette.hover))
-                    .child(glyph(GLYPH_GROUP, 18.0, palette.muted).size_full()),
+                    .child(glyph(AppIcon::Group, 18.0, palette.muted).size_full()),
             };
             if motion && selectable {
                 base.group_hover(group.clone(), |style| style.top(px(-2.0)))
@@ -1198,9 +1191,9 @@ impl EditorView {
                 .justify_center()
                 .child(glyph(
                     if visible_index.is_none() {
-                        GLYPH_CLOSE
+                        AppIcon::Close
                     } else {
-                        GLYPH_CHECK
+                        AppIcon::Check
                     },
                     11.0,
                     palette.check_fg,
@@ -1603,7 +1596,7 @@ impl EditorView {
             .hover_style(Style::new().bg(hsla(palette.hover).into()))
             .accessible_label(loc::t(loc::Key::AppGroupEditorDelete))
             .tooltip(loc::t(loc::Key::AppGroupEditorDelete))
-            .content(glyph(GLYPH_DELETE, 15.0, palette.danger))
+            .content(glyph(AppIcon::Trash2, 15.0, palette.danger))
         });
         div()
             .flex()
@@ -1714,7 +1707,7 @@ impl EditorView {
                             .flex()
                             .items_start()
                             .gap(px(12.0))
-                            .child(glyph(GLYPH_DELETE, 20.0, palette.danger))
+                            .child(glyph(AppIcon::Trash2, 20.0, palette.danger))
                             .child(
                                 div().flex_1().min_w_0().child(loc::t(
                                     loc::Key::AppGroupEditorDeleteConfirm.arg(&name),
@@ -1993,9 +1986,9 @@ fn input_style(palette: &Palette, height: f32, padding_y: f32) -> plainui::style
         .text_color(hsla(palette.text).into())
 }
 
-fn glyph(code: &'static str, size: f32, color: u32) -> Div {
+fn glyph(icon: AppIcon, size: f32, color: u32) -> Div {
     // The editor uses a compact line box for glyphs inside its fixed-size tiles.
-    crate::components::icon_glyph(code, size, color)
+    crate::components::icon_glyph(glyph_for_icon(icon), size, color)
         .line_height(px(size))
         .flex_none()
 }

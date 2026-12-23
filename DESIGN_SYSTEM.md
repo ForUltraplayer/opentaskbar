@@ -227,7 +227,8 @@ current, preserved behaviour.
 - Family: Segoe Fluent Icons (`opentaskbar_design::icons::icon_font_family()`).
   On Windows 10, where that family is not installed, the same semantic icons
   switch to the Segoe MDL2 Assets fallback table (`mdl2_glyph`); `glyph_for_icon`
-  is the only entry point that picks the matching table.
+  selects the matching table. Group Editor uses `AppIcon` for group, search,
+  sort, confirmation, close and delete actions.
 - Sizes in DIP: 12 for tool buttons, close buttons and inline affordances; 16 for
   setting-row glyphs (inside a 28 DIP slot); 20 for widget-card glyphs (inside a
   26 DIP slot). 10-11 is reserved for dense chip metadata, 13-15 for dock preview
