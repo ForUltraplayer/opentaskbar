@@ -817,6 +817,7 @@ impl DetailModel {
         open_full_label: &'a str,
         dpi: f32,
         is_dark: bool,
+        system_colors: Option<(Rgb, Rgb)>,
         hovered_button: Option<usize>,
         pressed_button: Option<usize>,
     ) -> IslandDetailRender<'a> {
@@ -825,6 +826,7 @@ impl DetailModel {
             layout: &self.layout,
             dpi,
             is_dark,
+            system_colors,
             hovered_button,
             pressed_button,
             open_full_label,

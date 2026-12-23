@@ -178,6 +178,7 @@ pub struct IslandDetailRender<'a> {
     pub layout: &'a crate::dock::dynamic_island::IslandDetailLayout,
     pub dpi: f32,
     pub is_dark: bool,
+    pub system_colors: Option<(Rgb, Rgb)>,
     pub hovered_button: Option<usize>,
     pub pressed_button: Option<usize>,
     /// Localized label of the trailing "open the full flyout" button.

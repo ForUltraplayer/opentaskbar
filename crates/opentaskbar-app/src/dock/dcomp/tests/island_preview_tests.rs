@@ -168,6 +168,80 @@ fn detail_fixture() -> IslandDetailSpec {
     }
 }
 
+#[test]
+fn island_detail_uses_system_colours_for_text_and_action_states() {
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("preview engine");
+    let mut spec = detail_fixture();
+    spec.actions.push(IslandDetailAction {
+        id: "open".to_owned(),
+        label: "Open".into(),
+        primary: true,
+    });
+    let layout = island_detail_layout(440.0, 34.0, 246.0, spec.rows.len(), spec.actions.len());
+    let text = (255_u8, 230_u8, 0_u8);
+    let background = (12_u8, 34_u8, 56_u8);
+    for is_dark in [false, true] {
+        for dpi in [1.0_f32, 1.25, 2.0] {
+            let render = |system_colors, hovered_button, pressed_button| {
+                let render = IslandDetailRender {
+                    spec: &spec,
+                    layout: &layout,
+                    dpi,
+                    is_dark,
+                    system_colors,
+                    hovered_button,
+                    pressed_button,
+                    open_full_label: "",
+                    media: None,
+                    prayer: None,
+                    clock: None,
+                    weather: None,
+                    stats: None,
+                    quotes: None,
+                    live: None,
+                    pack7: None,
+                };
+                engine
+                    .with_island_detail_paint(&render, |width, height, paint| {
+                        engine.preview_pixels(width, height, paint)
+                    })
+                    .expect("render Island detail")
+            };
+            let resting = render(Some((text, background)), None, None);
+            let hovered = render(Some((text, background)), Some(0), None);
+            let pressed = render(Some((text, background)), None, Some(0));
+            let normal = render(None, None, None);
+            let has_colour = |image: &image::RgbaImage,
+                              colour: (u8, u8, u8),
+                              area: (f32, f32, f32, f32)| {
+                image.enumerate_pixels().any(|(x, y, pixel)| {
+                    let px = x as f32 / dpi + layout.panel.0;
+                    let py = y as f32 / dpi + layout.panel.1;
+                    let [b, g, r, a] = pixel.0;
+                    let alpha = u16::from(a);
+                    px >= area.0
+                        && px < area.2
+                        && py >= area.1
+                        && py < area.3
+                        && a > 150
+                        && (i32::from(r) - i32::from(colour.0) * i32::from(alpha) / 255).abs() <= 3
+                        && (i32::from(g) - i32::from(colour.1) * i32::from(alpha) / 255).abs() <= 3
+                        && (i32::from(b) - i32::from(colour.2) * i32::from(alpha) / 255).abs() <= 3
+                })
+            };
+            assert!(has_colour(&resting, text, layout.title));
+            assert!(!has_colour(&normal, text, layout.title));
+            assert!(has_colour(&resting, text, layout.buttons[1]));
+            assert!(has_colour(&hovered, background, layout.buttons[0]));
+            assert!(has_colour(&pressed, background, layout.buttons[0]));
+            assert_ne!(resting, hovered);
+            assert_ne!(hovered, pressed);
+            assert_ne!(resting, render(Some((text, background)), Some(1), None));
+        }
+    }
+}
+
 // Reconstruct the previous two-column candidate for the same content and panel.
 fn columns_layout(mut layout: IslandDetailLayout) -> IslandDetailLayout {
     let (left, top, right, _) = layout.panel;
@@ -203,6 +277,7 @@ fn render_variants() -> Vec<(&'static str, image::RgbaImage)> {
             layout,
             dpi: 1.0,
             is_dark,
+            system_colors: None,
             hovered_button: None,
             pressed_button: None,
             open_full_label: "",
@@ -352,6 +427,7 @@ fn render_measured_maximized_variants() -> Vec<(&'static str, image::RgbaImage)>
             layout,
             dpi: 1.0,
             is_dark,
+            system_colors: None,
             hovered_button: None,
             pressed_button: None,
             open_full_label: "Details",
@@ -464,6 +540,7 @@ fn weather_refresh_hover_is_painted_at_its_mirrored_hit_target() {
                     layout: &layout,
                     dpi,
                     is_dark: true,
+                    system_colors: None,
                     hovered_button,
                     pressed_button: None,
                     open_full_label: "",
@@ -547,7 +624,7 @@ fn clock_keyboard_focus_changes_only_the_focused_cell() {
         for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
             let render_pixels = |model: &crate::dock::dynamic_island::DetailModel| {
                 let spec = model.shown_spec();
-                let render = model.render(&spec, "", dpi, is_dark, None, None);
+                let render = model.render(&spec, "", dpi, is_dark, None, None, None);
                 engine
                     .with_island_detail_paint(&render, |width, height, paint| {
                         engine.preview_pixels(width, height, paint)
@@ -601,6 +678,7 @@ fn primary_island_action_uses_readable_text_on_a_light_accent() {
         layout: &layout,
         dpi: 1.0,
         is_dark: true,
+        system_colors: None,
         hovered_button: None,
         pressed_button: None,
         open_full_label: "",
@@ -674,7 +752,7 @@ fn export_island_detail_candidates() {
         };
         let model = build_detail_model(&mut runtime, "clock", &inputs);
         let spec = model.shown_spec();
-        let render = model.render(&spec, "", 1.0, is_dark, None, None);
+        let render = model.render(&spec, "", 1.0, is_dark, None, None, None);
         let mut pixels = engine
             .with_island_detail_paint(&render, |width, height, paint| {
                 engine.preview_pixels(width, height, paint)

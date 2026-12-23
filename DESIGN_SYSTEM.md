@@ -443,7 +443,9 @@ Windows screen-reader behavior requires a live test.
   solid warning surfaces. Native flyout atmosphere also queries the system pair.
   The Island capsule uses an opaque system background and inverse colours for
   hovered controls. Frameless widget chips use the same system foreground for
-  their primary and secondary text and glyphs.
+  their primary and secondary text and glyphs. Standard detail cards use the
+  system foreground for text and inverse colours for active actions. Inset
+  outlines distinguish hover and press when only two system colours are available.
   The capsule's glass host is released while forced colours are active and
   restored from the saved settings when they end. Other native surfaces and live Windows
   contrast themes still require verification.

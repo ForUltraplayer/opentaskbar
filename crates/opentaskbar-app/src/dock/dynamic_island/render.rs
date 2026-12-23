@@ -2187,6 +2187,7 @@ impl DynamicIslandWindow {
                     label,
                     dpi,
                     self.is_dark,
+                    self.system_colors,
                     self.hovered_action,
                     self.pressed_action,
                 );

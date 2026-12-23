@@ -1718,7 +1718,26 @@ impl DcompEngine {
         r: &IslandDetailRender<'_>,
         draw: impl FnOnce(u32, u32, &mut dyn FnMut(&ID2D1DeviceContext) -> Result<()>) -> Result<T>,
     ) -> Result<T> {
-        let pal = design::active_palette(r.is_dark);
+        let mut pal = design::active_palette(r.is_dark);
+        if let Some((text, background)) = r.system_colors {
+            pal.text_primary = text;
+            pal.text_secondary = text;
+            pal.surface = background;
+            pal.elevated = background;
+            pal.hover = background;
+            pal.border_rgb = text;
+            pal.sep_rgb = text;
+            pal.accent = text;
+            pal.widget_accent = text;
+            pal.widget_blue = text;
+            pal.selected_fill = text;
+            pal.selected_stroke = text;
+            pal.selected_fg = background;
+            pal.success = text;
+            pal.warning = text;
+            pal.danger = text;
+            pal.danger_fg = text;
+        }
         let dpi = r.dpi.max(0.5);
         let layout = r.layout;
         let (pl, pt, pr, pb) = layout.panel;
@@ -1726,19 +1745,31 @@ impl DcompEngine {
         let panel_h = (pb - pt).max(1.0);
         let w_px = surface_px(panel_w, dpi);
         let h_px = surface_px(panel_h, dpi);
-        let ink = if r.is_dark {
-            (0xff_u8, 0xff_u8, 0xff_u8)
-        } else {
-            (0x00_u8, 0x00_u8, 0x00_u8)
-        };
+        let ink = r.system_colors.map_or_else(
+            || {
+                if r.is_dark {
+                    (0xff, 0xff, 0xff)
+                } else {
+                    (0, 0, 0)
+                }
+            },
+            |(text, _)| text,
+        );
         let fmt_title = self.cached_text_format(design::fonts::scaled_size(11.0), true, 1)?;
         let fmt_sub = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_label = self.cached_text_format(design::fonts::scaled_size(11.0), false, 1)?;
         let fmt_value = self.cached_text_format(design::fonts::scaled_size(11.0), true, 2)?;
         let fmt_button = self.cached_text_format(design::fonts::scaled_size(12.0), true, 0)?;
         let accent = pal.widget_accent;
-        let accent_text = design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2)
-            .best_foreground(design::active_accent_text(), 4.5);
+        let accent_text = r.system_colors.map_or_else(
+            || {
+                design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2)
+                    .best_foreground(design::active_accent_text(), 4.5)
+            },
+            |(_, background)| {
+                design::tokens::Rgba::from_rgb(background.0, background.1, background.2)
+            },
+        );
 
         self.draw_island_detail(draw, w_px, h_px, |dc| unsafe {
             let prev = set_dpi_transform(dc, dpi);
@@ -1754,7 +1785,7 @@ impl DcompEngine {
                     pal.text_primary.0,
                     pal.text_primary.1,
                     pal.text_primary.2,
-                    0.98,
+                    if r.system_colors.is_some() { 1.0 } else { 0.98 },
                 ),
                 None,
             )?;
@@ -1763,7 +1794,7 @@ impl DcompEngine {
                     pal.text_secondary.0,
                     pal.text_secondary.1,
                     pal.text_secondary.2,
-                    0.92,
+                    if r.system_colors.is_some() { 1.0 } else { 0.92 },
                 ),
                 None,
             )?;
@@ -1800,7 +1831,10 @@ impl DcompEngine {
                 |idx: usize, rc: D2D_RECT_F, label: &str, primary: bool| -> Result<()> {
                     let hovered = r.hovered_button == Some(idx);
                     let pressed = r.pressed_button == Some(idx);
-                    let (fill, text_color) = if primary {
+                    let (fill, text_color) = if r.system_colors.is_some() && (primary || hovered || pressed) {
+                        (color_rgba(ink.0, ink.1, ink.2, 1.0),
+                         Some(color_rgba(accent_text.r, accent_text.g, accent_text.b, 1.0)))
+                    } else if primary {
                         let alpha = if pressed {
                             0.78
                         } else if hovered {
@@ -1823,7 +1857,9 @@ impl DcompEngine {
                     };
                     scratch.SetColor(&fill);
                     dc.FillRoundedRectangle(&rounded(rc, 8.0), &scratch);
-                    let border = if primary {
+                    let border = if r.system_colors.is_some() {
+                        color_rgba(ink.0, ink.1, ink.2, 1.0)
+                    } else if primary {
                         color_rgba(0xff, 0xff, 0xff, if hovered { 0.24 } else { 0.14 })
                     } else {
                         color_rgba(ink.0, ink.1, ink.2, if r.is_dark { 0.14 } else { 0.12 })
@@ -1831,6 +1867,21 @@ impl DcompEngine {
                     let stroke_rc = opentaskbar_design::d2d::d2d_rect(rc.left + 0.5, rc.top + 0.5, rc.right - 0.5, rc.bottom - 0.5);
                     scratch.SetColor(&border);
                     dc.DrawRoundedRectangle(&rounded(stroke_rc, 7.5), &scratch, 1.0, None);
+                    if r.system_colors.is_some() && (hovered || pressed) {
+                        // The inset outline distinguishes interaction states even when
+                        // Windows supplies only a foreground and background colour.
+                        let inset = if pressed { 3.5 } else { 2.0 };
+                        if rc.right - rc.left > inset * 2.0 && rc.bottom - rc.top > inset * 2.0 {
+                            let inner = opentaskbar_design::d2d::d2d_rect(
+                                rc.left + inset,
+                                rc.top + inset,
+                                rc.right - inset,
+                                rc.bottom - inset,
+                            );
+                            scratch.SetColor(&color_rgba(accent_text.r, accent_text.g, accent_text.b, 1.0));
+                            dc.DrawRoundedRectangle(&rounded(inner, 5.0), &scratch, 1.0, None);
+                        }
+                    }
                     let text_brush = match text_color {
                         Some(color) => {
                             scratch.SetColor(&color);
@@ -1852,7 +1903,8 @@ impl DcompEngine {
                 .quotes
                 .filter(|_| matches!(r.spec.widget_id.as_str(), "crypto" | "currency"));
             if r.spec.empty.is_some() || compact_quotes.is_some() {
-                let paint = Ink::new(self, dc, (pl, pt), r.is_dark)?;
+                let mut paint = Ink::new(self, dc, (pl, pt), r.is_dark)?;
+                paint.pal = pal;
                 if let Some(empty) = &r.spec.empty {
                     paint.empty_card(&r.spec.title, empty, layout)?;
                 } else if let Some(quotes) = compact_quotes {
