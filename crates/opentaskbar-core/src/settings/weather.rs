@@ -13,7 +13,7 @@ pub enum WeatherAppearance {
     #[default]
     #[serde(alias = "original", alias = "default")]
     Original,
-    /// Icon, bold temperature, and stacked two-line summary.
+    /// Condition in large type over the temperature and place.
     #[serde(alias = "classic")]
     Classic,
     /// Daily low-to-high temperature range bar with current position dot.

@@ -2,6 +2,7 @@
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or)]
+use super::squeeze::Squeeze;
 use crate::dock::dcomp::*;
 use crate::dock::dynamic_island::{AnalyticsAtmosphereKind, DevAtmosphereKind, SurfaceAtmosphere};
 use crate::widgets::{
@@ -1010,7 +1011,7 @@ impl DcompEngine {
             return Some(0.0);
         }
         let bucket_key = (
-            (size * 2.0) as u16,
+            (size * 16.0).round() as u16,
             bold,
             mono,
             height.max(16.0).round() as u16,
@@ -1210,6 +1211,23 @@ impl DcompEngine {
             *label
         };
         self.dock_awake_width_for_text(*mood, text, height, base_width)
+    }
+
+    /// Width at which the dock paints `spec` whole, for a preview built from the spec alone.
+    /// `width` is the descriptor width, kept by chips of a fixed width.
+    pub(crate) fn preview_chip_width(&self, spec: &WidgetChipSpec, width: f32, height: f32) -> f32 {
+        if let Some(measured) = self.live_pill_width(spec) {
+            return measured.max(160.0);
+        }
+        match spec {
+            WidgetChipSpec::Clock { .. } => self.dock_clock_min_width(spec).unwrap_or(width),
+            WidgetChipSpec::Weather { .. } => self.dock_weather_width(spec, width),
+            WidgetChipSpec::Currency { .. }
+            | WidgetChipSpec::Crypto { .. }
+            | WidgetChipSpec::StockMarket { .. } => self.dock_finance_width(spec, width),
+            WidgetChipSpec::Awake { .. } => self.dock_awake_width(spec, width, height),
+            _ => self.dock_count_chip_width(spec).unwrap_or(width),
+        }
     }
 
     pub(crate) fn compact_island_chip_width(&self, spec: &WidgetChipSpec) -> Option<f32> {
@@ -1797,6 +1815,13 @@ impl DcompEngine {
                 let (mx, _) = mspan(x, x + 1.0);
                 dc.FillRectangle(&rect(mx, top, mx + 1.0, top + h), &div_brush);
             };
+            // The same divider on a chip whose content is laid out at another size.
+            let draw_vdiv_at = |x: f32, h: f32, fit: Squeeze| {
+                let top = (fit.height - h) * 0.5;
+                let (mx, _) =
+                    opentaskbar_ui::direction::mirror_span(dir, 0.0, fit.width, x, x + 1.0);
+                dc.FillRectangle(&rect(mx, top, mx + 1.0, top + h), &div_brush);
+            };
             let draw_chip_ratio = |ratio: f32, color: Rgb| -> Result<()> {
                 let w = width_dips - 16.0;
                 if w <= 2.0 {
@@ -1968,14 +1993,20 @@ impl DcompEngine {
                     compact,
                     ..
                 } => {
-                    self.paint_opencode_chip(
+                    let natural = crate::widgets::opencode::opencode_width_dips(
+                        *appearance,
+                        *compact,
+                        *show_reset,
+                    );
+                    let fit = Squeeze::new(width_dips, height_dips, natural);
+                    fit.paint(dc, || self.paint_opencode_chip(
                         dc,
                         columns,
                         *appearance,
                         *show_reset,
                         *compact,
-                        width_dips,
-                        height_dips,
+                        fit.width,
+                        fit.height,
                         is_dark,
                         tone,
                         &p_brush,
@@ -1983,7 +2014,7 @@ impl DcompEngine {
                         &tr_brush,
                         &div_brush,
                         &tnum_typo,
-                    )?;
+                    ))?;
                 }
                 WidgetChipSpec::AiCopilot {
                     value_text,
@@ -2741,6 +2772,11 @@ impl DcompEngine {
                 } => {
                     use opentaskbar_core::settings::PowerModeAppearance;
                     if appearance.resolved() != PowerModeAppearance::GaugeLabel || *color_emphasis {
+                        let fit = Squeeze::new(
+                            width_dips,
+                            height_dips,
+                            self.dock_count_chip_width(spec).unwrap_or(0.0),
+                        );
                         let style_args = super::power_mode_styles::PowerModeStylePaint {
                             mode: *mode,
                             appearance: *appearance,
@@ -2748,21 +2784,21 @@ impl DcompEngine {
                             label: label.as_ref(),
                             source_label: source_label.as_ref(),
                             available: *available,
-                            width_dips,
-                            height_dips,
+                            width_dips: fit.width,
+                            height_dips: fit.height,
                             is_dark,
                             pal: &pal,
                             border_rgb,
                             system_colors,
                         };
                         draw_card(super::power_mode_styles::power_mode_card_border(&style_args))?;
-                        super::power_mode_styles::paint_power_mode_style(
+                        fit.paint(dc, || super::power_mode_styles::paint_power_mode_style(
                             self,
                             dc,
                             &p_brush,
                             &s_brush,
                             &style_args,
-                        )?;
+                        ))?;
                     } else {
                     use opentaskbar_ui::chip_spec::{
                         POWER_MODE_CHIP_GAP, POWER_MODE_CHIP_GAUGE, POWER_MODE_CHIP_PAD,
@@ -2796,6 +2832,14 @@ impl DcompEngine {
                         to_w
                     };
                     let text_w = from_w + (to_w - from_w) * progress;
+                    let fit = Squeeze::new(
+                        width_dips,
+                        height_dips,
+                        opentaskbar_ui::chip_spec::power_mode_chip_width(text_w),
+                    );
+                    let (width_dips, height_dips) = (fit.width, fit.height);
+                    let cy = height_dips * 0.5;
+                    fit.paint(dc, || {
                     let inner_w = POWER_MODE_CHIP_GAUGE + POWER_MODE_CHIP_GAP + text_w;
                     let start_x =
                         ((width_dips - inner_w) * 0.5).max(POWER_MODE_CHIP_PAD - 2.0);
@@ -2871,6 +2915,8 @@ impl DcompEngine {
                             if avail { &p_brush } else { &s_brush },
                         );
                     }
+                    Ok(())
+                    })?;
                     }
                 }
                 WidgetChipSpec::Clock {
@@ -3131,7 +3177,12 @@ impl DcompEngine {
                         if let Some(style_data) = style.as_deref()
                             && !style_data.appearance.is_original()
                         {
-                            super::weather::paint_weather_styled_chip(
+                            let fit = Squeeze::new(
+                                width_dips,
+                                height_dips,
+                                self.dock_weather_width(spec, 0.0),
+                            );
+                            fit.paint(dc, || super::weather::paint_weather_styled_chip(
                                 dc,
                                 style_data,
                                 *kind,
@@ -3139,8 +3190,8 @@ impl DcompEngine {
                                 temp,
                                 place,
                                 condition,
-                                width_dips,
-                                height_dips,
+                                fit.width,
+                                fit.height,
                                 dark_sky,
                                 tone,
                                 &p_brush,
@@ -3156,10 +3207,10 @@ impl DcompEngine {
                                 &fmt_10_c,
                                 &fmt_9_l,
                                 &draw_glyph,
-                                &draw_vdiv,
+                                &|x, h| draw_vdiv_at(x, h, fit),
                                 &measure_text_w,
                                 &draw_text,
-                            )?;
+                            ))?;
                         } else if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {
                             // Minimized Dynamic Island single-row layout: colored icon + bold temp
                             // + single-line city/condition on the left, Hi/Lo range right-aligned.
@@ -3488,7 +3539,13 @@ impl DcompEngine {
                 } => {
                     draw_card(border_rgb)?;
                     if !appearance.is_original() {
-                        super::resources::paint_system_stats_style(
+                        let natural = crate::widgets::stats_width_dips_for_appearance(
+                            *appearance,
+                            columns.len().clamp(1, 3) as u8,
+                            temp_text.is_some(),
+                        );
+                        let fit = Squeeze::new(width_dips, height_dips, natural);
+                        fit.paint(dc, || super::resources::paint_system_stats_style(
                             self,
                             dc,
                             *appearance,
@@ -3497,9 +3554,9 @@ impl DcompEngine {
                             temp_text.as_deref(),
                             *temp_alert,
                             histories,
-                            width_dips,
-                            height_dips,
-                            card_style.radius(height_dips),
+                            fit.width,
+                            fit.height,
+                            card_style.radius(height_dips) / fit.scale,
                             is_dark,
                             tone,
                             &pal,
@@ -3508,12 +3565,11 @@ impl DcompEngine {
                             &tr_brush,
                             &fmt_11_b_l,
                             &fmt_11_b_c,
-                            &fmt_10_b_l,
                             &fmt_10_l,
                             &draw_glyph,
                             &measure_text_w,
                             &draw_text,
-                        )?;
+                        ))?;
                     } else if columns.is_empty() {
                         draw_text("—", &fmt_11_b_c, rect(8.0, 0.0, width_dips - 8.0, height_dips), &s_brush);
                     } else {
@@ -3758,7 +3814,13 @@ impl DcompEngine {
                             );
                         }
                     } else {
-                        super::net_speed::paint_net_speed_chip(
+                        let natural = crate::widgets::netspeed_width_dips_for(
+                            *appearance,
+                            *compact,
+                            *show_icon,
+                        );
+                        let fit = Squeeze::new(width_dips, height_dips, natural);
+                        fit.paint(dc, || super::net_speed::paint_net_speed_chip(
                             dc,
                             *appearance,
                             down,
@@ -3768,8 +3830,8 @@ impl DcompEngine {
                             *down_dominant,
                             *show_icon,
                             *compact,
-                            width_dips,
-                            height_dips,
+                            fit.width,
+                            fit.height,
                             is_dark,
                             tone,
                             &pal,
@@ -3782,10 +3844,10 @@ impl DcompEngine {
                             &fmt_10_l,
                             &fmt_9_l,
                             &draw_glyph,
-                            &draw_vdiv,
+                            &|x, h| draw_vdiv_at(x, h, fit),
                             &measure_text_w,
                             &draw_text,
-                        )?;
+                        ))?;
                     }
                 }
                 WidgetChipSpec::BatteryLiquid {
@@ -4091,14 +4153,25 @@ impl DcompEngine {
                         ChipPaintData::WirelessMotion(m) => Some(m),
                         _ => None,
                     };
-                    super::wireless_battery::paint_wireless_battery_chip(
+                    use opentaskbar_core::settings::WirelessBatteryAppearance;
+                    let natural = if appearance.resolved() == WirelessBatteryAppearance::Classic {
+                        0.0
+                    } else {
+                        opentaskbar_ui::chip_spec::bluetooth_chip_width_dips(
+                            *appearance,
+                            *tier,
+                            devices,
+                        )
+                    };
+                    let fit = Squeeze::new(width_dips, height_dips, natural);
+                    fit.paint(dc, || super::wireless_battery::paint_wireless_battery_chip(
                         self,
                         dc,
                         *appearance,
                         *tier,
                         devices,
-                        width_dips,
-                        height_dips,
+                        fit.width,
+                        fit.height,
                         is_dark,
                         &pal,
                         motion,
@@ -4110,10 +4183,10 @@ impl DcompEngine {
                         &fmt_10_l,
                         &fmt_9_l,
                         &draw_glyph,
-                        &draw_vdiv,
+                        &|x, h| draw_vdiv_at(x, h, fit),
                         &measure_text_w,
                         &draw_text,
-                    )?;
+                    ))?;
                 }
                 WidgetChipSpec::Storage {
                     drives,
@@ -4125,7 +4198,16 @@ impl DcompEngine {
                 } => {
                     draw_card(border_rgb)?;
                     if !appearance.is_original() {
-                        super::resources::paint_storage_style(
+                        let shown = entries.len().max(1);
+                        let natural = crate::widgets::storage_width_dips_for_appearance(
+                            *appearance,
+                            shown,
+                            all_entries.len().max(shown),
+                            false,
+                            false,
+                        );
+                        let fit = Squeeze::new(width_dips, height_dips, natural);
+                        fit.paint(dc, || super::resources::paint_storage_style(
                             self,
                             dc,
                             *appearance,
@@ -4133,9 +4215,9 @@ impl DcompEngine {
                             all_entries,
                             *alert_colors,
                             *show_all_drives,
-                            width_dips,
-                            height_dips,
-                            card_style.radius(height_dips),
+                            fit.width,
+                            fit.height,
+                            card_style.radius(height_dips) / fit.scale,
                             is_dark,
                             tone,
                             &pal,
@@ -4148,7 +4230,7 @@ impl DcompEngine {
                             &draw_glyph,
                             &measure_text_w,
                             &draw_text,
-                        )?;
+                        ))?;
                     } else if drives.is_empty() {
                         draw_text("—", &fmt_11_b_c, rect(10.0, 0.0, width_dips - 10.0, height_dips), &s_brush);
                     } else {
@@ -4631,7 +4713,9 @@ impl DcompEngine {
                     ..
                 } => {
                     draw_card(border_rgb)?;
-                    self.paint_screen_time_chip(
+                    let natural = self.dock_count_chip_width(spec).unwrap_or(0.0);
+                    let fit = Squeeze::new(width_dips, height_dips, natural);
+                    fit.paint(dc, || self.paint_screen_time_chip(
                         dc,
                         *style,
                         total,
@@ -4639,15 +4723,15 @@ impl DcompEngine {
                         *goal_ratio_permille,
                         *paused,
                         top_apps,
-                        width_dips,
-                        height_dips,
+                        fit.width,
+                        fit.height,
                         is_dark,
                         &pal,
                         chrome,
                         &p_brush,
                         &s_brush,
                         system_colors,
-                    )?;
+                    ))?;
                 }
                 WidgetChipSpec::Audio { volume, muted } => {
                     draw_card(border_rgb)?;
@@ -5760,8 +5844,18 @@ impl DcompEngine {
                         rect(count_l, 0.0, count_r, height_dips),
                         &p_brush,
                     );
-                    let meta_l = count_r + 6.0;
-                    if !types_summary.is_empty() && width_dips - meta_l >= 24.0 {
+                    let mut meta_l = count_r + 6.0;
+                    let right = width_dips - 8.0;
+                    if meta_l + measure_text_w(types_summary, &fmt_10_l) > right {
+                        // Give the types the slack behind the count before cutting them.
+                        let count = measure_text_w(count_label, &fmt_11_b_l).ceil();
+                        meta_l = meta_l.min(count_l + count + 8.0);
+                    }
+                    // The first type stays whole, with an ellipsis for the others.
+                    let first = types_summary.split_whitespace().next().unwrap_or_default();
+                    let least = measure_text_w(&format!("{first} …"), &fmt_10_l)
+                        .min(measure_text_w(types_summary, &fmt_10_l));
+                    if !types_summary.is_empty() && meta_l + least <= right {
                         draw_text(
                             types_summary,
                             &fmt_10_l,
@@ -5887,10 +5981,33 @@ impl DcompEngine {
                         Some(sec) => format!("{sec}  |  {primary_count}"),
                         None => primary_count.clone(),
                     };
+                    // Shrinks the counts before cutting them, and keeps the main one alone
+                    // whole when both stay too long.
+                    let fitted = |size: f32, room: f32| {
+                        let format = |size| {
+                            self.cached_text_format(design::fonts::scaled_size(size), true, 1)
+                        };
+                        let shrunk = |text: &str| -> Result<(IDWriteTextFormat, bool)> {
+                            let whole = format(size)?;
+                            let needed = measure_text_w(text, &whole);
+                            if needed <= room {
+                                return Ok((whole, true));
+                            }
+                            let size = (size * 2.0 * (room / needed)).floor().max(18.0) * 0.5;
+                            let small = format(size)?;
+                            let fits = measure_text_w(text, &small) <= room + 0.5;
+                            Ok((small, fits))
+                        };
+                        Result::<(&str, IDWriteTextFormat)>::Ok(match shrunk(&value_display)? {
+                            (format, true) => (value_display.as_str(), format),
+                            _ => (primary_count.as_str(), shrunk(primary_count)?.0),
+                        })
+                    };
                     if width_dips >= 96.0 && height_dips >= 30.0 && !handle.is_empty() {
                         draw_vdiv(32.0, 18.0);
                         let tx = 39.0;
                         let mid = height_dips * 0.49;
+                        let (value, value_format) = fitted(12.0, width_dips - 8.0 - tx)?;
                         draw_text(
                             handle,
                             &fmt_10_l,
@@ -5898,8 +6015,8 @@ impl DcompEngine {
                             &s_brush,
                         );
                         draw_text(
-                            &value_display,
-                            &fmt_12_b_l,
+                            value,
+                            &value_format,
                             rect(
                                 tx,
                                 mid - 0.5,
@@ -5909,9 +6026,10 @@ impl DcompEngine {
                             &p_brush,
                         );
                     } else {
+                        let (value, value_format) = fitted(13.0, width_dips - 8.0 - 31.0)?;
                         draw_text(
-                            &value_display,
-                            &fmt_13_b_l,
+                            value,
+                            &value_format,
                             rect(31.0, 0.0, width_dips - 8.0, height_dips),
                             &p_brush,
                         );
@@ -8197,6 +8315,21 @@ fn chip_look_width_and_paint_cost() {
     }
 }
 
+/// A squeezed chip asks for sizes a fraction of a point apart. Sharing one format between
+/// them cut the end off texts that were measured to fit.
+#[test]
+fn a_text_never_borrows_a_format_of_another_size() {
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    for size in [9.99, 9.5, 9.74, 9.62, 12.0, 11.51, 11.88] {
+        let format = engine
+            .cached_text_format(size, true, 1)
+            .expect("text format");
+        // SAFETY: `format` is a live DirectWrite object owned by this test.
+        let given = unsafe { format.GetFontSize() };
+        assert!((given - size).abs() <= 1.0 / 32.0, "{given} for {size}");
+    }
+}
+
 #[test]
 fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
     use crate::widgets::IslandDevIcon;
@@ -8216,8 +8349,14 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
         state,
         time: time.into(),
         total: share.map(|_| "25:00".into()),
-        share,
+        share: share.or((kind == TimerKind::Stopwatch).then_some(307)),
         label: label.into(),
+        laps: if kind == TimerKind::Stopwatch {
+            "Laps: 3".into()
+        } else {
+            String::new()
+        },
+        sessions: (kind == TimerKind::Focus).then_some((2, 4)),
     };
     let quote = |symbol: &str, price: Option<&str>, change: Option<(&str, f64)>, stale| {
         ChipLookData::Quote {
@@ -8233,13 +8372,24 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
             status: "Loading rates".into(),
         }
     };
-    let control = |base| crate::widgets::control_look_data(&base).expect("look data");
+    let control = |base| {
+        let mut data = crate::widgets::control_look_data(&base).expect("look data");
+        if let ChipLookData::Awake {
+            active: true,
+            until,
+            ..
+        } = &mut data
+        {
+            *until = Some("17:30".into());
+        }
+        data
+    };
     let pulls = |pulls: &str, issues: Option<&str>, total: Option<&str>| ChipLookData::Pulls {
         title: "opentaskbar".into(),
         pulls: Some(pulls.into()),
         issues: issues.map(Into::into),
         total: total.map(Into::into),
-        open: pulls != "0",
+        share: total.filter(|total| *total != "0").map(|_| 364),
         stale: issues.is_none(),
     };
     let contributions = |count: &str, days| ChipLookData::Contributions {
@@ -8256,6 +8406,12 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
         growth: growth.into(),
         growing: growth != "0",
         period: "Last 30 days".into(),
+        trend: if growth == "0" {
+            Vec::new()
+        } else {
+            trend_points([0.0, 8.0, 21.0, 34.0, 61.0, 88.0, 97.0, 142.0])
+        },
+        goal: ("20K".into(), 920),
         stale,
     };
     let repo = |branch: &str, sync: Option<&str>, clean: bool| ChipLookData::Repo {
@@ -8295,6 +8451,13 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
         change: percent.map(|percent| format!("{percent:+.0}%")),
         movement: QuoteMove::from_percent(percent),
         trend: trend_points(days.iter().copied()),
+        periods: percent.map(|percent| {
+            if percent > 0.0 {
+                (1000, 862)
+            } else {
+                (940, 1000)
+            }
+        }),
         active: count != "0",
         stale: false,
     };
@@ -8317,6 +8480,7 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
         count: count.into(),
         label: "Followers".into(),
         following: following.map(|count| (count.into(), "Following".into())),
+        goal: (count != "—").then(|| ("200K".into(), 672)),
         stale: false,
     };
     let items =
@@ -8332,6 +8496,8 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
             } else {
                 Vec::new()
             },
+            done: (kind == ItemKind::Tasks && state == ItemState::Filled)
+                .then(|| ("2/5".into(), 400)),
         };
     let custom = |value: &str, share, icon| ChipLookData::Custom {
         label: "Disk usage".into(),
@@ -8360,6 +8526,7 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
                 time: "14:25".into(),
                 utc: "UTC+9".into(),
                 night: false,
+                minute: Some(865),
             },
         ),
         (
@@ -8969,7 +9136,8 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
                     use opentaskbar_core::settings::ChipLook;
                     // Icons take the colour of their state instead of the primary ink.
                     let icons_only =
-                        matches!(look, ChipLook::Icon | ChipLook::Joined | ChipLook::Active);
+                        matches!(look, ChipLook::Icon | ChipLook::Joined | ChipLook::Active)
+                            || (look, *family) == (ChipLook::Stripe, Family::Mail);
                     if icons_only {
                         let card = image.get_pixel(w / 2, 6).0;
                         let (from, to) = if look == ChipLook::Icon {
@@ -8998,8 +9166,17 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
                         assert!(drawn > 40, "{context} painted no widget icon: {drawn}");
                     }
                     let mut lit = 0;
+                    // Everything inside the pill, clear of its border and round ends.
+                    let radius = h as f32 / 2.0;
+                    let inset = (0..h)
+                        .map(|y| {
+                            let (dy, reach) = (y as f32 + 0.5 - radius, radius - 6.0);
+                            (dy.abs() < reach)
+                                .then(|| (radius - (reach * reach - dy * dy).sqrt()).ceil() as u32)
+                        })
+                        .collect::<Vec<_>>();
                     for (x, y, pixel) in image.enumerate_pixels() {
-                        if x < h / 2 || x >= w - h / 2 || y < 6 || y >= h - 6 {
+                        if inset[y as usize].is_none_or(|end| x < end || x >= w - end) {
                             continue;
                         }
                         let [b, g, r, _] = pixel.0.map(i32::from);

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::developer::{delivery_rate, format_delta, project_status, snapshot, status};
+use opentaskbar_ui::chip_look::next_milestone;
 use opentaskbar_ui::chip_marks::DAY_COLUMNS;
 use telemetry::{DeveloperData as Data, DeveloperError as Error, DeveloperWidget as Widget};
 
@@ -57,9 +58,10 @@ fn account_look(widget: Widget, data: Option<&Data>, error: Option<Error>) -> Ch
             Some(Data::GitHubOverview {
                 stars,
                 month_growth,
+                month_series,
                 ..
             }),
-        ) => stars_look(*stars, *month_growth, stale),
+        ) => stars_look(*stars, *month_growth, month_series, stale),
         (
             Widget::Resend,
             Some(Data::Resend {
@@ -134,12 +136,14 @@ fn pulls_look(title: String, pulls: Option<u64>, issues: Option<u64>, stale: boo
         pulls: pulls.map(format::compact_count),
         issues: issues.map(format::compact_count),
         total: total.map(format::compact_count),
-        open: [pulls, issues].into_iter().flatten().any(|count| count > 0),
+        share: pulls.zip(total).and_then(|(pulls, all)| share(pulls, all)),
         stale,
     }
 }
 
-fn stars_look(stars: u64, growth: u64, stale: bool) -> ChipLookData {
+/// `series` holds the stars gained since the start of the month, day by day.
+fn stars_look(stars: u64, growth: u64, series: &[u64], stale: bool) -> ChipLookData {
+    let goal = next_milestone(stars);
     ChipLookData::Stars {
         stars: format::compact_count(stars),
         growth: if growth > 0 {
@@ -149,6 +153,11 @@ fn stars_look(stars: u64, growth: u64, stale: bool) -> ChipLookData {
         },
         growing: growth > 0,
         period: loc::t(loc::Key::DeveloperMonth).to_owned(),
+        trend: trend_points(series.iter().map(|&gained| gained as f64)),
+        goal: (
+            format::compact_count(goal),
+            permille((stars as f64 / goal as f64) as f32),
+        ),
         stale,
     }
 }
@@ -334,6 +343,7 @@ fn changes_text(clean: bool, changed: usize) -> String {
 /// original chip included. Reported values, zeros among them, are left alone.
 pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSettings) {
     const PULLS: (u64, u64) = (4, 7);
+    const MONTH: [u64; 10] = [0, 2, 3, 8, 11, 12, 19, 23, 26, 34];
     let id = canonical_widget_id(id);
     let data = match spec {
         WidgetChipSpec::Styled {
@@ -366,7 +376,7 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSe
             days: last_days(&crate::developer::sample_heatmap_cells(id)),
             stale: false,
         },
-        "dev_github_overview" => stars_look(1_240, 34, false),
+        "dev_github_overview" => stars_look(1_240, 34, &MONTH, false),
         "gitstatus" => repo_look(&sample_repository(), settings),
         "dev_resend" => delivery_look(124, 123, false, false),
         "dev_linear" => issues_look(25, 18, false, false),
@@ -410,7 +420,7 @@ mod tests {
             year_growth: 900,
             day_series: Vec::new(),
             week_series: Vec::new(),
-            month_series: Vec::new(),
+            month_series: vec![0, month_growth],
             year_series: Vec::new(),
             top_repos: Vec::new(),
         }
@@ -448,20 +458,32 @@ mod tests {
                     stars,
                     growth,
                     growing,
+                    trend,
+                    goal,
                     stale,
                     ..
-                } => (stars, growth, growing, stale),
+                } => (stars, (growth, growing, trend), goal, stale),
                 other => panic!("{other:?}"),
             };
         let count = format::compact_count;
         assert_eq!(
             read(&overview(1_240, 34), None),
-            (count(1_240), "+34".to_owned(), true, false)
+            (
+                count(1_240),
+                ("+34".to_owned(), true, vec![0, 1000]),
+                (count(2_000), 620),
+                false
+            )
         );
         // No growth in the period is a zero, not the growth of a longer one.
         assert_eq!(
             read(&overview(0, 0), Some(Error::Unavailable)),
-            (count(0), count(0), false, true)
+            (
+                count(0),
+                (count(0), false, vec![500, 500]),
+                (count(10), 0),
+                true
+            )
         );
     }
 
@@ -658,30 +680,24 @@ mod tests {
                 pulls,
                 issues,
                 total,
-                open,
+                share,
                 stale,
-            } => (title, pulls, issues, total, open, stale),
+            } => (title, pulls, issues, total, share, stale),
             other => panic!("{other:?}"),
         };
         let zero = Some("0".to_owned());
         let title = "opentaskbar".to_owned();
         assert_eq!(
             read(&display),
-            (
-                title.clone(),
-                zero.clone(),
-                zero.clone(),
-                zero,
-                false,
-                false
-            )
+            (title.clone(), zero.clone(), zero.clone(), zero, None, false)
         );
-        display.open_pull_requests = Some(4);
+        (display.open_pull_requests, display.open_issues) = (Some(4), Some(12));
+        assert_eq!(read(&display).4, Some(250));
         display.open_issues = None;
         display.stale = true;
         assert_eq!(
             read(&display),
-            (title, Some("4".to_owned()), None, None, true, true)
+            (title, Some("4".to_owned()), None, None, None, true)
         );
         display.open_pull_requests = None;
         assert!(matches!(

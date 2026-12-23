@@ -20,6 +20,7 @@ const GLYPH_UNAVAILABLE: char = '\u{E783}';
 const FILE_TYPE_CHARS: usize = 6;
 /// Values of the settings previews, which never show the user's own items.
 const SAMPLE_COUNT: usize = 3;
+const SAMPLE_DONE: usize = 2;
 const SAMPLE_TYPES: [&str; 3] = ["PDF", "PNG", "ZIP"];
 const SAMPLE_LEVEL: f32 = 0.72;
 
@@ -86,6 +87,7 @@ fn items(texts: Texts, reading: Reading) -> ChipLookData {
         count: count.map(|count| count.to_string()),
         summary,
         tags,
+        done: None,
     }
 }
 
@@ -112,8 +114,9 @@ fn notes(name: loc::Key, title: Option<String>, sticky: bool, read: Reading) -> 
     )
 }
 
-fn tasks(title: Option<String>, read: Reading) -> ChipLookData {
-    items(
+/// `progress` holds the finished and all tasks of the list.
+fn tasks(title: Option<String>, read: Reading, progress: Option<(usize, usize)>) -> ChipLookData {
+    let mut data = items(
         Texts {
             kind: ItemKind::Tasks,
             glyph: GLYPH_TASKS,
@@ -124,7 +127,14 @@ fn tasks(title: Option<String>, read: Reading) -> ChipLookData {
             tags: Vec::new(),
         },
         read,
-    )
+    );
+    if let ChipLookData::Items { done, .. } = &mut data {
+        *done = progress.filter(|&(_, all)| all > 0).map(|(ready, all)| {
+            let share = permille(ready as f32 / all as f32);
+            (format!("{ready}/{all}"), share)
+        });
+    }
+    data
 }
 
 /// The number of files is the main text, over or beside their types.
@@ -271,10 +281,14 @@ impl WidgetRuntime {
                 )
             }
             (ChipLookFamily::Tasks, WidgetChipSpec::Todo { active_task, .. }) => {
+                let mut progress = None;
                 let read = stored(&*self.local_widget_store.lock().ok()?, |data| {
-                    data.tasks().iter().filter(|task| !task.completed).count()
+                    let all = data.tasks();
+                    let left = all.iter().filter(|task| !task.completed).count();
+                    progress = Some((all.len() - left, all.len()));
+                    left
                 });
-                tasks(Some(active_task.clone()), read)
+                tasks(Some(active_task.clone()), read, progress)
             }
             (ChipLookFamily::Files, WidgetChipSpec::FileDrop { types_summary, .. }) => {
                 let read = stored(&*self.local_widget_store.lock().ok()?, |data| {
@@ -376,7 +390,11 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSe
             *active_task = item();
             *remaining_label = loc::t(loc::Key::TodoRemainingCount.arg(&SAMPLE_COUNT.to_string()));
             *has_remaining = true;
-            tasks(Some(item()), some)
+            tasks(
+                Some(item()),
+                some,
+                Some((SAMPLE_DONE, SAMPLE_DONE + SAMPLE_COUNT)),
+            )
         }
         (
             ChipLookFamily::Files,
@@ -478,11 +496,11 @@ mod tests {
         assert_eq!(empty.1, loc::t(loc::Key::WidgetQuickNotes));
         assert_eq!(empty.3, loc::t(loc::Key::QuickNotesEmpty));
         for missing in [Reading::Loading, Reading::Unavailable] {
-            let missing = read(tasks(Some("Old task".into()), missing));
+            let missing = read(tasks(Some("Old task".into()), missing, None));
             assert_eq!((missing.0, missing.2), (ItemState::Unknown, None));
             assert_eq!(missing.1, loc::t(loc::Key::WidgetTodo), "no stale title");
         }
-        let done = read(tasks(None, Reading::Count(0)));
+        let done = read(tasks(None, Reading::Count(0), Some((0, 0))));
         assert_eq!(done.3, loc::t(loc::Key::TodoAllClear));
         let paused = read(clips(None, Reading::Blocked("Paused".into())));
         assert_eq!((paused.0, paused.2), (ItemState::Blocked, None));

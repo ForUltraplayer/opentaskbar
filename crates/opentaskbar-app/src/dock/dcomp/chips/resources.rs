@@ -324,7 +324,6 @@ pub(super) unsafe fn paint_system_stats_style(
     tr_brush: &ID2D1SolidColorBrush,
     fmt_11_b_l: &IDWriteTextFormat,
     fmt_11_b_c: &IDWriteTextFormat,
-    fmt_10_b_l: &IDWriteTextFormat,
     fmt_10_l: &IDWriteTextFormat,
     draw_glyph: &impl Fn(&str, D2D_RECT_F, f32, Rgb, f32) -> Result<()>,
     measure_text_w: &impl Fn(&str, &IDWriteTextFormat) -> f32,
@@ -361,7 +360,6 @@ pub(super) unsafe fn paint_system_stats_style(
     }
 
     let tag_fmt = engine.cached_text_format(8.5, true, 1)?;
-    let val_r_fmt = engine.cached_text_format(10.5, true, 2)?;
     let val_l_fmt = engine.cached_text_format(10.5, true, 1)?;
     let temp_fmt = engine.cached_text_format(9.5, true, 0)?;
     let shown = columns.len().min(3);
@@ -375,54 +373,57 @@ pub(super) unsafe fn paint_system_stats_style(
     };
 
     match appearance.resolved() {
+        // A tall meter in front of its reading, which comes before the name of the meter.
         SystemStatsAppearance::Columns => {
             let gap = 8.0_f32;
             let avail_w = (content_right - pad_x).max(24.0);
             let col_w =
                 ((avail_w - gap * (shown.saturating_sub(1) as f32)) / shown as f32).max(28.0);
-            let top_y = (cy - 9.0).max(3.0);
-            let bar_y = (cy + 5.5).min(height_dips - 5.5);
+            let meter_w = 6.0_f32;
+            let meter_h = (height_dips - 14.0).clamp(14.0, 26.0);
+            let (top, bottom) = (cy - meter_h * 0.5, cy + meter_h * 0.5);
             for (i, col) in columns.iter().take(shown).enumerate() {
                 let x = pad_x + i as f32 * (col_w + gap);
+                // SAFETY: `dc` and the brushes are live Direct2D COM objects in an active draw session.
+                let color = unsafe {
+                    dc.FillRoundedRectangle(&rrect(x, top, x + meter_w, bottom, 2.0), tr_brush);
+                    let color = dc.CreateSolidColorBrush(
+                        &ink.rgba(col.bar_color.0, col.bar_color.1, col.bar_color.2, 0.98),
+                        None,
+                    )?;
+                    let level = meter_h * col.ratio.clamp(0.0, 1.0);
+                    if level >= 1.0 {
+                        dc.FillRoundedRectangle(
+                            &rrect(
+                                x,
+                                bottom - level,
+                                x + meter_w,
+                                bottom,
+                                2.0_f32.min(level * 0.5),
+                            ),
+                            &color,
+                        );
+                    }
+                    color
+                };
+                let tx = x + meter_w + 5.0;
+                let tr = (x + col_w + 3.0).max(tx + 16.0);
+                draw_text(
+                    &col.value_text,
+                    fmt_11_b_l,
+                    rect(tx, cy - 13.5, tr, cy + 2.5),
+                    if alert_colors && col.warm_text {
+                        &color
+                    } else {
+                        p_brush
+                    },
+                );
                 draw_text(
                     col.label,
                     &tag_fmt,
-                    rect(x, top_y, x + col_w * 0.55, top_y + 12.0),
+                    rect(tx, cy + 1.0, tr, cy + 12.5),
                     s_brush,
                 );
-                let val_b = if alert_colors && col.warm_text {
-                    // SAFETY: `dc` is a valid Direct2D render target inside an active draw session.
-                    Some(unsafe {
-                        dc.CreateSolidColorBrush(
-                            &ink.rgba(col.bar_color.0, col.bar_color.1, col.bar_color.2, 0.98),
-                            None,
-                        )?
-                    })
-                } else {
-                    None
-                };
-                draw_text(
-                    &col.value_text,
-                    &val_r_fmt,
-                    rect(x + col_w * 0.35, top_y - 1.0, x + col_w, top_y + 13.0),
-                    val_b.as_ref().unwrap_or(p_brush),
-                );
-                // SAFETY: `dc` and `tr_brush` are live Direct2D COM objects on the active render target.
-                unsafe {
-                    draw_bar(
-                        dc,
-                        x,
-                        bar_y,
-                        col_w,
-                        2.5,
-                        1.25,
-                        col.ratio,
-                        1.5,
-                        tr_brush,
-                        ink.rgb(col.bar_color),
-                        0.96,
-                    )?;
-                }
             }
             if let (Some(temp), Some(tw)) = (temp_text, temp_chip_w) {
                 // SAFETY: `dc` is a valid Direct2D render target inside an active draw session.
@@ -748,7 +749,6 @@ pub(super) unsafe fn paint_system_stats_style(
         SystemStatsAppearance::Original | SystemStatsAppearance::Unknown => {}
     }
 
-    let _ = fmt_10_b_l;
     Ok(())
 }
 

@@ -102,6 +102,17 @@ pub trait ChipPreviewRenderer {
         border_thickness: f32,
         chrome: opentaskbar_ui::chip_spec::ChipChrome,
     ) -> windows::core::Result<image::RgbaImage>;
+
+    /// Width in DIPs at which the dock paints `spec` whole, measured with the fonts it
+    /// paints with. `width` is an estimate, returned for a chip of a fixed width.
+    fn widget_chip_width(
+        &self,
+        _spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+        width: f32,
+        _height: f32,
+    ) -> f32 {
+        width
+    }
 }
 
 thread_local! {

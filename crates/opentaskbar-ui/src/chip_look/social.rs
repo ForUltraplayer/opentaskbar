@@ -46,6 +46,9 @@ impl Pen<'_> {
             self.x = right;
             return;
         }
+        if look == Look::Stacked && detail == Detail::Lean {
+            return self.detailed(short, name, 12.0);
+        }
         if look == Look::Stripe {
             self.stripe(live, GOOD);
         }
@@ -74,13 +77,17 @@ impl Pen<'_> {
                 self.detailed(name, &details, 12.5);
             }
             Look::Count => {
-                self.caption(name);
-                self.x += 9.0;
+                // How many watch comes before who is on air.
                 if live {
-                    self.viewer_count(viewers, 13.0);
+                    self.time(viewers.unwrap_or(UNKNOWN_COUNT), 15.0);
+                    self.x += 5.0;
+                    self.glyph(GLYPH_VIEWERS, MarkInk::Secondary);
+                    self.x += 2.0;
                 } else {
-                    self.main_value(status, 12.0);
+                    self.main_value(status, 12.5);
+                    self.x += 8.0;
                 }
+                self.caption(name);
             }
             Look::Stripe => {
                 self.main_value(status, 12.5);
@@ -108,6 +115,7 @@ impl Pen<'_> {
             count,
             label,
             following,
+            goal,
             ..
         } = data
         else {
@@ -116,21 +124,48 @@ impl Pen<'_> {
         if detail == Detail::Tiny {
             return self.tiny(count);
         }
-        if look == Look::Stripe {
-            self.stripe(true, MarkInk::Brand);
+        let goal = goal
+            .as_ref()
+            .map(|(goal, share)| (goal.as_str(), ratio(*share)));
+        // Whose count it is; an account without a name keeps what is counted.
+        let account = if name.is_empty() { label } else { name };
+        if detail == Detail::Lean {
+            match (look, following) {
+                (Look::Stacked, _) => return self.detailed(count, account, 12.0),
+                (Look::Labels, Some((following, _))) => {
+                    self.time(count, 12.0);
+                    self.x += 6.0;
+                    return self.caption(&format!("· {following}"));
+                }
+                (Look::Split, Some((following, _))) => {
+                    self.time(count, 12.0);
+                    self.x += 7.0;
+                    let height = self.graphic * 0.6;
+                    self.marks.push(ChipMark::Divider { x: self.x, height });
+                    self.x += 8.0;
+                    return self.time(following, 12.0);
+                }
+                (Look::Labels, None) => {
+                    self.time(count, 12.0);
+                    self.x += 6.0;
+                    return self.caption(label);
+                }
+                _ => {}
+            }
         }
         self.icon(*icon, MarkInk::Brand);
+        if look == Look::Stripe {
+            return self.towards_goal(count, goal, MarkInk::Brand, detail);
+        }
         if detail == Detail::Lean {
+            if look == Look::Badge {
+                return self.badge(count, MarkInk::Brand);
+            }
             return self.time(count, 12.0);
         }
         match (look, following) {
             (Look::Minimal, _) => self.time(count, 14.0),
-            (Look::Stacked, _) => self.detailed(count, label, 13.5),
-            (Look::Stripe, _) => {
-                self.caption(name);
-                self.x += 8.0;
-                self.time(count, 13.0);
-            }
+            (Look::Stacked, _) => self.detailed(count, account, 13.5),
             (Look::Labels, Some((following, _))) => {
                 self.time(count, 13.0);
                 self.x += 6.0;
@@ -146,12 +181,7 @@ impl Pen<'_> {
                 self.x += 9.0;
                 self.detailed(following, following_label, 12.5);
             }
-            (Look::Badge, Some((following, following_label))) => {
-                self.badge(count, MarkInk::Brand);
-                self.x += 8.0;
-                self.caption(&format!("{following} {following_label}"));
-            }
-            (Look::Badge, None) => {
+            (Look::Badge, _) => {
                 self.main_value(name, 12.5);
                 self.x += 8.0;
                 self.badge(count, MarkInk::Brand);
@@ -194,6 +224,7 @@ pub(super) mod tests {
             count: count.into(),
             label: "Followers".into(),
             following: following.map(|count| (count.into(), "Following".into())),
+            goal: (count != "—").then(|| ("20K".into(), 945)),
             stale,
         }
     }
@@ -291,10 +322,29 @@ pub(super) mod tests {
             assert!(texts.iter().any(|text| text == "18.9K"), "{look:?}");
             assert_eq!(
                 texts.iter().any(|text| text.contains("312")),
-                matches!(look, Look::Labels | Look::Split | Look::Badge),
+                matches!(look, Look::Labels | Look::Split),
                 "{look:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_hidden_count_has_no_goal_and_an_empty_bar() {
+        let bar = |count: &str| {
+            let chip = layout(
+                &audience("@a", count, None, false),
+                Look::Stripe,
+                None,
+                &measure,
+            );
+            let level = chip.marks.iter().find_map(|mark| match mark {
+                ChipMark::Bar { ratio, .. } => Some(*ratio),
+                _ => None,
+            });
+            (level, texts(&chip).iter().any(|text| text.contains("20K")))
+        };
+        assert_eq!(bar("18.9K"), (Some(Some(0.945)), true));
+        assert_eq!(bar("—"), (Some(None), false));
     }
 
     #[test]

@@ -279,7 +279,7 @@ pub enum NetSpeedAppearance {
     /// Single-line horizontal download and upload flow separated by a divider.
     #[serde(alias = "horizontal")]
     Horizontal,
-    /// Download and upload values paired with 2 px activity hairlines.
+    /// Download and upload values over one bar that grows from the middle to both sides.
     #[serde(
         alias = "bars",
         alias = "direction-bars",
@@ -458,7 +458,7 @@ pub enum SystemStatsAppearance {
     #[default]
     #[serde(alias = "original", alias = "classic", alias = "default")]
     Original,
-    /// Compact side-by-side columns with inline tag/value header, colored bar, and optional temperature chip.
+    /// Upright level bar beside each value and its name, and an optional temperature chip.
     #[serde(alias = "columns")]
     Columns,
     /// Live 60-sample sparklines paired with labels and percentages.

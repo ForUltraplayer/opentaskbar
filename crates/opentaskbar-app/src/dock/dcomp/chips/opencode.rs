@@ -472,6 +472,13 @@ impl DcompEngine {
                                 s_brush,
                                 false,
                             );
+                            // Hours or days alone are still right; cut off minutes are not.
+                            let fits = self.measure_chip_text(reset_txt, &fmt_9_l, height_dips)
+                                <= meta_r - meta_l;
+                            let reset_txt = match reset_txt.split_once(' ') {
+                                Some((longest, _)) if !fits => longest,
+                                _ => reset_txt,
+                            };
                             draw_text(
                                 reset_txt,
                                 &fmt_9_l,

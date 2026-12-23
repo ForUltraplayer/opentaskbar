@@ -413,6 +413,43 @@ impl DcompEngine {
                         unsafe { dc.FillRoundedRectangle(&raw const shape, fill) };
                     }
                 }
+                ChipMark::Dial {
+                    cx,
+                    radius,
+                    minute,
+                    ink,
+                } => {
+                    let brush = brush(level(ink), 0.95)?;
+                    let center = Vector2 {
+                        X: mirror_x(cx),
+                        Y: cy,
+                    };
+                    let turn = f32::from(minute) * std::f32::consts::TAU;
+                    let hands = [
+                        (turn / 720.0, radius * 0.5, 1.8),
+                        (turn / 60.0, radius * 0.76, 1.3),
+                    ];
+                    // SAFETY: `dc`, the brush and the stroke style are live COM objects.
+                    unsafe {
+                        dc.DrawEllipse(
+                            &D2D1_ELLIPSE {
+                                point: center,
+                                radiusX: radius,
+                                radiusY: radius,
+                            },
+                            &brush,
+                            1.4,
+                            None,
+                        );
+                        for (angle, length, stroke) in hands {
+                            let tip = Vector2 {
+                                X: center.X + angle.sin() * length,
+                                Y: center.Y - angle.cos() * length,
+                            };
+                            dc.DrawLine(center, tip, &brush, stroke, Some(&self.round_stroke));
+                        }
+                    }
+                }
                 ChipMark::Clock { cx, radius } => {
                     let center = Vector2 {
                         X: mirror_x(cx),

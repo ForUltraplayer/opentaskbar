@@ -1993,11 +1993,11 @@ impl WidgetChipSpec {
                     Look::GaugeLabel | Look::Unknown => power_mode_chip_width(text_w),
                     Look::IconOnly => 36.0,
                     Look::StepBars => (POWER_MODE_CHIP_PAD
-                        + 15.0
-                        + POWER_MODE_CHIP_GAP
                         + opt_text_w
+                        + POWER_MODE_STEP_BARS_GAP
+                        + 21.0
                         + POWER_MODE_CHIP_PAD)
-                        .max(82.0),
+                        .max(86.0),
                     Look::SegmentedTier => {
                         let tier_w = measure("3/3", 10.0, false, false).unwrap_or(18.0);
                         (POWER_MODE_CHIP_PAD + opt_text_w + 8.0 + tier_w + POWER_MODE_CHIP_PAD)
@@ -2439,6 +2439,8 @@ pub fn screen_time_chip_width_for_style(
 pub const POWER_MODE_CHIP_PAD: f32 = 11.0;
 pub const POWER_MODE_CHIP_GAUGE: f32 = 16.0;
 pub const POWER_MODE_CHIP_GAP: f32 = 6.5;
+/// Room between the profile name and the tall bars of the step bars look.
+pub const POWER_MODE_STEP_BARS_GAP: f32 = 9.0;
 
 #[must_use]
 pub fn power_mode_chip_width(text_w: f32) -> f32 {

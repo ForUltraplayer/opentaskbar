@@ -519,7 +519,7 @@ impl PillNodes {
     }
 }
 
-/// Cached DirectWrite chip text widths keyed by `(size_half_pt, bold, mono, height_px)` then text.
+/// Cached DirectWrite chip text widths keyed by `(size_sixteenth_pt, bold, mono, height_px)` then text.
 pub(crate) type ChipTextWidthCache =
     TextCache<(u16, bool, bool, u16), TextCache<String, f32, 256>, 32>;
 
@@ -538,7 +538,9 @@ pub(crate) struct FormatLayouts {
 /// before measuring or drawing, so one layout serves both and survives repaints.
 pub(crate) type ChipTextLayoutCache = TextCache<usize, FormatLayouts, 32>;
 
-/// Chip text-format cache key: `(size_half_pt, bold, mono, align, locale)`.
+/// Chip text-format cache key: `(size_sixteenth_pt, bold, mono, align, locale)`.
+/// The step is fine enough that a squeezed chip never borrows a slightly larger
+/// format and loses the end of a text that was measured to fit.
 /// The locale is part of the key so switching language never reuses a format
 /// created with another language's reading direction or font shaping.
 pub(crate) type TextFormatKey = (u16, bool, bool, u8, &'static str);

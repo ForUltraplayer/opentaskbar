@@ -106,7 +106,7 @@ pub enum AiChipAppearance {
     Segments,
     /// Balance in large type.
     Headline,
-    /// Large whole amount with small decimals.
+    /// Currency in a tile, large whole amount and small decimals.
     Split,
     /// Provider name with a tinted balance badge.
     Badge,

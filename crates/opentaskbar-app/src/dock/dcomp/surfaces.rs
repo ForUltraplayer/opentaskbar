@@ -1071,7 +1071,7 @@ impl DcompEngine {
         align: u8,
     ) -> Result<IDWriteTextFormat> {
         let locale = opentaskbar_core::i18n::language();
-        let key = ((size * 2.0) as u16, bold, mono, align, locale);
+        let key = ((size * 16.0).round() as u16, bold, mono, align, locale);
         if let Some(cached) = with_text_formats(|cache| cache.get_mut(&key).cloned()) {
             return Ok(cached);
         }

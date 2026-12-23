@@ -127,57 +127,41 @@ pub fn secondary_text(
     }
 }
 
-/// Two stacked lines for [`WeatherAppearance::Classic`].
+/// Headline of [`WeatherAppearance::Classic`] and what follows the temperature below it.
+/// Without a headline the chip shows the temperature alone.
 #[must_use]
 pub fn classic_lines(
     place: &str,
     condition: &str,
     style: &WeatherChipStyleData,
 ) -> (String, String) {
-    match style.detail.resolved() {
-        WeatherDetailMode::Minimal => (String::new(), String::new()),
-        WeatherDetailMode::FeelsLike => {
-            let line1 = style
-                .feels_like
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(format_feels_short)
-                .unwrap_or_else(|| place.trim().to_owned());
-            let line2 = if style.mini {
-                String::new()
-            } else {
-                condition.trim().to_owned()
-            };
-            (line1, line2)
-        }
-        WeatherDetailMode::PrecipWind => {
-            let line1 = place.trim().to_owned();
-            let line2 = if style.mini {
-                String::new()
-            } else {
-                let precip = style
-                    .precip_prob
-                    .map(format_precip_percent)
-                    .unwrap_or_default();
-                let wind = style.wind.as_deref().unwrap_or("");
-                let joined = join_non_empty(&precip, wind);
-                if joined.is_empty() {
-                    condition.trim().to_owned()
-                } else {
-                    joined
-                }
-            };
-            (line1, line2)
-        }
-        WeatherDetailMode::City | WeatherDetailMode::Unknown => (
-            place.trim().to_owned(),
-            if style.mini {
-                String::new()
-            } else {
-                condition.trim().to_owned()
-            },
-        ),
+    let (place, condition) = (place.trim(), condition.trim());
+    if style.detail.resolved() == WeatherDetailMode::Minimal {
+        return (String::new(), String::new());
     }
+    if condition.is_empty() {
+        return (place.to_owned(), String::new());
+    }
+    let detail = match style.detail.resolved() {
+        WeatherDetailMode::FeelsLike => style
+            .feels_like
+            .as_deref()
+            .filter(|feels| !feels.is_empty())
+            .map(format_feels_short),
+        WeatherDetailMode::PrecipWind => {
+            let precip = style.precip_prob.map(format_precip_percent);
+            let joined = join_non_empty(
+                precip.as_deref().unwrap_or_default(),
+                style.wind.as_deref().unwrap_or_default(),
+            );
+            Some(joined).filter(|joined| !joined.is_empty())
+        }
+        _ => None,
+    };
+    (
+        condition.to_owned(),
+        detail.unwrap_or_else(|| place.to_owned()),
+    )
 }
 
 /// Condition text and optional trailing tag for [`WeatherAppearance::Pill`].
@@ -263,12 +247,15 @@ pub fn compact_sub_label(place: &str, style: &WeatherChipStyleData) -> String {
     }
 }
 
+/// Between the temperature and the detail after it in [`WeatherAppearance::Classic`].
+pub const CLASSIC_GAP: f32 = 7.0;
+
 /// Nominal minimum width (DIPs) for a styled Weather appearance.
 #[must_use]
 pub fn weather_styled_base_width(appearance: WeatherAppearance, mini: bool) -> f32 {
     match (appearance.resolved(), mini) {
-        (WeatherAppearance::Classic, false) => 128.0,
-        (WeatherAppearance::Classic, true) => 96.0,
+        (WeatherAppearance::Classic, false) => 120.0,
+        (WeatherAppearance::Classic, true) => 92.0,
         (WeatherAppearance::Range, false) => 164.0,
         (WeatherAppearance::Range, true) => 122.0,
         (WeatherAppearance::Pill, false) => 152.0,
@@ -323,21 +310,21 @@ pub fn weather_styled_width_dips(
     let content_w =
         match appearance {
             WeatherAppearance::Classic => {
-                let temp_sz = scaled_size(if mini { 11.0 } else { 14.5 });
-                let temp_w = measure(temp, temp_sz, true).max(if mini { 24.0 } else { 32.0 });
-                let (l1, l2) = classic_lines(place, condition, style);
-                let stack_w = if l1.is_empty() && l2.is_empty() {
-                    0.0
+                let (headline, detail) = classic_lines(place, condition, style);
+                let text_w = if headline.is_empty() {
+                    measure(temp, scaled_size(if mini { 11.0 } else { 14.5 }), true)
                 } else {
-                    let w1 = measure(&l1, scaled_size(if mini { 9.0 } else { 11.0 }), true);
-                    let w2 = if l2.is_empty() {
-                        0.0
-                    } else {
-                        measure(&l2, scaled_size(if mini { 8.5 } else { 10.0 }), false)
-                    };
-                    gap + w1.max(w2).min(if mini { 76.0 } else { 128.0 })
+                    let headline_sz = scaled_size(if mini { 11.0 } else { 13.0 });
+                    let (temp_sz, detail_sz) = if mini { (9.0, 9.0) } else { (11.0, 10.0) };
+                    let mut below = measure(temp, scaled_size(temp_sz), true);
+                    if !detail.is_empty() {
+                        below += CLASSIC_GAP + measure(&detail, scaled_size(detail_sz), false);
+                    }
+                    measure(&headline, headline_sz, true).max(below)
                 };
-                pad_x * 2.0 + icon_sz + gap + temp_w + stack_w + 4.0
+                let text_w = text_w.clamp(32.0, if mini { 96.0 } else { 150.0 });
+                // The larger icon of this look takes the place of the headline's own gap.
+                pad_x * 2.0 + icon_sz + 4.0 + gap + text_w + 4.0
             }
             WeatherAppearance::Range => {
                 let temp_sz = scaled_size(if mini { 10.5 } else { 14.0 });
@@ -621,6 +608,31 @@ mod tests {
 
         assert_eq!(compact_sub_label("Istanbul", &zero), zero_pct);
         assert_eq!(compact_sub_label("Istanbul", &unknown), "");
+    }
+
+    #[test]
+    fn the_condition_leads_the_classic_look_and_its_detail_follows_the_temperature() {
+        let read = |detail, place: &str, condition: &str| {
+            let style = sample_style(WeatherAppearance::Classic, detail, false);
+            classic_lines(place, condition, &style)
+        };
+        let lines = |headline: &str, detail: &str| (headline.to_owned(), detail.to_owned());
+        assert_eq!(
+            read(WeatherDetailMode::City, "Istanbul", "Clear"),
+            lines("Clear", "Istanbul")
+        );
+        assert_eq!(
+            read(WeatherDetailMode::FeelsLike, "Istanbul", "Clear"),
+            lines("Clear", &format_feels_short("21°"))
+        );
+        assert_eq!(
+            read(WeatherDetailMode::Minimal, "Istanbul", "Clear"),
+            lines("", "")
+        );
+        assert_eq!(
+            read(WeatherDetailMode::City, "Istanbul", ""),
+            lines("Istanbul", "")
+        );
     }
 
     #[test]

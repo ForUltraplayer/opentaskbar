@@ -226,6 +226,16 @@ impl FocusSession {
         .max(1)
     }
 
+    /// Finished sessions of the current round and its length. The round stays complete
+    /// during the long break that follows it.
+    #[must_use]
+    pub fn round_progress(&self) -> (u8, u8) {
+        let target = self.sessions_target.clamp(1, 8);
+        let done = self.sessions_completed % target;
+        let finished = self.mode_index() == 2 && self.sessions_completed > 0 && done == 0;
+        (if finished { target } else { done } as u8, target as u8)
+    }
+
     pub fn progress_ratio(&self) -> f32 {
         (self.remaining_secs as f32 / self.phase_duration_secs() as f32).clamp(0.0, 1.0)
     }
@@ -450,11 +460,7 @@ pub fn build_focus_flyout(session: &FocusSession, is_dark: bool) -> FlyoutSpec {
         1 => loc::t(loc::Key::FocusShortBreak).to_owned(),
         _ => loc::t(loc::Key::FocusLongBreak).to_owned(),
     };
-    let stage_completed = if mode == 2 && session.sessions_completed > 0 && done == 0 {
-        target as usize
-    } else {
-        done
-    };
+    let stage_completed = usize::from(session.round_progress().0);
     let active_fraction = if mode == 0 {
         Some((1.0 - session.progress_ratio()).clamp(0.0, 1.0))
     } else {

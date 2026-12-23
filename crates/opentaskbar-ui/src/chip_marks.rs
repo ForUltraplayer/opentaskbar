@@ -10,6 +10,15 @@ use opentaskbar_design::Rgb;
 use crate::chip_spec::{IslandDevIcon, WidgetIcon, format_percent};
 
 const TRAILING_PAD: f32 = 10.0;
+/// Side padding left on a chip that is narrower than its design.
+const TIGHT_PAD: f32 = 7.0;
+/// Smallest scale a design is drawn at before a shorter version of it takes over. It
+/// covers a crowded dock, which narrows its chips to 84%.
+pub(crate) const SQUEEZE_MIN: f32 = 0.82;
+/// Smallest scale of the short version of a design, which has no small print left.
+pub(crate) const LEAN_SQUEEZE_MIN: f32 = 0.78;
+/// Size of rings, dials and columns in the shorter version of a design.
+pub(crate) const LEAN_GRAPHIC: f32 = 0.75;
 /// Height the natural width is measured at; shorter chips scale their graphics down.
 const NOMINAL_HEIGHT: f32 = 40.0;
 
@@ -143,6 +152,13 @@ pub enum ChipMark {
         cx: f32,
         radius: f32,
     },
+    /// Clock face whose hands show `minute` of the day.
+    Dial {
+        cx: f32,
+        radius: f32,
+        minute: u16,
+        ink: MarkInk,
+    },
     /// Line through equally spaced readings in thousandths of `height`, oldest first.
     Trend {
         left: f32,
@@ -185,7 +201,9 @@ impl ChipMark {
             Self::Arc {
                 cx, radius, stroke, ..
             } => (cx - radius - stroke * 0.5, cx + radius + stroke * 0.5),
-            Self::Clock { cx, radius } | Self::Dot { cx, radius, .. } => (cx - radius, cx + radius),
+            Self::Clock { cx, radius }
+            | Self::Dial { cx, radius, .. }
+            | Self::Dot { cx, radius, .. } => (cx - radius, cx + radius),
         }
     }
 
@@ -197,6 +215,7 @@ impl ChipMark {
             | Self::Picture { cx, .. }
             | Self::Dot { cx, .. }
             | Self::Arc { cx, .. }
+            | Self::Dial { cx, .. }
             | Self::Clock { cx, .. } => *cx += by,
             Self::Body { .. } => {}
             Self::Divider { x, .. } => *x += by,
@@ -208,6 +227,96 @@ impl ChipMark {
             | Self::Pill { left, right, .. } => {
                 *left += by;
                 *right += by;
+            }
+        }
+    }
+
+    /// Scales the mark about the leading edge and the chip centre. Glyphs, icons and
+    /// texts keep their nominal size, which the painter multiplies by the layout scale.
+    fn squeeze(&mut self, by: f32) {
+        match self {
+            Self::Logo { cx, size } => {
+                *cx *= by;
+                *size *= by;
+            }
+            Self::Glyph { cx, .. } | Self::Picture { cx, .. } => *cx *= by,
+            Self::Icon { cx, dy, .. } => {
+                *cx *= by;
+                *dy *= by;
+            }
+            Self::Dot { cx, radius, .. }
+            | Self::Clock { cx, radius }
+            | Self::Dial { cx, radius, .. } => {
+                *cx *= by;
+                *radius *= by;
+            }
+            Self::Body { .. } => {}
+            Self::Divider { x, height } => {
+                *x *= by;
+                *height *= by;
+            }
+            Self::Text {
+                left, right, dy, ..
+            } => {
+                *left *= by;
+                *right *= by;
+                *dy *= by;
+            }
+            Self::Bar {
+                left,
+                right,
+                dy,
+                thickness,
+                ..
+            } => {
+                *left *= by;
+                *right *= by;
+                *dy *= by;
+                *thickness *= by;
+            }
+            Self::Column {
+                left,
+                width,
+                height,
+                ..
+            } => {
+                *left *= by;
+                *width *= by;
+                *height *= by;
+            }
+            Self::Pill {
+                left,
+                right,
+                height,
+                ..
+            }
+            | Self::Trend {
+                left,
+                right,
+                height,
+                ..
+            }
+            | Self::Days {
+                left,
+                right,
+                height,
+                ..
+            } => {
+                *left *= by;
+                *right *= by;
+                *height *= by;
+            }
+            Self::Arc {
+                cx,
+                dy,
+                radius,
+                stroke,
+                ..
+            } => {
+                *cx *= by;
+                *dy *= by;
+                *radius *= by;
+                *stroke *= by;
             }
         }
     }
@@ -225,14 +334,16 @@ pub struct ChipLayout {
 }
 
 /// Lays out a chip whose content starts at `left`, drawing the first of `details` that
-/// fits. Narrow chips step down through them instead of overlapping.
+/// fits. Every detail names the smallest scale it may be drawn at: a design a little wider
+/// than the chip is drawn smaller as a whole, so its alternatives stay apart on a crowded
+/// dock, and only then steps down to the next detail.
 ///
 /// `available` is the chip's `(width, height)`; `None` returns the natural layout.
 /// `measure(text, size, bold)` returns the text width at the user's font scale.
 pub(crate) fn fit<D: Copy>(
     left: f32,
     available: Option<(f32, f32)>,
-    details: &[D],
+    details: &[(D, f32)],
     measure: &dyn Fn(&str, f32, bool) -> f32,
     draw: impl Fn(&mut Pen<'_>, D),
 ) -> ChipLayout {
@@ -244,6 +355,7 @@ pub(crate) fn fit<D: Copy>(
             marks: Vec::with_capacity(12),
             x: left,
             trailing: TRAILING_PAD,
+            reserve: 0.0,
             font,
             scale,
             graphic: (height - 10.0).clamp(14.0, 28.0),
@@ -251,21 +363,29 @@ pub(crate) fn fit<D: Copy>(
             measure,
         };
         draw(&mut pen, detail);
-        pen.finish()
+        let reserve = pen.reserve;
+        (pen.finish(), reserve)
     };
-    let mut chosen = build(details[0]);
+    let (mut chosen, mut reserve) = build(details[0].0);
     let Some((width, _)) = available else {
         return chosen;
     };
-    for &detail in &details[1..] {
+    let mut squeezed = false;
+    for (index, &(detail, smallest)) in details.iter().enumerate() {
+        if index > 0 {
+            (chosen, reserve) = build(detail);
+        }
         if chosen.width <= width + 0.5 {
             break;
         }
-        chosen = build(detail);
+        squeezed = squeeze(&mut chosen, width - reserve.max(TIGHT_PAD), smallest);
+        if squeezed {
+            break;
+        }
     }
     // Centre a layout that is smaller than the chip after dropping a part or scaling.
     let spare = width - chosen.width;
-    if spare > 1.0 {
+    if spare > 1.0 && !squeezed {
         for mark in &mut chosen.marks {
             mark.shift(spare * 0.5);
         }
@@ -281,10 +401,39 @@ pub(crate) fn fit<D: Copy>(
     chosen
 }
 
+/// Scales the whole content into the room up to `end` when that takes no less than
+/// `smallest`.
+fn squeeze(chip: &mut ChipLayout, end: f32, smallest: f32) -> bool {
+    let (from, to) = chip
+        .marks
+        .iter()
+        .filter(|mark| !matches!(mark, ChipMark::Body { .. }))
+        .map(ChipMark::span)
+        .fold((f32::INFINITY, 0.0_f32), |(from, to), (left, right)| {
+            (from.min(left), to.max(right))
+        });
+    if to <= from {
+        return false;
+    }
+    let by = ((end - TIGHT_PAD) / (to - from)).min(1.0);
+    if by < smallest {
+        return false;
+    }
+    let shift = TIGHT_PAD + (end - TIGHT_PAD - (to - from) * by) * 0.5 - from * by;
+    for mark in &mut chip.marks {
+        mark.squeeze(by);
+        mark.shift(shift);
+    }
+    chip.scale *= by;
+    true
+}
+
 pub(crate) struct Pen<'a> {
     pub(crate) marks: Vec<ChipMark>,
     pub(crate) x: f32,
     pub(crate) trailing: f32,
+    /// Trailing room that never shrinks, such as the target of an inline switch.
+    pub(crate) reserve: f32,
     pub(crate) font: f32,
     pub(crate) scale: f32,
     /// Height available to rings, columns and dials.
