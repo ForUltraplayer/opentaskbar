@@ -287,7 +287,7 @@ impl SettingsView {
                     .background(crate::plainui_theme::rgba_u32_to_hsla(t.surface))
                     .style(
                         plainui::style::Style::new()
-                            .rounded(12.0)
+                            .rounded(crate::components::CARD_RADIUS)
                             .border_width(1.0)
                             .border_color(
                                 crate::plainui_theme::rgba_u32_to_hsla(active_border).into(),

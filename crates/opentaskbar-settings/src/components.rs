@@ -34,7 +34,12 @@ pub(crate) fn shadow_layer(color: gpui::Hsla, layer: ShadowLayer) -> gpui::BoxSh
     }
 }
 
-const POPOVER_RADIUS: f32 = 10.0;
+/// Settings surface radii, independent of the user-configurable dock radii.
+pub(crate) const RADIUS_LG: f32 = 10.0;
+pub(crate) const RADIUS_XL: f32 = 14.0;
+pub(crate) const POPOVER_RADIUS: f32 = RADIUS_LG;
+pub(crate) const CARD_RADIUS: f32 = 12.0;
+pub(crate) const DIALOG_RADIUS: f32 = RADIUS_XL;
 pub(crate) const CONTROL_RADIUS: f32 = 8.0;
 /// One vertical rhythm for settings inputs, dropdown triggers, standard buttons and
 /// stepper rails. Controls stay optically aligned across a row instead of each tier
@@ -73,7 +78,7 @@ pub(crate) mod spacing {
 
 pub(crate) mod widget_card {
     pub const COLUMN_GAP: f32 = 14.0;
-    pub const RADIUS: f32 = 12.0;
+    pub const RADIUS: f32 = super::CARD_RADIUS;
     pub const STATUS_SIZE: f32 = opentaskbar_design::tokens::TypeRole::Metadata
         .spec()
         .size_dip;

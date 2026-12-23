@@ -492,7 +492,7 @@ impl SettingsView {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .rounded(px(14.0))
+            .rounded(px(crate::components::DIALOG_RADIUS))
             .bg(rgba(menu_fill))
             .when(menu_border_w > 0.0, |el| {
                 el.border(px(menu_border_w)).border_color(rgba(menu_border))

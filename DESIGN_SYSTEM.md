@@ -172,9 +172,13 @@ Settings constants:
 | `CONTROL_RADIUS` | 8 | Inputs, buttons, dropdown triggers |
 | `CONTROL_INNER_RADIUS` | 5 | Items inside a segmented track or stepper |
 | `POPOVER_RADIUS` | 10 | Dropdown and popover menus |
-| Card radius | 12 | Settings cards, theme cards, widget cards |
-| Modal radius | 14 | Theme Studio and modal dialogs |
+| `CARD_RADIUS` | 12 | Settings cards, theme cards, widget cards |
+| `DIALOG_RADIUS` | 14 | Theme Studio and modal dialogs |
 | Window corner | 8 (Windows 11) / 0 (Windows 10) | Outer window |
+
+The PlainUI large and extra-large radius tokens use the same `RADIUS_LG` and
+`RADIUS_XL` scale as the Settings surface roles. Group Editor controls and
+tiles retain their own 10 DIP geometry, including the matching focus rings.
 
 Dock and widget radii come from `RadiusManager`: nine reference radii derived from
 the user's dock radius (reference dock 20, inner 19, control 12, popup 12, widget 12,

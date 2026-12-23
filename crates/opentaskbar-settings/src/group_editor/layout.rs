@@ -18,6 +18,10 @@ pub(crate) const PAD: f32 = 26.0;
 pub(crate) const TILE_GAP: f32 = 6.0;
 /// Tile icon edge.
 pub(crate) const TILE_ICON: f32 = 40.0;
+/// Editor controls retain their established corner geometry.
+pub(crate) const CONTROL_RADIUS: f32 = 10.0;
+/// Tile outlines and their focus rings share this radius.
+pub(crate) const TILE_RADIUS: f32 = 10.0;
 pub(crate) const TILE_TOP: f32 = 12.0;
 pub(crate) const TILE_BOTTOM: f32 = 5.0;
 pub(crate) const TILE_CONTENT_GAP: f32 = 8.0;

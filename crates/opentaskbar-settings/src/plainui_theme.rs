@@ -17,7 +17,9 @@ use plainui::semantic::SemanticColors;
 use plainui::theme::{self, Theme, ThemeMode};
 use plainui::tokens::{Tokens, TypographyTokens};
 
-use crate::components::{CONTROL_HEIGHT, CONTROL_RADIUS, DISABLED_OPACITY, UiTheme};
+use crate::components::{
+    CONTROL_HEIGHT, CONTROL_RADIUS, DISABLED_OPACITY, RADIUS_LG, RADIUS_XL, UiTheme,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 struct ThemeSyncKey {
@@ -163,8 +165,8 @@ fn build_tokens(t: &UiTheme) -> Tokens {
         control_md: CONTROL_HEIGHT,
         radius_sm: 6.0,
         radius_md: CONTROL_RADIUS,
-        radius_lg: 10.0,
-        radius_xl: 14.0,
+        radius_lg: RADIUS_LG,
+        radius_xl: RADIUS_XL,
         border_thin: t.border_width,
         opacity_disabled: DISABLED_OPACITY,
         // Map the whole OpenTaskbar type ramp, not just the three smallest
@@ -494,6 +496,8 @@ mod tests {
         // Settings section cards render with `Radius::Lg`; lock the 10 DIP
         // corner the legacy section card used.
         assert_eq!(light.tokens.radius_lg, 10.0);
+        assert_eq!(light.tokens.radius_lg, RADIUS_LG);
+        assert_eq!(light.tokens.radius_xl, RADIUS_XL);
         assert_eq!(light.tokens.border_thin, light_ui.border_width);
         assert_eq!(light.tokens.opacity_disabled, DISABLED_OPACITY);
         assert_eq!(

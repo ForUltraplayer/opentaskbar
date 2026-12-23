@@ -826,12 +826,19 @@ impl EditorView {
                 "close",
                 &self.handles.close,
                 true,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.cancel(cx),
             )
-            .style(Style::new().w(36.0).h(36.0).rounded(10.0).px(0.0).py(0.0))
+            .style(
+                Style::new()
+                    .w(36.0)
+                    .h(36.0)
+                    .rounded(layout::CONTROL_RADIUS)
+                    .px(0.0)
+                    .py(0.0),
+            )
             .hover_style(Style::new().bg(hsla(palette.hover).into()))
             .accessible_label(loc::t(loc::Key::Close))
             .tooltip(loc::t(loc::Key::Close))
@@ -1008,7 +1015,7 @@ impl EditorView {
                 "sort",
                 &self.handles.sort,
                 loaded,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.toggle_sort(cx),
@@ -1018,7 +1025,7 @@ impl EditorView {
                     .h(layout::input_height(42.0, 10.0, self.config.text_scale))
                     .px(13.0)
                     .py(0.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .bg(hsla(palette.tool_bg).into())
                     .border_width(1.0)
                     .border_color(hsla(palette.line).into()),
@@ -1115,7 +1122,7 @@ impl EditorView {
             .pt(px(layout::TILE_TOP))
             .px(px(3.0))
             .pb(px(layout::TILE_BOTTOM))
-            .rounded(px(10.0))
+            .rounded(px(layout::TILE_RADIUS))
             .border_1()
             .border_color(rgba(border))
             .bg(rgba(bg))
@@ -1212,7 +1219,7 @@ impl EditorView {
             });
         }
         if focused && ring {
-            tile = tile.child(focus_ring(10.0, palette.accent));
+            tile = tile.child(focus_ring(layout::TILE_RADIUS, palette.accent));
         }
         tile.into_any_element()
     }
@@ -1515,7 +1522,7 @@ impl EditorView {
                 "primary",
                 &self.handles.primary,
                 can_submit,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 Self::submit,
@@ -1526,7 +1533,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .bg(hsla(if can_submit {
                         palette.accent
                     } else {
@@ -1558,7 +1565,7 @@ impl EditorView {
                 "cancel",
                 &self.handles.cancel,
                 true,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.cancel(cx),
@@ -1569,7 +1576,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .border_width(1.0)
                     .border_color(hsla(palette.line).into())
                     .bg(hsla(palette.action_bg).into()),
@@ -1587,12 +1594,19 @@ impl EditorView {
                 "delete",
                 &self.handles.delete,
                 !self.saving,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 Self::request_delete,
             )
-            .style(Style::new().w(36.0).h(36.0).rounded(10.0).px(0.0).py(0.0))
+            .style(
+                Style::new()
+                    .w(36.0)
+                    .h(36.0)
+                    .rounded(layout::CONTROL_RADIUS)
+                    .px(0.0)
+                    .py(0.0),
+            )
             .hover_style(Style::new().bg(hsla(palette.hover).into()))
             .accessible_label(loc::t(loc::Key::AppGroupEditorDelete))
             .tooltip(loc::t(loc::Key::AppGroupEditorDelete))
@@ -1628,7 +1642,7 @@ impl EditorView {
                 "confirm-keep",
                 &self.handles.confirm_keep,
                 true,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 Self::close_delete_confirm,
@@ -1639,7 +1653,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .border_width(1.0)
                     .border_color(hsla(palette.line).into())
                     .bg(hsla(palette.action_bg).into()),
@@ -1657,7 +1671,7 @@ impl EditorView {
                 "confirm-delete",
                 &self.handles.confirm_delete,
                 !self.saving,
-                10.0,
+                layout::CONTROL_RADIUS,
                 window,
                 cx,
                 |this, _, cx| this.confirm_delete(cx),
@@ -1668,7 +1682,7 @@ impl EditorView {
                     .py(0.0)
                     .h_auto()
                     .min_h(39.0)
-                    .rounded(10.0)
+                    .rounded(layout::CONTROL_RADIUS)
                     .border_width(1.0)
                     .border_color(hsla(palette.danger).into()),
             )
@@ -1698,7 +1712,7 @@ impl EditorView {
                     .flex_col()
                     .gap(px(18.0))
                     .p(px(22.0))
-                    .rounded(px(14.0))
+                    .rounded(px(crate::components::DIALOG_RADIUS))
                     .border_1()
                     .border_color(rgba(palette.dialog_border))
                     .bg(rgba(palette.surface))
@@ -1978,7 +1992,7 @@ fn input_style(palette: &Palette, height: f32, padding_y: f32) -> plainui::style
         ))
         .px(13.0)
         .py(padding_y)
-        .rounded(10.0)
+        .rounded(layout::CONTROL_RADIUS)
         .font_size(fonts::scaled_role_size(TypeRole::Body))
         .bg(hsla(palette.field).into())
         .border_width(1.0)
