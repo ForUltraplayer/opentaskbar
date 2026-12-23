@@ -22,6 +22,7 @@ gated against it by `cargo xtask gate version`.
 ### Dock interaction
 
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
+- Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
 
 ### Multi-monitor behavior
 

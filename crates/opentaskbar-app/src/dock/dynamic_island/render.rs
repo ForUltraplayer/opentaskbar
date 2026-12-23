@@ -319,7 +319,7 @@ impl DynamicIslandWindow {
         );
         crate::dock::widget_transfer::set_surface_bounds(
             hwnd_val,
-            Some(boxed.visible_island_rect()),
+            Some(boxed.resting_island_rect()),
         );
 
         boxed.apply_internal(widget_ids, settings, is_dark);
@@ -345,7 +345,7 @@ impl DynamicIslandWindow {
         );
         crate::dock::widget_transfer::set_surface_bounds(
             self.hwnd,
-            Some(self.visible_island_rect()),
+            Some(self.resting_island_rect()),
         );
         // Settings reloads and display changes are the only events that can change
         // the refresh rate; never query it per animation frame.
@@ -1537,9 +1537,11 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn render_all(&mut self) {
+        // The resting rect, not the mid-slide one: a drop that lands while the
+        // island is still animating in must resolve where the user aimed.
         crate::dock::widget_transfer::set_surface_bounds(
             self.hwnd,
-            Some(self.visible_island_rect()),
+            Some(self.resting_island_rect()),
         );
         if !self.is_visible {
             // Hidden islands do zero rendering work; the keys stay stale until shown.

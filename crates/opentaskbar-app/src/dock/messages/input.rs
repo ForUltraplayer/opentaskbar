@@ -263,7 +263,17 @@ impl DockState {
         if let Some(mut wdrag) = self.widget_drag {
             self.hide_preview_now();
             wdrag.current_x = main;
-            if !wdrag.active && (main - wdrag.origin_x).abs() >= DRAG_THRESHOLD_PX {
+            let cross = if layout::is_vertical(effective_edge(&self.settings)) {
+                mx
+            } else {
+                my
+            };
+            // A widget dragged off the Dock toward another surface moves along
+            // the cross axis, so either axis may cross the drag threshold.
+            if !wdrag.active
+                && ((main - wdrag.origin_x).abs() >= DRAG_THRESHOLD_PX
+                    || (cross - wdrag.origin_cross).abs() >= DRAG_THRESHOLD_PX)
+            {
                 wdrag.active = true;
                 self.hovered_widget = None;
                 self.hovered_widget_sub = None;
@@ -960,6 +970,11 @@ impl DockState {
             self.pressed_widget = Some(wid.clone());
             self.widget_drag = Some(WidgetDragState {
                 origin_x: main,
+                origin_cross: if layout::is_vertical(effective_edge(&self.settings)) {
+                    mx
+                } else {
+                    my
+                },
                 current_x: main,
                 grab_offset_x: main - (main_start + main_end) * 0.5,
                 active: false,

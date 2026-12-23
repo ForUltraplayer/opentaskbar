@@ -817,6 +817,11 @@ impl DockState {
                 self.widget_drag = Some(WidgetDragState {
                     from_index,
                     origin_x: main,
+                    origin_cross: if layout::is_vertical(effective_edge(&self.settings)) {
+                        x
+                    } else {
+                        y
+                    },
                     current_x: main,
                     grab_offset_x,
                     active: false,

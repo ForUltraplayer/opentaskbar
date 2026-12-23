@@ -1050,6 +1050,9 @@ pub(crate) struct ContentOrderDrag {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WidgetDragState {
     pub(crate) origin_x: f32,
+    /// Cross-axis press coordinate: a widget dragged off a Dock toward another
+    /// surface (or another edge) moves mostly across the Dock's axis.
+    pub(crate) origin_cross: f32,
     pub(crate) current_x: f32,
     pub(crate) grab_offset_x: f32,
     pub(crate) active: bool,

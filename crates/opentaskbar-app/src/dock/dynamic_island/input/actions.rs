@@ -656,10 +656,15 @@ impl DynamicIslandWindow {
             return true;
         }
         // N2: dragging files toward the island opens it so it can take the drop.
+        // A widget dragged out of a Dock is routed through the source window's
+        // hook, so this island sees no pointer messages; its transfer session
+        // proves the button is held and that the drop belongs to an island.
         let drag_zone = rect.top + (COMPACT_HEIGHT_DIPS * dpi).round() as i32;
         // SAFETY: plain key state query.
         let lbutton = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
-        pt.y <= drag_zone && lbutton && crate::dock::external_file_drag_active()
+        pt.y <= drag_zone
+            && lbutton
+            && (crate::dock::external_file_drag_active() || crate::dock::widget_transfer::active())
     }
 
     /// Opens / closes the user reveal (Minimal shows Full content, Closed becomes visible).
@@ -720,6 +725,14 @@ impl DynamicIslandWindow {
             || self.pointer_down
             || self.clock_note_input_focused
         {
+            return;
+        }
+        // A cross-surface widget drag never enters this island as a pointer,
+        // so a reveal made for its drop would close again after
+        // `REVEAL_CLOSE_MS` before the button is released. Keep the target
+        // open for the rest of the drag and let the next expiry close it.
+        if crate::dock::widget_transfer::active() {
+            self.arm_auto_close();
             return;
         }
         if self.island.expanded {
