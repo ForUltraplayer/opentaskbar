@@ -847,6 +847,21 @@ pub unsafe extern "system" fn island_wnd_proc(
             }
             0
         }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOLORCHANGE
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_THEMECHANGED => {
+            let system_colors = win32::forced_window_colors();
+            if state.system_colors != system_colors {
+                state.system_colors = system_colors;
+                state.apply_glass_config();
+                state.sync_glass_rect();
+                state.chrome_key.clear();
+                state.detail_key.clear();
+                state.page_keys.iter_mut().for_each(String::clear);
+                state.render_all();
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_DROPFILES => {
             if is_modal_flyout_active() {
                 // Still release the HDROP; the drop is ignored while a flyout is modal.

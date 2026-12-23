@@ -12,6 +12,8 @@ pub struct IslandChromeRender<'a> {
     pub height_dips: f32,
     pub dpi: f32,
     pub is_dark: bool,
+    /// Windows text and window colours when forced colours are enabled.
+    pub system_colors: Option<(Rgb, Rgb)>,
     pub opacity: f32,
     pub background: SurfaceBackground,
     /// Solid / tint fill (custom `#RRGGBB`, active theme surface or neutral pill).

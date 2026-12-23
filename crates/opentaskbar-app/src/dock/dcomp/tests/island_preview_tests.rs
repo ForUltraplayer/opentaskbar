@@ -3,6 +3,89 @@ use crate::dock::dynamic_island::{IslandDetailLayout, island_detail_layout, isla
 use crate::widgets::{IslandDetailAction, IslandDetailRow, IslandDetailSpec};
 use opentaskbar_core::settings::DockSettings;
 
+#[test]
+fn island_chrome_uses_opaque_system_colours_and_inverts_hovered_controls() {
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("preview engine");
+    let header = crate::dock::dynamic_island::island_header_layout(440.0, 60.0, 3, 1, true);
+    let text = (255, 230, 0);
+    let background = (12, 34, 56);
+    for dpi in [1.0_f32, 1.25, 2.0] {
+        let mut render = IslandChromeRender {
+            width_dips: 440.0,
+            height_dips: 60.0,
+            dpi,
+            is_dark: false,
+            system_colors: Some((text, background)),
+            opacity: 0.1,
+            background: SurfaceBackground::None,
+            fill_rgb: (255, 0, 255),
+            top_flush: false,
+            radius_dips: 12.0,
+            layout: &header,
+            current_page: 1,
+            expanded: false,
+            hovered_btn: None,
+            pressed_btn: None,
+            controls_visible: true,
+            border_rgb: (255, 0, 255),
+            border_width_dips: 0.0,
+            glass_host_active: false,
+            dividers_dips: &[],
+            show_pin: false,
+            pinned: false,
+            waveform_active: false,
+            minimal: false,
+            lyric_pill: None,
+            bare: false,
+        };
+        let pixels = |render: &IslandChromeRender<'_>| {
+            engine
+                .with_island_chrome_paint(render, |width, height, paint| {
+                    engine.preview_pixels(width, height, paint)
+                })
+                .expect("render capsule")
+        };
+        let resting = pixels(&render);
+        // Preview readback is BGRA.
+        assert_eq!(
+            resting
+                .get_pixel((100.0 * dpi) as u32, (30.0 * dpi) as u32)
+                .0,
+            [background.2, background.1, background.0, 255]
+        );
+        assert!(
+            resting
+                .pixels()
+                .any(|pixel| pixel.0 == [text.2, text.1, text.0, 255])
+        );
+        render.hovered_btn = Some(IslandButton::Expand);
+        let hovered = pixels(&render);
+        let (l, t, r, b) = header.expand.expect("expand button");
+        let mut changed = 0;
+        for (x, y, pixel) in hovered.enumerate_pixels() {
+            if pixel != resting.get_pixel(x, y) {
+                let (x, y) = (x as f32 / dpi, y as f32 / dpi);
+                assert!(x >= l - 1.0 && x <= r + 1.0 && y >= t - 1.0 && y <= b + 1.0);
+                changed += 1;
+            }
+        }
+        assert!(changed > 0, "hover must remain visible in forced colours");
+        let (page, (l, t, r, b)) = header.dots.first().expect("page indicator");
+        render.hovered_btn = Some(IslandButton::Dot(*page as u8));
+        let dot_hovered = pixels(&render);
+        let mut dot_changed = 0;
+        for (x, y, pixel) in dot_hovered.enumerate_pixels() {
+            if pixel != resting.get_pixel(x, y) {
+                let (x, y) = (x as f32 / dpi, y as f32 / dpi);
+                assert!(x >= l - 3.0 && x <= r + 3.0 && y >= t - 3.0 && y <= b + 3.0);
+                dot_changed += 1;
+            }
+        }
+        assert!(dot_changed > 0, "page indicator hover must be visible");
+    }
+}
+
 fn detail_fixture() -> IslandDetailSpec {
     IslandDetailSpec {
         widget_id: "preview".to_owned(),

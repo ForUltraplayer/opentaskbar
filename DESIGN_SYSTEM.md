@@ -440,9 +440,11 @@ Windows screen-reader behavior requires a live test.
   `forced_window_colors` reports High Contrast. Group Editor removes its decorative
   gradients and shadows in this mode and retains selection indicators. Settings
   keeps the system background behind hover labels and uses the inverse pair for
-  solid warning surfaces. Native
-  flyout atmosphere also queries the system pair. Other native surfaces need
-  a separate forced-colours review. Live Windows contrast themes require testing.
+  solid warning surfaces. Native flyout atmosphere also queries the system pair.
+  The Island capsule uses an opaque system background and inverse colours for
+  hovered controls. Its glass host is released while forced colours are active
+  and restored from the saved settings when they end. Other native surfaces and
+  live Windows contrast themes still require verification.
 
 ## 14. DPI and scaling
 

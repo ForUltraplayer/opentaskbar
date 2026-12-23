@@ -37,6 +37,27 @@ impl Drop for IslandWindowCleanup {
     }
 }
 
+/// Forced colours require an opaque system-colour capsule without a glass host.
+pub(super) fn island_glass_config(
+    settings: &DockSettings,
+    is_dark: bool,
+    top_flush: bool,
+    forced_colors: bool,
+) -> design::spatial_glass::SpatialGlassConfig {
+    if forced_colors {
+        return design::spatial_glass::SpatialGlassConfig::disabled(is_dark);
+    }
+    let (tint, rim) = island_theme_tint(settings);
+    design::spatial_glass::SpatialGlassConfig::from_settings(
+        settings,
+        settings.dynamic_island_background,
+        settings.dynamic_island_opacity,
+        is_dark,
+        top_flush,
+    )
+    .with_theme_tint(tint, rim)
+}
+
 impl DynamicIslandWindow {
     #[allow(clippy::too_many_arguments)] // explicit construction inputs keep the Win32 setup readable
     pub(crate) fn create(
@@ -141,15 +162,8 @@ impl DynamicIslandWindow {
         entrance_node.add_child(&details_node);
 
         let top_flush = settings.dynamic_island_style() == DynamicIslandStyle::Notch;
-        let (tint, rim) = island_theme_tint(settings);
-        let glass_cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
-            settings,
-            settings.dynamic_island_background,
-            settings.dynamic_island_opacity,
-            is_dark,
-            top_flush,
-        )
-        .with_theme_tint(tint, rim);
+        let system_colors = win32::forced_window_colors();
+        let glass_cfg = island_glass_config(settings, is_dark, top_flush, system_colors.is_some());
         let spatial_glass = if glass_cfg.enabled {
             design::spatial_glass::SpatialGlassHost::attach(hwnd_val, false, glass_cfg)
         } else {
@@ -164,6 +178,7 @@ impl DynamicIslandWindow {
             settings: settings.clone(),
             settings_baseline: settings.clone(),
             is_dark,
+            system_colors,
             reload_msg,
             runtime,
             dcomp,
@@ -511,15 +526,12 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn glass_config(&self) -> design::spatial_glass::SpatialGlassConfig {
-        let (tint, rim) = island_theme_tint(&self.settings);
-        design::spatial_glass::SpatialGlassConfig::from_settings(
+        island_glass_config(
             &self.settings,
-            self.settings.dynamic_island_background,
-            self.settings.dynamic_island_opacity,
             self.is_dark,
             self.top_flush(),
+            self.system_colors.is_some(),
         )
-        .with_theme_tint(tint, rim)
     }
 
     pub(crate) fn apply_glass_config(&mut self) {
@@ -1273,7 +1285,7 @@ impl DynamicIslandWindow {
         let minutes_of_day = info.hour * 60 + info.minute;
         // Forced Colors (system High Contrast) removes every atmospheric sky in favor
         // of the system palette.
-        if crate::platform::win32::forced_colors_enabled() {
+        if self.system_colors.is_some() {
             return None;
         }
         if self.is_weather_page_active() {
@@ -1315,6 +1327,15 @@ impl DynamicIslandWindow {
         use crate::widgets::media_ambient::{
             AmbientModeInput, AmbientRenderMode, resolve_ambient_mode,
         };
+
+        // Artwork and atmospheric colours must not cover the system palette.
+        if self.system_colors.is_some() {
+            if let Some(ambient) = self.media_ambient.as_deref_mut() {
+                ambient.hide_and_pause();
+            }
+            self.stop_atmosphere();
+            return;
+        }
         let scene = self.current_atmosphere_scene();
         let is_media = self.is_visible && self.is_media_page_active();
         let live = self
@@ -1323,7 +1344,6 @@ impl DynamicIslandWindow {
                 self.is_visible
                     && self.current_presentation() != Presentation::Overlay
                     && widgets::LivePlatform::from_widget_id(id).is_some()
-                    && !win32::forced_colors_enabled()
             })
             .and_then(|id| self.island_chip_spec(id).live_ambient());
         if !is_media && scene.is_none() && live.is_none() {
@@ -1639,6 +1659,7 @@ impl DynamicIslandWindow {
         }
         self.render_scratch.page_rects = rects;
         let fill_rgb = island_fill_rgb(&self.settings, self.is_dark);
+        let system_colors = self.system_colors;
         let border_rgb = self
             .settings
             .widget_border_color
@@ -1682,7 +1703,10 @@ impl DynamicIslandWindow {
             ))
         };
         if waveform_active {
-            let color = design::active_palette(self.is_dark).widget_accent;
+            let color = system_colors.map_or_else(
+                || design::active_palette(self.is_dark).widget_accent,
+                |(text, _)| text,
+            );
             if self.wave_color != Some(color)
                 && let Ok(surface) = self.dcomp.create_rounded_rect_surface(
                     8,
@@ -1715,7 +1739,7 @@ impl DynamicIslandWindow {
         );
         let _ = write!(
             key,
-            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{:?}",
+            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{system_colors:?}|{:?}",
             self.capsule_width(),
             self.height_dips(),
             self.is_dark,
@@ -1738,6 +1762,7 @@ impl DynamicIslandWindow {
             height_dips: self.height_dips(),
             dpi,
             is_dark: self.is_dark,
+            system_colors,
             opacity: self.settings.dynamic_island_opacity as f32,
             background: self.settings.dynamic_island_background,
             fill_rgb,

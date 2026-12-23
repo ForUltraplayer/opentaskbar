@@ -3546,3 +3546,26 @@ fn visibility_tick_stays_fast_while_pointer_or_activity_needs_it() {
     }
     assert_eq!(VISIBILITY_FAST_INTERVAL_MS, 120);
 }
+
+#[test]
+fn forced_colours_disable_only_the_island_glass_host() {
+    use opentaskbar_core::settings::{DockSettings, SurfaceBackground};
+
+    let settings = DockSettings {
+        dynamic_island_background: SurfaceBackground::Glass,
+        dynamic_island_opacity: 0.5,
+        ..DockSettings::default()
+    };
+    let normal = super::render::island_glass_config(&settings, true, true, false);
+    let forced = super::render::island_glass_config(&settings, true, true, true);
+    assert!(normal.enabled);
+    assert!(!forced.enabled);
+    assert_eq!(forced.tint_rgb, None);
+    assert_eq!(forced.rim_rgb, None);
+    assert_eq!(settings.dynamic_island_background, SurfaceBackground::Glass);
+    assert_eq!(settings.dynamic_island_opacity, 0.5);
+    assert_eq!(
+        super::render::island_glass_config(&settings, true, true, false),
+        normal
+    );
+}

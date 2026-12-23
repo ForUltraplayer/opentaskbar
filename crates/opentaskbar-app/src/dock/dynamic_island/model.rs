@@ -436,6 +436,8 @@ pub struct DynamicIslandWindow {
     /// instead of overwritten (same contract as the dock's baseline).
     pub(crate) settings_baseline: DockSettings,
     pub(crate) is_dark: bool,
+    /// Windows contrast colours, refreshed when system colours change.
+    pub(crate) system_colors: Option<(Rgb, Rgb)>,
     pub(crate) reload_msg: u32,
     pub(crate) runtime: SharedRuntime,
     pub(crate) dcomp: DcompEngine,
