@@ -139,7 +139,10 @@ pub struct UiTheme {
     pub warning: u32,
     pub warning_soft: u32,
     pub warning_hover: u32,
+    /// Readable text on the soft warning surface.
     pub warning_fg: u32,
+    /// Readable text on the solid warning surface used by PlainUI.
+    pub warning_solid_fg: u32,
     pub success: u32,
     pub success_fg: u32,
     pub scrollbar_thumb: u32,
@@ -268,6 +271,7 @@ impl UiTheme {
             warning_soft: gpui_rgba(p.warning, 0x22),
             warning_hover: gpui_rgba(p.warning, 0x38),
             warning_fg: warning_fg.to_gpui(),
+            warning_solid_fg: warning.best_foreground(None, 4.5).to_gpui(),
             success: gpui_rgba(p.success, 0xff),
             success_fg: success_fg.to_gpui(),
             scrollbar_thumb: gpui_rgba(p.text_primary, 0x38),
@@ -306,7 +310,9 @@ impl UiTheme {
         self.sidebar_bg = background;
         self.surface = background;
         self.surface_muted = background;
-        self.surface_hover = foreground;
+        // Hover surfaces retain the system background because their labels use
+        // the system foreground. Inverting only the fill would hide the label.
+        self.surface_hover = background;
         self.popover_bg = background;
         self.border = foreground;
         self.separator = foreground;
@@ -324,13 +330,14 @@ impl UiTheme {
         self.switch_thumb = background;
         self.destructive = foreground;
         self.destructive_soft = background;
-        self.destructive_hover = foreground;
+        self.destructive_hover = background;
         self.destructive_fg = background;
         self.destructive_hover_solid = foreground;
         self.warning = foreground;
         self.warning_soft = background;
-        self.warning_hover = foreground;
-        self.warning_fg = background;
+        self.warning_hover = background;
+        self.warning_fg = foreground;
+        self.warning_solid_fg = background;
         self.success = foreground;
         self.success_fg = background;
         self.scrollbar_thumb = foreground;

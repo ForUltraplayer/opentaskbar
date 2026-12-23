@@ -1003,3 +1003,36 @@ fn forced_colors_project_onto_every_semantic_role() {
     assert_eq!(theme.destructive_fg, 0x0000_00ff);
     assert_eq!(theme.scrollbar_thumb, 0xffff_ffff);
 }
+
+#[test]
+fn forced_colors_keep_button_labels_readable_in_every_state() {
+    use opentaskbar_design::tokens::Rgba;
+
+    let unpack = |color: u32| {
+        let [r, g, b, a] = color.to_be_bytes();
+        Rgba::new(r, g, b, a)
+    };
+    for (foreground, background) in [
+        (0xffff_ffff, 0x0000_00ff),
+        (0x0000_00ff, 0xffff_ffff),
+        (0xffff_00ff, 0x0000_80ff),
+    ] {
+        let mut theme = super::UiTheme::new(true);
+        theme.apply_forced_colors(foreground, background);
+        for variant in [
+            super::ButtonVariant::Primary,
+            super::ButtonVariant::Secondary,
+            super::ButtonVariant::Danger,
+            super::ButtonVariant::DangerSubtle,
+            super::ButtonVariant::Warning,
+        ] {
+            let colors = super::button_colors(&theme, variant);
+            for fill in [colors.bg, colors.hover_bg, colors.pressed_bg] {
+                let fill = unpack(fill).composite_over(unpack(background));
+                assert!(unpack(colors.fg).contrast_ratio(fill) >= 4.5);
+            }
+        }
+        assert_eq!(theme.warning_solid_fg, background);
+        assert_eq!(theme.warning, foreground);
+    }
+}

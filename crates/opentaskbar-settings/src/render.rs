@@ -1634,6 +1634,8 @@ impl SettingsView {
                                 .tab_index(0)
                                 .cursor_pointer()
                                 .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgba(if selected { t.line_strong } else { 0 }))
                                 .px(px(12.0))
                                 .h(px(32.0))
                                 .flex()
@@ -1642,7 +1644,10 @@ impl SettingsView {
                                 .text_size(px(fonts::scaled_role_size(TypeRole::Compact)))
                                 .text_color(rgba(fg))
                                 .when(selected, |item| item.bg(rgba(t.surface_hover)))
-                                .hover(move |s| s.bg(rgba(t.surface_hover))),
+                                .hover(move |s| {
+                                    s.bg(rgba(t.surface_hover))
+                                        .border_color(rgba(t.line_strong))
+                                }),
                             &t,
                             FocusPolicy::FocusVisible,
                         )

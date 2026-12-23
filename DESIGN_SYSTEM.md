@@ -425,7 +425,9 @@ Windows screen-reader behavior requires a live test.
   effective ink (`effective_is_dark`), not from the app theme flag.
 - Settings and Group Editor project the Windows text and window colours when
   `forced_window_colors` reports High Contrast. Group Editor removes its decorative
-  gradients and shadows in this mode and retains selection indicators. Native
+  gradients and shadows in this mode and retains selection indicators. Settings
+  keeps the system background behind hover labels and uses the inverse pair for
+  solid warning surfaces. Native
   flyout atmosphere also queries the system pair. Other native surfaces need
   a separate forced-colours review. Live Windows contrast themes require testing.
 

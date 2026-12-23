@@ -145,7 +145,7 @@ fn build_semantic_colors(t: &UiTheme, is_dark: bool) -> SemanticColors {
         success: rgba_u32_to_hsla(t.success),
         success_foreground: rgba_u32_to_hsla(t.success_fg),
         warning: rgba_u32_to_hsla(t.warning),
-        warning_foreground: rgba_u32_to_hsla(t.warning_fg),
+        warning_foreground: rgba_u32_to_hsla(t.warning_solid_fg),
         info: rgba_u32_to_hsla(t.accent),
         info_foreground: rgba_u32_to_hsla(t.accent_fg),
         disabled: rgba_u32_to_hsla(t.surface_muted),
@@ -549,6 +549,14 @@ mod tests {
         assert_eq!(hc.tokens.border_thin, 2.0);
         assert_eq!(hc.colors.border, rgba_u32_to_hsla(0xffff_ffff));
         assert_eq!(hc.colors.focus_ring, rgba_u32_to_hsla(0xffff_00ff));
+
+        hc_ui.apply_forced_colors(0xffff_ffff, 0x0000_00ff);
+        let forced = from_ui_theme(&hc_ui, true);
+        assert_eq!(forced.colors.warning, rgba_u32_to_hsla(0xffff_ffff));
+        assert_eq!(
+            forced.colors.warning_foreground,
+            rgba_u32_to_hsla(0x0000_00ff)
+        );
     }
 
     #[test]
