@@ -2780,12 +2780,17 @@ pub fn run(
     let ex_style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP;
     // Outlives dock rebuilds so app overlays set earlier survive a display change; dropped
     // when `run` returns, before `end_replacement` brings the native taskbar back.
-    let _overlay_tap =
+    // Safe Mode installs no shell event hooks; the overlay tap owns a WinEvent
+    // hook on Explorer, so it is skipped there like the live tray spy.
+    let _overlay_tap = if runtime.safe_mode {
+        None
+    } else {
         crate::platform::taskbar_overlay::OverlayIconTap::start(post_overlay_icons_changed)
             .inspect_err(|err| {
                 opentaskbar_core::log::warn(format!("App overlay badges unavailable: {err}"));
             })
-            .ok();
+            .ok()
+    };
 
     // The graphics warm thread was already started at the top of `run`; the
     // device creation there overlaps with everything above.
@@ -2842,8 +2847,13 @@ pub fn run(
         // report their exact owner HWND, uID, GUID, callback message, and version.
         // Community builds only: Store builds compile the `Shell_TrayWnd` observer
         // out and resolve tray menus through `explorer_tray` (UI Automation).
+        // Safe Mode installs no shell event hooks: the spy owns WinEvent hooks
+        // and a forwarding window, so it is an indirect path around Safe Mode's
+        // isolation even though it is not a low-level input hook.
         #[cfg(not(feature = "store"))]
-        crate::platform::live_tray::start();
+        if !runtime.safe_mode {
+            crate::platform::live_tray::start();
+        }
 
         // One pin-directory load per startup: every monitor derives its own
         // effective pins from this base instead of re-resolving all shortcuts.
