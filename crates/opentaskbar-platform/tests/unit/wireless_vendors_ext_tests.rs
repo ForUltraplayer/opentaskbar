@@ -1141,7 +1141,7 @@ fn generic_bluetooth_child_node_names_are_distinguished_from_device_names() {
 #[test]
 fn added_wired_and_receiver_ids_have_a_device_kind() {
     let kind = |vid, pid, source| classify_wireless_device_kind(vid, pid, "", source, "");
-    for pid in [0x1840u16, 0x185C, 0x1874, 0x1878, 0x187A, 0x1890] {
+    for pid in [0x1840u16, 0x1878, 0x187A] {
         assert_eq!(
             kind(0x1038, pid, BatterySource::SteelSeriesHid),
             WirelessDeviceKind::Mouse
@@ -1151,8 +1151,6 @@ fn added_wired_and_receiver_ids_have_a_device_kind() {
         (0x1038u16, 0x2264u16),
         (0x1532, 0x051A),
         (0x1532, 0x101B),
-        (0x1532, 0x101E),
-        (0x3329, 0x4BA8),
         (0x3329, 0x4BA9),
     ] {
         assert_eq!(

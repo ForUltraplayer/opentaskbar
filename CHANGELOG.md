@@ -17,7 +17,7 @@ gated against it by `cargo xtask gate version`.
 
 ### Wireless battery devices
 
-- Read the battery of more wireless mice, keyboards and headsets. Receivers that push their state are only listened to, and every queried device is matched by its exact ID and collection.
+- Read the battery of more wireless mice, keyboards and headsets. Receivers that push their state are only listened to, and a device is queried only when its exact ID and collection have a documented protocol.
 
 ### Windows taskbar recovery
 

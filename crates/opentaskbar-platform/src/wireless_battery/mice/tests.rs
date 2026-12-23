@@ -253,9 +253,9 @@ fn split_device(id: u32) -> HidDevice {
 #[test]
 fn split_receivers_match_only_their_feature_collection() {
     for (id, expected) in [
+        (0x25A7_FA7B, SplitPct),
         (0x25A7_FA7C, SplitPct),
         (0x25A7_FA07, SplitTen),
-        (0x260D_1125, SplitAny),
     ] {
         let mut d = split_device(id);
         assert_eq!(profile(&d), Some(expected));
@@ -269,7 +269,7 @@ fn split_receivers_match_only_their_feature_collection() {
     }
 }
 #[test]
-fn split_levels_never_guess_their_scale() {
+fn split_levels_follow_their_documented_scale() {
     let frame = |level: u8, charging: u8| {
         let mut b = [9, 4, 0, 0, 0, 2, level, charging, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         checksum(&mut b);
@@ -282,35 +282,108 @@ fn split_levels_never_guess_their_scale() {
     assert_eq!(read(SplitTen, &frame(15, 0)), None);
     assert_eq!(read(SplitPct, &frame(8, 0)), Some((8, false)));
     assert_eq!(read(SplitPct, &frame(15, 0)), Some((15, false)));
-    assert_eq!(read(SplitAny, &frame(8, 0)), None);
-    assert_eq!(read(SplitAny, &frame(10, 0)), None);
-    assert_eq!(read(SplitAny, &frame(15, 0)), Some((15, false)));
     let mut bad = frame(15, 0);
     bad[16] ^= 1;
-    assert_eq!(read(SplitAny, &bad), None);
+    assert_eq!(read(SplitPct, &bad), None);
 }
 #[test]
-fn added_receivers_keep_their_collection_gates() {
-    let cases = [
-        (0x3738_00AE, C17, (0xff02, 2, 17, 17, 0)),
-        (0x379A_3930, C17, (0xff02, 2, 17, 17, 0)),
-        (0x3710_7503, C17, (0xff02, 2, 17, 17, 0)),
-        (0x2023_F024, A5, (0xffff, 0, 0, 0, 65)),
-        (0x3662_2004, A83, (0xffff, 0, 0, 0, 65)),
-        (0x7768_6426, Press, (0xffb2, 1, 64, 64, 0)),
-        (0x369B_0184, A0, (0xffa0, 2, 64, 64, 0)),
-    ];
-    for (id, expected, shape) in cases {
+fn documented_direct_ids_keep_their_transport_and_collection() {
+    for (id, transport) in [
+        (0x3738_00AE, Transport::Rx),
+        (0x3710_3414, Cable),
+        (0x373B_11D9, Transport::Rx),
+        (0x373B_11E4, Cable),
+    ] {
         let mut d = split_device(id);
-        (
-            d.usage_page,
-            d.usage,
-            d.input_len,
-            d.output_len,
-            d.feature_len,
-        ) = shape;
-        assert_eq!(profile(&d), Some(expected));
+        (d.input_len, d.output_len, d.feature_len) = (17, 17, 0);
+        assert_eq!(profile(&d), Some(C17));
+        assert!(entry(&d).is_some_and(|(_, t)| t == transport));
         d.usage_page ^= 0x40;
         assert!(profile(&d).is_none());
+    }
+}
+/// IDs known only from a descriptor or from their vendor family. No request may be sent to them,
+/// whatever collection they expose, until their own protocol is documented. Fifteen of them
+/// are split receivers whose level scale is unknown as well.
+const HELD: &[u32] = &[
+    0x047D_80D6,
+    0x12D1_10D8,
+    0x14A5_C009,
+    0x2022_2865,
+    0x2022_2869,
+    0x2023_F006,
+    0x2023_F024,
+    0x25A7_FA09,
+    0x25A7_FA0A,
+    0x25A7_FA34,
+    0x25A7_FA48,
+    0x25A7_FA49,
+    0x25A7_FA55,
+    0x25A7_FA7E,
+    0x25A7_FA99,
+    0x25AA_400F,
+    0x260D_1026,
+    0x260D_1062,
+    0x260D_1079,
+    0x260D_1112,
+    0x260D_1118,
+    0x260D_1125,
+    0x3299_5406,
+    0x3554_F501,
+    0x3554_F503,
+    0x3554_F511,
+    0x3554_F523,
+    0x3554_F535,
+    0x3554_F5B9,
+    0x3554_FB08,
+    0x3554_FB1A,
+    0x3554_FB45,
+    0x35AB_0004,
+    0x35BB_D011,
+    0x363C_ED00,
+    0x363C_FF9F,
+    0x3662_2004,
+    0x3662_2006,
+    0x369B_0184,
+    0x3710_3507,
+    0x3710_3524,
+    0x3710_5502,
+    0x3710_7503,
+    0x373B_104B,
+    0x373B_111A,
+    0x373B_11D8,
+    0x373B_12CC,
+    0x379A_3331,
+    0x379A_3906,
+    0x379A_3907,
+    0x379A_3930,
+    0x7768_6425,
+    0x7768_6426,
+    0x7768_642D,
+    0x7768_642E,
+    0x7768_6D26,
+];
+#[test]
+fn ids_without_protocol_evidence_are_never_queried() {
+    assert_eq!(HELD.len(), 56);
+    for &id in HELD {
+        let mut d = split_device(id);
+        assert!(entry(&d).is_none() && !reserved(&d), "{id:08X}");
+        for shape in [
+            (0xff02, 2, 0, 0, 17),
+            (0xff02, 2, 17, 17, 0),
+            (0xffff, 0, 0, 0, 65),
+            (0xffb2, 1, 64, 64, 0),
+            (0xffa0, 2, 64, 64, 0),
+        ] {
+            (
+                d.usage_page,
+                d.usage,
+                d.input_len,
+                d.output_len,
+                d.feature_len,
+            ) = shape;
+            assert!(profile(&d).is_none(), "{id:08X}");
+        }
     }
 }

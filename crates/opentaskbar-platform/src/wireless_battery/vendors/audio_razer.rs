@@ -128,6 +128,8 @@ const fn feat07_profile(
     }
 }
 
+const RAZER_NARI_ULTIMATE_PID: u16 = 0x051A;
+
 const fn avnera_profile(
     pid: u16,
     default_name: &'static str,
@@ -264,12 +266,6 @@ pub const RAZER_AUDIO_PROFILES: &[RazerAudioProfile] = &[
         RazerAudioLink::Receiver,
         "Razer BlackShark V3 Pro (PlayStation)",
     ),
-    v3_profile(
-        0x101E,
-        0x101E,
-        RazerAudioLink::Receiver,
-        "Razer BlackShark V3 (PlayStation)",
-    ),
     // 4. BlackShark V3 X HyperSpeed & Xbox (iface 0 FF82:0001, Feature Report 0x07, 300 s limit)
     feat07_profile(
         0x057D,
@@ -306,7 +302,7 @@ pub const RAZER_AUDIO_PROFILES: &[RazerAudioProfile] = &[
         preferred_interface: Some(0),
     },
     // 6. Avnera Feature Report 0xFF (FF00:0001)
-    avnera_profile(0x051A, "Razer Nari Ultimate", Some(5)),
+    avnera_profile(RAZER_NARI_ULTIMATE_PID, "Razer Nari Ultimate", Some(5)),
     avnera_profile(0x051C, "Razer Nari", Some(5)),
     avnera_profile(0x051E, "Razer Nari Essential", None),
     avnera_profile(0x0528, "Razer BlackShark V2 Pro (2020)", None),
@@ -843,6 +839,35 @@ pub fn build_razer_avnera_request(feat_len: usize) -> Vec<u8> {
     let mut frame = vec![0u8; len];
     frame[..AVNERA_REQ_HEADER.len()].copy_from_slice(&AVNERA_REQ_HEADER);
     frame
+}
+
+/// The Nari Ultimate keeps its state in byte 9, not in byte 11 like the other Avnera headsets.
+/// Its level is omitted while external power is connected, because it follows the raised voltage.
+pub fn parse_razer_nari_ultimate_reply(raw: &[u8]) -> RazerAvneraReply {
+    if raw.len() < 15 {
+        return RazerAvneraReply::Invalid;
+    }
+    if raw[..9] == AVNERA_STALE_HEADER {
+        return RazerAvneraReply::Stale;
+    }
+    if raw[..9] != AVNERA_FRESH_HEADER {
+        return RazerAvneraReply::Invalid;
+    }
+    let mv = u16::from_be_bytes([raw[12], raw[13]]);
+    if mv == 0 {
+        return RazerAvneraReply::Offline;
+    }
+    let (level, charging) = match (raw[9], raw[14]) {
+        (0x03, level @ 1..=100) => (Some(level), false),
+        (0x05, _) => (None, true),
+        (0x06, _) => (Some(100), false),
+        _ => return RazerAvneraReply::Invalid,
+    };
+    RazerAvneraReply::Fresh {
+        level,
+        charging,
+        mv,
+    }
 }
 
 pub fn parse_razer_avnera_reply(raw: &[u8]) -> RazerAvneraReply {
@@ -1680,7 +1705,12 @@ fn probe_avnera_feature_ff(
         if !session.get_feature(&mut resp) {
             return None;
         }
-        match parse_razer_avnera_reply(&resp) {
+        let reply = if d.pid == RAZER_NARI_ULTIMATE_PID {
+            parse_razer_nari_ultimate_reply(&resp)
+        } else {
+            parse_razer_avnera_reply(&resp)
+        };
+        match reply {
             RazerAvneraReply::Stale => {}
             outcome @ (RazerAvneraReply::Fresh { .. } | RazerAvneraReply::Offline) => {
                 return Some(outcome);
@@ -1905,12 +1935,12 @@ mod tests {
     }
 
     #[test]
-    fn razer_audio_collection_filters_cover_all_27_pids_and_reject_deferred_or_unlisted() {
-        assert_eq!(RAZER_AUDIO_PROFILES.len(), 27);
+    fn razer_audio_collection_filters_cover_all_26_pids_and_reject_deferred_or_unlisted() {
+        assert_eq!(RAZER_AUDIO_PROFILES.len(), 26);
         // All 10 deferred Airoha PIDs + cable 052E + unlisted Razer mouse PID must be rejected.
         for pid in [
             0x1014u16, 0x054E, 0x0550, 0x0552, 0x053A, 0x053C, 0x0555, 0x0556, 0x0583, 0x0A49,
-            0x052E, 0x0098,
+            0x052E, 0x0098, 0x101E,
         ] {
             assert!(!is_razer_audio_pid(pid), "PID {pid:04X} must not be listed");
             let dev = mk_hid(pid, r"\\?\hid#vid_1532&mi_00", 0xFF14, 0x0001, 64, 64, 64);
@@ -2473,6 +2503,39 @@ mod tests {
         assert_eq!(
             parse_razer_avnera_reply(&[0xFF; 10]),
             RazerAvneraReply::Invalid
+        );
+    }
+
+    #[test]
+    fn razer_nari_ultimate_reads_its_state_from_byte_nine() {
+        let reply = |state, level, mv: u16| {
+            let mut raw = vec![0u8; 64];
+            raw[..9].copy_from_slice(&AVNERA_FRESH_HEADER);
+            // Byte 11 holds a value that the other Avnera headsets would read as a state.
+            (raw[9], raw[11], raw[14]) = (state, 0x02, level);
+            raw[12..14].copy_from_slice(&mv.to_be_bytes());
+            parse_razer_nari_ultimate_reply(&raw)
+        };
+        let fresh = |level, charging| RazerAvneraReply::Fresh {
+            level,
+            charging,
+            mv: 3800,
+        };
+        assert_eq!(reply(3, 55, 3800), fresh(Some(55), false));
+        // A charging headset must not show its level as if it ran on battery.
+        assert_eq!(reply(5, 55, 3800), fresh(None, true));
+        assert_eq!(reply(6, 99, 3800), fresh(Some(100), false));
+        for state in [0, 1, 2, 4, 7, 9, 0xFF] {
+            assert_eq!(reply(state, 55, 3800), RazerAvneraReply::Invalid);
+        }
+        assert_eq!(reply(3, 0, 3800), RazerAvneraReply::Invalid);
+        assert_eq!(reply(3, 101, 3800), RazerAvneraReply::Invalid);
+        assert_eq!(reply(3, 55, 0), RazerAvneraReply::Offline);
+        let mut stale = [0u8; 64];
+        stale[..9].copy_from_slice(&AVNERA_STALE_HEADER);
+        assert_eq!(
+            parse_razer_nari_ultimate_reply(&stale),
+            RazerAvneraReply::Stale
         );
     }
 

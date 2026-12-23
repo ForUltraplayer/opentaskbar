@@ -1212,3 +1212,75 @@ fn hid_container_metadata_resolves_sibling_mouse_usage_for_ble_device() {
     assert_eq!(entry.kind, Some(WirelessDeviceKind::Mouse));
     assert_eq!((entry.vid, entry.pid), (0x36A7, 0xA856));
 }
+
+#[test]
+fn vendor_ids_without_protocol_evidence_are_never_queried() {
+    // Each held ID sits next to a listed sibling, which has to stay supported.
+    for (held, listed) in [(0x185C, 0x185A), (0x1874, 0x185E), (0x1890, 0x1838)] {
+        assert_eq!(ss_protocol_for_pid(held), None, "{held:04X}");
+        assert_eq!(ss_protocol_for_pid(listed), Some(SsProtocol::Mouse));
+    }
+    for pid in [0x00EC, 0x01E8] {
+        assert!(!cherry::is_cherry_supported_pid(pid), "{pid:04X}");
+    }
+    assert!(cherry::is_cherry_supported_pid(0x00EA));
+    for pid in [0xE40B, 0xE453, 0xE543] {
+        assert!(!sonix::is_sonix_pid(0x342D, pid), "{pid:04X}");
+    }
+    assert!(sonix::is_sonix_pid(0x342D, 0xE407));
+    assert!(audeze_audio_profile(0x3329, 0x4BA8).is_none());
+    assert!(audeze_audio_profile(0x3329, 0x4BA9).is_some());
+    assert!(!is_razer_audio_pid(0x101E));
+    assert!(is_razer_audio_pid(0x101B));
+}
+
+#[test]
+fn steelseries_step_mice_use_their_own_command_and_scale() {
+    let device = |pid, interface: u8| HidDevice {
+        path: format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_{interface:02}#1"),
+        vid: 0x1038,
+        pid,
+        usage_page: 0xFFC0,
+        usage: 1,
+        input_len: 65,
+        output_len: 65,
+        feature_len: 0,
+        product: String::new(),
+        serial: String::new(),
+        container: String::new(),
+        battery_caps: Vec::new(),
+    };
+    for (pid, protocol, command) in [
+        (0x1840, SsProtocol::MouseStepRx, 0xD2),
+        (0x1878, SsProtocol::MouseStepRx, 0xD2),
+        (0x187A, SsProtocol::MouseStepCable, 0x92),
+    ] {
+        assert_eq!(ss_collection_match(&device(pid, 3)), Ok(protocol));
+        assert_eq!(ss_collection_match(&device(pid, 0)), Err("interface"));
+        let mut other = device(pid, 3);
+        other.usage_page = 0xFF00;
+        assert_eq!(ss_collection_match(&other), Err("usage_page_or_usage"));
+
+        assert!(ss_uses_report_id_zero(protocol));
+        let request = ss_build_request(protocol, 65, false);
+        assert_eq!(request[..3], [0x00, command, 0x00]);
+
+        let read = |echo, value| {
+            let mut raw = [0u8; 65];
+            raw[1..3].copy_from_slice(&[echo, value]);
+            ss_parse(protocol, &raw).map(|p| ((p.level * 100.0).round() as i32, p.charging))
+        };
+        assert_eq!(read(command, 21), Some((100, false)));
+        assert_eq!(read(command, 4), Some((15, false)));
+        assert_eq!(read(command, 0x80 | 11), Some((50, true)));
+        // No data, out of range, and the constant sent for a switched-off mouse.
+        for value in [0, 22, 100, 0x7F, 0xFF] {
+            assert_eq!(read(command, value), None);
+        }
+        // The other link's echo is not an answer to this request.
+        assert_eq!(read(command ^ 0x40, 21), None);
+    }
+    // Models that were supported before keep their reader.
+    let old = ss_parse(SsProtocol::Mouse, &[0xD2, 75, 0]).expect("percent reply");
+    assert_eq!((old.level * 100.0).round() as i32, 75);
+}

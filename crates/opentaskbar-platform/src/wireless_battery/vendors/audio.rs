@@ -33,6 +33,10 @@ pub enum SsProtocol {
     /// Arctis Pro Wireless base (`1290`): 3-step `41 AA` link, `40 AA` headset (0..4), `42 AA` spare (1..4).
     ArctisPro,
     Mouse,
+    /// Mouse receiver with a documented step scale: `00 D2`, reply `D2 <0x80 charging | step>`.
+    MouseStepRx,
+    /// The same mice on their cable: `00 92`, reply `92 <0x80 charging | step>`.
+    MouseStepCable,
     Keyboard,
 }
 
@@ -110,6 +114,17 @@ pub fn ss_collection_match(device: &HidDevice) -> Result<SsProtocol, &'static st
                 return Err("report_length");
             }
         }
+        SsProtocol::MouseStepRx | SsProtocol::MouseStepCable => {
+            if device.usage_page != 0xFFC0 || device.usage != 0x0001 {
+                return Err("usage_page_or_usage");
+            }
+            if hid_interface_number(&device.path) != Some(3) {
+                return Err("interface");
+            }
+            if !io_64 {
+                return Err("report_length");
+            }
+        }
         SsProtocol::Mouse | SsProtocol::Keyboard => {
             if !matches!(device.usage_page, 0xFFC0 | 0xFF00 | 0xFF02) {
                 return Err("usage_page_or_usage");
@@ -155,7 +170,10 @@ pub fn ss_collection_priority(protocol: SsProtocol, device: &HidDevice) -> u8 {
                 (false, false) => 3,
             }
         }
-        SsProtocol::Mouse | SsProtocol::Keyboard => 0,
+        SsProtocol::Mouse
+        | SsProtocol::MouseStepRx
+        | SsProtocol::MouseStepCable
+        | SsProtocol::Keyboard => 0,
     }
 }
 
@@ -289,9 +307,9 @@ pub fn ss_protocol_for_pid(pid: u16) -> Option<SsProtocol> {
         0x1290 => Some(SsProtocol::ArctisPro),
         0x1624 | 0x1626 | 0x162C | 0x162E | 0x1630 | 0x1632 => Some(SsProtocol::Keyboard),
         0x1838 | 0x183A | 0x1852 | 0x1854 | 0x1858 | 0x185A | 0x185E | 0x1860 | 0x1842 | 0x1848
-        | 0x1830 | 0x1832 | 0x172B | 0x1840 | 0x185C | 0x1874 | 0x1878 | 0x187A | 0x1890 => {
-            Some(SsProtocol::Mouse)
-        }
+        | 0x1830 | 0x1832 | 0x172B => Some(SsProtocol::Mouse),
+        0x1840 | 0x1878 => Some(SsProtocol::MouseStepRx),
+        0x187A => Some(SsProtocol::MouseStepCable),
         _ => None,
     }
 }
@@ -334,11 +352,8 @@ pub fn ss_default_name(pid: u16) -> &'static str {
         0x162C | 0x162E | 0x1630 | 0x1632 => "Apex Pro TKL Wireless",
         0x1838 | 0x183A | 0x1852 | 0x1854 => "Aerox 3 Wireless",
         0x1878 | 0x187A => "Aerox 3 Wireless CS2 Dragon Lore",
-        0x1890 => "Aerox 3 Wireless Gen 2",
         0x1858 | 0x185A => "Aerox 5 Wireless",
-        0x185C => "Aerox 5 Wireless Lightfall",
         0x185E | 0x1860 => "Aerox 9 Wireless",
-        0x1874 => "Aerox 9 Wireless WoW Edition",
         0x1840 | 0x1842 => "Prime Wireless",
         0x1848 => "Prime Mini Wireless",
         0x1830 | 0x1832 => "Rival 3 Wireless",
@@ -349,7 +364,9 @@ pub fn ss_default_name(pid: u16) -> &'static str {
 
 pub fn ss_device_kind(protocol: SsProtocol) -> WirelessDeviceKind {
     match protocol {
-        SsProtocol::Mouse => WirelessDeviceKind::Mouse,
+        SsProtocol::Mouse | SsProtocol::MouseStepRx | SsProtocol::MouseStepCable => {
+            WirelessDeviceKind::Mouse
+        }
         SsProtocol::Keyboard => WirelessDeviceKind::Keyboard,
         SsProtocol::NovaPro
         | SsProtocol::NovaProOmni
@@ -377,6 +394,8 @@ pub fn ss_uses_report_id_zero(protocol: SsProtocol) -> bool {
             | SsProtocol::GameBuds
             | SsProtocol::Arctis7Plus
             | SsProtocol::Arctis9
+            | SsProtocol::MouseStepRx
+            | SsProtocol::MouseStepCable
     )
 }
 
@@ -393,7 +412,8 @@ pub fn ss_echo(protocol: SsProtocol) -> Option<u8> {
         SsProtocol::ArctisLegacy | SsProtocol::Arctis1 => Some(0x06),
         SsProtocol::Arctis9 => Some(0xAA),
         SsProtocol::ArctisPro => None,
-        SsProtocol::Mouse | SsProtocol::Keyboard => Some(0xD2),
+        SsProtocol::Mouse | SsProtocol::MouseStepRx | SsProtocol::Keyboard => Some(0xD2),
+        SsProtocol::MouseStepCable => Some(0x92),
     }
 }
 
@@ -511,6 +531,8 @@ pub fn ss_build_request(protocol: SsProtocol, report_len: usize, prepend_zero: b
             buffer[offset] = 0x40;
             buffer[offset + 1] = 0xAA;
         }
+        SsProtocol::MouseStepRx => buffer[1] = 0xD2,
+        SsProtocol::MouseStepCable => buffer[1] = 0x92,
         SsProtocol::Mouse | SsProtocol::Keyboard => buffer[offset] = 0xD2,
     }
     buffer
@@ -553,6 +575,8 @@ pub fn ss_valid_packet(protocol: SsProtocol, raw: &[u8]) -> bool {
                 && payload[4] <= 1
         }
         SsProtocol::ArctisPro => !payload.is_empty() && payload[0] <= 4,
+        SsProtocol::MouseStepRx => payload.len() >= 3 && payload[0] == 0xD2,
+        SsProtocol::MouseStepCable => payload.len() >= 3 && payload[0] == 0x92,
         SsProtocol::Mouse | SsProtocol::Keyboard => payload.len() >= 3 && payload[0] == 0xD2,
     }
 }
@@ -793,6 +817,16 @@ pub fn ss_parse(protocol: SsProtocol, raw: &[u8]) -> Option<SsParsed> {
                 // Step 0 is a genuine "critical" headset level, not a disconnect.
                 level: ss_scale4(headset),
                 charging: false,
+                connected: true,
+                spare: None,
+            })
+        }
+        SsProtocol::MouseStepRx | SsProtocol::MouseStepCable => {
+            // Steps of five percent, one-based. A switched-off mouse answers `7F`.
+            let step = i32::from(reply[1] & 0x7F);
+            (1..=21).contains(&step).then(|| SsParsed {
+                level: percent_01((step - 1) * 5),
+                charging: reply[1] & 0x80 != 0,
                 connected: true,
                 spare: None,
             })

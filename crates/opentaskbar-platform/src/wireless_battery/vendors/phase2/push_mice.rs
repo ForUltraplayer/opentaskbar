@@ -1,5 +1,6 @@
 //! Wireless mice that push their battery state. Strictly listen-only: nothing is ever written.
 //!
+//! An ID is listed only when its own pushed battery frame is documented.
 //! - Rapoo (`24AE`, `FF00:0002`): report `07` on the 16/19-byte collection (13 bytes on `1417`),
 //!   and `BB B0` on the older 7-byte collection of the listed IDs.
 //! - Attack Shark, Inphic and other mice on `1D57` receivers (`000A:0000`, 5 bytes):
@@ -13,17 +14,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::wireless_battery::vendors::phase2::rapoo::{RAPOO_V700DIY75_PID, RAPOO_VID};
+use crate::wireless_battery::vendors::phase2::rapoo::RAPOO_VID;
 use crate::wireless_battery::vendors::phase2::remaining_budget_ms;
 use crate::wireless_battery::vendors::*;
 
 const XENTA_VID: u16 = 0x1D57;
-const XENTA_PIDS: &[u16] = &[
-    0x203E, 0x2112, 0x2120, 0x2125, 0x3006, 0xFA2A, 0xFA55, 0xFA60, 0xFA61, 0xFA65, 0xFA93,
-];
-const RAPOO_LEGACY_PIDS: &[u16] = &[
-    0x1205, 0x1211, 0x1215, 0x1233, 0x1235, 0x1244, 0x184B, 0x185A, 0x1870, 0x4415, 0x4433,
-];
+const XENTA_PIDS: &[u16] = &[0xFA60, 0xFA65];
+const RAPOO_PIDS: &[u16] = &[0x1414, 0x1417, 0x4614, 0x4617];
+const RAPOO_LEGACY_PIDS: &[u16] = &[0x1215, 0x1233, 0x185A, 0x4415, 0x4433];
 
 const LEVEL_TTL: Duration = Duration::from_mins(30);
 /// A handle that stays silent this long is reopened, in case its device was replugged.
@@ -43,14 +41,12 @@ pub fn match_push_mouse(d: &HidDevice) -> Option<PushProtocol> {
     }
     let collection = (d.usage_page, d.usage);
     match d.vid {
-        RAPOO_VID if collection == (0xFF00, 2) && d.pid != RAPOO_V700DIY75_PID => {
-            match d.input_len {
-                7 if RAPOO_LEGACY_PIDS.contains(&d.pid) => Some(PushProtocol::RapooLegacy),
-                16 | 19 => Some(PushProtocol::Rapoo),
-                13 if d.pid == 0x1417 => Some(PushProtocol::Rapoo),
-                _ => None,
-            }
-        }
+        RAPOO_VID if collection == (0xFF00, 2) => match d.input_len {
+            7 if RAPOO_LEGACY_PIDS.contains(&d.pid) => Some(PushProtocol::RapooLegacy),
+            16 | 19 if RAPOO_PIDS.contains(&d.pid) => Some(PushProtocol::Rapoo),
+            13 if d.pid == 0x1417 => Some(PushProtocol::Rapoo),
+            _ => None,
+        },
         XENTA_VID
             if collection == (0x000A, 0) && d.input_len == 5 && XENTA_PIDS.contains(&d.pid) =>
         {
@@ -284,11 +280,24 @@ mod tests {
             (0x1417, 7, None),
             // The keyboard keeps its own reader.
             (0x1907, 19, None),
+            // Same collection, but no pushed battery frame is known for these.
+            (0x1235, 19, None),
+            (0x1244, 7, None),
+            (0x1205, 7, None),
+            (0x1211, 7, None),
+            (0x1235, 7, None),
+            (0x184B, 7, None),
+            (0x1870, 7, None),
         ] {
             assert_eq!(
                 match_push_mouse(&device(0x24AE, pid, 0xFF00, 2, len)),
                 expected
             );
+        }
+        for pid in [
+            0x203E, 0x2112, 0x2120, 0x2125, 0x3006, 0xFA2A, 0xFA55, 0xFA61, 0xFA93,
+        ] {
+            assert_eq!(match_push_mouse(&device(0x1D57, pid, 0x000A, 0, 5)), None);
         }
         let mut xenta = device(0x1D57, 0xFA60, 0x000A, 0, 5);
         assert_eq!(match_push_mouse(&xenta), Some(PushProtocol::Xenta));

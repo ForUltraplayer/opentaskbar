@@ -1,10 +1,10 @@
 //! Wireless mice that answer one read-only status request.
 //!
 //! Every ID is matched together with its exact collection, and every reply is checked before a
-//! level is shown. IDs without a capture of their own share the vendor and collection of a
-//! captured device; a different answer yields no reading.
-//! - `1915:*` (`FF0A:0001`, 65/65, iface 3): `41 00 81 01`, checksum `A1 - sum`. Captured on
-//!   `0723` and `0728`.
+//! level is shown. An ID is listed only with a capture or a hardware test of its own. Sharing a
+//! vendor or a collection with a listed device is not enough to send it a request.
+//! - `1915:0723`, `0727` and `0728` (`FF0A:0001`, 65/65, iface 3): `41 00 81 01`, checksum
+//!   `A1 - sum`. Captured on `0723` and `0728`, documented as tested on `0727`.
 //! - `17EF:61AF` and `248A:5B2F` (`FF00:0001`, 33-byte feature `0C`). Captured on both.
 //! - `32C2:0027` (`FF0F:0001`, 32/16): `0E 20`. Captured.
 //! - `391D:1A01` (`FF01:0010`, 65/65, iface 2): `55 30`. Captured.
@@ -20,9 +20,7 @@ use crate::wireless_battery::vendors::*;
 
 static STATUS_SEQ: AtomicU8 = AtomicU8::new(1);
 
-const NORDIC_PIDS: &[u16] = &[
-    0x0723, 0x0725, 0x0727, 0x0728, 0x0734, 0x0746, 0x074E, 0x0805, 0x080C, 0x0810, 0x3301,
-];
+const NORDIC_PIDS: &[u16] = &[0x0723, 0x0727, 0x0728];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusProtocol {
@@ -49,14 +47,14 @@ pub fn match_status_mouse(d: &HidDevice) -> Option<StatusProtocol> {
         (0x1915, pid) if NORDIC_PIDS.contains(&pid) && shape == (0xFF0A, 1, 65, 65, 0) && mi(3) => {
             Some(StatusProtocol::Nordic)
         }
-        (0x17EF, 0x61AF | 0x61B7) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
+        (0x17EF, 0x61AF) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
             Some(StatusProtocol::LenovoFeature)
         }
-        (0x248A, 0x5B2E | 0x5B2F) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
+        (0x248A, 0x5B2F) if shape == (0xFF00, 1, 0, 0, 33) && mi(1) => {
             Some(StatusProtocol::DeluxFeature)
         }
         (0x32C2, 0x0027) if shape == (0xFF0F, 1, 32, 16, 0) && mi(2) => Some(StatusProtocol::Flare),
-        (0x391D, 0x1A01 | 0x1A03 | 0x1A16) if shape == (0xFF01, 0x10, 65, 65, 0) && mi(2) => {
+        (0x391D, 0x1A01) if shape == (0xFF01, 0x10, 65, 65, 0) && mi(2) => {
             Some(StatusProtocol::Dragonfly3)
         }
         // The vendor ID belongs to a chip maker, so the product string has to match as well.
@@ -253,11 +251,8 @@ fn default_name(device: &HidDevice) -> &'static str {
         (0x1915, 0x0723) => "Darmoshark M3 Wireless",
         (0x1915, 0x0727 | 0x0728) => "WAIZOWL OGM Wireless",
         (0x17EF, 0x61AF) => "Legion M6X Wireless",
-        (0x17EF, _) => "Lenovo Wireless Mouse",
         (0x248A, _) => "Delux M800 Pro",
         (0x391D, 0x1A01) => "VGN Dragonfly 3 SE",
-        (0x391D, 0x1A03) => "VGN Dragonfly 3 Pro",
-        (0x391D, _) => "VGN Dragonfly F1 V2 SE",
         _ => "2.4G Wireless Mouse",
     }
 }
@@ -347,6 +342,39 @@ mod tests {
                 match_status_mouse(&device((0x1915, pid), 3, nordic)),
                 Some(StatusProtocol::Nordic)
             );
+        }
+        // Same collection as a listed device, but no protocol evidence: never queried.
+        let feature = (0xFF00, 1, 0, 0, 33);
+        for pid in [
+            0x0725, 0x0734, 0x0746, 0x074E, 0x0805, 0x080C, 0x0810, 0x3301,
+        ] {
+            assert_eq!(match_status_mouse(&device((0x1915, pid), 3, nordic)), None);
+        }
+        for (listed, held) in [
+            (
+                device((0x17EF, 0x61AF), 1, feature),
+                device((0x17EF, 0x61B7), 1, feature),
+            ),
+            (
+                device((0x248A, 0x5B2F), 1, feature),
+                device((0x248A, 0x5B2E), 1, feature),
+            ),
+        ] {
+            assert!(is_status_mouse_collection(&listed));
+            assert!(!is_status_mouse_collection(&held));
+        }
+        let dragonfly = (0xFF01, 0x10, 65, 65, 0);
+        assert!(is_status_mouse_collection(&device(
+            (0x391D, 0x1A01),
+            2,
+            dragonfly
+        )));
+        for pid in [0x1A03, 0x1A16] {
+            assert!(!is_status_mouse_collection(&device(
+                (0x391D, pid),
+                2,
+                dragonfly
+            )));
         }
         // Unlisted ID, wrong interface and wrong length stay untouched.
         for d in [
