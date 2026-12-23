@@ -159,6 +159,22 @@ fn detail_action_identity(
     }
 }
 
+/// Only actions that change a visible toggle expose a checked state.
+fn system_action_checked(card: &widgets::island_system::SystemCard, action: &str) -> Option<bool> {
+    use widgets::island_system::SystemCard;
+
+    let SystemCard::Quick(quick) = card else {
+        return None;
+    };
+    match action {
+        "wifi" => Some(quick.wifi.on),
+        "bluetooth" => Some(quick.bluetooth.on),
+        "nightlight" => Some(quick.night_light.on),
+        // The notification action opens Windows Settings.
+        _ => None,
+    }
+}
+
 /// Returns only actions whose order and identity match the painted Pack 7 controls.
 fn pack7_action_identity<'a>(
     detail: &widgets::IslandPack7Detail,
@@ -1045,11 +1061,13 @@ impl DynamicIslandWindow {
             && layout.pack7.is_none()
             && layout.notch_stats.is_none()
         {
+            let system_card = self.active_system_card().map(|(_, _, card)| card);
             for (index, &rect) in layout.buttons.iter().enumerate() {
                 // System cards use every action in their layout, including timer presets
                 // and secondary network pickers. Generic cards show at most three.
                 let (action, label) =
                     detail_action_identity(&spec.actions, index, layout.system.is_some());
+                let checked = system_card.and_then(|card| system_action_checked(card, action));
                 let Some(slot) = elements.get_mut(count) else {
                     break;
                 };
@@ -1057,7 +1075,7 @@ impl DynamicIslandWindow {
                     token: 0,
                     target: AccessibleTarget::Detail(index),
                     name: AccessibleName::Detail,
-                    checked: None,
+                    checked,
                     value: None,
                     rect: self.client_rect_px(rect),
                     label_rect: None,
@@ -2402,6 +2420,38 @@ mod tests {
             ("bluetooth_more", "bluetooth_more")
         );
         assert_eq!(detail_action_identity(&actions, 3, false).0, "open_flyout");
+    }
+
+    #[test]
+    fn quick_settings_exposes_toggle_state_only_for_toggles() {
+        use widgets::island_system::{QuickCard, QuickTile, SystemCard};
+
+        let tile = |on| QuickTile {
+            glyph: "",
+            label: "",
+            on,
+        };
+        let card = SystemCard::Quick(QuickCard {
+            wifi: tile(true),
+            bluetooth: tile(false),
+            night_light: tile(true),
+            do_not_disturb: tile(false),
+            brightness_label: "",
+            brightness: None,
+            opacity_label: "",
+            opacity: 100,
+        });
+        assert_eq!(system_action_checked(&card, "wifi"), Some(true));
+        assert_eq!(system_action_checked(&card, "bluetooth"), Some(false));
+        assert_eq!(system_action_checked(&card, "nightlight"), Some(true));
+        for action in ["wifi_more", "bluetooth_more", "dnd", "open_flyout"] {
+            assert_eq!(system_action_checked(&card, action), None);
+        }
+        let timer = SystemCard::Timer {
+            clock: String::new(),
+            countdown: None,
+        };
+        assert_eq!(system_action_checked(&timer, "wifi"), None);
     }
 
     #[test]
