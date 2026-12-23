@@ -407,7 +407,7 @@ fn disabled_hint_shell(
     let reason_list = div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(spacing::SM))
         .max_w(px(280.0))
         .text_size(px(fonts::scaled_role_size(
             opentaskbar_design::tokens::TypeRole::Caption,
@@ -613,7 +613,7 @@ where
             div()
                 .w(px(16.0))
                 .h(px(16.0))
-                .rounded(px(spacing::SM))
+                .rounded(px(SWATCH_RADIUS))
                 .border_1()
                 .border_color(rgba(theme.border))
                 .bg(rgba(swatch_rgba)),
@@ -660,7 +660,7 @@ where
                 .h(30.0)
                 .px(9.0)
                 .py(0.0)
-                .rounded(spacing::LG)
+                .rounded(CONTROL_RADIUS)
                 .bg(control_paint(theme.surface_muted))
                 .border_width(1.0)
                 .border_color(control_paint(theme.border)),

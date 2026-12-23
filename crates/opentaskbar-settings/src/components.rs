@@ -46,6 +46,8 @@ pub(crate) const INPUT_HEIGHT: f32 = 28.0;
 /// Concentric inner radius for controls nested inside a `CONTROL_RADIUS` container
 /// (segmented track items and stepper buttons).
 pub(crate) const CONTROL_INNER_RADIUS: f32 = CONTROL_RADIUS - 3.0;
+/// Corner radius for the small colour swatch inside a settings control.
+pub(crate) const SWATCH_RADIUS: f32 = 4.0;
 pub(crate) const ROW_INSET: f32 = 16.0;
 /// Descriptions wrap at a readable measure instead of stretching across a wide row.
 pub(crate) const SETTING_DESCRIPTION_MAX_WIDTH: f32 = 420.0;
