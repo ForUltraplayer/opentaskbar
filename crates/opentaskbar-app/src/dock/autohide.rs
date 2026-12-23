@@ -967,6 +967,13 @@ pub(crate) unsafe fn apply_hwnd_hidden(hwnd: HWND, hide: bool) -> bool {
 
 impl DockState {
     pub(crate) fn desired_native_visibility(&self) -> NativeDockVisibility {
+        // The native taskbar is restored before the dock windows are destroyed.
+        // Once shutdown starts, keep the dock hidden so a late work-area or
+        // edge-reveal event cannot put it back over Explorer's taskbar during
+        // the remaining teardown.
+        if crate::dock::run::shutdown_requested() {
+            return NativeDockVisibility::Hidden;
+        }
         let interaction_locked = self.interaction_locked();
         let base = native_dock_visibility(
             self.target_hidden,

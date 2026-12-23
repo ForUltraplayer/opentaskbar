@@ -240,6 +240,26 @@ pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
 /// Marks a shutdown that has not yet restored the native taskbar.
 pub const SHUTDOWN_MARKER: &str = "shutdown-in-progress.txt";
 
+/// Hides every dock window before the native taskbar is restored.
+///
+/// Restore deliberately runs ahead of the remaining teardown (window
+/// destruction, GPU/DComp release, worker joins) so a hung teardown can never
+/// leave the user without a taskbar. The dock windows therefore outlive the
+/// restore by up to a second; if they stay visible, the topmost dock covers
+/// Explorer's freshly restored taskbar until it is destroyed. Hiding here is
+/// cheap and idempotent, and never depends on teardown completing.
+fn hide_dock_windows_for_shutdown() {
+    DOCK_HWNDS.with_borrow(|docks| {
+        for &dock in docks {
+            if dock == 0 {
+                continue;
+            }
+            // SAFETY: dock HWNDs are live top-level windows owned by this UI thread.
+            unsafe { crate::dock::autohide::apply_hwnd_hidden(dock as HWND, true) };
+        }
+    });
+}
+
 /// Restores the native taskbar and clears the forensic marker only when no
 /// recovery is pending. A failed or unverified restore keeps the marker so the
 /// next start can report the unfinished shutdown. Idempotent: every shutdown
@@ -248,6 +268,7 @@ pub(crate) fn end_replacement_for_shutdown() {
     // A prepared-but-unused watchdog image holds file handles; release them
     // with the session that requested them.
     opentaskbar_shell::watchdog::cancel_preparation();
+    hide_dock_windows_for_shutdown();
     opentaskbar_shell::taskbar::end_replacement();
     if !opentaskbar_shell::journal::has_pending() {
         let _ = std::fs::remove_file(opentaskbar_core::paths::journal_path(SHUTDOWN_MARKER));
