@@ -1,6 +1,6 @@
 #![allow(clippy::unreadable_literal)]
 use crate::*;
-use opentaskbar_core::settings::{DockSettings, WidgetDensityMode};
+use opentaskbar_core::settings::{DockSettings, ScreenTimeChipStyle, WidgetDensityMode};
 use opentaskbar_ui::chip_spec::{ChipChrome, ChipPaintData};
 use std::{
     cell::{OnceCell, RefCell},
@@ -48,11 +48,18 @@ fn preview_width_for_spec(
     let base = match spec {
         WidgetChipSpec::Clock {
             layout,
+            appearance,
             time,
             date,
             weekday,
             ..
         } => {
+            use opentaskbar_core::settings::ClockAppearance;
+            if appearance.resolved() != ClockAppearance::Original {
+                let mut temp = settings.clone();
+                temp.clock_appearance = appearance.resolved();
+                return widgets::clock_width_dips(&temp) * density;
+            }
             let time_width = measure(time, 14.0);
             let min_width = if date.is_empty() {
                 40.0 + time_width
@@ -74,26 +81,76 @@ fn preview_width_for_spec(
             );
             widgets::prayer_width_dips_for(compact, hours)
         }
-        WidgetChipSpec::SystemStats { columns } => {
-            widgets::stats_width_dips(columns.len().clamp(1, 4) as u8)
+        WidgetChipSpec::SystemStats {
+            columns,
+            appearance,
+            temp_text,
+            ..
+        } => {
+            if appearance.is_original() {
+                widgets::stats_width_dips(columns.len().clamp(1, 4) as u8)
+            } else {
+                widgets::stats_width_dips_for_appearance(
+                    *appearance,
+                    columns.len().clamp(1, 3) as u8,
+                    temp_text.is_some(),
+                )
+            }
         }
-        WidgetChipSpec::NetSpeed { compact, .. } => widgets::netspeed_width_dips(*compact),
-        WidgetChipSpec::Storage { drives } => widgets::storage_width_dips_for(
-            drives.len(),
-            widgets::setting_bool(settings, "StorageCompactMode", false),
-            resolve_widget_density(settings, "storage") == WidgetDensityMode::Compact,
-        ),
+        WidgetChipSpec::NetSpeed {
+            appearance,
+            compact,
+            show_icon,
+            ..
+        } => widgets::netspeed_width_dips_for(*appearance, *compact, *show_icon),
+        WidgetChipSpec::Storage {
+            drives,
+            appearance,
+            entries,
+            all_entries,
+            ..
+        } => {
+            if appearance.is_original() {
+                widgets::storage_width_dips_for(
+                    drives.len(),
+                    widgets::setting_bool(settings, "StorageCompactMode", false),
+                    resolve_widget_density(settings, "storage") == WidgetDensityMode::Compact,
+                )
+            } else {
+                let shown = entries.len().max(1);
+                let total = all_entries.len().max(shown);
+                widgets::storage_width_dips_for_appearance(
+                    *appearance,
+                    shown,
+                    total,
+                    widgets::setting_bool(settings, "StorageCompactMode", false),
+                    resolve_widget_density(settings, "storage") == WidgetDensityMode::Compact,
+                )
+            }
+        }
         WidgetChipSpec::Bluetooth {
             appearance,
             tier,
             devices,
         } => opentaskbar_ui::chip_spec::bluetooth_chip_width_dips(*appearance, *tier, devices),
+        WidgetChipSpec::AiOpenCode {
+            appearance,
+            show_reset,
+            compact,
+            ..
+        } => widgets::opencode::opencode_width_dips(*appearance, *compact, *show_reset),
         WidgetChipSpec::Brightness { show_percent, .. } => {
             let w = widgets::brightness_width_dips(*show_percent) * density;
             return if *show_percent { w } else { w.max(48.0) };
         }
         WidgetChipSpec::DayProgress { mode, .. } => widgets::period_progress_width_dips(*mode),
-        WidgetChipSpec::Media { .. } => return default_width,
+        WidgetChipSpec::Media { .. } => {
+            return opentaskbar_ui::media_style::media_chip_width_dips(
+                settings.media_chip_style(),
+                settings.media_title_width(),
+                true,
+            );
+        }
         WidgetChipSpec::WorldClock { .. } | WidgetChipSpec::Analytics { .. } => default_width,
         WidgetChipSpec::Social {
             label, value_text, ..
@@ -189,6 +246,27 @@ struct PreviewChip {
     image: OnceCell<Option<Arc<gpui::RenderImage>>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ResourcePreviewOverride {
+    Stats(opentaskbar_core::settings::SystemStatsAppearance),
+    Storage(opentaskbar_core::settings::StorageAppearance),
+    Weather(opentaskbar_core::settings::WeatherAppearance),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum PreviewKey {
+    Widget(String),
+    Override(&'static str, ResourcePreviewOverride),
+    NetSpeedAppearance(opentaskbar_core::settings::NetSpeedAppearance),
+    OpenCodeAppearance(opentaskbar_core::settings::OpenCodeAppearance),
+    AiAppearance(&'static str, opentaskbar_core::settings::AiChipAppearance),
+    /// Dock chip ID, so each location of a widget keeps its own miniature.
+    ChipLook(String, opentaskbar_core::settings::ChipLook),
+    ClockAppearance(opentaskbar_core::settings::ClockAppearance),
+    PowerModeAppearance(opentaskbar_core::settings::PowerModeAppearance),
+    WirelessBatteryAppearance(opentaskbar_core::settings::WirelessBatteryAppearance),
+}
+
 pub(crate) struct WidgetPreviews {
     original: DockSettings,
     expanded: DockSettings,
@@ -197,7 +275,10 @@ pub(crate) struct WidgetPreviews {
     scale: f32,
     fit: f32,
     custom_descriptors: Arc<Vec<widgets::WidgetDescriptorHandle>>,
-    chips: RefCell<HashMap<String, Rc<PreviewChip>>>,
+    chips: RefCell<HashMap<PreviewKey, Rc<PreviewChip>>>,
+    screen_time_styles: RefCell<HashMap<ScreenTimeChipStyle, Rc<PreviewChip>>>,
+    media_style_chips:
+        RefCell<HashMap<opentaskbar_core::settings::MediaChipStyle, Rc<PreviewChip>>>,
 }
 
 impl WidgetPreviews {
@@ -229,7 +310,13 @@ impl SettingsView {
             return;
         }
         if let Some(old) = self.widget_previews.take() {
-            for chip in old.chips.borrow().values() {
+            for chip in old
+                .chips
+                .borrow()
+                .values()
+                .chain(old.screen_time_styles.borrow().values())
+                .chain(old.media_style_chips.borrow().values())
+            {
                 if let Some(Some(image)) = chip.image.get()
                     && let Err(error) = window.drop_image(image.clone())
                 {
@@ -249,73 +336,314 @@ impl SettingsView {
                     opentaskbar_ui::layout::size_profile(&self.settings).shelf,
                 ),
                 chips: RefCell::new(HashMap::new()),
+                screen_time_styles: RefCell::new(HashMap::new()),
+                media_style_chips: RefCell::new(HashMap::new()),
             }));
         }
     }
 
     pub(crate) fn render_widget_preview(&self, id: &str) -> AnyElement {
-        self.render_chip_preview(id, id, None)
+        self.render_preview_entry(PreviewKey::Widget(id.to_owned()))
     }
 
     pub(super) fn render_chip_preview(
         &self,
         id: &str,
-        cache_key: &str,
+        _cache_key: &str,
         appearance: Option<opentaskbar_core::settings::WirelessBatteryAppearance>,
+    ) -> AnyElement {
+        match appearance {
+            Some(choice) => {
+                self.render_preview_entry(PreviewKey::WirelessBatteryAppearance(choice))
+            }
+            None => self.render_preview_entry(PreviewKey::Widget(id.to_owned())),
+        }
+    }
+
+    pub(crate) fn render_netspeed_appearance_preview(
+        &self,
+        appearance: opentaskbar_core::settings::NetSpeedAppearance,
+        _key: &'static str,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::NetSpeedAppearance(appearance))
+    }
+
+    /// Renders a miniature D2D preview chip for an OpenCode appearance picker card.
+    pub(crate) fn render_opencode_appearance_preview(
+        &self,
+        _key: &'static str,
+        appearance: opentaskbar_core::settings::OpenCodeAppearance,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::OpenCodeAppearance(appearance))
+    }
+
+    /// Miniature chip of AI provider `id` for one appearance picker card.
+    pub(crate) fn render_ai_appearance_preview(
+        &self,
+        id: &'static str,
+        appearance: opentaskbar_core::settings::AiChipAppearance,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::AiAppearance(id, appearance))
+    }
+
+    /// Miniature of dock chip `id` for one appearance picker card.
+    pub(super) fn render_chip_look_preview(
+        &self,
+        id: &str,
+        look: opentaskbar_core::settings::ChipLook,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::ChipLook(id.to_owned(), look))
+    }
+
+    pub(super) fn render_resource_chip_preview(
+        &self,
+        id: &'static str,
+        _cache_key: &'static str,
+        override_kind: ResourcePreviewOverride,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::Override(id, override_kind))
+    }
+
+    pub(super) fn render_weather_appearance_preview(
+        &self,
+        _cache_key: &'static str,
+        appearance: opentaskbar_core::settings::WeatherAppearance,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::Override(
+            "weather",
+            ResourcePreviewOverride::Weather(appearance),
+        ))
+    }
+
+    pub(crate) fn render_clock_appearance_preview(
+        &self,
+        choice: opentaskbar_core::settings::ClockAppearance,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::ClockAppearance(choice))
+    }
+
+    pub(crate) fn render_power_mode_appearance_preview(
+        &self,
+        choice: opentaskbar_core::settings::PowerModeAppearance,
+    ) -> AnyElement {
+        self.render_preview_entry(PreviewKey::PowerModeAppearance(choice))
+    }
+
+    fn render_preview_entry(&self, key: PreviewKey) -> AnyElement {
+        let Some(previews) = self.widget_previews.clone() else {
+            return div().into_any_element();
+        };
+        let fit_kind = key.clone();
+        let chip = previews
+            .chips
+            .borrow_mut()
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let mut settings_override = None;
+                let (id, settings): (&str, &DockSettings) = match &key {
+                    PreviewKey::Widget(id) => (id.as_str(), &previews.expanded),
+                    PreviewKey::Override(id, ResourcePreviewOverride::Stats(appearance)) => {
+                        let mut s = previews.expanded.clone();
+                        s.stats_appearance = *appearance;
+                        (*id, &*settings_override.insert(s))
+                    }
+                    PreviewKey::Override(id, ResourcePreviewOverride::Storage(appearance)) => {
+                        let mut s = previews.expanded.clone();
+                        s.storage_appearance = *appearance;
+                        (*id, &*settings_override.insert(s))
+                    }
+                    PreviewKey::Override(id, ResourcePreviewOverride::Weather(appearance)) => {
+                        let mut s = previews.expanded.clone();
+                        s.weather_appearance = *appearance;
+                        (*id, &*settings_override.insert(s))
+                    }
+                    PreviewKey::NetSpeedAppearance(choice) => {
+                        let mut s = previews.expanded.clone();
+                        s.net_speed_appearance = *choice;
+                        ("netspeed", &*settings_override.insert(s))
+                    }
+                    PreviewKey::OpenCodeAppearance(choice) => {
+                        // Bars reads remaining quota, the other looks read usage.
+                        let mut s = previews.expanded.clone();
+                        s.opencode_appearance = *choice;
+                        ("aiusage_opencode", &*settings_override.insert(s))
+                    }
+                    PreviewKey::AiAppearance(id, appearance) => {
+                        let mut s = previews.expanded.clone();
+                        // Cards stay legible in two columns without the reset tail.
+                        s.set_ai_widget_style(
+                            id,
+                            opentaskbar_core::settings::AiWidgetStyle {
+                                appearance: *appearance,
+                                show_reset: false,
+                            },
+                        );
+                        (*id, &*settings_override.insert(s))
+                    }
+                    PreviewKey::ChipLook(id, look) => {
+                        let mut s = previews.expanded.clone();
+                        s.set_chip_look(id, *look);
+                        (id.as_str(), &*settings_override.insert(s))
+                    }
+                    PreviewKey::ClockAppearance(choice) => {
+                        let mut s = previews.expanded.clone();
+                        s.clock_appearance = *choice;
+                        ("clock", &*settings_override.insert(s))
+                    }
+                    PreviewKey::PowerModeAppearance(choice) => {
+                        let mut s = previews.expanded.clone();
+                        s.power_mode_appearance = *choice;
+                        ("powermode", &*settings_override.insert(s))
+                    }
+                    PreviewKey::WirelessBatteryAppearance(_) => {
+                        ("bluetoothbattery", &previews.expanded)
+                    }
+                };
+                let profile = opentaskbar_ui::layout::size_profile(settings);
+                let (mut spec, data) =
+                    preview_spec(&self.widget_runtime, id, settings, previews.dark);
+                match (&key, &mut spec) {
+                    // The original card compares with samples, not with a loading text.
+                    (PreviewKey::ChipLook(_, _), spec) => {
+                        widgets::fill_look_sample(spec, id, settings);
+                    }
+                    (
+                        PreviewKey::NetSpeedAppearance(choice),
+                        WidgetChipSpec::NetSpeed {
+                            appearance,
+                            show_icon,
+                            ..
+                        },
+                    ) => {
+                        use opentaskbar_core::settings::NetSpeedAppearance as Look;
+                        *appearance = *choice;
+                        // Match the prototype's mini-card density: keep icon on Stacked/SingleFocus
+                        // when enabled, hide it on wider 2-column mini cards so they fit crisply.
+                        *show_icon = settings.net_speed_show_icon
+                            && matches!(choice.resolved(), Look::Stacked | Look::SingleFocus);
+                    }
+                    (
+                        PreviewKey::OpenCodeAppearance(_),
+                        WidgetChipSpec::AiOpenCode {
+                            show_reset,
+                            compact,
+                            ..
+                        },
+                    ) => {
+                        *show_reset = false;
+                        *compact = false;
+                    }
+                    (
+                        PreviewKey::Override(_, ResourcePreviewOverride::Weather(_)),
+                        WidgetChipSpec::Weather {
+                            style: Some(style_data),
+                            ..
+                        },
+                    ) => {
+                        style_data.mini = true;
+                    }
+                    (
+                        PreviewKey::WirelessBatteryAppearance(choice),
+                        WidgetChipSpec::Bluetooth {
+                            appearance,
+                            devices,
+                            tier,
+                        },
+                    ) => {
+                        *appearance = *choice;
+                        *tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::Compact;
+                        devices.truncate(2);
+                        if let Some(device) = devices.get_mut(1).filter(|d| d.id == "preview-bt") {
+                            device.percent = 62;
+                            device.state = opentaskbar_ui::chip_spec::WirelessChipState::Charging;
+                        }
+                    }
+                    _ => {}
+                }
+                let base = self
+                    .widget_runtime
+                    .widget_width_dips_for_density(id, settings, 1.0);
+                let width = preview_width_for_spec(&spec, base, settings, 1.0);
+                Rc::new(PreviewChip {
+                    spec,
+                    data,
+                    width,
+                    height: match &key {
+                        PreviewKey::Override(_, ResourcePreviewOverride::Weather(_)) => 38.0,
+                        PreviewKey::Override(_, _) | PreviewKey::WirelessBatteryAppearance(_) => {
+                            40.0
+                        }
+                        PreviewKey::Widget(_)
+                        | PreviewKey::NetSpeedAppearance(_)
+                        | PreviewKey::OpenCodeAppearance(_)
+                        | PreviewKey::AiAppearance(_, _)
+                        | PreviewKey::ChipLook(_, _)
+                        | PreviewKey::ClockAppearance(_)
+                        | PreviewKey::PowerModeAppearance(_) => profile.cell / previews.fit,
+                    },
+                    image: OnceCell::new(),
+                })
+            })
+            .clone();
+        let fit = match fit_kind {
+            PreviewKey::Widget(_) => previews.fit,
+            PreviewKey::Override(_, _)
+            | PreviewKey::NetSpeedAppearance(_)
+            | PreviewKey::WirelessBatteryAppearance(_) => 0.78,
+            PreviewKey::OpenCodeAppearance(_) => 0.72,
+            PreviewKey::AiAppearance(_, _) | PreviewKey::ChipLook(_, _) => 0.78,
+            PreviewKey::ClockAppearance(_) | PreviewKey::PowerModeAppearance(_) => {
+                (34.0 / chip.height.max(1.0)).min(previews.fit).min(0.84)
+            }
+        };
+        self.paint_preview_chip(previews, chip, fit)
+    }
+
+    pub(crate) fn render_screen_time_style_preview(
+        &self,
+        style: ScreenTimeChipStyle,
     ) -> AnyElement {
         let Some(previews) = self.widget_previews.clone() else {
             return div().into_any_element();
         };
-        let cached = previews.chips.borrow().get(cache_key).cloned();
-        let chip = if let Some(chip) = cached {
-            chip
-        } else {
-            let settings = &previews.expanded;
-            let profile = opentaskbar_ui::layout::size_profile(settings);
-            let (mut spec, data) = preview_spec(&self.widget_runtime, id, settings, previews.dark);
-            if let (
-                Some(choice),
-                WidgetChipSpec::Bluetooth {
-                    appearance,
-                    devices,
-                    tier,
-                },
-            ) = (appearance, &mut spec)
-            {
-                *appearance = choice;
-                *tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::Compact;
-                devices.truncate(2);
-                if let Some(device) = devices.get_mut(1).filter(|d| d.id == "preview-bt") {
-                    device.percent = 62;
-                    device.state = opentaskbar_ui::chip_spec::WirelessChipState::Charging;
+        let chip = previews
+            .screen_time_styles
+            .borrow_mut()
+            .entry(style)
+            .or_insert_with(|| {
+                let settings = &previews.expanded;
+                let profile = opentaskbar_ui::layout::size_profile(settings);
+                let mut spec =
+                    opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec_with_style(
+                        settings, style,
+                    );
+                // Style cards are mini samples; the paused marker belongs to the live preview only.
+                if let WidgetChipSpec::ScreenTime { paused, .. } = &mut spec {
+                    *paused = false;
                 }
-            }
-            let base = self
-                .widget_runtime
-                .widget_width_dips_for_density(id, settings, 1.0);
-            let width = preview_width_for_spec(&spec, base, settings, 1.0);
-            let chip = Rc::new(PreviewChip {
-                spec,
-                data,
-                width,
-                height: if appearance.is_some() {
-                    40.0
-                } else {
-                    profile.cell / previews.fit
-                },
-                image: OnceCell::new(),
-            });
-            previews
-                .chips
-                .borrow_mut()
-                .insert(cache_key.to_owned(), chip.clone());
-            chip
-        };
-        let fit = if appearance.is_some() {
-            0.78
-        } else {
-            previews.fit
-        };
+                let base =
+                    self.widget_runtime
+                        .widget_width_dips_for_density("screentime", settings, 1.0);
+                let width = preview_width_for_spec(&spec, base, settings, 1.0);
+                Rc::new(PreviewChip {
+                    spec,
+                    data: ChipPaintData::Live,
+                    width,
+                    height: profile.cell / previews.fit,
+                    image: OnceCell::new(),
+                })
+            })
+            .clone();
+        let fit = previews.fit;
+        self.paint_preview_chip(previews, chip, fit)
+    }
+
+    fn paint_preview_chip(
+        &self,
+        previews: Rc<WidgetPreviews>,
+        chip: Rc<PreviewChip>,
+        fit: f32,
+    ) -> AnyElement {
         let width = chip.width * fit;
         let height = chip.height * fit;
         gpui::canvas(
@@ -356,7 +684,9 @@ impl SettingsView {
                     }
                 });
                 if let Some(image) = image {
-                    let scale = (f32::from(bounds.size.width) / chip.width).min(fit);
+                    let scale = (f32::from(bounds.size.width) / chip.width.max(1.0))
+                        .min(f32::from(bounds.size.height) / chip.height.max(1.0))
+                        .min(fit);
                     let size = gpui::size(px(chip.width * scale), px(chip.height * scale));
                     let rect = gpui::Bounds::centered_at(bounds.center(), size);
                     if let Err(error) = window.paint_image(
@@ -378,8 +708,144 @@ impl SettingsView {
         .max_w(gpui::relative(1.0))
         .min_w_0()
         .h(px(height))
+        .max_h(gpui::relative(1.0))
         .into_any_element()
     }
+
+    /// Renders a real Direct2D offscreen preview of a specific `MediaChipStyle`
+    /// for the selectable Appearance cards in the Media settings modal.
+    pub(crate) fn render_media_style_preview(
+        &self,
+        style: opentaskbar_core::settings::MediaChipStyle,
+    ) -> AnyElement {
+        let Some(previews) = self.widget_previews.clone() else {
+            return div().into_any_element();
+        };
+        let chip = previews
+            .media_style_chips
+            .borrow_mut()
+            .entry(style)
+            .or_insert_with(|| {
+                let settings = &previews.expanded;
+                let profile = opentaskbar_ui::layout::size_profile(settings);
+                let (spec, data) = media_preview_spec_for_style(settings, style);
+                let width = opentaskbar_ui::media_style::media_chip_width_dips(
+                    style,
+                    settings.media_title_width(),
+                    true,
+                );
+                Rc::new(PreviewChip {
+                    spec,
+                    data,
+                    width,
+                    height: profile.cell / previews.fit,
+                    image: OnceCell::new(),
+                })
+            })
+            .clone();
+        let fit = previews.fit;
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    return;
+                }
+                let image = chip.image.get_or_init(|| {
+                    let settings = &previews.expanded;
+                    let result = match crate::chip_preview_renderer() {
+                        Some(renderer) => renderer.paint_widget_chip(
+                            &chip.spec,
+                            &chip.data,
+                            chip.width,
+                            chip.height,
+                            previews.scale * fit,
+                            previews.dark,
+                            settings
+                                .widget_border_color
+                                .as_deref()
+                                .and_then(opentaskbar_design::parse_hex_rgb),
+                            settings.widget_border_thickness.clamp(0.0, 8.0) as f32,
+                            ChipChrome::for_dock(settings),
+                        ),
+                        None => Err(windows::Win32::Foundation::E_FAIL.into()),
+                    };
+                    match result {
+                        Ok(pixels) => {
+                            Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                                pixels,
+                            )])))
+                        }
+                        Err(error) => {
+                            opentaskbar_core::log::error(format!(
+                                "Media style preview failed: {error}"
+                            ));
+                            None
+                        }
+                    }
+                });
+                if let Some(image) = image {
+                    let max_w = f32::from(bounds.size.width).max(1.0);
+                    let max_h = f32::from(bounds.size.height).max(1.0);
+                    let scale = (max_w / chip.width).min(max_h / chip.height).min(fit);
+                    let size = gpui::size(px(chip.width * scale), px(chip.height * scale));
+                    let rect = gpui::Bounds::centered_at(bounds.center(), size);
+                    if let Err(error) = window.paint_image(
+                        rect,
+                        rect,
+                        gpui::Corners::default(),
+                        image.clone(),
+                        0,
+                        false,
+                    ) {
+                        opentaskbar_core::log::error(format!(
+                            "Media style preview paint failed: {error}"
+                        ));
+                    }
+                }
+            },
+        )
+        .w_full()
+        .h_full()
+        .into_any_element()
+    }
+}
+
+pub(crate) fn media_preview_spec_for_style(
+    settings: &DockSettings,
+    style: opentaskbar_core::settings::MediaChipStyle,
+) -> (WidgetChipSpec, ChipPaintData) {
+    let progress = 84.0 / 222.0;
+    let artwork = widgets::media_ambient::sample_preview_artwork();
+    let adaptive_bg_enabled = settings.media_adaptive_background_enabled();
+    let color_intensity = settings.media_color_intensity();
+    let ambient_accent = (adaptive_bg_enabled && color_intensity > 0)
+        .then(|| {
+            widgets::media_ambient::extract_ambient_palette(artwork.0, artwork.1, &artwork.2)
+                .map(|palette| palette.accent)
+        })
+        .flatten();
+    (
+        WidgetChipSpec::Media {
+            title: "Midnight Drive".into(),
+            artist: loc::t(loc::Key::WidgetPreviewSampleData).to_owned(),
+            position_text: "1:24".into(),
+            duration_text: "3:42".into(),
+            progress,
+        },
+        ChipPaintData::Media(widgets::MediaChipHint {
+            has_media: true,
+            playing: true,
+            progress,
+            cover_pixels: Some(artwork),
+            timeline_status: widgets::telemetry::TimelineStatus::Ready,
+            style,
+            title_width: settings.media_title_width(),
+            adaptive_bg_enabled,
+            color_intensity,
+            ambient_accent,
+            ..Default::default()
+        }),
+    )
 }
 
 fn preview_spec(
@@ -392,8 +858,9 @@ fn preview_spec(
     // artwork and drive ratios local, including while the editor is open.
     match id {
         "storage" => {
-            let (drives, ratios) = widgets::build_storage_chip_drives(
-                &[
+            let appearance = settings.storage_appearance.resolved();
+            let sample = if appearance.is_original() {
+                vec![
                     widgets::telemetry::DriveSpace {
                         letter: 'C',
                         free_gb: 100.0,
@@ -404,43 +871,121 @@ fn preview_spec(
                         free_gb: 302.0,
                         total_gb: 512.0,
                     },
-                ],
-                false,
-                false,
-            );
+                ]
+            } else {
+                vec![
+                    widgets::telemetry::DriveSpace {
+                        letter: 'C',
+                        free_gb: 118.4,
+                        total_gb: 476.0,
+                    },
+                    widgets::telemetry::DriveSpace {
+                        letter: 'D',
+                        free_gb: 1126.4,
+                        total_gb: 1863.0,
+                    },
+                    widgets::telemetry::DriveSpace {
+                        letter: 'E',
+                        free_gb: 82.0,
+                        total_gb: 931.5,
+                    },
+                ]
+            };
+            let (drives, ratios) = widgets::build_storage_chip_drives(&sample, false, false);
+            let (entries, all_entries, show_all_drives) = if appearance.is_original() {
+                (Vec::new(), Vec::new(), false)
+            } else {
+                widgets::build_storage_entries(&sample, settings)
+            };
             return (
-                WidgetChipSpec::Storage { drives },
+                WidgetChipSpec::Storage {
+                    drives,
+                    appearance,
+                    entries,
+                    all_entries,
+                    alert_colors: settings.storage_alert_colors,
+                    show_all_drives,
+                },
                 ChipPaintData::Storage(ratios),
             );
         }
         "media" => {
-            let progress = 84.0 / 222.0;
-            return (
-                WidgetChipSpec::Media {
-                    title: "Midnight Drive".into(),
-                    artist: loc::t(loc::Key::WidgetPreviewSampleData).to_owned(),
-                    position_text: "1:24".into(),
-                    duration_text: "3:42".into(),
-                    progress,
-                },
-                ChipPaintData::Media(widgets::MediaChipHint {
-                    has_media: true,
-                    playing: true,
-                    progress,
-                    cover_pixels: Some(widgets::media_ambient::sample_preview_artwork()),
-                    timeline_status: widgets::telemetry::TimelineStatus::Ready,
-                    ..Default::default()
-                }),
-            );
+            return media_preview_spec_for_style(settings, settings.media_chip_style());
         }
         _ => {}
     }
     let spec = if id == "screentime" {
-        opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec()
+        opentaskbar_widgets_ui::screen_time::sample_screen_time_chip_spec_for(settings)
     } else {
         runtime.chip_spec(id, settings, is_dark)
     };
     with_preview_fixtures(runtime, id, settings, is_dark, spec)
+}
+
+/// Sample of an idle timer, an idle Keep Awake session, a missing battery or display, or
+/// of prayer times without a location. Anything with a live value, including a finished
+/// countdown at zero, is shown as reported.
+fn chip_look_sample(
+    data: opentaskbar_ui::chip_look::ChipLookData,
+    base: &WidgetChipSpec,
+) -> opentaskbar_ui::chip_look::ChipLookData {
+    use opentaskbar_ui::chip_look::{ChipLookData, TimerKind, TimerState};
+    match (data, base) {
+        (
+            ChipLookData::Notice(_),
+            WidgetChipSpec::Prayer {
+                next_name,
+                next_time,
+                countdown: Some(countdown),
+                city,
+                ..
+            },
+        ) => ChipLookData::Prayer {
+            name: next_name.clone(),
+            time: next_time.clone(),
+            countdown: countdown.clone(),
+            city: city.clone(),
+            share: Some(620),
+            soon: false,
+        },
+        (
+            ChipLookData::Timer {
+                kind,
+                state: TimerState::Ready,
+                label,
+                ..
+            },
+            _,
+        ) => {
+            let running = || loc::t(loc::Key::StopwatchStateRunning).to_owned();
+            let (time, total, share, label) = match kind {
+                TimerKind::Stopwatch => ("02:34.56", None, None, running()),
+                TimerKind::Countdown => ("09:18", Some("15:00"), Some(620), running()),
+                TimerKind::Focus => ("18:45", Some("25:00"), Some(750), label),
+                TimerKind::Break => ("03:45", Some("05:00"), Some(750), label),
+            };
+            ChipLookData::Timer {
+                kind,
+                state: TimerState::Running,
+                time: time.to_owned(),
+                total: total.map(str::to_owned),
+                share,
+                label,
+            }
+        }
+        // The fixtures already filled a missing battery or display into `base`.
+        (data, base) => match widgets::control_look_data(base) {
+            Some(ChipLookData::Awake { active: false, .. }) => ChipLookData::Awake {
+                active: true,
+                value: widgets::awake::duration_label(90),
+                status: loc::t(loc::Key::WidgetDetailOn).to_owned(),
+                detail: loc::t(loc::Key::ChipLookDisplayOn).to_owned(),
+                tone: opentaskbar_ui::chip_marks::MarkTone::Warn,
+            },
+            Some(sample) => sample,
+            None => data,
+        },
+    }
 }
 
 fn with_preview_fixtures(
@@ -450,6 +995,43 @@ fn with_preview_fixtures(
     is_dark: bool,
     mut spec: WidgetChipSpec,
 ) -> (WidgetChipSpec, ChipPaintData) {
+    if let WidgetChipSpec::AiStyled {
+        base,
+        appearance,
+        show_reset,
+    } = spec
+    {
+        use opentaskbar_core::settings::AiWidgetFamily;
+        let no_balance = matches!(
+            &*base,
+            WidgetChipSpec::AiBalance { value_text, credit_ratio: None, .. }
+                if matches!(value_text.as_str(), "" | "-" | "—" | "…")
+        );
+        let (mut base, data) = with_preview_fixtures(runtime, id, settings, is_dark, *base);
+        // Sample allowance beside the sample balance; a real balance is left as reported.
+        if no_balance
+            && AiWidgetFamily::for_widget(id) == Some(AiWidgetFamily::CreditBalance)
+            && let WidgetChipSpec::AiBalance { credit_ratio, .. } = &mut base
+        {
+            *credit_ratio = Some(0.62);
+        }
+        let spec = WidgetChipSpec::AiStyled {
+            base: Box::new(base),
+            appearance,
+            show_reset,
+        };
+        return (spec, data);
+    }
+    if let WidgetChipSpec::Styled { base, look, data } = spec {
+        let (base, paint) = with_preview_fixtures(runtime, id, settings, is_dark, *base);
+        let mut spec = WidgetChipSpec::Styled {
+            data: chip_look_sample(data, &base),
+            base: Box::new(base),
+            look,
+        };
+        widgets::fill_look_sample(&mut spec, id, settings);
+        return (spec, paint);
+    }
     let pal = opentaskbar_design::active_palette(is_dark);
     match &mut spec {
         WidgetChipSpec::IslandDevPill {
@@ -482,11 +1064,10 @@ fn with_preview_fixtures(
                         *secondary = Some(widgets::format_percent(72));
                     }
                     "dev_supabase" => {
-                        *secondary = Some("99.9%".to_owned());
-                        *secondary_positive = true;
+                        *secondary = Some(opentaskbar_widgets_ui::developer::sample_value(id));
                     }
                     "dev_resend" => {
-                        *secondary = Some("99.3%".to_owned());
+                        *secondary = Some(widgets::format_percent(99));
                     }
                     "dev_leetcode" => {
                         *secondary = Some("126".to_owned());
@@ -546,15 +1127,26 @@ fn with_preview_fixtures(
             place,
             condition,
             today_range,
+            style,
             ..
         } if !*available => {
+            let unit = widgets::weather_unit(settings);
             *available = true;
             *icon_color = pal.warning;
             *kind = opentaskbar_widgets_ui::WeatherKind::Clear;
-            "22°".clone_into(temp);
+            *temp = widgets::telemetry::format_temperature(22.0, unit);
             "Ankara".clone_into(place);
             loc::t(loc::Key::WeatherClear).clone_into(condition);
-            *today_range = Some("18° / 24°".to_owned());
+            *today_range = Some(match unit {
+                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => "75° / 57°".to_owned(),
+                _ => "24° / 14°".to_owned(),
+            });
+            *style = opentaskbar_widgets_ui::weather_style::sample_weather_style_data(
+                settings.weather_appearance,
+                settings.weather_detail_mode,
+                unit,
+                false,
+            );
         }
         WidgetChipSpec::BatteryLiquid {
             present,
@@ -593,7 +1185,13 @@ fn with_preview_fixtures(
             ));
         }
 
-        WidgetChipSpec::SystemStats { columns } => {
+        WidgetChipSpec::SystemStats {
+            columns,
+            appearance,
+            temp_text,
+            histories,
+            ..
+        } => {
             use opentaskbar_ui::chip_spec::SystemStatColumn;
             if stats_preview_needs_fixture(columns) {
                 let show_cpu = settings.stats_meters & 1 != 0;
@@ -618,24 +1216,33 @@ fn with_preview_fixtures(
                         }
                     }
                     if show_gpu_temp {
-                        let unit = widgets::weather_unit(settings);
-                        columns.push(SystemStatColumn {
-                            label: loc::t(match unit {
-                                opentaskbar_core::settings::TemperatureUnit::Celsius
-                                | opentaskbar_core::settings::TemperatureUnit::Unknown => {
-                                    loc::Key::GpuCelsius
-                                }
-                                opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
-                                    loc::Key::GpuFahrenheit
-                                }
-                            }),
-                            value_text: widgets::telemetry::format_temperature(68.0, unit),
-                            ratio: 0.68,
-                            bar_color: pal.success,
-                            warm_text: false,
-                        });
+                        let unit = settings.effective_stats_temperature_unit();
+                        if appearance.is_original() {
+                            columns.push(SystemStatColumn {
+                                label: loc::t(match unit {
+                                    opentaskbar_core::settings::TemperatureUnit::Celsius
+                                    | opentaskbar_core::settings::TemperatureUnit::Unknown => {
+                                        loc::Key::GpuCelsius
+                                    }
+                                    opentaskbar_core::settings::TemperatureUnit::Fahrenheit => {
+                                        loc::Key::GpuFahrenheit
+                                    }
+                                }),
+                                value_text: widgets::telemetry::format_temperature(68.0, unit),
+                                ratio: 0.68,
+                                bar_color: pal.success,
+                                warm_text: false,
+                            });
+                        } else if temp_text.is_none() {
+                            *temp_text = Some(widgets::telemetry::format_temperature(68.0, unit));
+                        }
                     }
                 }
+            }
+            if *appearance == opentaskbar_core::settings::SystemStatsAppearance::Sparklines
+                && (histories.is_empty() || histories.iter().all(Vec::is_empty))
+            {
+                *histories = widgets::sample_stats_histories(columns.len());
             }
         }
         WidgetChipSpec::NetSpeed {
@@ -643,6 +1250,9 @@ fn with_preview_fixtures(
             up,
             down_history,
             up_history,
+            down_ratio,
+            up_ratio,
+            down_dominant,
             ..
         } if net_preview_needs_fixture(
             down,
@@ -650,10 +1260,24 @@ fn with_preview_fixtures(
             down_history.is_empty() || up_history.is_empty(),
         ) =>
         {
-            "12.4 MB/s".clone_into(down);
-            "2.1 MB/s".clone_into(up);
-            *down_history = vec![0.25, 0.6, 0.45, 0.8, 0.5, 0.9, 0.7, 0.55];
-            *up_history = vec![0.2, 0.3, 0.5, 0.25, 0.4, 0.6, 0.3, 0.45];
+            // Sample rates matching the approved prototype: 12.4 MB/s down, 3.2 MB/s up.
+            const SAMPLE_DOWN_BPS: u64 = 13_002_342;
+            const SAMPLE_UP_BPS: u64 = 3_355_443;
+            *down = widgets::network_speed_text_with(
+                Some(SAMPLE_DOWN_BPS),
+                settings.net_speed_unit,
+                settings.net_speed_show_decimals,
+            );
+            *up = widgets::network_speed_text_with(
+                Some(SAMPLE_UP_BPS),
+                settings.net_speed_unit,
+                settings.net_speed_show_decimals,
+            );
+            *down_history = vec![0.25, 0.6, 0.45, 0.8, 0.5, 0.9, 0.7, 0.76];
+            *up_history = vec![0.2, 0.3, 0.5, 0.25, 0.4, 0.6, 0.3, 0.34];
+            *down_ratio = 0.76;
+            *up_ratio = 0.34;
+            *down_dominant = true;
         }
         WidgetChipSpec::AiDual { rows, .. } => {
             for (index, (_, used, color, reset)) in rows.iter_mut().enumerate() {
@@ -664,14 +1288,20 @@ fn with_preview_fixtures(
                 }
             }
         }
-        WidgetChipSpec::AiOpenCode { columns } => {
-            for (_, value, used, color, reset) in columns {
-                if used.is_none() {
-                    *value = widgets::format_percent(58);
-                    *used = Some(0.42);
-                    *color = pal.accent;
-                    "2h".clone_into(reset);
-                }
+        WidgetChipSpec::AiOpenCode {
+            columns,
+            appearance,
+            warning_threshold,
+            ..
+        } => {
+            if columns.iter().all(|(_, _, used, _, _)| used.is_none()) {
+                let focus = widgets::opencode::opencode_effective_focus_period(settings);
+                *columns = widgets::opencode::sample_opencode_columns(
+                    focus,
+                    *appearance,
+                    *warning_threshold,
+                    &pal,
+                );
             }
         }
         WidgetChipSpec::AiCopilot {
@@ -808,29 +1438,8 @@ fn with_preview_fixtures(
         {
             "42".clone_into(value);
         }
-        WidgetChipSpec::IslandProductivity(
-            widgets::island_productivity::ProductivityChip::Notes { latest, count },
-        ) => {
-            loc::t(loc::Key::CalendarSampleMeeting).clone_into(latest);
-            *count = 3;
-        }
-        WidgetChipSpec::IslandProductivity(
-            widgets::island_productivity::ProductivityChip::Clipboard { latest },
-        ) => {
-            "opentaskbar".clone_into(latest);
-        }
         WidgetChipSpec::Timed { text, .. } if id == "stopwatch" => {
             "02:34.56".clone_into(text);
-        }
-        WidgetChipSpec::Email {
-            signed_out,
-            address,
-            unread_count,
-            ..
-        } if *signed_out || unread_count.is_none() => {
-            *signed_out = false;
-            "mail@example.com".clone_into(address);
-            *unread_count = Some(5);
         }
         WidgetChipSpec::Prayer {
             available,
@@ -860,13 +1469,19 @@ fn with_preview_fixtures(
         WidgetChipSpec::PowerMode {
             mode,
             label,
+            source_label,
             available,
+            ..
         } if !*available => {
             *mode = opentaskbar_ui::chip_spec::PowerModeChipLevel::Balanced;
             *label = loc::t("PowerModeShortBalanced").into();
+            if source_label.is_empty() {
+                *source_label = loc::t("PowerModePluggedIn").into();
+            }
             *available = true;
         }
-        _ => {}
+        // The user's own notes, tasks, files, clips and emails never reach a preview.
+        spec => widgets::fill_personal_sample(spec, id, settings),
     }
     (spec, ChipPaintData::Live)
 }
@@ -888,6 +1503,8 @@ mod tests {
             fit: 1.0,
             custom_descriptors: Arc::default(),
             chips: RefCell::new(HashMap::new()),
+            screen_time_styles: RefCell::new(HashMap::new()),
+            media_style_chips: RefCell::new(HashMap::new()),
         };
         assert!(cache.matches(&settings, true, 7, 1.0));
         assert!(!cache.matches(&settings, false, 7, 1.0));
@@ -947,7 +1564,7 @@ mod tests {
             WidgetChipSpec::BatteryLiquid { present: true, .. }
         ));
         assert!(
-            matches!(spec("stats"), WidgetChipSpec::SystemStats { columns } if columns.iter().any(|c| c.ratio > 0.0))
+            matches!(spec("stats"), WidgetChipSpec::SystemStats { columns, .. } if columns.iter().any(|c| c.ratio > 0.0))
         );
         assert!(
             matches!(spec("currency"), WidgetChipSpec::Currency { pair, rate: None, .. } if pair == "USD/TRY")
@@ -994,7 +1611,7 @@ mod tests {
     fn preview_supplies_the_painters_drive_and_media_data() {
         let settings = DockSettings::default();
         let runtime = preview_runtime(&settings);
-        let (WidgetChipSpec::Storage { drives }, ChipPaintData::Storage(ratios)) =
+        let (WidgetChipSpec::Storage { drives, .. }, ChipPaintData::Storage(ratios)) =
             preview_spec(&runtime, "storage", &settings, true)
         else {
             panic!("missing drives")
@@ -1015,6 +1632,29 @@ mod tests {
         };
         assert!(hint.has_media && hint.cover_pixels.is_some() && hint.timeline_status.is_ready());
         assert_eq!(hint.progress, progress);
+        assert_eq!(
+            hint.style,
+            opentaskbar_core::settings::MediaChipStyle::Original
+        );
+    }
+
+    #[test]
+    fn media_style_previews_propagate_style_title_width_and_adaptive_accent() {
+        use opentaskbar_core::settings::{MediaChipStyle, MediaTitleWidth};
+        let mut settings = DockSettings::default();
+        settings.set_media_title_width(MediaTitleWidth::Wide);
+        settings.set_media_color_intensity(65);
+        for style in MediaChipStyle::ALL {
+            let (spec, ChipPaintData::Media(hint)) = media_preview_spec_for_style(&settings, style)
+            else {
+                panic!("missing media preview for {style:?}");
+            };
+            assert_eq!(hint.style, style);
+            assert_eq!(hint.title_width, MediaTitleWidth::Wide);
+            assert_eq!(hint.color_intensity, 65);
+            assert!(hint.ambient_accent.is_some());
+            assert!(matches!(spec, WidgetChipSpec::Media { .. }));
+        }
     }
 
     #[test]
@@ -1054,7 +1694,14 @@ mod tests {
                 warm_text: false,
             })
             .collect();
-        let stats = WidgetChipSpec::SystemStats { columns };
+        let stats = WidgetChipSpec::SystemStats {
+            columns,
+            appearance: opentaskbar_core::settings::SystemStatsAppearance::Original,
+            alert_colors: true,
+            temp_text: None,
+            temp_alert: 0,
+            histories: Vec::new(),
+        };
         // Cached `stats_col_count` is 2 while settings can render four meters.
         assert_eq!(
             preview_width_for_spec(&stats, 114.0, &settings, 1.0),
@@ -1141,6 +1788,7 @@ mod tests {
             place: "苏州".into(),
             condition: "局部地区多云".into(),
             today_range: None,
+            style: None,
         };
         let density = opentaskbar_core::settings::widget_density_for(&settings, "weather");
         let width = preview_width_for_spec(&spec, 196.0, &settings, density);
@@ -1276,5 +1924,629 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn netspeed_preview_cache_and_fixtures_track_appearance_unit_decimals_and_icon() {
+        use opentaskbar_core::settings::{NetSpeedAppearance as Look, NetSpeedUnit};
+        let mut settings = DockSettings::default();
+        let cache = WidgetPreviews {
+            original: settings.clone(),
+            expanded: expanded_settings(&settings),
+            dark: true,
+            theme_generation: 3,
+            scale: 1.0,
+            fit: 1.0,
+            custom_descriptors: Arc::default(),
+            chips: RefCell::new(HashMap::new()),
+            screen_time_styles: RefCell::new(HashMap::new()),
+            media_style_chips: RefCell::new(HashMap::new()),
+        };
+        assert!(cache.matches(&settings, true, 3, 1.0));
+        assert!(!cache.matches(&settings, false, 3, 1.0));
+        assert!(!cache.matches(&settings, true, 4, 1.0));
+        assert!(!cache.matches(&settings, true, 3, 1.5));
+
+        let runtime = preview_runtime(&settings);
+        for choice in Look::ALL {
+            settings.net_speed_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 3, 1.0),
+                choice == Look::Original
+            );
+            let (spec, _) = preview_spec(&runtime, "netspeed", &expanded_settings(&settings), true);
+            assert!(matches!(
+                spec,
+                WidgetChipSpec::NetSpeed {
+                    appearance,
+                    ref down,
+                    ref up,
+                    show_icon: true,
+                    down_dominant: true,
+                    ..
+                } if appearance == choice && down.ends_with("MB/s") && up.ends_with("MB/s")
+            ));
+        }
+
+        settings.net_speed_unit = NetSpeedUnit::Bits;
+        settings.net_speed_show_decimals = false;
+        settings.net_speed_show_icon = false;
+        let (spec, _) = preview_spec(&runtime, "netspeed", &expanded_settings(&settings), true);
+        assert!(matches!(
+            spec,
+            WidgetChipSpec::NetSpeed {
+                ref down,
+                ref up,
+                show_icon: false,
+                ..
+            } if down.ends_with("Mbps") && !down.contains('.') && up.ends_with("Mbps") && !up.contains('.')
+        ));
+    }
+
+    #[test]
+    fn opencode_preview_cache_tracks_appearance_options_theme_and_scale() {
+        use opentaskbar_core::settings::{OpenCodeAppearance, OpenCodeFocusPeriod};
+        let mut settings = DockSettings::default();
+        let cache = WidgetPreviews {
+            original: settings.clone(),
+            expanded: expanded_settings(&settings),
+            dark: true,
+            theme_generation: 7,
+            scale: 1.0,
+            fit: 1.0,
+            custom_descriptors: Arc::default(),
+            chips: RefCell::new(HashMap::new()),
+            screen_time_styles: RefCell::new(HashMap::new()),
+            media_style_chips: RefCell::new(HashMap::new()),
+        };
+        assert!(cache.matches(&settings, true, 7, 1.0));
+        assert!(!cache.matches(&settings, false, 7, 1.0));
+        assert!(!cache.matches(&settings, true, 8, 1.0));
+        assert!(!cache.matches(&settings, true, 7, 1.5));
+
+        let runtime = preview_runtime(&settings);
+        for choice in OpenCodeAppearance::ALL {
+            settings.opencode_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 7, 1.0),
+                choice == OpenCodeAppearance::Bars
+            );
+            for dark in [false, true] {
+                let (spec, _) = preview_spec(
+                    &runtime,
+                    "aiusage_opencode",
+                    &expanded_settings(&settings),
+                    dark,
+                );
+                assert!(matches!(
+                    spec,
+                    WidgetChipSpec::AiOpenCode {
+                        appearance,
+                        ref columns,
+                        warning_threshold: 75,
+                        show_reset: true,
+                        compact: false,
+                    } if appearance == choice && columns.len() == 3 && columns.iter().all(|c| c.2.is_some())
+                ));
+                let WidgetChipSpec::AiOpenCode { columns, .. } = spec else {
+                    panic!("expected AiOpenCode preview spec");
+                };
+                let pal = opentaskbar_design::active_palette(dark);
+                let (percent, color) = if choice == OpenCodeAppearance::Bars {
+                    (18, pal.danger)
+                } else {
+                    (82, pal.warning)
+                };
+                assert_eq!(columns[0].2, Some(0.82));
+                assert_eq!(columns[0].1, widgets::format_percent(percent), "{choice:?}");
+                assert_eq!(columns[0].3, color, "{choice:?}");
+            }
+        }
+
+        settings.opencode_appearance = OpenCodeAppearance::Bars;
+        settings.opencode_focus_period = OpenCodeFocusPeriod::Monthly;
+        settings.opencode_warning_threshold = 90;
+        settings.opencode_show_reset = false;
+        settings.opencode_compact = true;
+        assert!(!cache.matches(&settings, true, 7, 1.0));
+        let (spec, _) = preview_spec(
+            &runtime,
+            "aiusage_opencode",
+            &expanded_settings(&settings),
+            true,
+        );
+        let WidgetChipSpec::AiOpenCode {
+            columns,
+            warning_threshold,
+            show_reset,
+            compact,
+            ..
+        } = spec
+        else {
+            panic!("expected AiOpenCode preview spec");
+        };
+        assert_eq!(columns[0].0, "30d");
+        assert_eq!(warning_threshold, 90);
+        assert!(!show_reset);
+        assert!(compact);
+    }
+
+    #[test]
+    fn ai_appearance_previews_fill_missing_data_for_every_provider() {
+        use opentaskbar_core::settings::{AiWidgetFamily, AiWidgetStyle};
+        use opentaskbar_ui::ai_style::{AiStyleData, AiStyleView};
+        for id in [
+            "aiusage_claude",
+            "aiusage_codex",
+            "aiusage_copilot",
+            "aiusage_cursor",
+            "aiusage_openrouter",
+            "aiusage_ollama",
+            "aiusage_deepseek",
+            "aiusage_kimi",
+        ] {
+            let family = AiWidgetFamily::for_widget(id).expect(id);
+            for &look in &family.appearances()[1..] {
+                let mut settings = DockSettings::default();
+                settings.set_ai_widget_style(
+                    id,
+                    AiWidgetStyle {
+                        appearance: look,
+                        show_reset: false,
+                    },
+                );
+                let runtime = preview_runtime(&settings);
+                let (spec, _) = preview_spec(&runtime, id, &settings, true);
+                let WidgetChipSpec::AiStyled {
+                    base, appearance, ..
+                } = &spec
+                else {
+                    panic!("{id} {look:?} preview must use the styled chip");
+                };
+                assert_eq!(*appearance, look);
+                let view = AiStyleView::from_spec(base).expect(id);
+                assert_eq!(view.effective_look(look), look, "{id}");
+                match view.data {
+                    AiStyleData::Quota(windows) => {
+                        assert!(windows.iter().all(|window| window.ratio.is_some()), "{id}");
+                    }
+                    AiStyleData::Balance { value, ratio, .. } => {
+                        assert_ne!(value, "—", "{id}");
+                        assert_eq!(ratio.is_some(), family == AiWidgetFamily::CreditBalance);
+                    }
+                    AiStyleData::Status(status) => panic!("{id} preview shows {status}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chip_look_previews_show_a_filled_sample_for_every_look() {
+        use opentaskbar_core::settings::ChipLookFamily;
+        use opentaskbar_ui::chip_look::{ChipLookData, TimerKind, TimerState};
+        for id in [
+            "dayprogress",
+            "weekprogress",
+            "monthprogress",
+            "yearprogress",
+            "worldclock",
+            "prayer",
+            "stopwatch",
+            "countdown",
+            "focus",
+            "battery",
+            "audio",
+            "brightness",
+            "quicksettings",
+            "keyboard",
+            "awake",
+            "screenshot",
+            "currency",
+            "currency:EUR-GBP",
+            "crypto",
+            "stockmarket",
+            "dev_github_notifications",
+            "dev_github_activity",
+            "dev_github_overview",
+            "githubactivity",
+            "gitstatus",
+            "dev_resend",
+            "dev_linear",
+            "dev_supabase",
+            "dev_leetcode",
+            "dev_plausible",
+            "dev_datafast",
+            "dev_dub",
+            "twitch",
+            "kick",
+            "social_youtube",
+            "social_twitch",
+            "social_kick",
+            "social_instagram",
+            "social_x",
+            "quicknotes",
+            "stickynotes",
+            "todo",
+            "filedrop",
+            "clipboardhistory",
+            "email",
+            "custom:preview-test",
+        ] {
+            let family = ChipLookFamily::for_widget(id).expect(id);
+            for &choice in &family.looks()[1..] {
+                let mut settings = DockSettings::default();
+                settings.set_chip_look(id, choice);
+                let runtime = preview_runtime(&settings);
+                let (spec, _) = preview_spec(&runtime, id, &settings, true);
+                let WidgetChipSpec::Styled { look, data, .. } = &spec else {
+                    panic!("{id} {choice:?} preview must use the chosen look");
+                };
+                assert_eq!(*look, choice);
+                match data {
+                    ChipLookData::Notice(text) => panic!("{id} preview shows {text}"),
+                    ChipLookData::Timer {
+                        kind, state, share, ..
+                    } => {
+                        assert_eq!(*state, TimerState::Running, "{id}");
+                        assert_eq!(share.is_some(), *kind != TimerKind::Stopwatch, "{id}");
+                    }
+                    ChipLookData::Level { value, share, .. } => {
+                        assert!(share.is_some() && !value.is_empty(), "{id}: {data:?}");
+                    }
+                    ChipLookData::Awake { active, .. } => assert!(active),
+                    ChipLookData::Quote {
+                        price,
+                        change,
+                        trend,
+                        stale,
+                        ..
+                    } => {
+                        assert!(price.is_some() && change.is_some() && !stale, "{id}");
+                        assert!(trend.len() > 1, "{id}");
+                    }
+                    ChipLookData::Waiting { status, .. } => panic!("{id} preview shows {status}"),
+                    ChipLookData::Pulls { total, stale, .. } => {
+                        assert!(total.is_some() && !stale, "{id}");
+                    }
+                    ChipLookData::Repo { sync, commit, .. } => {
+                        assert!(sync.is_some() && commit.is_some(), "{id}");
+                    }
+                    ChipLookData::Service { badge, fill, .. } => {
+                        assert!(badge.is_some() && fill.is_some(), "{id}");
+                    }
+                    ChipLookData::Traffic { change, trend, .. } => {
+                        assert!(change.is_some(), "{id}");
+                        assert_eq!(trend.is_empty(), id == "dev_plausible", "{id}");
+                    }
+                    ChipLookData::Stream { live, viewers, .. } => {
+                        assert!(*live && viewers.is_some(), "{id}");
+                    }
+                    ChipLookData::Audience {
+                        count, following, ..
+                    } => {
+                        assert_ne!(count, "—", "{id}");
+                        let pair = matches!(id, "social_instagram" | "social_x");
+                        assert_eq!(following.is_some(), pair, "{id}");
+                    }
+                    ChipLookData::Items { state, count, .. } => {
+                        assert_eq!(*state, opentaskbar_ui::chip_look::ItemState::Filled, "{id}");
+                        assert_eq!(count.as_deref(), Some("3"), "{id}");
+                    }
+                    ChipLookData::Custom { share, value, .. } => {
+                        assert!(share.is_some() && value != "!", "{id}: {data:?}");
+                    }
+                    ChipLookData::Contributions { .. }
+                    | ChipLookData::Stars { .. }
+                    | ChipLookData::Period { .. }
+                    | ChipLookData::City { .. }
+                    | ChipLookData::Prayer { .. }
+                    | ChipLookData::Controls { .. }
+                    | ChipLookData::Layout { .. }
+                    | ChipLookData::Capture(_) => {}
+                }
+                let width = preview_width_for_spec(&spec, 0.0, &settings, 1.0);
+                assert!((40.0..260.0).contains(&width), "{id} {choice:?}: {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn repository_samples_fill_the_original_card_and_never_replace_real_data() {
+        use opentaskbar_core::settings::ChipLook;
+        use opentaskbar_ui::chip_look::ChipLookData;
+        let mut settings = DockSettings::default();
+        let runtime = preview_runtime(&settings);
+        let original = |runtime: &widgets::WidgetRuntime, settings: &DockSettings| {
+            let (mut spec, _) = preview_spec(runtime, "gitstatus", settings, true);
+            widgets::fill_look_sample(&mut spec, "gitstatus", settings);
+            match spec {
+                WidgetChipSpec::IslandDevPill {
+                    primary, secondary, ..
+                } => (primary, secondary),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (branch, state) = original(&runtime, &settings);
+        assert!(branch == "main" && state.is_some());
+
+        {
+            let mut cache = runtime.git_status.lock().expect("cache");
+            cache.snapshot = Some(widgets::telemetry::GitStatusSnapshot {
+                repository_name: "api".into(),
+                branch: Some("develop".into()),
+                ahead: Some(0),
+                behind: Some(0),
+                changed_files: 0,
+                last_commit: None,
+                retrieved_at_unix: 0,
+            });
+            cache.state = widgets::telemetry::GitStatusState::Available;
+        }
+        assert_eq!(original(&runtime, &settings).0, "develop");
+        settings.set_chip_look("gitstatus", ChipLook::Commit);
+        let (spec, _) = preview_spec(&runtime, "gitstatus", &settings, true);
+        assert!(matches!(
+            spec,
+            WidgetChipSpec::Styled {
+                data: ChipLookData::Repo { name, sync: None, clean: Some(true), commit: None, .. },
+                ..
+            } if name == "api"
+        ));
+    }
+
+    #[test]
+    fn quote_samples_never_replace_a_reported_price() {
+        let mut settings = DockSettings::default();
+        let chip = |rate: Option<&str>| WidgetChipSpec::Currency {
+            pair: "USD/TRY".into(),
+            rate: rate.map(str::to_owned),
+            change: None,
+            change_positive: false,
+            stale: true,
+            status: String::new(),
+        };
+        let read = |rate, settings: &DockSettings| {
+            let mut spec = chip(rate);
+            widgets::fill_look_sample(&mut spec, "currency", settings);
+            match spec {
+                WidgetChipSpec::Currency {
+                    rate,
+                    change,
+                    stale,
+                    ..
+                } => (rate, change.is_some(), stale),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            read(Some("42.18"), &settings),
+            (Some("42.18".to_owned()), false, true)
+        );
+        let (rate, change, stale) = read(None, &settings);
+        assert!(rate.is_some() && change && !stale);
+        settings.set_currency_show_change(false);
+        assert!(!read(None, &settings).1, "a hidden change stays hidden");
+    }
+
+    #[test]
+    fn chip_look_previews_keep_live_timer_readings() {
+        use opentaskbar_core::settings::ChipLook;
+        use opentaskbar_ui::chip_look::{ChipLookData, TimerState};
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("countdown", ChipLook::Ring);
+        let mut runtime = preview_runtime(&settings);
+        runtime.countdown_running = false;
+        runtime.countdown_remaining_secs = 0;
+        runtime.countdown_total_secs = 60;
+        let (spec, _) = preview_spec(&runtime, "countdown", &settings, true);
+        assert!(matches!(
+            spec,
+            WidgetChipSpec::Styled {
+                data: ChipLookData::Timer {
+                    state: TimerState::Done,
+                    share: Some(0),
+                    ..
+                },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn resource_preview_cache_and_all_appearances_render_valid_specs() {
+        use opentaskbar_core::settings::{StorageAppearance, SystemStatsAppearance};
+        let mut settings = DockSettings::default();
+        let cache = WidgetPreviews {
+            original: settings.clone(),
+            expanded: expanded_settings(&settings),
+            dark: true,
+            theme_generation: 3,
+            scale: 1.0,
+            fit: 1.0,
+            custom_descriptors: Arc::default(),
+            chips: RefCell::new(HashMap::new()),
+            screen_time_styles: RefCell::new(HashMap::new()),
+            media_style_chips: RefCell::new(HashMap::new()),
+        };
+        assert!(cache.matches(&settings, true, 3, 1.0));
+        assert!(!cache.matches(&settings, false, 3, 1.0));
+        assert!(!cache.matches(&settings, true, 4, 1.0));
+        assert!(!cache.matches(&settings, true, 3, 1.25));
+
+        let runtime = preview_runtime(&settings);
+        for choice in SystemStatsAppearance::ALL {
+            settings.stats_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 3, 1.0),
+                choice == SystemStatsAppearance::Original
+            );
+            for dark in [false, true] {
+                let (spec, _) =
+                    preview_spec(&runtime, "stats", &expanded_settings(&settings), dark);
+                assert!(matches!(
+                    spec,
+                    WidgetChipSpec::SystemStats {
+                        appearance,
+                        ref columns,
+                        ref histories,
+                        ..
+                    } if appearance == choice
+                        && !columns.is_empty()
+                        && (choice != SystemStatsAppearance::Sparklines || !histories.is_empty())
+                ));
+                assert!(preview_width_for_spec(&spec, 114.0, &settings, 1.0) >= 64.0);
+            }
+        }
+
+        settings.stats_appearance = SystemStatsAppearance::Original;
+        for choice in StorageAppearance::ALL {
+            settings.storage_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 3, 1.0),
+                choice == StorageAppearance::Original
+            );
+            for dark in [false, true] {
+                let (spec, _) =
+                    preview_spec(&runtime, "storage", &expanded_settings(&settings), dark);
+                assert!(matches!(
+                    spec,
+                    WidgetChipSpec::Storage {
+                        appearance,
+                        ref drives,
+                        ref entries,
+                        ..
+                    } if appearance == choice
+                        && !drives.is_empty()
+                        && (choice.is_original() || !entries.is_empty())
+                ));
+                assert!(preview_width_for_spec(&spec, 104.0, &settings, 1.0) >= 76.0);
+            }
+        }
+    }
+
+    #[test]
+    fn weather_preview_cache_tracks_appearance_detail_unit_theme_and_scale() {
+        use opentaskbar_core::settings::{TemperatureUnit, WeatherAppearance, WeatherDetailMode};
+
+        let mut settings = DockSettings::default();
+        let cache = WidgetPreviews {
+            original: settings.clone(),
+            expanded: expanded_settings(&settings),
+            dark: true,
+            theme_generation: 7,
+            scale: 1.0,
+            fit: 1.0,
+            custom_descriptors: Arc::default(),
+            chips: RefCell::new(HashMap::new()),
+            screen_time_styles: RefCell::new(HashMap::new()),
+            media_style_chips: RefCell::new(HashMap::new()),
+        };
+        assert!(cache.matches(&settings, true, 7, 1.0));
+        assert!(!cache.matches(&settings, false, 7, 1.0));
+        assert!(!cache.matches(&settings, true, 8, 1.0));
+        assert!(!cache.matches(&settings, true, 7, 1.5));
+
+        let runtime = preview_runtime(&settings);
+        for appearance in WeatherAppearance::ALL {
+            settings.weather_appearance = appearance;
+            assert_eq!(
+                cache.matches(&settings, true, 7, 1.0),
+                appearance == WeatherAppearance::Original
+            );
+            for detail in WeatherDetailMode::ALL {
+                settings.weather_detail_mode = detail;
+                settings.weather_unit = TemperatureUnit::Fahrenheit;
+                let (spec, _) =
+                    preview_spec(&runtime, "weather", &expanded_settings(&settings), true);
+                match spec {
+                    WidgetChipSpec::Weather {
+                        available,
+                        temp,
+                        style,
+                        ..
+                    } => {
+                        assert!(available);
+                        assert!(temp.ends_with("°F"), "expected Fahrenheit temp, got {temp}");
+                        if appearance.is_original() {
+                            assert!(style.is_none());
+                        } else {
+                            let s = style.expect("styled preview fixture");
+                            assert_eq!(s.appearance, appearance);
+                            assert_eq!(s.detail, detail);
+                            assert_eq!(s.hourly.len(), 3);
+                        }
+                    }
+                    other => panic!("expected Weather chip spec, got {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clock_and_power_mode_preview_cache_tracks_appearance_theme_and_scale() {
+        use opentaskbar_core::settings::{
+            ClockAppearance, PowerModeAppearance, PowerModeLabelMode,
+        };
+        let mut settings = DockSettings::default();
+        let cache = WidgetPreviews {
+            original: settings.clone(),
+            expanded: expanded_settings(&settings),
+            dark: true,
+            theme_generation: 7,
+            scale: 1.0,
+            fit: 1.0,
+            custom_descriptors: Arc::default(),
+            chips: RefCell::new(HashMap::new()),
+            screen_time_styles: RefCell::new(HashMap::new()),
+            media_style_chips: RefCell::new(HashMap::new()),
+        };
+        assert!(cache.matches(&settings, true, 7, 1.0));
+        assert!(!cache.matches(&settings, false, 7, 1.0));
+        assert!(!cache.matches(&settings, true, 8, 1.0));
+        assert!(!cache.matches(&settings, true, 7, 1.5));
+
+        let runtime = preview_runtime(&settings);
+        for choice in ClockAppearance::ALL {
+            settings.clock_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 7, 1.0),
+                choice == ClockAppearance::Original
+            );
+            for dark in [false, true] {
+                let (spec, _) =
+                    preview_spec(&runtime, "clock", &expanded_settings(&settings), dark);
+                assert!(matches!(
+                    spec,
+                    WidgetChipSpec::Clock { appearance, .. } if appearance == choice
+                ));
+            }
+        }
+        settings.clock_appearance = ClockAppearance::Original;
+
+        for choice in PowerModeAppearance::ALL {
+            settings.power_mode_appearance = choice;
+            assert_eq!(
+                cache.matches(&settings, true, 7, 1.0),
+                choice == PowerModeAppearance::GaugeLabel
+            );
+            for dark in [false, true] {
+                let (spec, _) =
+                    preview_spec(&runtime, "powermode", &expanded_settings(&settings), dark);
+                assert!(matches!(
+                    spec,
+                    WidgetChipSpec::PowerMode {
+                        appearance,
+                        available: true,
+                        ..
+                    } if appearance == choice
+                ));
+            }
+        }
+        settings.power_mode_appearance = PowerModeAppearance::GaugeLabel;
+        settings.power_mode_label_mode = PowerModeLabelMode::Full;
+        assert!(!cache.matches(&settings, true, 7, 1.0));
+        settings.power_mode_label_mode = PowerModeLabelMode::Short;
+        settings.power_mode_color_emphasis = true;
+        assert!(!cache.matches(&settings, true, 7, 1.0));
     }
 }

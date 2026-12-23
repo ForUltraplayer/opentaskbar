@@ -27,6 +27,8 @@ pub struct TwitchChannelStatus {
     pub title: String,
     pub game_name: String,
     pub viewers: u64,
+    /// The channel is live but its viewer count is missing, so `viewers` is no reading.
+    pub viewers_unknown: bool,
     pub followers: Option<u64>,
     /// UTC Unix seconds the current broadcast started (`stream.createdAt`); `None` while
     /// offline or when the field is missing or malformed.
@@ -196,10 +198,9 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
                     .to_owned(),
                 stream
                     .get("viewersCount")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0),
+                    .and_then(serde_json::Value::as_u64),
             ),
-            None => (false, String::new(), String::new(), 0),
+            None => (false, String::new(), String::new(), None),
         };
         let started_at_unix = stream
             .and_then(|stream| stream.get("createdAt"))
@@ -211,7 +212,8 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
             is_live,
             title,
             game_name,
-            viewers,
+            viewers: viewers.unwrap_or(0),
+            viewers_unknown: is_live && viewers.is_none(),
             followers,
             started_at_unix,
         });
@@ -611,6 +613,22 @@ mod tests {
         assert_eq!(parsed[1].login, "offlinech");
         assert!(!parsed[1].is_live);
         assert_eq!(parsed[1].followers, Some(4_812_345));
+    }
+
+    #[test]
+    fn a_missing_viewer_count_is_not_read_as_zero() {
+        let read = |stream: serde_json::Value| {
+            let body = serde_json::json!({
+                "data": { "users": [{ "login": "deniz", "stream": stream }] }
+            })
+            .to_string();
+            let parsed = parse_twitch_gql(&body, &["deniz".to_owned()]);
+            (parsed[0].viewers, parsed[0].viewers_unknown)
+        };
+        assert_eq!(read(serde_json::json!({ "viewersCount": 0 })), (0, false));
+        assert_eq!(read(serde_json::json!({ "viewersCount": null })), (0, true));
+        assert_eq!(read(serde_json::json!({})), (0, true));
+        assert_eq!(read(serde_json::Value::Null), (0, false));
     }
 
     #[test]

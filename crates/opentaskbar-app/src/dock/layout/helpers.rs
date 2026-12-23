@@ -583,6 +583,20 @@ pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32
     }
 }
 
+/// Click position on the original Screenshot chip that captures the mode under `rel_x` in
+/// the chosen look, whose capture zones may differ in width.
+pub(crate) fn screenshot_click_x(
+    look: opentaskbar_core::settings::ChipLook,
+    rel_x: f32,
+    width: f32,
+) -> f32 {
+    if look.is_original() {
+        return rel_x;
+    }
+    let zone = opentaskbar_ui::chip_look::capture_zone(look, rel_x, width);
+    (f32::from(zone) + 0.5) * width / 3.0
+}
+
 // ---------------------------------------------------------------------------
 // Individual folder stacks on the dock.
 // ---------------------------------------------------------------------------

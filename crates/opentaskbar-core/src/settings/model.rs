@@ -251,6 +251,440 @@ pub enum TemperatureUnit {
     Unknown,
 }
 
+/// Dock chip visual appearance for the Network Speed widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NetSpeedAppearance {
+    /// Pre-redesign sparkline lanes + download/upload speeds (or compact speeds-only).
+    #[default]
+    #[serde(alias = "original", alias = "default", alias = "classic")]
+    Original,
+    /// Two stacked rows for download and upload speeds.
+    #[serde(alias = "stacked")]
+    Stacked,
+    /// Single-line horizontal download and upload flow separated by a divider.
+    #[serde(alias = "horizontal")]
+    Horizontal,
+    /// Download and upload values paired with 2 px activity hairlines.
+    #[serde(
+        alias = "bars",
+        alias = "direction-bars",
+        alias = "direction_bars",
+        alias = "directionbars"
+    )]
+    DirectionBars,
+    /// Vertical level columns paired with compact numeric readouts.
+    #[serde(
+        alias = "columns",
+        alias = "compact-columns",
+        alias = "compact_columns",
+        alias = "compactcolumns"
+    )]
+    CompactColumns,
+    /// Dual capsules filled horizontally in proportion to throughput.
+    #[serde(
+        alias = "capsule",
+        alias = "filled-capsule",
+        alias = "filled_capsule",
+        alias = "filledcapsule"
+    )]
+    FilledCapsule,
+    /// Dominant direction focus with progress bar and secondary speed badge.
+    #[serde(
+        alias = "focus",
+        alias = "single-focus",
+        alias = "single_focus",
+        alias = "singlefocus"
+    )]
+    SingleFocus,
+    /// Unrecognised value written by another build; behaves as [`Self::Original`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl NetSpeedAppearance {
+    /// Ordered user-selectable appearances shown in the Settings drawer picker.
+    pub const ALL: [Self; 7] = [
+        Self::Original,
+        Self::Stacked,
+        Self::Horizontal,
+        Self::DirectionBars,
+        Self::CompactColumns,
+        Self::FilledCapsule,
+        Self::SingleFocus,
+    ];
+
+    /// Resolves `Unknown` to [`Self::Original`].
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Original,
+            other => other,
+        }
+    }
+
+    /// Returns `true` when this appearance preserves the pre-redesign default layout.
+    #[must_use]
+    pub const fn is_original(self) -> bool {
+        matches!(self.resolved(), Self::Original)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "original",
+            Self::Stacked => "stacked",
+            Self::Horizontal => "horizontal",
+            Self::DirectionBars => "bars",
+            Self::CompactColumns => "columns",
+            Self::FilledCapsule => "capsule",
+            Self::SingleFocus => "focus",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "original" | "default" | "classic" => Some(Self::Original),
+            "stacked" => Some(Self::Stacked),
+            "horizontal" => Some(Self::Horizontal),
+            "bars" | "direction-bars" | "direction_bars" | "directionbars" => {
+                Some(Self::DirectionBars)
+            }
+            "columns" | "compact-columns" | "compact_columns" | "compactcolumns" => {
+                Some(Self::CompactColumns)
+            }
+            "capsule" | "filled-capsule" | "filled_capsule" | "filledcapsule" => {
+                Some(Self::FilledCapsule)
+            }
+            "focus" | "single-focus" | "single_focus" | "singlefocus" => Some(Self::SingleFocus),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "NetSpeedAppearanceOriginal",
+            Self::Stacked => "NetSpeedAppearanceStacked",
+            Self::Horizontal => "NetSpeedAppearanceHorizontal",
+            Self::DirectionBars => "NetSpeedAppearanceDirectionBars",
+            Self::CompactColumns => "NetSpeedAppearanceCompactColumns",
+            Self::FilledCapsule => "NetSpeedAppearanceFilledCapsule",
+            Self::SingleFocus => "NetSpeedAppearanceSingleFocus",
+        }
+    }
+
+    #[must_use]
+    pub const fn desc_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "NetSpeedAppearanceOriginalDesc",
+            Self::Stacked => "NetSpeedAppearanceStackedDesc",
+            Self::Horizontal => "NetSpeedAppearanceHorizontalDesc",
+            Self::DirectionBars => "NetSpeedAppearanceDirectionBarsDesc",
+            Self::CompactColumns => "NetSpeedAppearanceCompactColumnsDesc",
+            Self::FilledCapsule => "NetSpeedAppearanceFilledCapsuleDesc",
+            Self::SingleFocus => "NetSpeedAppearanceSingleFocusDesc",
+        }
+    }
+}
+
+/// Speed display unit for the Network Speed widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NetSpeedUnit {
+    /// Bytes per second (`B/s`, `KB/s`, `MB/s`).
+    #[default]
+    #[serde(alias = "bytes", alias = "default")]
+    Bytes,
+    /// Bits per second (`bps`, `Kbps`, `Mbps`).
+    #[serde(alias = "bits", alias = "mbps")]
+    Bits,
+    /// Unrecognised value written by another build; behaves as [`Self::Bytes`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl NetSpeedUnit {
+    /// Ordered user-selectable units shown in the Settings dropdown.
+    pub const ALL: [Self; 2] = [Self::Bytes, Self::Bits];
+
+    /// Resolves `Unknown` to [`Self::Bytes`].
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Bytes,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self.resolved() {
+            Self::Bytes | Self::Unknown => "bytes",
+            Self::Bits => "bits",
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Bytes | Self::Unknown => "NetSpeedUnitBytes",
+            Self::Bits => "NetSpeedUnitBits",
+        }
+    }
+}
+
+/// Dock chip visual appearance for the System Resources (`stats`) widget.
+///
+/// `Original` preserves the pre-existing column layout, dimensions and typography.
+/// The six additional styles are opt-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SystemStatsAppearance {
+    /// Original side-by-side monochrome columns with 2 px bottom hairline bars.
+    #[default]
+    #[serde(alias = "original", alias = "classic", alias = "default")]
+    Original,
+    /// Compact side-by-side columns with inline tag/value header, colored bar, and optional temperature chip.
+    #[serde(alias = "columns")]
+    Columns,
+    /// Live 60-sample sparklines paired with labels and percentages.
+    #[serde(alias = "sparklines")]
+    Sparklines,
+    /// Circular progress rings per meter with label and percentage.
+    #[serde(alias = "rings")]
+    Rings,
+    /// Single-line chip icon with dot-separated meter readings.
+    #[serde(alias = "inline-compact", alias = "inline_compact")]
+    InlineCompact,
+    /// Stacked horizontal thin progress bars with label and right-aligned value.
+    #[serde(alias = "stacked-bars", alias = "stacked_bars")]
+    StackedBars,
+    /// Capsule filled proportionally to the highest-load meter.
+    #[serde(alias = "dominant-capsule", alias = "dominant_capsule")]
+    DominantCapsule,
+    /// Unrecognised value written by another build; behaves as [`Self::Original`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl SystemStatsAppearance {
+    /// Ordered user-selectable appearances shown in the Settings drawer picker.
+    pub const ALL: [Self; 7] = [
+        Self::Original,
+        Self::Columns,
+        Self::Sparklines,
+        Self::Rings,
+        Self::InlineCompact,
+        Self::StackedBars,
+        Self::DominantCapsule,
+    ];
+
+    /// Resolves `Unknown` to [`Self::Original`].
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Original,
+            other => other,
+        }
+    }
+
+    /// True when this appearance uses the original pre-redesign drawing and width.
+    #[must_use]
+    pub const fn is_original(self) -> bool {
+        matches!(self.resolved(), Self::Original)
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "StatsAppearanceOriginal",
+            Self::Columns => "StatsAppearanceColumns",
+            Self::Sparklines => "StatsAppearanceSparklines",
+            Self::Rings => "StatsAppearanceRings",
+            Self::InlineCompact => "StatsAppearanceInlineCompact",
+            Self::StackedBars => "StatsAppearanceStackedBars",
+            Self::DominantCapsule => "StatsAppearanceDominantCapsule",
+        }
+    }
+
+    #[must_use]
+    pub const fn desc_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "StatsAppearanceOriginalDesc",
+            Self::Columns => "StatsAppearanceColumnsDesc",
+            Self::Sparklines => "StatsAppearanceSparklinesDesc",
+            Self::Rings => "StatsAppearanceRingsDesc",
+            Self::InlineCompact => "StatsAppearanceInlineCompactDesc",
+            Self::StackedBars => "StatsAppearanceStackedBarsDesc",
+            Self::DominantCapsule => "StatsAppearanceDominantCapsuleDesc",
+        }
+    }
+}
+
+/// Dock chip visual appearance for the Storage (`storage`) widget.
+///
+/// `Original` preserves the pre-existing drive list layout, dimensions and `StorageCompactMode`.
+/// The six additional styles are opt-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StorageAppearance {
+    /// Original drive list with drive letter, percent, capacity pair and 2 px bar.
+    #[default]
+    #[serde(alias = "original", alias = "classic", alias = "default")]
+    Original,
+    /// Drive letter badge, selected capacity metric and bottom progress bar.
+    #[serde(alias = "drive-bar", alias = "drive_bar")]
+    DriveBar,
+    /// Circular usage ring paired with drive letter and capacity readout.
+    #[serde(alias = "ring-gauge", alias = "ring_gauge")]
+    RingGauge,
+    /// Drive icon with compact single-line capacity text.
+    #[serde(alias = "compact-badge", alias = "compact_badge")]
+    CompactBadge,
+    /// Vertical tone bar with two-line drive/usage and capacity pair layout.
+    #[serde(alias = "split-ratio", alias = "split_ratio")]
+    SplitRatio,
+    /// Vertical usage strips for multiple fixed drives side by side.
+    #[serde(alias = "multi-strip", alias = "multi_strip")]
+    MultiStrip,
+    /// Capsule filled proportionally to the primary drive's used percentage.
+    #[serde(alias = "fill-capsule", alias = "fill_capsule")]
+    FillCapsule,
+    /// Unrecognised value written by another build; behaves as [`Self::Original`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl StorageAppearance {
+    /// Ordered user-selectable appearances shown in the Settings drawer picker.
+    pub const ALL: [Self; 7] = [
+        Self::Original,
+        Self::DriveBar,
+        Self::RingGauge,
+        Self::CompactBadge,
+        Self::SplitRatio,
+        Self::MultiStrip,
+        Self::FillCapsule,
+    ];
+
+    /// Resolves `Unknown` to [`Self::Original`].
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Original,
+            other => other,
+        }
+    }
+
+    /// True when this appearance uses the original pre-redesign drawing and width.
+    #[must_use]
+    pub const fn is_original(self) -> bool {
+        matches!(self.resolved(), Self::Original)
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "StorageAppearanceOriginal",
+            Self::DriveBar => "StorageAppearanceDriveBar",
+            Self::RingGauge => "StorageAppearanceRingGauge",
+            Self::CompactBadge => "StorageAppearanceCompactBadge",
+            Self::SplitRatio => "StorageAppearanceSplitRatio",
+            Self::MultiStrip => "StorageAppearanceMultiStrip",
+            Self::FillCapsule => "StorageAppearanceFillCapsule",
+        }
+    }
+
+    #[must_use]
+    pub const fn desc_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Original | Self::Unknown => "StorageAppearanceOriginalDesc",
+            Self::DriveBar => "StorageAppearanceDriveBarDesc",
+            Self::RingGauge => "StorageAppearanceRingGaugeDesc",
+            Self::CompactBadge => "StorageAppearanceCompactBadgeDesc",
+            Self::SplitRatio => "StorageAppearanceSplitRatioDesc",
+            Self::MultiStrip => "StorageAppearanceMultiStripDesc",
+            Self::FillCapsule => "StorageAppearanceFillCapsuleDesc",
+        }
+    }
+}
+
+/// Capacity metric shown by opt-in Storage widget appearances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StorageMetric {
+    /// Free space remaining (e.g. `118 GB free`).
+    #[default]
+    #[serde(alias = "free")]
+    Free,
+    /// Used space consumed (e.g. `358 GB used`).
+    #[serde(alias = "used")]
+    Used,
+    /// Free / total capacity pair (e.g. `118 / 476 GB`).
+    #[serde(alias = "pair")]
+    Pair,
+    /// Used percentage (e.g. `75%`).
+    #[serde(alias = "percent")]
+    Percent,
+    /// Unrecognised value written by another build; behaves as [`Self::Free`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl StorageMetric {
+    pub const ALL: [Self; 4] = [Self::Free, Self::Used, Self::Pair, Self::Percent];
+
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Free,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Free | Self::Unknown => "StorageMetricFree",
+            Self::Used => "StorageMetricUsed",
+            Self::Pair => "StorageMetricPair",
+            Self::Percent => "StorageMetricPercent",
+        }
+    }
+}
+
+/// Capacity unit mode for opt-in Storage widget appearances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StorageCapacityUnit {
+    /// Automatically promote drives `>= 972.8 GiB` to TB.
+    #[default]
+    #[serde(alias = "auto")]
+    Auto,
+    /// Always format capacities in GB.
+    #[serde(alias = "gb", alias = "gb_only", alias = "gbonly")]
+    GbOnly,
+    /// Unrecognised value written by another build; behaves as [`Self::Auto`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl StorageCapacityUnit {
+    pub const ALL: [Self; 2] = [Self::Auto, Self::GbOnly];
+
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Auto,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Auto | Self::Unknown => "StorageUnitAuto",
+            Self::GbOnly => "StorageUnitGbOnly",
+        }
+    }
+}
+
 /// Dock chip visual appearance for the Wireless & Bluetooth Batteries widget.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WirelessBatteryAppearance {
@@ -408,6 +842,108 @@ pub fn default_period_progress_chip_mode() -> String {
     PeriodProgressChipMode::Both.as_str().to_owned()
 }
 
+/// Dock chip and preview layout style for the Screen Time widget (`screentime`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenTimeChipStyle {
+    /// Up to 3 overlapping top-app icons + total duration (default, preserves existing view).
+    #[default]
+    AppStack,
+    /// Clock icon + total duration only.
+    TimeOnly,
+    /// Circular daily goal progress ring + total duration + goal percentage.
+    GoalRing,
+    /// Total duration + top app label above a 3-segment proportional usage bar.
+    SegmentedBar,
+    /// Target icon + remaining or over-goal duration + thin bottom progress bar.
+    Remaining,
+    /// Fill-to-level capsule background proportional to daily goal + total + goal percentage.
+    FocusCapsule,
+}
+
+impl ScreenTimeChipStyle {
+    /// All 6 Screen Time appearance variants in canonical 2x3 card order.
+    pub const ALL: [Self; 6] = [
+        Self::AppStack,
+        Self::TimeOnly,
+        Self::GoalRing,
+        Self::SegmentedBar,
+        Self::Remaining,
+        Self::FocusCapsule,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AppStack => "app-stack",
+            Self::TimeOnly => "time-only",
+            Self::GoalRing => "goal-ring",
+            Self::SegmentedBar => "segmented-bar",
+            Self::Remaining => "remaining",
+            Self::FocusCapsule => "focus-capsule",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "app-stack" | "app_stack" | "appstack" => Some(Self::AppStack),
+            "time-only" | "time_only" | "timeonly" => Some(Self::TimeOnly),
+            "goal-ring" | "goal_ring" | "goalring" => Some(Self::GoalRing),
+            "segmented-bar" | "segmented_bar" | "segmentedbar" => Some(Self::SegmentedBar),
+            "remaining" => Some(Self::Remaining),
+            "focus-capsule" | "focus_capsule" | "focuscapsule" => Some(Self::FocusCapsule),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_str_sanitized(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_default()
+    }
+}
+
+/// Duration formatting style for the Screen Time taskbar widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenTimeDurationFormat {
+    /// Localized short form (`4h 28m` / `4 sa 28 dk`, default).
+    #[default]
+    Short,
+    /// Fixed `HH:MM` tabular colon form (`04:28`).
+    Colon,
+    /// Decimal hours with locale decimal separator (`4.5h` / `4,5 sa`).
+    Decimal,
+}
+
+impl ScreenTimeDurationFormat {
+    pub const ALL: [Self; 3] = [Self::Short, Self::Colon, Self::Decimal];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Short => "short",
+            Self::Colon => "colon",
+            Self::Decimal => "decimal",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "short" => Some(Self::Short),
+            "colon" => Some(Self::Colon),
+            "decimal" => Some(Self::Decimal),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_str_sanitized(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MiddleClickAction {
     #[default]
@@ -557,6 +1093,198 @@ pub enum AiUsageRing {
     /// Unrecognised value written by another build; behaves as the default.
     #[serde(other)]
     Unknown,
+}
+
+/// Dock chip visual appearance for the OpenCode usage widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OpenCodeAppearance {
+    /// Three periods with percentages and hairline progress bars (existing default layout).
+    #[default]
+    #[serde(alias = "bars", alias = "classic", alias = "default")]
+    Bars,
+    /// Single highest/priority period with a prominent bar, reset time and overflow badge.
+    #[serde(
+        alias = "focus",
+        alias = "single-focus",
+        alias = "single_focus",
+        alias = "singlefocus"
+    )]
+    Focus,
+    /// Circular progress ring per period with inner percentage and reset readout.
+    #[serde(alias = "rings", alias = "ring")]
+    Rings,
+    /// Logo paired with vertical quota columns and primary percentage readout.
+    #[serde(
+        alias = "columns",
+        alias = "compact-columns",
+        alias = "compact_columns",
+        alias = "compactcolumns"
+    )]
+    Columns,
+    /// Period capsule chambers filled horizontally to each usage level.
+    #[serde(
+        alias = "capsules",
+        alias = "filled-capsule",
+        alias = "filled_capsule",
+        alias = "filledcapsule"
+    )]
+    Capsules,
+    /// Priority quota percentage paired with a reset-countdown pill and secondary dots.
+    #[serde(
+        alias = "reset",
+        alias = "reset-timer",
+        alias = "reset_timer",
+        alias = "resettimer"
+    )]
+    Reset,
+    /// Unrecognised value written by another build; behaves as [`Self::Bars`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl OpenCodeAppearance {
+    /// Ordered user-selectable appearances shown in the Settings drawer picker.
+    pub const ALL: [Self; 6] = [
+        Self::Bars,
+        Self::Focus,
+        Self::Rings,
+        Self::Columns,
+        Self::Capsules,
+        Self::Reset,
+    ];
+
+    /// Resolves `Unknown` to [`Self::Bars`].
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Bars,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self.resolved() {
+            Self::Bars | Self::Unknown => "bars",
+            Self::Focus => "focus",
+            Self::Rings => "rings",
+            Self::Columns => "columns",
+            Self::Capsules => "capsules",
+            Self::Reset => "reset",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bars" | "classic" | "default" => Some(Self::Bars),
+            "focus" | "single-focus" | "single_focus" | "singlefocus" => Some(Self::Focus),
+            "rings" | "ring" => Some(Self::Rings),
+            "columns" | "compact-columns" | "compact_columns" | "compactcolumns" => {
+                Some(Self::Columns)
+            }
+            "capsules" | "filled-capsule" | "filled_capsule" | "filledcapsule" => {
+                Some(Self::Capsules)
+            }
+            "reset" | "reset-timer" | "reset_timer" | "resettimer" => Some(Self::Reset),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Bars | Self::Unknown => "OpenCodeAppearanceBars",
+            Self::Focus => "OpenCodeAppearanceFocus",
+            Self::Rings => "OpenCodeAppearanceRings",
+            Self::Columns => "OpenCodeAppearanceColumns",
+            Self::Capsules => "OpenCodeAppearanceCapsules",
+            Self::Reset => "OpenCodeAppearanceReset",
+        }
+    }
+
+    #[must_use]
+    pub const fn desc_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Bars | Self::Unknown => "OpenCodeAppearanceBarsDesc",
+            Self::Focus => "OpenCodeAppearanceFocusDesc",
+            Self::Rings => "OpenCodeAppearanceRingsDesc",
+            Self::Columns => "OpenCodeAppearanceColumnsDesc",
+            Self::Capsules => "OpenCodeAppearanceCapsulesDesc",
+            Self::Reset => "OpenCodeAppearanceResetDesc",
+        }
+    }
+}
+
+/// Priority quota period highlighted by OpenCode focus views and compact mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OpenCodeFocusPeriod {
+    /// Highlight whichever period is closest to its limit.
+    #[default]
+    #[serde(alias = "highest", alias = "closest")]
+    Highest,
+    /// 5-hour session window.
+    #[serde(alias = "session", alias = "5h")]
+    Session,
+    /// 7-day weekly window.
+    #[serde(alias = "weekly", alias = "7d")]
+    Weekly,
+    /// 30-day monthly window.
+    #[serde(alias = "monthly", alias = "30d")]
+    Monthly,
+    /// Unrecognised value written by another build; behaves as [`Self::Highest`].
+    #[serde(other)]
+    Unknown,
+}
+
+impl OpenCodeFocusPeriod {
+    pub const ALL: [Self; 4] = [Self::Highest, Self::Session, Self::Weekly, Self::Monthly];
+
+    #[must_use]
+    pub const fn resolved(self) -> Self {
+        match self {
+            Self::Unknown => Self::Highest,
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self.resolved() {
+            Self::Highest | Self::Unknown => "highest",
+            Self::Session => "session",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "highest" | "closest" => Some(Self::Highest),
+            "session" | "5h" => Some(Self::Session),
+            "weekly" | "7d" => Some(Self::Weekly),
+            "monthly" | "30d" => Some(Self::Monthly),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self.resolved() {
+            Self::Highest | Self::Unknown => "OpenCodeFocusHighest",
+            Self::Session => "OpenCodeFocusSession",
+            Self::Weekly => "OpenCodeFocusWeekly",
+            Self::Monthly => "OpenCodeFocusMonthly",
+        }
+    }
+}
+
+pub const DEFAULT_OPENCODE_WARNING_THRESHOLD: u8 = 75;
+pub const OPENCODE_WARNING_THRESHOLDS: [u8; 4] = [70, 75, 80, 90];
+
+fn default_opencode_warning_threshold() -> u8 {
+    DEFAULT_OPENCODE_WARNING_THRESHOLD
 }
 
 /// Visual layout and animation style of the opt-in Alt+Tab window switcher.
@@ -1058,16 +1786,15 @@ pub fn eq_compact_ascii(a: &str, b: &str) -> bool {
 /// any built-in widget or legacy alias.
 pub fn canonical_builtin_widget_id(id: &str) -> Option<&'static str> {
     let id = id.trim();
-    if let Some(&canonical) = SUPPORTED_WIDGET_IDS
-        .iter()
-        .find(|known| known.eq_ignore_ascii_case(id))
-    {
-        return Some(canonical);
-    }
-    if let Some(&canonical) = SUPPORTED_WIDGET_IDS
-        .iter()
-        .find(|known| eq_compact_ascii(known, id))
-    {
+    let first = id
+        .bytes()
+        .find(u8::is_ascii_alphanumeric)?
+        .to_ascii_lowercase();
+    // Compact catalog IDs are unique, so this also finds every exact spelling. The first
+    // letter rules out most of the catalog, because each dock pass resolves every chip.
+    if let Some(&canonical) = SUPPORTED_WIDGET_IDS.iter().find(|known| {
+        known.as_bytes()[0].to_ascii_lowercase() == first && eq_compact_ascii(known, id)
+    }) {
         return Some(canonical);
     }
     // Historic snake_case spellings that do not compact to a catalog ID.
@@ -1350,9 +2077,45 @@ pub struct DockSettings {
     pub date_style: ClockDateStyle,
     pub date_format: ClockDateFormat,
     pub clock_date_layout: ClockDateLayout,
+    #[serde(default)]
+    pub clock_appearance: ClockAppearance,
+    #[serde(default)]
+    pub power_mode_appearance: PowerModeAppearance,
+    #[serde(default)]
+    pub power_mode_label_mode: PowerModeLabelMode,
+    #[serde(default)]
+    pub power_mode_color_emphasis: bool,
     /// `SystemMeters` bit flags: Cpu=1, Memory=2, Gpu=16, GpuTemperature=32.
     #[serde(deserialize_with = "deserialize_stats_meters")]
     pub stats_meters: u32,
+    /// Dock chip visual style for System Resources (`Original` preserves the pre-redesign layout).
+    #[serde(default)]
+    pub stats_appearance: SystemStatsAppearance,
+    /// Apply warning/critical load accent colors (`>= 80%` warning, `>= 90%` danger) in opt-in styles.
+    #[serde(default = "default_true")]
+    pub stats_alert_colors: bool,
+    /// Optional temperature unit override for System Resources GPU °C (`None` follows `weather_unit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats_temperature_unit: Option<TemperatureUnit>,
+    /// Dock chip visual style for Storage (`Original` preserves the pre-redesign layout).
+    #[serde(default)]
+    pub storage_appearance: StorageAppearance,
+    /// Drive letter filter for opt-in Storage styles (`""` or `"ALL"` = all fixed drives, `"C"` = C:).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub storage_drive_filter: String,
+    /// Space readout format for opt-in Storage styles (`Free`, `Used`, `Pair`, `Percent`).
+    #[serde(default)]
+    pub storage_metric: StorageMetric,
+    /// Capacity unit mode for opt-in Storage styles (`Auto` GB/TB or `GbOnly`).
+    #[serde(default)]
+    pub storage_capacity_unit: StorageCapacityUnit,
+    /// Apply warning/critical usage accent colors (`>= 75%` warning, `>= 90%` danger) in opt-in styles.
+    #[serde(default = "default_true")]
+    pub storage_alert_colors: bool,
     pub global_widget_density: WidgetDensityMode,
     #[serde(default)]
     pub widget_flyout_trigger: WidgetFlyoutTrigger,
@@ -1547,6 +2310,44 @@ pub struct DockSettings {
     #[serde(deserialize_with = "deserialize_null_default")]
     pub dock_item_order: Vec<String>,
     pub ai_usage_ring: AiUsageRing,
+    #[serde(rename = "OpenCodeAppearance", alias = "opencode_appearance", default)]
+    pub opencode_appearance: OpenCodeAppearance,
+    #[serde(
+        rename = "OpenCodeFocusPeriod",
+        alias = "opencode_focus_period",
+        default
+    )]
+    pub opencode_focus_period: OpenCodeFocusPeriod,
+    #[serde(
+        rename = "OpenCodeWarningThreshold",
+        alias = "opencode_warning_threshold",
+        default = "default_opencode_warning_threshold"
+    )]
+    pub opencode_warning_threshold: u8,
+    #[serde(
+        rename = "OpenCodeShowReset",
+        alias = "opencode_show_reset",
+        default = "default_true"
+    )]
+    pub opencode_show_reset: bool,
+    #[serde(rename = "OpenCodeCompact", alias = "opencode_compact", default)]
+    pub opencode_compact: bool,
+    /// Opt-in chip styles of the other AI usage widgets, keyed by widget ID.
+    #[serde(
+        rename = "AiWidgetStyles",
+        default,
+        deserialize_with = "deserialize_ai_widget_styles",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub ai_widget_styles: BTreeMap<String, AiWidgetStyle>,
+    /// Opt-in chip looks, keyed by widget ID or by `<widget>@<location>`.
+    #[serde(
+        rename = "WidgetChipLooks",
+        default,
+        deserialize_with = "deserialize_chip_looks",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub chip_looks: BTreeMap<String, ChipLook>,
     #[serde(default = "default_true")]
     pub show_start_button: bool,
     pub show_search_button: bool,
@@ -1579,7 +2380,21 @@ pub struct DockSettings {
     pub wireless_battery_listen_only: bool,
     #[serde(default)]
     pub wireless_battery_appearance: WirelessBatteryAppearance,
+    #[serde(default)]
+    pub net_speed_appearance: NetSpeedAppearance,
+    #[serde(default)]
+    pub net_speed_unit: NetSpeedUnit,
+    #[serde(default = "default_net_speed_poll_seconds")]
+    pub net_speed_poll_seconds: i32,
+    #[serde(default = "default_true")]
+    pub net_speed_show_icon: bool,
+    #[serde(default = "default_true")]
+    pub net_speed_show_decimals: bool,
     pub weather_unit: TemperatureUnit,
+    #[serde(default)]
+    pub weather_appearance: WeatherAppearance,
+    #[serde(default)]
+    pub weather_detail_mode: WeatherDetailMode,
     pub mirror_main_dock: bool,
     /// Pins and their order are retained by physical display identity when docks are independent.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -1711,7 +2526,19 @@ impl Default for DockSettings {
             date_style: ClockDateStyle::DayAndShortDate,
             date_format: ClockDateFormat::System,
             clock_date_layout: ClockDateLayout::Beside,
+            clock_appearance: ClockAppearance::Original,
+            power_mode_appearance: PowerModeAppearance::GaugeLabel,
+            power_mode_label_mode: PowerModeLabelMode::Short,
+            power_mode_color_emphasis: false,
             stats_meters: stats_meters::ALL as u32,
+            stats_appearance: SystemStatsAppearance::Original,
+            stats_alert_colors: true,
+            stats_temperature_unit: None,
+            storage_appearance: StorageAppearance::Original,
+            storage_drive_filter: String::new(),
+            storage_metric: StorageMetric::Free,
+            storage_capacity_unit: StorageCapacityUnit::Auto,
+            storage_alert_colors: true,
             global_widget_density: WidgetDensityMode::Auto,
             widget_flyout_trigger: WidgetFlyoutTrigger::Click,
             check_updates: true,
@@ -1798,6 +2625,13 @@ impl Default for DockSettings {
             widget_density_overrides: BTreeMap::new(),
             dock_item_order: Vec::new(),
             ai_usage_ring: AiUsageRing::Highest,
+            opencode_appearance: OpenCodeAppearance::Bars,
+            opencode_focus_period: OpenCodeFocusPeriod::Highest,
+            opencode_warning_threshold: DEFAULT_OPENCODE_WARNING_THRESHOLD,
+            opencode_show_reset: true,
+            opencode_compact: false,
+            ai_widget_styles: BTreeMap::new(),
+            chip_looks: BTreeMap::new(),
             show_start_button: true,
             show_search_button: true,
             show_task_view_button: true,
@@ -1821,7 +2655,14 @@ impl Default for DockSettings {
             wireless_device_aliases: BTreeMap::new(),
             wireless_battery_listen_only: false,
             wireless_battery_appearance: WirelessBatteryAppearance::Classic,
+            net_speed_appearance: NetSpeedAppearance::Original,
+            net_speed_unit: NetSpeedUnit::Bytes,
+            net_speed_poll_seconds: default_net_speed_poll_seconds(),
+            net_speed_show_icon: true,
+            net_speed_show_decimals: true,
             weather_unit: TemperatureUnit::Celsius,
+            weather_appearance: WeatherAppearance::Original,
+            weather_detail_mode: WeatherDetailMode::City,
             mirror_main_dock: true,
             monitor_dock_pins: BTreeMap::new(),
             monitor_dock_profiles: BTreeMap::new(),
@@ -1871,6 +2712,48 @@ impl DockSettings {
     pub const fn record_taskbar_replacement_answer(&mut self, accepted: bool) {
         self.taskbar_replacement_consented = true;
         self.replace_windows_taskbar = accepted;
+    }
+
+    /// Validated polling interval in seconds (`1`, `2`, `3` or `5`; default `1`) for the
+    /// Network Speed widget. Hand-edited values snap to the nearest slower option.
+    #[must_use]
+    pub const fn net_speed_poll_interval_seconds(&self) -> u64 {
+        match self.net_speed_poll_seconds {
+            2 => 2,
+            3 => 3,
+            secs if secs >= 4 => 5,
+            _ => 1,
+        }
+    }
+
+    /// Resolves the temperature unit used by the System Resources widget,
+    /// falling back to `weather_unit` when no override is configured.
+    #[must_use]
+    pub const fn effective_stats_temperature_unit(&self) -> TemperatureUnit {
+        match self.stats_temperature_unit {
+            Some(TemperatureUnit::Fahrenheit) => TemperatureUnit::Fahrenheit,
+            Some(TemperatureUnit::Celsius) => TemperatureUnit::Celsius,
+            Some(TemperatureUnit::Unknown) | None => self.weather_unit,
+        }
+    }
+
+    /// Returns a normalized uppercase drive letter (`'A'..='Z'`) when a single drive
+    /// is targeted for opt-in Storage styles, or `None` for all drives.
+    #[must_use]
+    pub fn normalized_storage_drive_filter(&self) -> Option<char> {
+        let trimmed = self.storage_drive_filter.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("ALL") {
+            return None;
+        }
+        let mut chars = trimmed.chars();
+        let first = chars.next()?;
+        if !first.is_ascii_alphabetic() {
+            return None;
+        }
+        match chars.next() {
+            None | Some(':') if chars.next().is_none() => Some(first.to_ascii_uppercase()),
+            _ => None,
+        }
     }
 }
 

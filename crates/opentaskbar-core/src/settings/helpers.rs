@@ -2225,6 +2225,15 @@ impl DockSettings {
     // ---- Screen Time Widget (local foreground app usage tracker) ----
 
     pub const SCREEN_TIME_TRACKING_SETTING: &str = "ScreenTimeTrackingEnabled";
+    pub const SCREEN_TIME_STYLE_SETTING: &str = "ScreenTimeChipStyle";
+    pub const SCREEN_TIME_DAILY_GOAL_SECS_SETTING: &str = "ScreenTimeDailyGoalSecs";
+    pub const SCREEN_TIME_DURATION_FORMAT_SETTING: &str = "ScreenTimeDurationFormat";
+
+    pub const SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS: u32 = 6 * 3600;
+    pub const SCREEN_TIME_DAILY_GOAL_MIN_SECS: u32 = 3600;
+    pub const SCREEN_TIME_DAILY_GOAL_MAX_SECS: u32 = 24 * 3600;
+    pub const SCREEN_TIME_DAILY_GOAL_PRESETS: [u32; 5] =
+        [4 * 3600, 6 * 3600, 8 * 3600, 10 * 3600, 12 * 3600];
 
     /// Whether local foreground app usage tracking is active while the widget is enabled.
     pub fn screen_time_tracking_enabled(&self) -> bool {
@@ -2233,6 +2242,57 @@ impl DockSettings {
 
     pub fn set_screen_time_tracking_enabled(&mut self, enabled: bool) {
         self.set_extra_bool(Self::SCREEN_TIME_TRACKING_SETTING, enabled);
+    }
+
+    /// Dock chip appearance style for Screen Time (defaults to [`ScreenTimeChipStyle::AppStack`]).
+    pub fn screen_time_chip_style(&self) -> ScreenTimeChipStyle {
+        self.extra
+            .get(Self::SCREEN_TIME_STYLE_SETTING)
+            .and_then(Value::as_str)
+            .map(ScreenTimeChipStyle::from_str_sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn set_screen_time_chip_style(&mut self, style: ScreenTimeChipStyle) {
+        self.extra.insert(
+            Self::SCREEN_TIME_STYLE_SETTING.to_owned(),
+            Value::String(style.as_str().to_owned()),
+        );
+    }
+
+    /// Daily screen time goal in seconds for goal-ring, remaining, and focus-capsule views.
+    pub fn screen_time_daily_goal_secs(&self) -> u32 {
+        self.extra_u32_clamped(
+            Self::SCREEN_TIME_DAILY_GOAL_SECS_SETTING,
+            Self::SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS,
+            Self::SCREEN_TIME_DAILY_GOAL_MIN_SECS,
+            Self::SCREEN_TIME_DAILY_GOAL_MAX_SECS,
+        )
+    }
+
+    pub fn set_screen_time_daily_goal_secs(&mut self, secs: u32) {
+        self.set_extra_u32_clamped(
+            Self::SCREEN_TIME_DAILY_GOAL_SECS_SETTING,
+            secs,
+            Self::SCREEN_TIME_DAILY_GOAL_MIN_SECS,
+            Self::SCREEN_TIME_DAILY_GOAL_MAX_SECS,
+        );
+    }
+
+    /// Duration display format on the Screen Time taskbar chip (defaults to [`ScreenTimeDurationFormat::Short`]).
+    pub fn screen_time_duration_format(&self) -> ScreenTimeDurationFormat {
+        self.extra
+            .get(Self::SCREEN_TIME_DURATION_FORMAT_SETTING)
+            .and_then(Value::as_str)
+            .map(ScreenTimeDurationFormat::from_str_sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn set_screen_time_duration_format(&mut self, format: ScreenTimeDurationFormat) {
+        self.extra.insert(
+            Self::SCREEN_TIME_DURATION_FORMAT_SETTING.to_owned(),
+            Value::String(format.as_str().to_owned()),
+        );
     }
 
     pub fn is_widget_enabled(&self, id: &str) -> bool {

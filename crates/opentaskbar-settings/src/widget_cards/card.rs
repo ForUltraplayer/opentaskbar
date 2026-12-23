@@ -168,7 +168,7 @@ fn is_widget_entry(entry: &str, wid: &str) -> bool {
 
 /// Drops every reference to `wid` from an in-memory settings snapshot:
 /// enabled/installed membership, dock and island ordering, density and island
-/// placement maps, pinned order and the recorded consent hash. The widget card
+/// placement maps, pinned order, chip look and the recorded consent hash. The widget card
 /// is gone after a removal, so none of these could be cleared by the user any
 /// more; leaving them would resurrect a widget whose folder no longer exists.
 pub(crate) fn purge_custom_widget(settings: &mut DockSettings, wid: &str) {
@@ -196,6 +196,9 @@ pub(crate) fn purge_custom_widget(settings: &mut DockSettings, wid: &str) {
     if let Some(pin_order) = &mut settings.pin_order {
         pin_order.retain(|entry| !is_widget_entry(entry, wid));
     }
+    settings
+        .chip_looks
+        .retain(|entry, _| !is_widget_entry(entry, wid));
     // Consent hash and icon override are keyed by widget id; the card that
     // could clear them is gone after the removal.
     for key_name in ["CustomWidgetConsent", "CustomWidgetIcons"] {
@@ -475,7 +478,7 @@ impl SettingsView {
         let list = self.widget_list_view;
         let enabled = self.settings.is_widget_enabled(wid);
         let available = widgets::registry::hardware_install_allowed(wid);
-        let hover = t.surface_hover;
+        let hover = style_card_hover(t);
         let edge = if enabled {
             (t.accent & 0xffff_ff00) | 0x80
         } else {
@@ -987,5 +990,17 @@ mod custom_widget_action_tests {
             errors.get("custom_demo").map(|(_, msg)| msg.as_str()),
             Some(loc::t(loc::Key::ErrorWidgetOpenEditor))
         );
+    }
+
+    #[test]
+    fn removing_a_custom_widget_drops_only_its_own_chip_look() {
+        use opentaskbar_core::settings::ChipLook;
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("custom:foobar", ChipLook::Stripe);
+        settings.set_chip_look("email", ChipLook::Badge);
+        let expected = settings.clone();
+        settings.set_chip_look("custom:foo", ChipLook::Ring);
+        purge_custom_widget(&mut settings, "custom:foo");
+        assert_eq!(settings, expected);
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 // Tests exercise the same `policy::*` functions production calls, not copies.
-use opentaskbar_core::settings::DynamicIslandVisibilityMode;
+use opentaskbar_core::settings::{DynamicIslandVisibilityMode, WidgetDensityMode};
 
 #[test]
 fn collapsed_details_stay_parked_during_every_morph_frame() {
@@ -3274,4 +3274,154 @@ fn visibility_tick_stays_fast_while_pointer_or_activity_needs_it() {
         );
     }
     assert_eq!(VISIBILITY_FAST_INTERVAL_MS, 120);
+}
+
+#[test]
+fn live_pages_are_measured_on_the_chip_the_island_paints() {
+    use opentaskbar_core::settings::ChipLookFamily;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let runtime = widgets::WidgetRuntime::default();
+    let defaults = DockSettings::default();
+    for id in ["twitch", "kick", "social_youtube"] {
+        let original = live_page_width(&engine, &runtime, id, &defaults, true);
+        let family = ChipLookFamily::for_widget(id).expect("live widget has looks");
+        for &look in family.looks() {
+            let mut settings = defaults.clone();
+            settings.set_chip_look(id, look);
+            assert_eq!(
+                live_page_width(&engine, &runtime, id, &settings, true),
+                original,
+                "{id} {look:?}"
+            );
+        }
+    }
+}
+
+fn runtime_with_media(title: &str) -> widgets::WidgetRuntime {
+    let mut runtime = widgets::WidgetRuntime::with_settings(&DockSettings::default());
+    // Own session, so the test never sees what the machine is playing.
+    runtime.media_session = std::sync::Arc::default();
+    title.clone_into(&mut runtime.media_session.lock().expect("media session").title);
+    runtime
+}
+
+fn with_density(density: WidgetDensityMode) -> DockSettings {
+    DockSettings {
+        global_widget_density: density,
+        ..DockSettings::default()
+    }
+}
+
+const PAGE_DENSITIES: [WidgetDensityMode; 3] = [
+    WidgetDensityMode::Auto,
+    WidgetDensityMode::Full,
+    WidgetDensityMode::Compact,
+];
+
+#[test]
+fn media_page_keeps_the_original_width_for_every_dock_style() {
+    use opentaskbar_core::settings::{MediaChipStyle, MediaTitleWidth};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    for title in ["", "Track"] {
+        let runtime = runtime_with_media(title);
+        for density in PAGE_DENSITIES {
+            let mut settings = with_density(density);
+            let original = 244.0 * settings.widget_density_for("media");
+            for style in MediaChipStyle::ALL {
+                for title_width in MediaTitleWidth::ALL {
+                    settings.set_media_chip_style(style);
+                    settings.set_media_title_width(title_width);
+                    assert_eq!(
+                        measured_page_width(&engine, &runtime, "media", &settings, true),
+                        original,
+                        "{style:?} {title_width:?} {density:?} title={title:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ai_pages_are_measured_on_the_look_the_island_paints() {
+    use opentaskbar_core::settings::{AiWidgetFamily, AiWidgetStyle};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let runtime = widgets::WidgetRuntime::default();
+    for (id, original) in [
+        ("aiusage_claude", 168.0),
+        ("aiusage_codex", 168.0),
+        ("aiusage_copilot", 152.0),
+        ("aiusage_cursor", 152.0),
+        ("aiusage_openrouter", 128.0),
+        ("aiusage_ollama", 128.0),
+        ("aiusage_deepseek", 128.0),
+        ("aiusage_kimi", 128.0),
+    ] {
+        for density in PAGE_DENSITIES {
+            for &appearance in AiWidgetFamily::for_widget(id).expect(id).appearances() {
+                for show_reset in [false, true] {
+                    let mut settings = with_density(density);
+                    settings.set_ai_widget_style(
+                        id,
+                        AiWidgetStyle {
+                            appearance,
+                            show_reset,
+                        },
+                    );
+                    let painted = runtime.island_chip_spec(id, &settings, true);
+                    assert_eq!(
+                        matches!(painted, WidgetChipSpec::AiStyled { .. }),
+                        !appearance.is_original(),
+                        "{id} {appearance:?}"
+                    );
+                    // Original chips have a fixed width; looks are sized by their content.
+                    let expected = engine
+                        .dock_count_chip_width(&painted)
+                        .unwrap_or(original * settings.widget_density_for(id));
+                    assert_eq!(
+                        measured_page_width(&engine, &runtime, id, &settings, true),
+                        expected,
+                        "{id} {appearance:?} {density:?} reset={show_reset}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn media_page_paints_the_original_chip_for_every_dock_style() {
+    use opentaskbar_core::settings::MediaChipStyle;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let runtime = runtime_with_media("Track");
+    let page = |style| {
+        let mut settings = DockSettings::default();
+        settings.set_media_chip_style(style);
+        let width = measured_page_width(&engine, &runtime, "media", &settings, true);
+        engine
+            .paint_widget_chip_surface(
+                &runtime.island_chip_spec("media", &settings, true),
+                width,
+                38.0,
+                1.0,
+                true,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::Bare,
+                &crate::dock::dcomp::ChipPaintData::Live,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
+            )
+            .expect("island media render")
+    };
+    let original = page(MediaChipStyle::Original);
+    for style in MediaChipStyle::ALL {
+        assert!(page(style) == original, "{style:?}");
+    }
 }

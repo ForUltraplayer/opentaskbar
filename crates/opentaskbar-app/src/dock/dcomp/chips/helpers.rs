@@ -4,6 +4,43 @@ use crate::dock::dcomp::*;
 // Canonical definition lives with the atmosphere motifs in `opentaskbar-ui`.
 pub use opentaskbar_ui::atmosphere_motif::draw_chip_crescent;
 
+/// Colours of the opt-in chip styles: the authored one, or the system pair while high
+/// contrast replaces every theme, accent and brand colour.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChipTone {
+    system: Option<(Rgb, Rgb)>,
+}
+
+impl ChipTone {
+    pub(crate) const fn new(system: Option<(Rgb, Rgb)>) -> Self {
+        Self { system }
+    }
+
+    pub(crate) fn rgb(self, authored: Rgb) -> Rgb {
+        self.system.map_or(authored, |(ink, _)| ink)
+    }
+
+    pub(crate) fn rgba(self, r: u8, g: u8, b: u8, alpha: f32) -> D2D1_COLOR_F {
+        let (r, g, b) = self.rgb((r, g, b));
+        color_rgba(r, g, b, alpha)
+    }
+
+    /// Outlines and separators: a faint authored line stays visible in high contrast.
+    pub(crate) fn rim(self, r: u8, g: u8, b: u8, alpha: f32) -> D2D1_COLOR_F {
+        let alpha = if self.system.is_some() {
+            alpha.max(0.60)
+        } else {
+            alpha
+        };
+        self.rgba(r, g, b, alpha)
+    }
+
+    /// Mark on a solid shape that is itself painted in the ink colour.
+    pub(crate) fn on_ink(self, authored: Rgb) -> Rgb {
+        self.system.map_or(authored, |(_, background)| background)
+    }
+}
+
 /// Paints an official-style inline vector brand mark for Gmail or Outlook (or a calm mail mark for Generic).
 pub(crate) unsafe fn draw_email_provider_mark(
     dc: &ID2D1RenderTarget,
@@ -219,8 +256,41 @@ pub(crate) unsafe fn draw_email_provider_mark(
     Ok(())
 }
 
+/// Draws a widget icon. An icon that cannot be drawn becomes the generic glyph, so it never
+/// blanks the rest of the chip.
+///
+/// # Safety
+/// `dc` must be between `BeginDraw` and `EndDraw`, and `factory` must own its resources.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_chip_icon(
+    engine: &DcompEngine,
+    factory: &ID2D1Factory1,
+    dc: &ID2D1RenderTarget,
+    icon: &WidgetIcon,
+    cx: f32,
+    cy: f32,
+    size_dips: f32,
+    color: Rgb,
+) -> Result<()> {
+    // SAFETY: the caller guarantees a live factory and an active draw call.
+    unsafe {
+        try_draw_chip_icon(engine, factory, dc, icon, cx, cy, size_dips, color).or_else(|_| {
+            let half = size_dips * 0.6;
+            draw_fluent_str_d2d(
+                engine,
+                dc,
+                icons::glyph_for_icon(AppIcon::Layers),
+                rect(cx - half, cy - half, cx + half, cy + half),
+                size_dips,
+                color,
+                0.96,
+            )
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn try_draw_chip_icon(
     engine: &DcompEngine,
     factory: &ID2D1Factory1,
     dc: &ID2D1RenderTarget,

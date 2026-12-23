@@ -136,6 +136,16 @@ fn shared_dcomp_device(d2d_device: &ID2D1Device) -> Result<IDCompositionDevice> 
         {
             return Ok(device.clone());
         }
+        // The app builds engines on its UI thread only, but parallel tests build
+        // them on many threads over one D2D device. Overlapping creation left that
+        // device dropping rounded fills for the rest of the process.
+        #[cfg(test)]
+        let _creation = {
+            static CREATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            CREATION
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         // SAFETY: the D2D device outlives the DirectComposition device's use on
         // this thread, and the caller holds the same graphics generation.
         let device: IDCompositionDevice = unsafe { DCompositionCreateDevice2(d2d_device)? };

@@ -517,24 +517,24 @@ impl DockState {
                 let w = ((rc.2 - rc.0) / fit).max(1.0);
                 match id {
                     "media" => {
-                        let controls_l = w - 88.0;
-                        if rel_x < controls_l {
-                            None
-                        } else if rel_x < controls_l + 26.0 {
-                            Some(0)
-                        } else if rel_x < controls_l + 56.0 {
-                            Some(1)
-                        } else if rel_x < controls_l + 82.0 {
-                            Some(2)
-                        } else {
-                            Some(3)
-                        }
+                        let h = ((rc.3 - rc.1) / fit).max(1.0);
+                        let has_media = !self.widget_runtime.media_snapshot().title.is_empty();
+                        opentaskbar_ui::media_style::media_hit_button(
+                            self.settings.media_chip_style(),
+                            w,
+                            h,
+                            has_media,
+                            rel_x,
+                        )
+                        .map(|(sub, _)| sub)
                     }
                     // Wi-Fi and Bluetooth (each with a picker chevron), Night light and the
                     // Control Center chevron (`5`).
                     "quicksettings" => Some(layout::quick_settings_zone(rel_x, w)),
-                    "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
-                        rel_x, w,
+                    "screenshot" => Some(opentaskbar_ui::chip_look::capture_zone(
+                        self.settings.chip_look(id),
+                        rel_x,
+                        w,
                     )),
                     "bluetoothbattery" => {
                         self.widget_runtime
@@ -1433,8 +1433,19 @@ impl DockState {
                 let fit = self.widget_fit_scale();
                 let rel_x = (mx - rc.0) / fit;
                 let width = ((rc.2 - rc.0) / fit).max(1.0);
+                let height = ((rc.3 - rc.1) / fit).max(1.0);
+                let vertical = layout::is_vertical(effective_edge(&self.settings));
                 // N6: the Media chip's album art cycles between SMTC sessions.
-                if dynamic_island::media_album_art_hit(&wid, rel_x, (rc.3 - rc.1) / fit) {
+                if wid == "media"
+                    && !vertical
+                    && opentaskbar_ui::media_style::media_art_hit(
+                        self.settings.media_chip_style(),
+                        width,
+                        height,
+                        !self.widget_runtime.media_snapshot().title.is_empty(),
+                        rel_x,
+                    )
+                {
                     dynamic_island::cycle_media_session_async();
                     self.refresh_widgets_throttled();
                     self.update_visuals();
@@ -1448,7 +1459,6 @@ impl DockState {
                     self.hide_tooltip_for_flyout();
                     self.flyout_focus_return = 0;
                 }
-                let vertical = layout::is_vertical(effective_edge(&self.settings));
                 let outcome = if wid == "awake" {
                     if vertical {
                         widgets::DirectClickOutcome::OpenFlyout
@@ -1457,12 +1467,24 @@ impl DockState {
                             rel_x,
                             (my - rc.1) / fit,
                             width,
-                            (rc.3 - rc.1) / fit,
+                            height,
                             &self.settings,
                         )
                     }
+                } else if wid == "media" {
+                    if vertical {
+                        self.widget_runtime
+                            .handle_vertical_media_click(rel_x, width)
+                    } else {
+                        self.widget_runtime
+                            .handle_media_click(rel_x, width, height, &self.settings)
+                    }
                 } else {
-                    let rel_x = layout::widget_direct_click_x(wid.as_str(), rel_x, vertical);
+                    let rel_x = if wid == "screenshot" && !vertical {
+                        layout::screenshot_click_x(self.settings.chip_look(&wid), rel_x, width)
+                    } else {
+                        layout::widget_direct_click_x(wid.as_str(), rel_x, vertical)
+                    };
                     self.widget_runtime.handle_direct_click(
                         wid.as_str(),
                         rel_x,
@@ -1815,6 +1837,11 @@ impl DockState {
 
     /// Starts a seek drag when a press lands on the Media chip's timeline row of a seekable item.
     fn begin_media_scrub(&mut self, rc: (f32, f32, f32, f32), mx: f32, my: f32) -> bool {
+        if !opentaskbar_ui::media_style::media_supports_timeline_scrub(
+            self.settings.media_chip_style(),
+        ) {
+            return false;
+        }
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
         if axis == layout::DockAxis::Vertical {
             return false;

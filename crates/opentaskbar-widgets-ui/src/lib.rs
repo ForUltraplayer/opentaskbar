@@ -41,6 +41,7 @@ pub mod custom_widgets;
 pub mod focus_break;
 mod local_store;
 pub mod local_widgets;
+pub mod opencode;
 pub mod power_mode;
 pub mod registry;
 pub mod reminders;
@@ -48,6 +49,7 @@ pub mod screen_time;
 pub mod shutdown_timer;
 pub mod sticky_notes;
 mod system_info;
+pub mod weather_style;
 pub mod widget_icons;
 pub mod widget_screenshot;
 pub mod wireless_battery_flyout;
@@ -166,11 +168,16 @@ pub use registry::{
     active_widgets, bluetooth_tile_at, bluetooth_tile_span, bluetooth_width_dips,
     brightness_width_dips, builtin_widget_id, canonical_widget_id, catalog_widgets,
     category_i18n_key, clock_width_dips, descriptor_for, netspeed_compact, netspeed_width_dips,
-    period_progress_width_dips, prayer_width_dips, prayer_width_dips_for, social_chip_width_dips,
-    stats_column_layout, stats_row_layout, stats_width_dips, storage_width_dips,
-    storage_width_dips_for, weather_icon_only, weather_show_range, weather_width_dips,
-    weather_width_dips_for, widget_descriptor, widget_has_flyout, widget_has_hover_flyout,
-    widget_name,
+    netspeed_width_dips_for, netspeed_width_dips_for_settings, period_progress_width_dips,
+    prayer_width_dips, prayer_width_dips_for, social_chip_width_dips, stats_column_layout,
+    stats_row_layout, stats_width_dips, storage_width_dips, storage_width_dips_for,
+    weather_icon_only, weather_show_range, weather_width_dips, weather_width_dips_for,
+    widget_descriptor, widget_has_flyout, widget_has_hover_flyout, widget_name,
+};
+pub use resource_styles::{
+    build_storage_entries, format_storage_metric, format_storage_pair, format_storage_value,
+    sample_stats_histories, stats_opt_in_tone, stats_width_dips_for_appearance,
+    storage_opt_in_tone, storage_width_dips_for_appearance,
 };
 pub use telemetry::{
     WeatherKind, active_keyboard_code, active_keyboard_hkl, adjust_audio_volume, day_progress_for,
@@ -180,6 +187,8 @@ pub use telemetry::{
 };
 pub use widget_snapshot::{POLL_TTL, SNAPSHOT_TTL, WidgetPollSnapshot};
 
+mod chip_looks;
+pub use chip_looks::{control_look_data, fill_look_sample, fill_personal_sample};
 mod chips;
 pub use chips::clock_chip_spec;
 mod crypto;
@@ -198,6 +207,7 @@ mod live_card;
 mod model;
 mod net_monitor_client;
 mod poll_deadlines;
+pub mod resource_styles;
 mod runtime;
 pub use runtime::ChipSpecSource;
 mod stock_market;

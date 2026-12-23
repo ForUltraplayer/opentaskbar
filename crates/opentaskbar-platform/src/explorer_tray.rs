@@ -1046,12 +1046,7 @@ fn find_and_forward(
 /// Uses bounded UI Automation requests and may reveal the native overflow
 /// once if the target is unavailable in the initial search.
 pub fn forward_explorer_tray_context_menu(target: &ExplorerTrayTarget<'_>) -> ExplorerTrayForward {
-    let mut source = POINT::default();
-    // SAFETY: source is a valid cursor position out parameter.
-    if unsafe { GetCursorPos(&raw mut source) } == 0 {
-        return ExplorerTrayForward::Unavailable;
-    }
-    forward_with_overflow_retry(target, TrayAction::ContextMenu, source, || true)
+    forward_with_overflow_retry(target, TrayAction::ContextMenu, None, || true)
 }
 
 /// Invokes the uniquely matched native Explorer notification icon.
@@ -1060,7 +1055,7 @@ pub fn forward_explorer_tray_primary_activation(
     source: POINT,
     is_current: impl Fn() -> bool + Send + Sync + 'static,
 ) -> ExplorerTrayForward {
-    forward_with_overflow_retry(target, TrayAction::Primary, source, is_current)
+    forward_with_overflow_retry(target, TrayAction::Primary, Some(source), is_current)
 }
 
 /// Forward an explicit double-click to Explorer's actual tray button. If the
@@ -1070,23 +1065,38 @@ pub fn forward_explorer_tray_double_click(
     source: POINT,
     is_current: impl Fn() -> bool + Send + Sync + 'static,
 ) -> ExplorerTrayForward {
-    forward_with_overflow_retry(target, TrayAction::DoubleClick(source), source, is_current)
+    forward_with_overflow_retry(
+        target,
+        TrayAction::DoubleClick(source),
+        Some(source),
+        is_current,
+    )
+}
+
+fn current_cursor_pos() -> Option<POINT> {
+    let mut source = POINT::default();
+    // SAFETY: source is a valid cursor position out parameter.
+    (unsafe { GetCursorPos(&raw mut source) } != 0).then_some(source)
 }
 
 fn forward_with_overflow_retry(
     target: &ExplorerTrayTarget<'_>,
     action: TrayAction,
-    source: POINT,
+    source: Option<POINT>,
     is_current: impl Fn() -> bool + Send + Sync + 'static,
 ) -> ExplorerTrayForward {
+    // A target without any matchable identity can never match in the taskbar
+    // or overflow; fail fast before querying pointer state or touching Explorer.
+    let keys = MatchKeys::new(target);
+    if keys.is_empty() {
+        return ExplorerTrayForward::NotFound;
+    }
+    let Some(source) = source.or_else(current_cursor_pos) else {
+        return ExplorerTrayForward::Unavailable;
+    };
     let current = Arc::new(is_current);
     let check = Arc::clone(&current);
-    let outcome = forward_explorer_tray(target, action, move || check());
-    // A target without any matchable identity can never appear in the
-    // overflow either; opening it would be a pointless side effect.
-    if MatchKeys::new(target).is_empty() {
-        return outcome;
-    }
+    let outcome = forward_explorer_tray(target, keys.clone(), action, move || check());
     let retryable = outcome == ExplorerTrayForward::NotFound
         || (matches!(action, TrayAction::DoubleClick(_))
             && outcome == ExplorerTrayForward::Unavailable);
@@ -1114,18 +1124,15 @@ fn forward_with_overflow_retry(
             std::thread::sleep(Duration::from_millis(25));
         }
     }
-    forward_explorer_tray(target, action, move || current())
+    forward_explorer_tray(target, keys, action, move || current())
 }
 
 fn forward_explorer_tray(
     target: &ExplorerTrayTarget<'_>,
+    keys: MatchKeys,
     action: TrayAction,
     is_current: impl Fn() -> bool + Send + 'static,
 ) -> ExplorerTrayForward {
-    let keys = MatchKeys::new(target);
-    if keys.is_empty() {
-        return ExplorerTrayForward::NotFound;
-    }
     let Some(tray) = discover_explorer_tray() else {
         return ExplorerTrayForward::Unavailable;
     };

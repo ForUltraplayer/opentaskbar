@@ -3646,14 +3646,31 @@ impl ChipPaint<'_> {
         key: &mut String,
     ) -> bool {
         let (width, height) = self.surface_size(wv.width_dips);
-        spec.write_dock_surface_key(
-            key,
-            (width, height),
-            self.is_dark,
-            (self.border_rgb, self.border_width),
-            interaction,
-            self.chrome,
-        );
+        // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
+        let cell_id = self
+            .vertical_settings
+            .map(|_| widgets::canonical_widget_id(wv.id.as_str()));
+        if let Some(id) = cell_id {
+            dcomp::write_vertical_surface_key(
+                key,
+                id,
+                spec,
+                (width, height),
+                self.is_dark,
+                (self.border_rgb, self.border_width),
+                interaction,
+                self.chrome,
+            );
+        } else {
+            spec.write_dock_surface_key(
+                key,
+                (width, height),
+                self.is_dark,
+                (self.border_rgb, self.border_width),
+                interaction,
+                self.chrome,
+            );
+        }
         let awake_crossfade = wv.awake_anim.as_ref().map(AwakeChipTransition::crossfade);
         let wireless_motion = wv
             .wireless_anim
@@ -3701,18 +3718,14 @@ impl ChipPaint<'_> {
                 (wm.ratios[5] * 100.0).round() as u32,
             );
         }
-        if self.vertical_settings.is_some() {
-            key.push_str("|vertical");
-        }
         if *key == wv.last_key {
             dcomp::counters::record(dcomp::counters::Counter::SurfaceReused);
             return false;
         }
         let slot = &mut wv.surface;
-        let result = if let Some(settings) = self.vertical_settings {
+        let result = if let (Some(settings), Some(id)) = (self.vertical_settings, cell_id) {
             engine.paint_vertical_widget_chip_surface(
-                // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
-                widgets::canonical_widget_id(wv.id.as_str()),
+                id,
                 spec,
                 settings,
                 width,

@@ -6,11 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use opentaskbar_core::i18n as loc;
+use opentaskbar_core::settings::{DockSettings, ScreenTimeChipStyle, ScreenTimeDurationFormat};
 use opentaskbar_platform::screen_time::{cached_app_icon, extract_app_icon_cached};
-use opentaskbar_ui::chip_spec::{ScreenTimeChipApp, WidgetChipSpec};
+use opentaskbar_ui::chip_spec::{ScreenTimeChipApp, WidgetChipSpec, format_percent};
 use opentaskbar_ui::flyout::{
     FlyoutBlock, FlyoutIcon, FlyoutSpec, LiveUpdateHandle, ScreenTimeAppRow, ScreenTimeDayBar,
-    ScreenTimePanelSpec, format_screen_time_duration,
+    ScreenTimePanelSpec, format_screen_time_duration, format_screen_time_duration_with,
 };
 use opentaskbar_widgets::screen_time::{CivilDate, ScreenTimeStore, ScreenTimeTracker};
 
@@ -117,9 +118,21 @@ pub fn format_day_date(date: CivilDate) -> String {
     loc::t(loc::Key::ScreenTimeDayDateFormat.args(&[&weekday, &month, &day]))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ChipCacheKey {
+    today: CivilDate,
+    pill_revision: u64,
+    icons: u64,
+    lang: &'static str,
+    style: ScreenTimeChipStyle,
+    goal_secs: u32,
+    duration_format: ScreenTimeDurationFormat,
+    tracking_enabled: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct ChipCache {
-    key: Option<(CivilDate, u64, u64, &'static str)>,
+    key: Option<ChipCacheKey>,
     spec: Option<WidgetChipSpec>,
 }
 
@@ -129,19 +142,24 @@ impl ChipCache {
         tracker: Option<&ScreenTimeTracker>,
         today: CivilDate,
         icons: u64,
+        settings: &DockSettings,
     ) -> WidgetChipSpec {
-        let key = (
+        let key = ChipCacheKey {
             today,
-            tracker.map_or(0, ScreenTimeTracker::pill_revision),
+            pill_revision: tracker.map_or(0, ScreenTimeTracker::pill_revision),
             icons,
-            loc::language(),
-        );
+            lang: loc::language(),
+            style: settings.screen_time_chip_style(),
+            goal_secs: settings.screen_time_daily_goal_secs(),
+            duration_format: settings.screen_time_duration_format(),
+            tracking_enabled: settings.screen_time_tracking_enabled(),
+        };
         if self.key == Some(key)
             && let Some(spec) = &self.spec
         {
             return spec.clone();
         }
-        let spec = build_screen_time_chip_spec(tracker, today, icons);
+        let spec = build_screen_time_chip_spec(tracker, today, icons, settings);
         self.key = Some(key);
         self.spec = Some(spec.clone());
         spec
@@ -155,24 +173,45 @@ pub fn build_screen_time_chip_spec(
     tracker: Option<&ScreenTimeTracker>,
     today: CivilDate,
     icon_revision: u64,
+    settings: &DockSettings,
 ) -> WidgetChipSpec {
+    let style = settings.screen_time_chip_style();
+    let goal_secs = settings.screen_time_daily_goal_secs();
+    let duration_format = settings.screen_time_duration_format();
+    let paused = !settings.screen_time_tracking_enabled();
     let Some(tracker) = tracker else {
-        return WidgetChipSpec::ScreenTime {
-            total: format_screen_time_duration(0).into(),
-            top_apps: Arc::default(),
-            revision: icon_revision,
-        };
+        return chip_from_values(
+            0,
+            Arc::default(),
+            icon_revision,
+            style,
+            goal_secs,
+            duration_format,
+            paused,
+        );
     };
     chip_from_store(
         tracker.store(),
         today,
         tracker.pill_revision() ^ icon_revision.rotate_left(17),
+        style,
+        goal_secs,
+        duration_format,
+        paused,
     )
 }
 
-fn chip_from_store(store: &ScreenTimeStore, today: CivilDate, revision: u64) -> WidgetChipSpec {
+fn chip_from_store(
+    store: &ScreenTimeStore,
+    today: CivilDate,
+    revision: u64,
+    style: ScreenTimeChipStyle,
+    goal_secs: u32,
+    duration_format: ScreenTimeDurationFormat,
+    paused: bool,
+) -> WidgetChipSpec {
     let total_secs = store.day_total_secs(today);
-    let top_apps = store
+    let top_apps: Arc<[ScreenTimeChipApp]> = store
         .top_apps_for_day(today, 3)
         .into_iter()
         .map(|app| {
@@ -182,11 +221,65 @@ fn chip_from_store(store: &ScreenTimeStore, today: CivilDate, revision: u64) -> 
                 icon,
                 exe_key: app.exe_key,
                 display_name: app.display_name,
+                seconds: app.seconds,
             }
         })
         .collect();
+    chip_from_values(
+        total_secs,
+        top_apps,
+        revision,
+        style,
+        goal_secs,
+        duration_format,
+        paused,
+    )
+}
+
+fn chip_from_values(
+    total_secs: u64,
+    top_apps: Arc<[ScreenTimeChipApp]>,
+    revision: u64,
+    style: ScreenTimeChipStyle,
+    goal_secs: u32,
+    duration_format: ScreenTimeDurationFormat,
+    paused: bool,
+) -> WidgetChipSpec {
+    let goal = u64::from(goal_secs).max(1);
+    let mut goal_ratio_permille =
+        ((total_secs.saturating_mul(1000) + goal / 2) / goal).min(u64::from(u32::MAX)) as u32;
+    if total_secs > goal && goal_ratio_permille <= 1000 {
+        goal_ratio_permille = 1001;
+    }
+    let goal_pct =
+        ((total_secs.saturating_mul(100) + goal / 2) / goal).min(u64::from(u32::MAX)) as u32;
+    let total: Arc<str> = format_screen_time_duration_with(total_secs, duration_format).into();
+    let secondary: Arc<str> = match style {
+        ScreenTimeChipStyle::AppStack | ScreenTimeChipStyle::TimeOnly => Arc::from(""),
+        ScreenTimeChipStyle::GoalRing | ScreenTimeChipStyle::FocusCapsule => {
+            format_percent(goal_pct).into()
+        }
+        ScreenTimeChipStyle::SegmentedBar => top_apps
+            .first()
+            .map(|app| app.display_name.clone())
+            .unwrap_or_else(|| loc::t("ScreenTimeNoRecord").to_owned())
+            .into(),
+        ScreenTimeChipStyle::Remaining => {
+            if total_secs > goal {
+                let over = format_screen_time_duration_with(total_secs - goal, duration_format);
+                loc::t_fmt("ScreenTimeGoalExceeded", &[&over]).into()
+            } else {
+                let left = format_screen_time_duration_with(goal - total_secs, duration_format);
+                loc::t_fmt("ScreenTimeGoalRemaining", &[&left]).into()
+            }
+        }
+    };
     WidgetChipSpec::ScreenTime {
-        total: format_screen_time_duration(total_secs).into(),
+        style,
+        total,
+        secondary,
+        goal_ratio_permille,
+        paused,
         top_apps,
         revision,
     }
@@ -438,8 +531,29 @@ pub fn warm_sample_icons() {
 
 #[must_use]
 pub fn sample_screen_time_chip_spec() -> WidgetChipSpec {
+    sample_screen_time_chip_spec_for(&DockSettings::default())
+}
+
+#[must_use]
+pub fn sample_screen_time_chip_spec_for(settings: &DockSettings) -> WidgetChipSpec {
+    sample_screen_time_chip_spec_with_style(settings, settings.screen_time_chip_style())
+}
+
+#[must_use]
+pub fn sample_screen_time_chip_spec_with_style(
+    settings: &DockSettings,
+    style: ScreenTimeChipStyle,
+) -> WidgetChipSpec {
     let (store, today) = sample_store();
-    chip_from_store(&store, today, 1)
+    chip_from_store(
+        &store,
+        today,
+        1,
+        style,
+        settings.screen_time_daily_goal_secs(),
+        settings.screen_time_duration_format(),
+        !settings.screen_time_tracking_enabled(),
+    )
 }
 
 #[must_use]
@@ -504,7 +618,15 @@ mod tests {
     fn both_views_use_the_dock_artwork_for_each_executable() {
         warm_sample_icons();
         let (store, today) = sample_store();
-        let WidgetChipSpec::ScreenTime { top_apps, .. } = chip_from_store(&store, today, 0) else {
+        let WidgetChipSpec::ScreenTime { top_apps, .. } = chip_from_store(
+            &store,
+            today,
+            0,
+            ScreenTimeChipStyle::AppStack,
+            DockSettings::SCREEN_TIME_DAILY_GOAL_DEFAULT_SECS,
+            ScreenTimeDurationFormat::Short,
+            false,
+        ) else {
             panic!()
         };
         assert_eq!(top_apps.len(), 3);
@@ -569,9 +691,10 @@ mod tests {
     fn unchanged_screen_time_pill_shares_its_label_and_icon_array() {
         let mut cache = ChipCache::default();
         let day = CivilDate::new(2026, 11, 28);
+        let settings = DockSettings::default();
         let WidgetChipSpec::ScreenTime {
             total, top_apps, ..
-        } = cache.get(None, day, 0)
+        } = cache.get(None, day, 0, &settings)
         else {
             unreachable!()
         };
@@ -579,15 +702,97 @@ mod tests {
             total: next,
             top_apps: others,
             ..
-        } = cache.get(None, day, 0)
+        } = cache.get(None, day, 0, &settings)
         else {
             unreachable!()
         };
         assert!(Arc::ptr_eq(&total, &next));
         assert!(Arc::ptr_eq(&top_apps, &others));
-        let WidgetChipSpec::ScreenTime { revision, .. } = cache.get(None, day, 1) else {
+        let WidgetChipSpec::ScreenTime { revision, .. } = cache.get(None, day, 1, &settings) else {
             unreachable!()
         };
         assert_eq!(revision, 1);
+
+        let mut styled = settings.clone();
+        styled.set_screen_time_chip_style(ScreenTimeChipStyle::GoalRing);
+        let WidgetChipSpec::ScreenTime { style, .. } = cache.get(None, day, 1, &styled) else {
+            unreachable!()
+        };
+        assert_eq!(style, ScreenTimeChipStyle::GoalRing);
+    }
+
+    #[test]
+    fn screen_time_styles_and_goal_overrun_produce_distinct_specs() {
+        let (store, today) = sample_store();
+        let mut keys = std::collections::HashSet::new();
+        for style in ScreenTimeChipStyle::ALL {
+            let spec = chip_from_store(
+                &store,
+                today,
+                1,
+                style,
+                6 * 3600,
+                ScreenTimeDurationFormat::Short,
+                false,
+            );
+            let mut key = String::new();
+            spec.write_cache_key(&mut key);
+            assert!(keys.insert(key), "duplicate cache key for {style:?}");
+        }
+
+        // Sample today is 4h 13m (15_180s). With a 4h (14_400s) goal, it exceeds the goal.
+        let over_spec = chip_from_store(
+            &store,
+            today,
+            1,
+            ScreenTimeChipStyle::Remaining,
+            4 * 3600,
+            ScreenTimeDurationFormat::Colon,
+            false,
+        );
+        let WidgetChipSpec::ScreenTime {
+            goal_ratio_permille,
+            secondary,
+            ..
+        } = over_spec
+        else {
+            unreachable!()
+        };
+        assert!(goal_ratio_permille > 1000);
+        assert!(secondary.contains("00:13"));
+
+        // 1-second overrun still marks goal_ratio_permille > 1000.
+        let tiny_over = chip_from_values(
+            21_601,
+            Arc::default(),
+            1,
+            ScreenTimeChipStyle::GoalRing,
+            21_600,
+            ScreenTimeDurationFormat::Short,
+            false,
+        );
+        let WidgetChipSpec::ScreenTime {
+            goal_ratio_permille,
+            ..
+        } = tiny_over
+        else {
+            unreachable!()
+        };
+        assert!(goal_ratio_permille > 1000);
+    }
+
+    #[test]
+    fn screen_time_duration_formats_respect_colon_and_decimal() {
+        let secs = 4 * 3600 + 28 * 60;
+        assert_eq!(
+            format_screen_time_duration_with(secs, ScreenTimeDurationFormat::Colon),
+            "04:28"
+        );
+        assert_eq!(
+            format_screen_time_duration_with(0, ScreenTimeDurationFormat::Colon),
+            "00:00"
+        );
+        let dec = format_screen_time_duration_with(secs, ScreenTimeDurationFormat::Decimal);
+        assert!(dec.contains("4.5") || dec.contains("4,5"));
     }
 }

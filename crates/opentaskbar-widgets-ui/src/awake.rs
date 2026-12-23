@@ -31,17 +31,11 @@ pub const CHIP_ICON_TEXT_GAP: f32 = 6.0;
 /// Gap between the OFF label and the inline toggle switch in DIPs.
 pub const CHIP_TEXT_SWITCH_GAP: f32 = 7.0;
 
-/// Horizontal padding shared equally by the left and right edges of the chip.
-#[must_use]
-pub fn chip_side_pad(height: f32) -> f32 {
-    if height <= 42.0 { 10.0 } else { 12.0 }
-}
-
-/// Width of the inline toggle switch shown in the OFF state.
-#[must_use]
-pub fn chip_switch_width(height: f32) -> f32 {
-    if height <= 42.0 { 24.0 } else { 26.0 }
-}
+// The opt-in chip looks draw the same switch, so its geometry lives beside them.
+pub use opentaskbar_ui::chip_look::{
+    awake_side_pad as chip_side_pad, awake_switch_bounds as chip_switch_bounds,
+    awake_switch_width as chip_switch_width,
+};
 
 /// Exact content width of the Keep Awake chip without side padding.
 ///
@@ -78,18 +72,6 @@ pub fn chip_icon_color(mood: CaffeineMood, is_dark: bool) -> Rgb {
         CaffeineMood::ActiveTimed => pal.warning,
         CaffeineMood::ActiveIndefinite => pal.danger,
     }
-}
-
-/// The compact icon-only chip has no switch target.
-pub fn chip_switch_bounds(width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
-    if width < 56.0 {
-        return None;
-    }
-    let pad = chip_side_pad(height);
-    let w = chip_switch_width(height);
-    let h = if height <= 42.0 { 14.0 } else { 16.0 };
-    let right = width - pad;
-    Some((right - w, (height - h) * 0.5, right, (height + h) * 0.5))
 }
 
 /// Flyout action IDs.

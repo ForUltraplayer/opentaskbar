@@ -9,7 +9,8 @@ use crate::dock::*;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, MA_ACTIVATE, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_COPYDATA,
-    WM_ENDSESSION, WM_MOUSEACTIVATE, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_THEMECHANGED,
+    WM_ENDSESSION, WM_MOUSEACTIVATE, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
+    WM_THEMECHANGED,
 };
 
 const PBT_APMRESUMESUSPEND: u32 = 0x0007;
@@ -514,14 +515,14 @@ unsafe extern "system" fn dock_wnd_proc(
     let state = unsafe { &mut *ptr };
 
     // Windows can broadcast several notifications for one appearance change.
-    // Rebuild each dock when its effective light/dark mode changed, or when the
-    // accent/neutral ramp changed without a polarity flip.
-    if matches!(msg, WM_SETTINGCHANGE | WM_THEMECHANGED) {
-        let dark = resolve_is_dark(state.settings.theme);
+    // Rebuild each dock when its effective light/dark mode or high contrast pair
+    // changed, or when the accent/neutral ramp changed without a polarity flip.
+    if matches!(msg, WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE) {
+        let appearance = SystemAppearance::read(state.settings.theme);
         let palette_changed = opentaskbar_design::theme::windows_palette_differs(
-            &opentaskbar_design::windows_palette::read_for(dark),
+            &opentaskbar_design::windows_palette::read_for(appearance.is_dark),
         );
-        if state.is_dark != dark || palette_changed {
+        if state.applied_appearance() != appearance || palette_changed {
             // SAFETY: the dock HWND belongs to this thread.
             if unsafe { PostMessageW(hwnd, WM_APP_SYSTEM_THEME_CHANGED, 0, 0) } == 0 {
                 opentaskbar_core::log::error("Could not queue system theme change");
@@ -644,10 +645,10 @@ unsafe extern "system" fn dock_wnd_proc(
             crate::ui::flyout::dismiss_active_flyout();
             // Several WM_SETTINGCHANGE notifications can queue this message
             // before the first reload applies; re-check so duplicates are no-ops.
-            let dark = resolve_is_dark(state.settings.theme);
-            if state.is_dark != dark
+            let appearance = SystemAppearance::read(state.settings.theme);
+            if state.applied_appearance() != appearance
                 || opentaskbar_design::theme::windows_palette_differs(
-                    &opentaskbar_design::windows_palette::read_for(dark),
+                    &opentaskbar_design::windows_palette::read_for(appearance.is_dark),
                 )
             {
                 state.reload_settings_live();
@@ -3139,15 +3140,15 @@ impl DockState {
         if stopped_blink && widgets::telemetry::chip_click_opens_claude(&id, &self.settings) {
             return;
         }
+        let vertical = layout::is_vertical(effective_edge(&self.settings));
         let outcome = if matches!(id.as_str(), "screenshot" | "awake") {
             // Keyboard activation selects the whole chip, never an inline control.
             widgets::DirectClickOutcome::OpenFlyout
+        } else if vertical && id == "media" {
+            self.widget_runtime
+                .handle_vertical_media_click(width * 0.5, width)
         } else {
-            let rel_x = layout::widget_direct_click_x(
-                &id,
-                width * 0.5,
-                layout::is_vertical(effective_edge(&self.settings)),
-            );
+            let rel_x = layout::widget_direct_click_x(&id, width * 0.5, vertical);
             self.widget_runtime
                 .handle_direct_click(&id, rel_x, width, &mut self.settings)
         };

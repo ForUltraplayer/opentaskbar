@@ -785,6 +785,9 @@ impl DockSettings {
         if ![0, 10, 20, 30].contains(&self.wireless_battery_low_threshold) {
             errors.push("WirelessThresholdInvalid");
         }
+        if !OPENCODE_WARNING_THRESHOLDS.contains(&self.opencode_warning_threshold) {
+            errors.push("OpenCodeWarningThresholdInvalid");
+        }
         // reference DockSettingsStore.IsValid(): display-care values must stay inside the
         // exact slider/dropdown ranges, otherwise the whole file falls back to defaults.
         if !(5..=120).contains(&self.burn_in_shift_minutes) {

@@ -94,6 +94,46 @@ pub fn format_screen_time_duration(secs: u64) -> String {
     }
 }
 
+fn locale_uses_decimal_comma(lang: &str) -> bool {
+    matches!(
+        lang,
+        "de-DE"
+            | "es-ES"
+            | "fr-FR"
+            | "it-IT"
+            | "nl-NL"
+            | "pl-PL"
+            | "pt-BR"
+            | "ru-RU"
+            | "tr-TR"
+            | "uk-UA"
+    )
+}
+
+#[must_use]
+pub fn format_screen_time_duration_with(
+    secs: u64,
+    format: opentaskbar_core::settings::ScreenTimeDurationFormat,
+) -> String {
+    use opentaskbar_core::settings::ScreenTimeDurationFormat;
+
+    match format {
+        ScreenTimeDurationFormat::Short => format_screen_time_duration(secs),
+        ScreenTimeDurationFormat::Colon => {
+            let hours = secs / 3600;
+            let minutes = (secs % 3600) / 60;
+            format!("{hours:02}:{minutes:02}")
+        }
+        ScreenTimeDurationFormat::Decimal => {
+            let mut value = format!("{:.1}", secs as f64 / 3600.0);
+            if locale_uses_decimal_comma(loc::language()) {
+                value = value.replace('.', ",");
+            }
+            loc::t_fmt("AwakeHoursShort", &[&value])
+        }
+    }
+}
+
 fn write_template_one(template: &str, v0: u64, out: &mut String) {
     if let Some((before, after)) = template.split_once("{0}") {
         out.push_str(before);

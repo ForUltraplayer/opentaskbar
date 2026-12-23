@@ -868,6 +868,24 @@ pub struct ResizeDragState {
     pub(crate) start_width_dips: f32,
 }
 
+/// System-wide appearance the dock surfaces are painted for. High contrast can switch on,
+/// off or to another theme without changing the light/dark mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SystemAppearance {
+    pub(crate) is_dark: bool,
+    /// High contrast text/background pair.
+    pub(crate) system_colors: Option<(design::Rgb, design::Rgb)>,
+}
+
+impl SystemAppearance {
+    pub(crate) fn read(theme: AppTheme) -> Self {
+        Self {
+            is_dark: resolve_is_dark(theme),
+            system_colors: crate::platform::win32::forced_window_colors(),
+        }
+    }
+}
+
 pub fn resolve_is_dark(theme: AppTheme) -> bool {
     match theme {
         AppTheme::Dark => true,
@@ -1440,6 +1458,8 @@ pub struct DockState {
     pub(crate) all_monitors: Vec<MonitorInfo>,
     pub(crate) dpi: f32,
     pub(crate) is_dark: bool,
+    /// High contrast pair the current surfaces were painted in.
+    pub(crate) system_colors: Option<(design::Rgb, design::Rgb)>,
     pub(crate) reload_msg: u32,
     pub(crate) settings: DockSettings,
     /// The on-disk snapshot `settings` was loaded from or last written as. Dock writes
@@ -1926,7 +1946,10 @@ impl DockState {
         // The theme snapshot (pack, Windows accent, editor overrides) is synced
         // once at process startup (`lib.rs`) and again on every settings reload
         // before a rebuild; the first surface here reads that live snapshot.
-        let is_dark = resolve_is_dark(settings.theme);
+        let SystemAppearance {
+            is_dark,
+            system_colors,
+        } = SystemAppearance::read(settings.theme);
         set_win_key_reveal_gate(&settings);
         sync_replace_volume_osd(&settings);
         let dcomp = DcompEngine::new(hwnd)?;
@@ -2349,6 +2372,7 @@ impl DockState {
             all_monitors,
             dpi,
             is_dark,
+            system_colors,
             reload_msg,
             settings,
             settings_baseline,
@@ -2652,6 +2676,14 @@ impl DockState {
         state.startup_frame_painted = true;
         state.sync_window_input_and_visibility();
         Ok(state)
+    }
+
+    /// Appearance the current surfaces were painted for.
+    pub(crate) const fn applied_appearance(&self) -> SystemAppearance {
+        SystemAppearance {
+            is_dark: self.is_dark,
+            system_colors: self.system_colors,
+        }
     }
 
     /// Builds the optional windows that are not needed for the dock's first

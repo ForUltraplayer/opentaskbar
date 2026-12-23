@@ -119,6 +119,8 @@ pub struct CryptoDisplay {
     pub high_price: Option<String>,
     pub low_price: Option<String>,
     pub change: Option<String>,
+    /// Unrounded value behind `change`.
+    pub change_percent: Option<f64>,
     pub change_positive: bool,
     pub stale: bool,
     pub status_key: &'static str,
@@ -262,6 +264,7 @@ fn apply_asset(display: &mut CryptoDisplay, asset: &CryptoAssetSnapshot, quote: 
         .low_price
         .map(|price| format_quote_price(price, quote));
     display.change = asset.change_percent.map(format_percent);
+    display.change_percent = asset.change_percent;
     display.change_positive = asset.change_percent.is_some_and(|change| change >= 0.0);
 }
 
@@ -308,7 +311,7 @@ fn period_label(period_hours: u32) -> String {
     }
 }
 
-fn format_quote_price(value: f64, quote: &str) -> String {
+pub(crate) fn format_quote_price(value: f64, quote: &str) -> String {
     if !value.is_finite() || value <= 0.0 {
         return "—".to_owned();
     }

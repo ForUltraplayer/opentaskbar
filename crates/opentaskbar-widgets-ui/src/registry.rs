@@ -313,7 +313,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Time & Weather",
         116.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
@@ -358,7 +358,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "System & Hardware",
         96.0,
         false,
-        false,
+        true,
         HardwareNeed::Battery,
         ShrinkPriority::Normal,
     ),
@@ -613,7 +613,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Media & Controls",
         216.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
@@ -624,7 +624,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Media & Controls",
         60.0,
         true,
-        false,
+        true,
         HardwareNeed::None,
         ShrinkPriority::Normal,
     ),
@@ -1346,18 +1346,23 @@ pub fn active_widgets(settings: &DockSettings) -> Vec<WidgetDescriptorHandle> {
 }
 
 /// Dynamic Clock chip width accounting for seconds, 12-hour AM/PM suffix, date style,
-/// and beside-vs-below layout.
+/// opt-in appearance, and beside-vs-below layout.
 pub fn clock_width_dips(settings: &DockSettings) -> f32 {
-    use opentaskbar_core::settings::{ClockDateLayout, ClockDateStyle};
+    clock_width_dips_for(settings, settings.clock_appearance)
+}
+
+/// [`clock_width_dips`] for a host that paints `appearance` instead of the selected one.
+pub(crate) fn clock_width_dips_for(
+    settings: &DockSettings,
+    appearance: opentaskbar_core::settings::ClockAppearance,
+) -> f32 {
+    use opentaskbar_core::settings::{ClockAppearance, ClockDateLayout, ClockDateStyle};
     let time_w: f32 = match (settings.clock_24_hour, settings.clock_show_seconds) {
         (true, false) => 50.0,
         (true, true) => 70.0,
         (false, false) => 68.0,
         (false, true) => 88.0,
     };
-    if settings.date_style == ClockDateStyle::Hidden {
-        return (34.0 + time_w + 10.0).max(88.0);
-    }
     let date_w: f32 = match settings.date_style {
         ClockDateStyle::Hidden => 0.0,
         ClockDateStyle::ShortDateOnly => 60.0,
@@ -1365,10 +1370,40 @@ pub fn clock_width_dips(settings: &DockSettings) -> f32 {
         ClockDateStyle::NumericDate => 78.0,
         ClockDateStyle::MonthDayWeekday => 78.0,
     };
-    match settings.clock_date_layout {
-        ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
-        ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
-            (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
+    match appearance.resolved() {
+        ClockAppearance::Original | ClockAppearance::Unknown => {
+            if settings.date_style == ClockDateStyle::Hidden {
+                return (34.0 + time_w + 10.0).max(88.0);
+            }
+            match settings.clock_date_layout {
+                ClockDateLayout::Below => (32.0 + time_w.max(date_w) + 12.0).clamp(92.0, 128.0),
+                ClockDateLayout::Beside | ClockDateLayout::DateFirst | ClockDateLayout::Unknown => {
+                    (32.0 + time_w + 12.0 + date_w + 8.0).clamp(142.0, 224.0)
+                }
+            }
+        }
+        ClockAppearance::StackedClassic => {
+            if settings.date_style == ClockDateStyle::Hidden {
+                (22.0 + time_w).max(68.0)
+            } else {
+                (22.0 + time_w.max(date_w)).clamp(84.0, 136.0)
+            }
+        }
+        ClockAppearance::BesideSplit => {
+            if settings.date_style == ClockDateStyle::Hidden {
+                (22.0 + time_w).max(68.0)
+            } else {
+                (22.0 + time_w + 17.0 + date_w).clamp(132.0, 220.0)
+            }
+        }
+        ClockAppearance::CalendarLeaf | ClockAppearance::AnalogDial => {
+            (22.0 + 22.0 + 8.0 + time_w.max(date_w)).clamp(108.0, 168.0)
+        }
+        ClockAppearance::DayProgress => {
+            (22.0 + time_w.max(date_w) + 8.0 + 34.0).clamp(120.0, 186.0)
+        }
+        ClockAppearance::TimezoneCapsule => {
+            (22.0 + time_w.max(date_w) + 8.0 + 54.0).clamp(138.0, 210.0)
         }
     }
 }
@@ -1386,6 +1421,10 @@ pub fn weather_icon_only(settings: &DockSettings) -> bool {
 
 /// Resolve the icon-only switch independently of the shared widget density.
 pub fn weather_width_dips_for(settings: &DockSettings) -> f32 {
+    let appearance = settings.weather_appearance.resolved();
+    if !appearance.is_original() {
+        return opentaskbar_ui::weather_style::weather_styled_base_width(appearance, false);
+    }
     if weather_icon_only(settings) {
         90.0
     } else {
@@ -1426,6 +1465,11 @@ pub fn weather_width_for_content(
     else {
         return base_width;
     };
+    if let Some(styled_width) =
+        opentaskbar_ui::weather_style::weather_styled_width_dips(spec, base_width, &measure)
+    {
+        return styled_width;
+    }
     if !available {
         return base_width
             .max(36.0 + measure(condition, scaled_role_size(TypeRole::ChipSecondary), false));
@@ -1481,6 +1525,77 @@ pub fn netspeed_compact(settings: &DockSettings) -> bool {
 /// Dynamic Net Speed chip width (`156` with the sparkline lanes, `88` compact speeds only).
 pub fn netspeed_width_dips(compact: bool) -> f32 {
     if compact { 88.0 } else { 156.0 }
+}
+
+/// Dynamic Net Speed chip width for a specific appearance, compact mode, and icon toggle.
+#[must_use]
+pub fn netspeed_width_dips_for(
+    appearance: opentaskbar_core::settings::NetSpeedAppearance,
+    compact: bool,
+    show_icon: bool,
+) -> f32 {
+    use opentaskbar_core::settings::NetSpeedAppearance as Look;
+    let resolved = appearance.resolved();
+    if matches!(resolved, Look::Original | Look::Unknown) {
+        return netspeed_width_dips(compact);
+    }
+    let icon_extra = if show_icon { 18.0 } else { 0.0 };
+    let base = match resolved {
+        Look::Original | Look::Unknown => return netspeed_width_dips(compact),
+        Look::Stacked => {
+            if compact {
+                88.0
+            } else {
+                96.0
+            }
+        }
+        Look::Horizontal => {
+            if compact {
+                144.0
+            } else {
+                160.0
+            }
+        }
+        Look::DirectionBars => {
+            if compact {
+                140.0
+            } else {
+                156.0
+            }
+        }
+        Look::CompactColumns => {
+            if compact {
+                90.0
+            } else {
+                102.0
+            }
+        }
+        Look::FilledCapsule => {
+            if compact {
+                148.0
+            } else {
+                168.0
+            }
+        }
+        Look::SingleFocus => {
+            if compact {
+                134.0
+            } else {
+                150.0
+            }
+        }
+    };
+    base + icon_extra
+}
+
+/// Dynamic Net Speed chip width resolved from the user's current settings.
+#[must_use]
+pub fn netspeed_width_dips_for_settings(settings: &DockSettings) -> f32 {
+    netspeed_width_dips_for(
+        settings.net_speed_appearance,
+        netspeed_compact(settings),
+        settings.net_speed_show_icon,
+    )
 }
 
 /// Dynamic Brightness chip width (`136` with warm bar + percentage readout, `48` icon-only sun pill).

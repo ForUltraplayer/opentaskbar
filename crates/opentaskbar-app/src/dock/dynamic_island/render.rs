@@ -706,73 +706,7 @@ impl DynamicIslandWindow {
         let rt = runtime.get();
         self.page_ids
             .iter()
-            .map(|id| {
-                if widgets::island_quotes::is_quote_page(id) {
-                    let spec = rt.island_chip_spec(id, &self.settings, self.is_dark);
-                    return sanitize_width(
-                        self.dcomp.compact_island_chip_width(&spec).unwrap_or(216.0),
-                    );
-                }
-                // A live channel or a playing video sizes its pill to the measured content.
-                if widgets::LivePlatform::from_widget_id(id).is_some() {
-                    let spec = rt.chip_spec(id, &self.settings, self.is_dark);
-                    if let Some(width) = self
-                        .dcomp
-                        .live_pill_width(&spec)
-                        .or_else(|| self.dcomp.dock_count_chip_width(&spec))
-                    {
-                        return sanitize_width(width);
-                    }
-                }
-                if let Some(chip) = rt.productivity_chip(id, &self.settings) {
-                    if let widgets::island_productivity::ProductivityChip::Awake {
-                        countdown,
-                        mood,
-                    } = &chip
-                    {
-                        return sanitize_width(self.dcomp.dock_awake_width_for_text(
-                            *mood,
-                            countdown,
-                            COMPACT_HEIGHT_DIPS,
-                            widgets::island_productivity::compact_width(&chip),
-                        ));
-                    }
-                    return sanitize_width(widgets::island_productivity::compact_width(&chip));
-                }
-                if let Some(pill) = rt.island_system_pill(id, &self.settings) {
-                    return sanitize_width(self.dcomp.system_pill_width(&pill));
-                }
-                let canonical = registry::canonical_widget_id(id);
-                if opentaskbar_ui::chip_spec::is_content_sized_count_widget(canonical) {
-                    let spec = rt.island_chip_spec(id, &self.settings, self.is_dark);
-                    if let Some(width) = self.dcomp.dock_count_chip_width(&spec) {
-                        return sanitize_width(width);
-                    }
-                }
-                let width = if self.compact_widget(id) {
-                    let canonical = registry::canonical_widget_id(id);
-                    if matches!(
-                        canonical,
-                        "clock" | "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress"
-                    ) {
-                        let spec = rt.chip_spec(id, &self.settings, self.is_dark);
-                        self.dcomp
-                            .compact_island_chip_width(&spec)
-                            .unwrap_or_else(|| {
-                                rt.widget_width_dips_with_settings(id, &self.settings)
-                            })
-                    } else {
-                        rt.widget_width_dips_for_density(
-                            id,
-                            &self.settings,
-                            widget_density_for(&self.settings, id),
-                        )
-                    }
-                } else {
-                    rt.widget_width_dips_with_settings(id, &self.settings)
-                };
-                sanitize_width(width)
-            })
+            .map(|id| measured_page_width(&self.dcomp, rt, id, &self.settings, self.is_dark))
             .collect()
     }
 
@@ -1923,6 +1857,12 @@ impl DynamicIslandWindow {
                         // dispatch, but the chip surface always renders idle.
                         let interaction = WidgetInteraction::Idle;
                         spec.write_cache_key(&mut key);
+                        if spec.can_follow_system_colors() {
+                            opentaskbar_ui::chip_spec::write_system_colors_key(
+                                &mut key,
+                                win32::forced_window_colors(),
+                            );
+                        }
                         let _ =
                             write!(key, "|{w:.1}|{h:.1}|{dpi}|{}|{interaction:?}", self.is_dark);
                         if key != self.page_keys[idx] {
@@ -2234,4 +2174,78 @@ impl DynamicIslandWindow {
         "hidden".clone_into(&mut self.detail_key);
         true
     }
+}
+
+/// Collapsed width of one island page, measured on the chip the island paints.
+pub(crate) fn measured_page_width(
+    engine: &DcompEngine,
+    runtime: &widgets::WidgetRuntime,
+    id: &str,
+    settings: &DockSettings,
+    is_dark: bool,
+) -> f32 {
+    if widgets::island_quotes::is_quote_page(id) {
+        let spec = runtime.island_chip_spec(id, settings, is_dark);
+        return sanitize_width(engine.compact_island_chip_width(&spec).unwrap_or(216.0));
+    }
+    // A live channel or a playing video sizes its pill to the measured content.
+    if widgets::LivePlatform::from_widget_id(id).is_some()
+        && let Some(width) = live_page_width(engine, runtime, id, settings, is_dark)
+    {
+        return sanitize_width(width);
+    }
+    if let Some(chip) = runtime.productivity_chip(id, settings) {
+        if let widgets::island_productivity::ProductivityChip::Awake { countdown, mood } = &chip {
+            return sanitize_width(engine.dock_awake_width_for_text(
+                *mood,
+                countdown,
+                COMPACT_HEIGHT_DIPS,
+                widgets::island_productivity::compact_width(&chip),
+            ));
+        }
+        return sanitize_width(widgets::island_productivity::compact_width(&chip));
+    }
+    if let Some(pill) = runtime.island_system_pill(id, settings) {
+        return sanitize_width(engine.system_pill_width(&pill));
+    }
+    let canonical = registry::canonical_widget_id(id);
+    if opentaskbar_ui::chip_spec::is_content_sized_count_widget(canonical)
+        || !settings.ai_widget_style(id).appearance.is_original()
+    {
+        let spec = runtime.island_chip_spec(id, settings, is_dark);
+        if let Some(width) = engine.dock_count_chip_width(&spec) {
+            return sanitize_width(width);
+        }
+    }
+    let width = if resolve_widget_density(settings, id) == WidgetDensityMode::Compact {
+        if matches!(
+            canonical,
+            "clock" | "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress"
+        ) {
+            let spec = runtime.chip_spec(id, settings, is_dark);
+            engine
+                .compact_island_chip_width(spec.unstyled())
+                .unwrap_or_else(|| runtime.island_width_dips(id, settings))
+        } else {
+            runtime.island_width_dips_for_density(id, settings, widget_density_for(settings, id))
+        }
+    } else {
+        runtime.island_width_dips(id, settings)
+    };
+    sanitize_width(width)
+}
+
+/// Width of a live channel page, measured on the chip the island paints. The dock look
+/// of the widget has other content and must not size it.
+pub(crate) fn live_page_width(
+    engine: &DcompEngine,
+    runtime: &widgets::WidgetRuntime,
+    id: &str,
+    settings: &DockSettings,
+    is_dark: bool,
+) -> Option<f32> {
+    let spec = runtime.island_chip_spec(id, settings, is_dark);
+    engine
+        .live_pill_width(&spec)
+        .or_else(|| engine.dock_count_chip_width(&spec))
 }

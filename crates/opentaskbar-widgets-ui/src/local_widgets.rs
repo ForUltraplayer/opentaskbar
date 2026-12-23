@@ -1247,7 +1247,7 @@ fn clipboard_entry_preview(entry: &ClipboardHistoryEntry) -> String {
     }
 }
 
-fn clipboard_entry_kind_label(content: &ClipboardEntryContent) -> String {
+pub(crate) fn clipboard_entry_kind_label(content: &ClipboardEntryContent) -> String {
     match content {
         ClipboardEntryContent::Text(text)
             if text.starts_with("https://") || text.starts_with("http://") =>
@@ -1259,7 +1259,15 @@ fn clipboard_entry_kind_label(content: &ClipboardEntryContent) -> String {
     }
 }
 
-fn localized_clipboard_count(count: usize) -> String {
+/// Localized kind of the newest clip, without anything of its content.
+pub(crate) fn latest_clipboard_kind(data: &LocalWidgetData) -> Option<String> {
+    data.clipboard_history_entries()
+        .iter()
+        .max_by_key(|entry| (entry.captured_at_unix_ms, entry.id))
+        .map(|entry| clipboard_entry_kind_label(&entry.content))
+}
+
+pub(crate) fn localized_clipboard_count(count: usize) -> String {
     loc::t("ClipboardClipCount".count(count as i64))
 }
 

@@ -121,6 +121,24 @@ fn active_widgets_retires_stacks_and_keeps_metadata() {
 }
 
 #[test]
+fn island_clock_keeps_the_original_width_for_every_dock_appearance() {
+    use opentaskbar_core::settings::ClockAppearance;
+    let runtime = crate::WidgetRuntime::default();
+    let mut s = DockSettings::default();
+    let original = clock_width_dips(&s);
+    for appearance in [
+        ClockAppearance::CalendarLeaf,
+        ClockAppearance::AnalogDial,
+        ClockAppearance::DayProgress,
+        ClockAppearance::TimezoneCapsule,
+    ] {
+        s.clock_appearance = appearance;
+        assert_ne!(clock_width_dips(&s), original, "{appearance:?}");
+        assert_eq!(runtime.island_width_dips("clock", &s), original);
+    }
+}
+
+#[test]
 fn dynamic_width_helpers_adapt_to_settings_and_counts() {
     use opentaskbar_core::settings::{ClockDateLayout, ClockDateStyle};
     let mut s = DockSettings::default();
@@ -339,6 +357,33 @@ fn netspeed_compact_uses_one_decision_for_switch_and_density() {
         .insert("NetSpeedCompactMode".into(), serde_json::Value::Bool(true));
     assert!(netspeed_compact(&settings));
     assert!(netspeed_width_dips(netspeed_compact(&settings)) < 110.0);
+}
+
+#[test]
+fn netspeed_width_dips_for_covers_original_and_all_six_appearances() {
+    use opentaskbar_core::settings::NetSpeedAppearance as Look;
+    // Original preserves exact pre-redesign widths (156 full / 88 compact) regardless of icon toggle.
+    assert_eq!(netspeed_width_dips_for(Look::Original, false, false), 156.0);
+    assert_eq!(netspeed_width_dips_for(Look::Original, false, true), 156.0);
+    assert_eq!(netspeed_width_dips_for(Look::Original, true, false), 88.0);
+    assert_eq!(netspeed_width_dips_for(Look::Original, true, true), 88.0);
+
+    for appearance in Look::ALL.into_iter().filter(|a| !a.is_original()) {
+        let without_icon = netspeed_width_dips_for(appearance, false, false);
+        let with_icon = netspeed_width_dips_for(appearance, false, true);
+        let compact = netspeed_width_dips_for(appearance, true, false);
+        assert!(with_icon > without_icon, "{appearance:?}");
+        assert!(without_icon >= compact, "{appearance:?}");
+        assert!(compact >= 80.0, "{appearance:?}");
+    }
+    let mut settings = DockSettings::default();
+    assert_eq!(netspeed_width_dips_for_settings(&settings), 156.0);
+    settings.net_speed_appearance = Look::FilledCapsule;
+    settings.net_speed_show_icon = false;
+    assert_eq!(
+        netspeed_width_dips_for_settings(&settings),
+        netspeed_width_dips_for(Look::FilledCapsule, false, false)
+    );
 }
 
 #[test]

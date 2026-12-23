@@ -5,8 +5,10 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use opentaskbar_core::settings::DockSettings;
-use opentaskbar_widgets_ui::WidgetRuntime;
+use opentaskbar_core::settings::{ChipLook, ChipLookFamily, DockSettings};
+use opentaskbar_ui::chip_spec::{ChipChrome, WidgetInteraction};
+use opentaskbar_widgets_ui::registry::BUILTINS;
+use opentaskbar_widgets_ui::{WidgetRuntime, telemetry};
 
 struct CountingAllocator;
 static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -99,25 +101,129 @@ fn widget_ticks() {
     });
 }
 
+/// One dock pass over every built-in widget: resolving the looks, building the specs and
+/// writing the surface keys, which is all an unchanged chip costs.
+#[test]
+#[ignore = "manual allocation and timing benchmark"]
+fn chip_look_passes() {
+    let runtime = WidgetRuntime::default();
+    {
+        let mut currency = runtime
+            .currency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        currency.snapshot = Some(telemetry::CurrencyQuoteSnapshot {
+            base: "USD".into(),
+            quote: "TRY".into(),
+            published_on: "2026-01-02".into(),
+            latest_reference_date: "2026-01-02".into(),
+            retrieved_at_unix_ms: 1,
+            rate: 41.25,
+            change_percent: Some(0.4),
+            history: (0..30)
+                .map(|day| telemetry::CurrencyRatePoint {
+                    date: "2026-01-02".into(),
+                    value: Some(f64::from(day)),
+                })
+                .collect(),
+            eur_to_quote: None,
+            gbp_to_quote: None,
+        });
+        currency.status = telemetry::CurrencyStatus::Available;
+    }
+    let ids: Vec<&str> = BUILTINS
+        .iter()
+        .filter(|widget| widget.catalog)
+        .map(|widget| widget.id.as_ref())
+        .collect();
+    let mixed = {
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("battery", ChipLook::Ring);
+        settings
+    };
+    let mut selected = DockSettings::default();
+    for id in &ids {
+        if let Some(family) = ChipLookFamily::for_widget(id) {
+            selected.set_chip_look(id, family.looks()[1]);
+        }
+    }
+    for (name, settings) in [
+        ("default", DockSettings::default()),
+        ("mixed", mixed),
+        ("selected", selected),
+    ] {
+        measure(&format!("{name} looks"), || {
+            for id in &ids {
+                black_box(black_box(&settings).chip_look(id));
+            }
+        });
+        measure(&format!("{name} specs"), || {
+            for id in &ids {
+                black_box(runtime.chip_spec(id, black_box(&settings), true));
+            }
+        });
+        let specs: Vec<_> = ids
+            .iter()
+            .map(|id| runtime.chip_spec(id, &settings, true))
+            .collect();
+        let mut key = String::new();
+        measure(&format!("{name} surface keys"), || {
+            for spec in &specs {
+                spec.write_dock_surface_key(
+                    &mut key,
+                    (120.0, 40.0),
+                    true,
+                    (None, 1.0),
+                    WidgetInteraction::Idle,
+                    ChipChrome::Glass,
+                );
+                black_box(&key);
+            }
+        });
+        for id in [
+            "currency",
+            "crypto",
+            "stockmarket",
+            "dayprogress",
+            "gitstatus",
+        ] {
+            measure(&format!("{name} {id} spec"), || {
+                black_box(runtime.chip_spec(id, black_box(&settings), true));
+            });
+        }
+    }
+    measure("forced colour query", || {
+        black_box(opentaskbar_platform::win32_helpers::forced_window_colors());
+    });
+}
+
+/// Prints the allocations of one warmed iteration and the median time of repeated rounds.
 fn measure(label: &str, mut tick: impl FnMut()) {
-    const TICKS: u32 = 1000;
+    const ROUNDS: usize = 21;
+    const TICKS: u32 = 100;
     for _ in 0..10 {
         tick();
     }
     CALLS.store(0, Ordering::Relaxed);
     BYTES.store(0, Ordering::Relaxed);
-    let start = Instant::now();
-    for _ in 0..TICKS {
-        tick();
-    }
-    let elapsed = start.elapsed();
-    let calls = CALLS.load(Ordering::Relaxed);
-    let bytes = BYTES.load(Ordering::Relaxed);
+    let mut rounds: Vec<_> = (0..ROUNDS)
+        .map(|_| {
+            let start = Instant::now();
+            for _ in 0..TICKS {
+                tick();
+            }
+            start.elapsed() / TICKS
+        })
+        .collect();
+    let iterations = f64::from(TICKS) * ROUNDS as f64;
+    let calls = CALLS.load(Ordering::Relaxed) as f64 / iterations;
+    let bytes = BYTES.load(Ordering::Relaxed) as f64 / iterations;
+    rounds.sort_unstable();
     println!(
-        "{label} per iteration: {:.3} allocations, {:.3} bytes, {:?}",
-        calls as f64 / f64::from(TICKS),
-        bytes as f64 / f64::from(TICKS),
-        elapsed / TICKS
+        "{label} per iteration: {calls:.3} allocations, {bytes:.3} bytes, median {:?} ({:?} to {:?})",
+        rounds[ROUNDS / 2],
+        rounds[0],
+        rounds[ROUNDS - 1],
     );
 }
 

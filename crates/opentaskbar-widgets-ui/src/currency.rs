@@ -12,6 +12,8 @@ pub struct CurrencyDisplay {
     pub rate: Option<String>,
     pub rate_value: Option<f64>,
     pub change: Option<String>,
+    /// Unrounded value behind `change`.
+    pub change_percent: Option<f64>,
     pub change_positive: bool,
     pub stale: bool,
     pub status_key: &'static str,
@@ -169,6 +171,7 @@ fn apply_snapshot(
         (snapshot.rate.is_finite() && snapshot.rate > 0.0).then_some(snapshot.rate);
     if settings.currency_show_change() {
         display.change = snapshot.change_percent.map(format_percent);
+        display.change_percent = snapshot.change_percent;
         display.change_positive = snapshot.change_percent.is_some_and(|value| value >= 0.0);
     }
     display.published_on = format_published_date(&snapshot.published_on, settings);
@@ -217,7 +220,7 @@ fn format_published_date(value: &str, settings: &DockSettings) -> Option<String>
     ))
 }
 
-fn format_rate(value: f64) -> String {
+pub(crate) fn format_rate(value: f64) -> String {
     format_decimal(value, 4, 2)
 }
 

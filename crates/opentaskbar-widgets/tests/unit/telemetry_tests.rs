@@ -108,7 +108,7 @@ fn bluetooth_summary_revision_only_tracks_visible_fields() {
 fn network_sampler_distinguishes_unavailable_zero_recovery_and_reset() {
     let mut sampler = NetSpeedSampler::default();
     let start = Instant::now();
-    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+    let reading = |rx, tx| Some(NetCountersReading::single(rx, tx, "adapter"));
 
     assert_eq!(sampler.apply_sample(None, start), None);
     assert_eq!(sampler.apply_sample(reading(1000, 500), start), None);
@@ -148,13 +148,14 @@ fn network_sampler_distinguishes_unavailable_zero_recovery_and_reset() {
 
 #[test]
 fn network_sampler_rates_consecutive_worker_samples_by_read_time() {
+    const INTERVAL: Duration = Duration::from_secs(1);
     let mut sampler = NetSpeedSampler::default();
     let start = Instant::now();
-    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+    let reading = |rx, tx| Some(NetCountersReading::single(rx, tx, "adapter"));
 
     // The first published read only seeds the rate baseline.
     assert_eq!(
-        sampler.apply_worker_sample(reading(1_000, 500), start, start),
+        sampler.apply_worker_sample(reading(1_000, 500), start, start, INTERVAL),
         None
     );
     // The rate comes from the worker read timestamps, not from when the UI applies them.
@@ -162,7 +163,8 @@ fn network_sampler_rates_consecutive_worker_samples_by_read_time() {
         sampler.apply_worker_sample(
             reading(3_000, 1_500),
             start + Duration::from_secs(2),
-            start + Duration::from_secs(2)
+            start + Duration::from_secs(2),
+            INTERVAL
         ),
         Some((1_000, 500))
     );
@@ -184,13 +186,48 @@ fn network_sampler_attempt_is_claimed_once_per_interval() {
 }
 
 #[test]
+fn network_sampler_throttles_to_poll_interval_and_divides_by_real_elapsed_time() {
+    let reading = |rx: u64, tx: u64| Some(NetCountersReading::single(rx, tx, "adapter"));
+    for secs in [1_u64, 2, 3, 5] {
+        let interval = Duration::from_secs(secs);
+        let start = Instant::now();
+        let mut sampler = NetSpeedSampler::default();
+        assert!(sampler.claim_attempt(start, interval));
+        assert_eq!(
+            sampler.apply_worker_sample(reading(1_000, 500), start, start, interval),
+            None
+        );
+        let first = sampler.sample_generation;
+        if secs > 1 {
+            let mid = start + Duration::from_millis(secs * 1_000 - 500);
+            assert!(!sampler.claim_attempt(mid, interval));
+            assert_eq!(sampler.sample_generation, first);
+        }
+        // Same throughput at every interval: the byte delta grows with the real elapsed time.
+        assert!(sampler.claim_attempt(start + interval, interval));
+        let rate = sampler.apply_worker_sample(
+            reading(1_000 + 3_000_000 * secs, 500 + 250_000 * secs),
+            start + interval,
+            start + interval,
+            interval,
+        );
+        assert_eq!(rate, Some((3_000_000, 250_000)), "{secs} s");
+        assert_eq!(sampler.sample_generation, first + 1);
+        let cached = start + interval + Duration::from_millis(400);
+        assert!(!sampler.claim_attempt(cached, interval));
+        assert_eq!(sampler.sample_generation, first + 1);
+    }
+}
+
+#[test]
 fn network_sampler_resets_rate_across_a_stale_worker_sample() {
+    const INTERVAL: Duration = Duration::from_secs(1);
     let mut sampler = NetSpeedSampler::default();
     let start = Instant::now();
-    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+    let reading = |rx, tx| Some(NetCountersReading::single(rx, tx, "adapter"));
 
     assert_eq!(
-        sampler.apply_worker_sample(reading(1_000, 500), start, start),
+        sampler.apply_worker_sample(reading(1_000, 500), start, start, INTERVAL),
         None
     );
 
@@ -199,7 +236,12 @@ fn network_sampler_resets_rate_across_a_stale_worker_sample() {
     let read_before_sleep = start + Duration::from_secs(2);
     let after_resume = read_before_sleep + Duration::from_secs(60);
     assert_eq!(
-        sampler.apply_worker_sample(reading(5_000, 2_500), read_before_sleep, after_resume),
+        sampler.apply_worker_sample(
+            reading(5_000, 2_500),
+            read_before_sleep,
+            after_resume,
+            INTERVAL
+        ),
         None
     );
     assert_eq!(sampler.rx_bps, None);
@@ -207,17 +249,135 @@ fn network_sampler_resets_rate_across_a_stale_worker_sample() {
 
     // The first post-resume read seeds a new baseline, the next one rates normally.
     assert_eq!(
-        sampler.apply_worker_sample(reading(5_100, 2_600), after_resume, after_resume),
+        sampler.apply_worker_sample(reading(5_100, 2_600), after_resume, after_resume, INTERVAL),
         None
     );
     assert_eq!(
         sampler.apply_worker_sample(
             reading(6_100, 3_600),
             after_resume + Duration::from_secs(1),
-            after_resume + Duration::from_secs(1)
+            after_resume + Duration::from_secs(1),
+            INTERVAL
         ),
         Some((1_000, 1_000))
     );
+}
+
+#[test]
+fn network_sampler_rebaselines_when_adapter_counters_reset() {
+    let interval = Duration::from_secs(2);
+    let start = Instant::now();
+    let mut sampler = NetSpeedSampler::default();
+    sampler.apply_sample(
+        Some(NetCountersReading::single(5_000, 5_000, "wifi")),
+        start,
+    );
+    // Counter reset on the same LUID never yields a wrapped/huge rate.
+    assert_eq!(
+        sampler.apply_sample(
+            Some(NetCountersReading::single(100, 100, "wifi")),
+            start + interval
+        ),
+        None
+    );
+    assert_eq!(sampler.adapter_name, "wifi");
+    assert_eq!(
+        sampler.apply_sample(
+            Some(NetCountersReading::single(4_100, 2_100, "wifi")),
+            start + interval * 2
+        ),
+        Some((2_000, 1_000))
+    );
+}
+
+#[test]
+fn network_sampler_ignores_lifetime_bytes_when_high_counter_adapter_joins_or_switches() {
+    let start = Instant::now();
+    let mut sampler = NetSpeedSampler::default();
+
+    // Baseline on Wi-Fi (LUID 1).
+    let wifi_only = |rx, tx| {
+        Some(NetCountersReading {
+            interfaces: vec![NetInterfaceCounters { luid: 1, rx, tx }],
+            adapter: "Wi-Fi".to_owned(),
+        })
+    };
+    assert_eq!(sampler.apply_sample(wifi_only(10_000, 5_000), start), None);
+
+    // High-counter Ethernet (LUID 2, 50 GB lifetime rx / 10 GB lifetime tx) comes up
+    // alongside Wi-Fi. Only Wi-Fi's delta (+2000 rx, +1000 tx over 2 s) is counted;
+    // Ethernet's lifetime bytes establish a baseline without spiking rate or session total.
+    let both = NetCountersReading {
+        interfaces: vec![
+            NetInterfaceCounters {
+                luid: 1,
+                rx: 12_000,
+                tx: 6_000,
+            },
+            NetInterfaceCounters {
+                luid: 2,
+                rx: 50_000_000_000,
+                tx: 10_000_000_000,
+            },
+        ],
+        adapter: "Ethernet".to_owned(),
+    };
+    assert_eq!(
+        sampler.apply_sample(Some(both), start + Duration::from_secs(2)),
+        Some((1_000, 500))
+    );
+    assert_eq!(sampler.session_rx, Some(2_000));
+    assert_eq!(sampler.session_tx, Some(1_000));
+
+    // Next tick: both LUIDs contribute their real deltas.
+    let both_next = NetCountersReading {
+        interfaces: vec![
+            NetInterfaceCounters {
+                luid: 1,
+                rx: 13_000,
+                tx: 6_500,
+            },
+            NetInterfaceCounters {
+                luid: 2,
+                rx: 50_000_003_000,
+                tx: 10_000_001_500,
+            },
+        ],
+        adapter: "Ethernet".to_owned(),
+    };
+    assert_eq!(
+        sampler.apply_sample(Some(both_next), start + Duration::from_secs(4)),
+        Some((2_000, 1_000))
+    );
+    assert_eq!(sampler.session_rx, Some(6_000));
+    assert_eq!(sampler.session_tx, Some(3_000));
+
+    // Complete switch to a brand-new high-counter VPN/USB NIC (LUID 3, 80 GB lifetime):
+    // re-baselines cleanly with None (no spike, session total preserved), then counts delta.
+    let usb_only = |rx, tx| {
+        Some(NetCountersReading {
+            interfaces: vec![NetInterfaceCounters { luid: 3, rx, tx }],
+            adapter: "USB Ethernet".to_owned(),
+        })
+    };
+    assert_eq!(
+        sampler.apply_sample(
+            usb_only(80_000_000_000, 20_000_000_000),
+            start + Duration::from_secs(6)
+        ),
+        None
+    );
+    assert_eq!(sampler.adapter_name, "USB Ethernet");
+    assert_eq!(sampler.session_rx, Some(6_000));
+    assert_eq!(
+        sampler.apply_sample(
+            usb_only(80_000_004_000, 20_000_002_000),
+            start + Duration::from_secs(8)
+        ),
+        Some((2_000, 1_000))
+    );
+    assert_eq!(sampler.session_rx, Some(10_000));
+    assert_eq!(sampler.session_tx, Some(5_000));
 }
 
 fn bt_row(id: &str, percent: u32) -> BluetoothBatteryDevice {
@@ -1081,6 +1241,24 @@ fn ai_refresh_records_roundtrip_filters_invalid_entries() {
     assert_eq!(load_ai_refresh_records_from(&path).len(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn format_speed_with_supports_bytes_bits_and_decimal_toggle() {
+    // Bytes (default)
+    assert_eq!(format_speed_with(0, false, true), "0 B/s");
+    assert_eq!(format_speed_with(512, false, true), "512 B/s");
+    assert_eq!(format_speed_with(4096, false, true), "4 KB/s");
+    assert_eq!(format_speed_with(13_002_342, false, true), "12.4 MB/s");
+    assert_eq!(format_speed_with(13_002_342, false, false), "12 MB/s");
+    assert_eq!(format_speed(13_002_342), "12.4 MB/s");
+
+    // Bits
+    assert_eq!(format_speed_with(0, true, true), "0 bps");
+    assert_eq!(format_speed_with(100, true, true), "800 bps");
+    assert_eq!(format_speed_with(1_000, true, true), "8 Kbps");
+    assert_eq!(format_speed_with(13_002_342, true, true), "104.0 Mbps");
+    assert_eq!(format_speed_with(13_002_342, true, false), "104 Mbps");
 }
 
 #[test]
