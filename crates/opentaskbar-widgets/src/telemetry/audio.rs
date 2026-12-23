@@ -6,6 +6,12 @@
     clippy::map_unwrap_or,
     clippy::redundant_closure_for_method_calls
 )]
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
+
 use crate::telemetry::*;
 
 pub struct AudioComGuard {
@@ -204,6 +210,10 @@ pub fn toggle_mic_mute() {
 struct MtaGuard(bool);
 
 impl MtaGuard {
+    /// Enters an MTA apartment for the guard's lifetime. The media worker owns
+    /// one long-lived guard for its whole thread; a seek made on that thread
+    /// balances its own extra reference count. Completion-handler callbacks run
+    /// on COM threads and touch no COM state, so they need no guard.
     fn enter() -> Self {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         // SAFETY: paired with CoUninitialize only when S_OK or S_FALSE is returned.
@@ -227,9 +237,38 @@ enum MediaWorkerOp {
     Seek(f64),
 }
 
+const MAX_PENDING_MEDIA_COMMANDS: usize = 8;
+
+/// Pending work for the single media worker. Commands are bounded (the oldest
+/// press is dropped when a burst overflows) and seeks coalesce to the latest
+/// target, so a stuck operation can never grow the queue without limit.
+#[derive(Default)]
 struct MediaQueue {
     commands: std::collections::VecDeque<(u16, MediaCommand)>,
     pending_seek: Option<f64>,
+}
+
+impl MediaQueue {
+    fn push_command(&mut self, vk: u16, command: MediaCommand) {
+        if self.commands.len() >= MAX_PENDING_MEDIA_COMMANDS {
+            self.commands.pop_front();
+        }
+        self.commands.push_back((vk, command));
+    }
+
+    fn set_seek(&mut self, target_secs: f64) {
+        self.pending_seek = Some(target_secs);
+    }
+
+    /// Commands are served before the coalesced seek so a key press is never
+    /// delayed behind a scrub.
+    fn take_op(&mut self) -> Option<MediaWorkerOp> {
+        if let Some((vk, command)) = self.commands.pop_front() {
+            Some(MediaWorkerOp::Command { vk, command })
+        } else {
+            self.pending_seek.take().map(MediaWorkerOp::Seek)
+        }
+    }
 }
 
 struct MediaWorker {
@@ -237,81 +276,173 @@ struct MediaWorker {
     wake: std::sync::Condvar,
 }
 
-const MAX_PENDING_MEDIA_COMMANDS: usize = 8;
+impl MediaWorker {
+    /// Blocks until one operation is available. A poisoned lock means an
+    /// earlier operation panicked while holding the queue; the data is still
+    /// valid, so the worker recovers it instead of dying.
+    fn next_op(&self) -> MediaWorkerOp {
+        let mut guard = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(op) = guard.take_op() {
+                return op;
+            }
+            guard = self
+                .wake
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
 
 fn media_worker() -> Option<&'static std::sync::Arc<MediaWorker>> {
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     static WORKER: OnceLock<Option<Arc<MediaWorker>>> = OnceLock::new();
     WORKER
         .get_or_init(|| {
-            let state = Arc::new(MediaWorker {
-                queue: Mutex::new(MediaQueue {
-                    commands: std::collections::VecDeque::new(),
-                    pending_seek: None,
-                }),
+            let worker = Arc::new(MediaWorker {
+                queue: Mutex::new(MediaQueue::default()),
                 wake: Condvar::new(),
             });
-            let bg = Arc::clone(&state);
+            let bg = Arc::clone(&worker);
             std::thread::Builder::new()
                 .name("media-command".to_owned())
-                .spawn(move || {
-                    let _mta = MtaGuard::enter();
-                    loop {
-                        let op = {
-                            let mut guard = bg
-                                .queue
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            while guard.commands.is_empty() && guard.pending_seek.is_none() {
-                                guard = bg
-                                    .wake
-                                    .wait(guard)
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            }
-                            if let Some((vk, command)) = guard.commands.pop_front() {
-                                MediaWorkerOp::Command { vk, command }
-                            } else if let Some(target_secs) = guard.pending_seek.take() {
-                                MediaWorkerOp::Seek(target_secs)
-                            } else {
-                                continue;
-                            }
-                        };
-                        match op {
-                            MediaWorkerOp::Command { vk, command } => {
-                                dispatch_media_command(vk, command);
-                            }
-                            MediaWorkerOp::Seek(target_secs) => {
-                                let _ = media_seek_secs(target_secs);
-                            }
-                        }
-                    }
-                })
+                .spawn(move || run_media_worker(&bg))
                 .ok()?;
-            Some(state)
+            Some(worker)
         })
         .as_ref()
 }
 
-fn dispatch_media_command(vk: u16, command: MediaCommand) {
+/// Upper bound for one SMTC/WinRT round-trip on the media worker.
+const MEDIA_OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long SMTC is skipped after a timed-out operation: a wedged player must
+/// not make every queued press wait out the full timeout.
+const SMTC_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Outcome of a bounded wait. `TimedOut` is deliberately distinct from
+/// `Canceled`: `Cancel` is only a request, and a provider may ignore it and
+/// keep the call running in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitOutcome {
+    Completed,
+    Canceled,
+    Error,
+    TimedOut,
+    Abandoned,
+}
+
+fn wait_for_completion(completion: &Receiver<AsyncStatus>, timeout: Duration) -> WaitOutcome {
+    match completion.recv_timeout(timeout) {
+        Ok(AsyncStatus::Completed) => WaitOutcome::Completed,
+        Ok(AsyncStatus::Canceled) => WaitOutcome::Canceled,
+        Ok(AsyncStatus::Error) => WaitOutcome::Error,
+        // The handler never sends `Started`; any other value is a failure.
+        Ok(_) => WaitOutcome::Error,
+        Err(RecvTimeoutError::Timeout) => WaitOutcome::TimedOut,
+        Err(RecvTimeoutError::Disconnected) => WaitOutcome::Abandoned,
+    }
+}
+
+/// Waits for `operation` at most [`MEDIA_OPERATION_TIMEOUT`] without polling.
+///
+/// A completion handler signals a channel, so a hung provider costs no
+/// periodic wakeups. On timeout the operation is cancelled on a best-effort
+/// basis and `Err(TimedOut)` is returned - the call may still be running in
+/// the background, and it is never reported as cancelled. The handler captures
+/// only the sender (no reference cycle); a late completion sends into a
+/// dropped channel and is ignored. `GetResults` is only called once the
+/// operation reported completion.
+fn wait_media_operation<T: windows::core::RuntimeType + 'static>(
+    operation: &IAsyncOperation<T>,
+) -> Result<T, WaitOutcome> {
+    if operation.Status().map_err(|_| WaitOutcome::Error)? != AsyncStatus::Started {
+        return operation.GetResults().map_err(|_| WaitOutcome::Error);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handler = AsyncOperationCompletedHandler::new(move |_operation, status| {
+        let _ = tx.send(status);
+        Ok(())
+    });
+    operation
+        .SetCompleted(&handler)
+        .map_err(|_| WaitOutcome::Error)?;
+    match wait_for_completion(&rx, MEDIA_OPERATION_TIMEOUT) {
+        WaitOutcome::Completed => operation.GetResults().map_err(|_| WaitOutcome::Error),
+        WaitOutcome::TimedOut => {
+            // Best effort only: Cancel does not guarantee the provider stops.
+            let _ = operation.Cancel();
+            Err(WaitOutcome::TimedOut)
+        }
+        outcome => Err(outcome),
+    }
+}
+
+/// Runs one media key through SMTC. `Err(TimedOut)` means the bounded wait
+/// expired and the underlying call may still be running.
+fn smtc_media_command(command: MediaCommand) -> Result<(), WaitOutcome> {
     use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    let operation = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .map_err(|_| WaitOutcome::Error)?;
+    let manager = wait_media_operation(&operation)?;
+    let session = select_smtc_session(&manager).ok_or(WaitOutcome::Error)?;
+    let operation = match command {
+        MediaCommand::TogglePlayback => session.TryTogglePlayPauseAsync(),
+        MediaCommand::Previous => session.TrySkipPreviousAsync(),
+        MediaCommand::Next => session.TrySkipNextAsync(),
+    }
+    .map_err(|_| WaitOutcome::Error)?;
+    wait_media_operation(&operation).map(|_| ())
+}
+
+/// Runs until the process exits: the worker is process-lifetime and is never
+/// joined, so a wedged provider can never block shutdown (the OS tears the
+/// thread down). If a shutdown path is ever added, join it with
+/// `opentaskbar_core::threads::join_with_deadline` to keep that bounded too.
+fn run_media_worker(worker: &MediaWorker) -> ! {
+    let _mta = MtaGuard::enter();
+    let mut smtc_retry_at = Instant::now();
+    loop {
+        match worker.next_op() {
+            MediaWorkerOp::Command { vk, command } => {
+                if Instant::now() < smtc_retry_at {
+                    send_media_key_input(vk);
+                    continue;
+                }
+                // A panicking WinRT call must not take the only worker down.
+                match catch_unwind(AssertUnwindSafe(|| dispatch_media_command(vk, command))) {
+                    Ok(true) => smtc_retry_at = Instant::now() + SMTC_RETRY_DELAY,
+                    Ok(false) => {}
+                    Err(_) => {
+                        opentaskbar_core::log::warn("Media command worker recovered from a panic.");
+                    }
+                }
+            }
+            MediaWorkerOp::Seek(target_secs) => {
+                // Seek failures are already silent to the caller; a panic must
+                // not kill the worker either.
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let _ = media_seek_secs(target_secs);
+                }));
+            }
+        }
+    }
+}
+
+/// Dispatches one media key, falling back to the classic global key. Returns
+/// `true` when the SMTC attempt timed out, so the worker can back off instead
+/// of paying the timeout again for every queued press.
+fn dispatch_media_command(vk: u16, command: MediaCommand) -> bool {
     // SMTC is the precise path, but players without a registered session still
     // need the classic global media key.
-    let handled = (|| {
-        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-            .and_then(|operation| operation.join())
-            .ok()?;
-        let session = select_smtc_session(&manager)?;
-        let operation = match command {
-            MediaCommand::TogglePlayback => session.TryTogglePlayPauseAsync(),
-            MediaCommand::Previous => session.TrySkipPreviousAsync(),
-            MediaCommand::Next => session.TrySkipNextAsync(),
-        };
-        operation.ok()?.join().ok()?;
-        Some(())
-    })();
-    if handled.is_none() {
+    let outcome = smtc_media_command(command);
+    if outcome.is_err() {
         send_media_key_input(vk);
     }
+    matches!(outcome, Err(WaitOutcome::TimedOut))
 }
 
 pub fn send_media_vk(vk: u16) {
@@ -322,15 +453,11 @@ pub fn send_media_vk(vk: u16) {
         _ => return,
     };
     if let Some(worker) = media_worker() {
-        let mut guard = worker
+        worker
             .queue
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.commands.len() >= MAX_PENDING_MEDIA_COMMANDS {
-            guard.commands.pop_front();
-        }
-        guard.commands.push_back((vk, command));
-        drop(guard);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_command(vk, command);
         worker.wake.notify_one();
     } else {
         send_media_key_input(vk);
@@ -382,11 +509,11 @@ pub fn media_seek_secs(secs: f64) -> bool {
         return false;
     }
     let _mta = MtaGuard::enter();
-    let manager = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-        .and_then(|op| op.join())
-    {
-        Ok(m) => m,
-        Err(_) => return false,
+    let Ok(operation) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
+        return false;
+    };
+    let Ok(manager) = wait_media_operation(&operation) else {
+        return false;
     };
     let Some(session) = select_smtc_session(&manager) else {
         return false;
@@ -417,10 +544,10 @@ pub fn media_seek_secs(secs: f64) -> bool {
         offset_ticks.max(0)
     };
     let ticks = start_ticks.saturating_add(clamped_offset);
-    session
-        .TryChangePlaybackPositionAsync(ticks)
-        .and_then(|op| op.join())
-        .unwrap_or(false)
+    let Ok(operation) = session.TryChangePlaybackPositionAsync(ticks) else {
+        return false;
+    };
+    matches!(wait_media_operation(&operation), Ok(true))
 }
 
 /// Dispatches [`media_seek_secs`] onto the shared MTA media worker so the UI
@@ -431,12 +558,114 @@ pub fn request_media_seek(target_secs: f64) -> bool {
         opentaskbar_core::log::warn("Media seek worker failed to start.");
         return false;
     };
-    let mut guard = worker
+    worker
         .queue
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.pending_seek = Some(target_secs);
-    drop(guard);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .set_seek(target_secs);
     worker.wake.notify_one();
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    #[test]
+    fn media_command_queue_is_bounded_and_drops_the_oldest() {
+        let mut queue = MediaQueue::default();
+        for vk in 0..(MAX_PENDING_MEDIA_COMMANDS as u16 + 3) {
+            queue.push_command(vk, MediaCommand::Next);
+        }
+        for expected in 3..(MAX_PENDING_MEDIA_COMMANDS as u16 + 3) {
+            assert!(matches!(
+                queue.take_op(),
+                Some(MediaWorkerOp::Command { vk, command: MediaCommand::Next }) if vk == expected
+            ));
+        }
+        assert!(queue.take_op().is_none());
+    }
+
+    #[test]
+    fn a_seek_request_coalesces_to_the_latest_target() {
+        let mut queue = MediaQueue::default();
+        queue.set_seek(10.0);
+        queue.set_seek(25.5);
+        assert!(matches!(queue.take_op(), Some(MediaWorkerOp::Seek(secs)) if secs == 25.5));
+        assert!(queue.take_op().is_none());
+    }
+
+    #[test]
+    fn queued_commands_are_served_before_a_pending_seek() {
+        let mut queue = MediaQueue::default();
+        queue.set_seek(5.0);
+        queue.push_command(1, MediaCommand::Previous);
+        assert!(matches!(
+            queue.take_op(),
+            Some(MediaWorkerOp::Command { .. })
+        ));
+        assert!(matches!(queue.take_op(), Some(MediaWorkerOp::Seek(5.0))));
+    }
+
+    #[test]
+    fn a_wait_reports_every_completion_state() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(AsyncStatus::Completed).unwrap();
+        assert_eq!(
+            wait_for_completion(&rx, Duration::from_millis(50)),
+            WaitOutcome::Completed
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(AsyncStatus::Canceled).unwrap();
+        assert_eq!(
+            wait_for_completion(&rx, Duration::from_millis(50)),
+            WaitOutcome::Canceled
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(AsyncStatus::Error).unwrap();
+        assert_eq!(
+            wait_for_completion(&rx, Duration::from_millis(50)),
+            WaitOutcome::Error
+        );
+    }
+
+    #[test]
+    fn a_silent_operation_times_out_instead_of_blocking() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(
+            wait_for_completion(&rx, Duration::from_millis(20)),
+            WaitOutcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn a_dropped_completion_handler_is_reported_as_abandoned() {
+        let (tx, rx) = std::sync::mpsc::channel::<AsyncStatus>();
+        drop(tx);
+        assert_eq!(
+            wait_for_completion(&rx, Duration::from_millis(50)),
+            WaitOutcome::Abandoned
+        );
+    }
+
+    #[test]
+    fn a_poisoned_queue_lock_still_serves_the_worker() {
+        let queue = Arc::new(Mutex::new(MediaQueue::default()));
+        let poisoned = Arc::clone(&queue);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().unwrap();
+            panic!("simulated panic while holding the media queue");
+        })
+        .join();
+        assert!(queue.lock().is_err(), "the panic poisoned the lock");
+        let op = {
+            let mut guard = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.push_command(7, MediaCommand::TogglePlayback);
+            guard.take_op()
+        };
+        assert!(matches!(op, Some(MediaWorkerOp::Command { vk: 7, .. })));
+    }
 }
