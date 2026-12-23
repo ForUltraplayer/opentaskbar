@@ -35,11 +35,13 @@ pub mod mchose;
 pub mod msi;
 pub mod nvidia_shield;
 pub mod pmokey;
+pub mod push_mice;
 pub mod rapoo;
 pub mod royal_kludge;
 pub mod semico;
 pub mod sinowealth;
 pub mod sonix;
+pub mod status_mice;
 pub mod steam;
 pub mod vgn_atk;
 pub mod weikav;
@@ -220,6 +222,8 @@ pub fn is_phase2_reserved_collection(device: &HidDevice) -> bool {
         || alienware::is_alienware_reserved_device(device)
         || msi::is_msi_reserved_device(device)
         || cooler_master::is_cooler_master_reserved_device(device)
+        || status_mice::is_status_mouse_collection(device)
+        || push_mice::is_push_mouse_collection(device)
 }
 
 /// Probes Phase 2 controller families (called from `probe_gamepad_hid`).
@@ -303,6 +307,10 @@ pub(crate) fn probe_phase2_keyboards(
     result.extend(cooler_master::probe_cooler_master(
         devices, cancel, budget, seen,
     ));
+    result.extend(status_mice::probe_status_mice(
+        devices, cancel, budget, seen,
+    ));
+    result.extend(push_mice::probe_push_mice(devices, cancel, budget, seen));
     result
 }
 
@@ -344,4 +352,6 @@ pub fn append_phase2_diagnostics(
     alienware::format_diagnostics(device, probe);
     msi::format_diagnostics(device, probe);
     cooler_master::format_diagnostics(device, probe);
+    status_mice::format_diagnostics(device, probe);
+    push_mice::format_diagnostics(device, probe);
 }

@@ -258,6 +258,18 @@ pub const RAZER_AUDIO_PROFILES: &[RazerAudioProfile] = &[
         RazerAudioLink::Wired,
         "Razer BlackShark V3 Pro (Xbox)",
     ),
+    v3_profile(
+        0x101B,
+        0x101B,
+        RazerAudioLink::Receiver,
+        "Razer BlackShark V3 Pro (PlayStation)",
+    ),
+    v3_profile(
+        0x101E,
+        0x101E,
+        RazerAudioLink::Receiver,
+        "Razer BlackShark V3 (PlayStation)",
+    ),
     // 4. BlackShark V3 X HyperSpeed & Xbox (iface 0 FF82:0001, Feature Report 0x07, 300 s limit)
     feat07_profile(
         0x057D,
@@ -294,6 +306,7 @@ pub const RAZER_AUDIO_PROFILES: &[RazerAudioProfile] = &[
         preferred_interface: Some(0),
     },
     // 6. Avnera Feature Report 0xFF (FF00:0001)
+    avnera_profile(0x051A, "Razer Nari Ultimate", Some(5)),
     avnera_profile(0x051C, "Razer Nari", Some(5)),
     avnera_profile(0x051E, "Razer Nari Essential", None),
     avnera_profile(0x0528, "Razer BlackShark V2 Pro (2020)", None),
@@ -1892,8 +1905,8 @@ mod tests {
     }
 
     #[test]
-    fn razer_audio_collection_filters_cover_all_24_pids_and_reject_deferred_or_unlisted() {
-        assert_eq!(RAZER_AUDIO_PROFILES.len(), 24);
+    fn razer_audio_collection_filters_cover_all_27_pids_and_reject_deferred_or_unlisted() {
+        assert_eq!(RAZER_AUDIO_PROFILES.len(), 27);
         // All 10 deferred Airoha PIDs + cable 052E + unlisted Razer mouse PID must be rejected.
         for pid in [
             0x1014u16, 0x054E, 0x0550, 0x0552, 0x053A, 0x053C, 0x0555, 0x0556, 0x0583, 0x0A49,

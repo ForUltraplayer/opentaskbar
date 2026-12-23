@@ -17,7 +17,9 @@ use crate::wireless_battery::vendors::*;
 pub const CHERRY_VID: u16 = 0x046A;
 
 pub const CHERRY_SUM16_03_CABLE_PIDS: &[u16] = &[0x00E3, 0x01B2, 0x01DA];
-pub const CHERRY_SUM16_03_RX_PIDS: &[u16] = &[0x00EA, 0x01CF, 0x01B7, 0x01C3, 0x01DB, 0x01E4];
+pub const CHERRY_SUM16_03_RX_PIDS: &[u16] = &[
+    0x00EA, 0x00EC, 0x01CF, 0x01B7, 0x01C3, 0x01DB, 0x01E4, 0x01E8,
+];
 pub const CHERRY_MX20S_CABLE_PID: u16 = 0x01DE;
 pub const CHERRY_MX20S_RX_PIDS: &[u16] = &[0x01AC, 0x01E0];
 pub const CHERRY_XTRFY_M50_PID: u16 = 0x01D3;

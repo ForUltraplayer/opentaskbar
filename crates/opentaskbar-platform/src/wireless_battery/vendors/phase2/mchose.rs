@@ -7,6 +7,7 @@
 //! 3. Shared `3837:1015` (`FF80:0001`, 64B report `0x4D`):
 //!    - QHW (`"MCHOSE G87 V3 2.4G"`, `"MCHOSE G98 V3 2.4G"`): `iface 2, Feat==0`, cmd `0x0904`, 3 min throttle
 //!    - Modern (other `3837:1015` e.g. `"MCHOSE K87 V3"`): cmd `0x0900`, 30 s idle guard.
+//! 4. A7 V3 Pro on its cable (`3837:4031`, `iface 2, FF01:0001`, 64B): the Modern frame.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -24,6 +25,8 @@ pub const MCHOSE_KB_VID: u16 = 0x3837;
 pub const MCHOSE_BY_PIDS: &[u16] = &[0x2001, 0x2004];
 pub const MCHOSE_GLW_PIDS: &[u16] = &[0x3033, 0x300D];
 pub const MCHOSE_SHARED_1015_PID: u16 = 0x1015;
+
+pub const MCHOSE_A7V3_CABLE_PID: u16 = 0x4031;
 
 const GLW_POLL_INTERVAL: Duration = Duration::from_mins(10);
 const GLW_CACHE_TTL: Duration = Duration::from_mins(5);
@@ -50,12 +53,14 @@ pub enum MchoseKbProtocol {
     Glw { preferred_page: bool },
     Qhw1015,
     Modern1015,
+    MouseA7V3Cable,
 }
 
 pub fn is_mchose_kb_reserved_device(device: &HidDevice) -> bool {
     (device.vid == MCHOSE_BY_VID && MCHOSE_BY_PIDS.contains(&device.pid))
         || (device.vid == MCHOSE_KB_VID
-            && (MCHOSE_GLW_PIDS.contains(&device.pid) || device.pid == MCHOSE_SHARED_1015_PID))
+            && (MCHOSE_GLW_PIDS.contains(&device.pid)
+                || matches!(device.pid, MCHOSE_SHARED_1015_PID | MCHOSE_A7V3_CABLE_PID)))
 }
 
 fn is_qhw_product(product: &str) -> bool {
@@ -106,6 +111,17 @@ pub fn match_mchose_kb_collection(device: &HidDevice) -> Option<MchoseKbProtocol
             return None;
         }
         return Some(MchoseKbProtocol::Modern1015);
+    }
+
+    if device.vid == MCHOSE_KB_VID
+        && device.pid == MCHOSE_A7V3_CABLE_PID
+        && device.usage_page == 0xFF01
+        && device.usage == 0x0001
+        && device.input_len == 64
+        && device.output_len == 64
+        && path_matches_interface(&device.path, 2)
+    {
+        return Some(MchoseKbProtocol::MouseA7V3Cable);
     }
 
     None
@@ -174,6 +190,13 @@ pub fn parse_qhw_reply(raw: &[u8], expected_seq: u8) -> Option<(u8, bool)> {
 pub fn build_modern_1015_request() -> [u8; 64] {
     let mut req = [0u8; 64];
     req[..9].copy_from_slice(&[0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08]);
+    req
+}
+
+/// The cable request as captured on the A7 V3 Pro. Its last byte differs from the keyboards.
+pub fn build_a7v3_cable_request() -> [u8; 64] {
+    let mut req = build_modern_1015_request();
+    req[8] = 0x01;
     req
 }
 
@@ -401,14 +424,19 @@ pub(crate) fn probe_mchose_keyboards(
                 }
                 live
             }
-            MchoseKbProtocol::Modern1015 => {
-                if is_user_idle_for_wake_guard() {
+            MchoseKbProtocol::Modern1015 | MchoseKbProtocol::MouseA7V3Cable => {
+                let cable = proto == MchoseKbProtocol::MouseA7V3Cable;
+                if !cable && is_user_idle_for_wake_guard() {
                     continue;
                 }
                 let Some(session) = HidSession::open(&device.path, false) else {
                     continue;
                 };
-                let req = build_modern_1015_request();
+                let req = if cable {
+                    build_a7v3_cable_request()
+                } else {
+                    build_modern_1015_request()
+                };
                 let mut buf = [0u8; 64];
                 session
                     .transact(
@@ -424,8 +452,14 @@ pub(crate) fn probe_mchose_keyboards(
 
         if let Some((pct, chg)) = parsed {
             seen.insert(device.id("hid"));
+            let mouse = proto == MchoseKbProtocol::MouseA7V3Cable;
             let name = if device.product.trim().is_empty() {
-                "MCHOSE Wireless Keyboard".to_owned()
+                if mouse {
+                    "MCHOSE A7 V3 Pro"
+                } else {
+                    "MCHOSE Wireless Keyboard"
+                }
+                .to_owned()
             } else {
                 device.product.trim().to_owned()
             };
@@ -436,7 +470,11 @@ pub(crate) fn probe_mchose_keyboards(
                 true,
                 chg,
                 BatterySource::Keyboard24gHid,
-                WirelessDeviceKind::Keyboard,
+                if mouse {
+                    WirelessDeviceKind::Mouse
+                } else {
+                    WirelessDeviceKind::Keyboard
+                },
                 None,
             ));
         }
@@ -453,6 +491,7 @@ pub fn format_diagnostics(device: &HidDevice, probe: &mut dyn FnMut(&str, Result
         Some(MchoseKbProtocol::Glw { .. }) => Ok("mchose_glw"),
         Some(MchoseKbProtocol::Qhw1015) => Ok("mchose_qhw"),
         Some(MchoseKbProtocol::Modern1015) => Ok("mchose_modern"),
+        Some(MchoseKbProtocol::MouseA7V3Cable) => Ok("mchose_a7v3_cable"),
         None => Err("usage_page_iface_or_length"),
     };
     probe("MCHOSE", res);
@@ -461,6 +500,24 @@ pub fn format_diagnostics(device: &HidDevice, probe: &mut dyn FnMut(&str, Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a7v3_cable_capture() {
+        assert_eq!(
+            build_a7v3_cable_request()[..10],
+            [0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x01, 0x00]
+        );
+        let mut reply = [0u8; 64];
+        reply[..24].copy_from_slice(&[
+            0x4D, 0x01, 0x01, 0x10, 0x00, 0x09, 0x00, 0x00, 0x37, 0x38, 0x26, 0x40, 0x04, 0x00,
+            0x00, 0x00, 0x00, 0x10, 0x01, 0x01, 0x61, 0x00, 0x08, 0xE8,
+        ]);
+        // The report quotes the frame up to its data; the checksum byte follows it.
+        reply[24] = xor8(&reply[2..24]);
+        assert_eq!(parse_modern_1015_reply(&reply), Some((97, true)));
+        reply[24] ^= 1;
+        assert_eq!(parse_modern_1015_reply(&reply), None);
+    }
 
     #[test]
     fn mchose_spec_44_glw_qhw_and_modern_vectors() {

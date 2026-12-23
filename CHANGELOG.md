@@ -15,6 +15,10 @@ gated against it by `cargo xtask gate version`.
 - Themes > Dock offers three colourless looks for a glass Dock: Thin Clear, Lens Edge and Light Frost. Original stays the default, and existing settings keep their look.
 - With one of these looks selected, glass menus, their submenus and the glass Settings window use a readable frosted body. High contrast keeps the system colours, and the live backdrop is dropped when transparency effects are off or energy saver is on.
 
+### Wireless battery devices
+
+- Read the battery of more wireless mice, keyboards and headsets. Receivers that push their state are only listened to, and every queried device is matched by its exact ID and collection.
+
 ### Windows taskbar recovery
 
 - Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.

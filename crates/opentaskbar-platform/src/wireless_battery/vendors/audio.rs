@@ -279,7 +279,7 @@ pub fn ss_protocol_for_pid(pid: u16) -> Option<SsProtocol> {
         }
         0x12F0 | 0x12F2 | 0x12F6 => Some(SsProtocol::Nova4),
         0x220E | 0x2212 | 0x2216 | 0x2236 => Some(SsProtocol::Arctis7Plus),
-        0x2232 | 0x2234 | 0x223E | 0x2240 | 0x2242 | 0x2253 | 0x2269 | 0x226D => {
+        0x2232 | 0x2234 | 0x223E | 0x2240 | 0x2242 | 0x2253 | 0x2264 | 0x2269 | 0x226D => {
             Some(SsProtocol::Nova5)
         }
         0x230A | 0x2317 => Some(SsProtocol::GameBuds),
@@ -289,7 +289,9 @@ pub fn ss_protocol_for_pid(pid: u16) -> Option<SsProtocol> {
         0x1290 => Some(SsProtocol::ArctisPro),
         0x1624 | 0x1626 | 0x162C | 0x162E | 0x1630 | 0x1632 => Some(SsProtocol::Keyboard),
         0x1838 | 0x183A | 0x1852 | 0x1854 | 0x1858 | 0x185A | 0x185E | 0x1860 | 0x1842 | 0x1848
-        | 0x1830 | 0x1832 | 0x172B => Some(SsProtocol::Mouse),
+        | 0x1830 | 0x1832 | 0x172B | 0x1840 | 0x185C | 0x1874 | 0x1878 | 0x187A | 0x1890 => {
+            Some(SsProtocol::Mouse)
+        }
         _ => None,
     }
 }
@@ -315,7 +317,7 @@ pub fn ss_default_name(pid: u16) -> &'static str {
         0x2269 => "Arctis Nova 3P Wireless",
         0x226D => "Arctis Nova 3X Wireless",
         0x2232 | 0x2234 | 0x223E | 0x2240 | 0x2242 => "Arctis Nova 5 Wireless",
-        0x2253 => "Arctis Nova 5X Wireless",
+        0x2253 | 0x2264 => "Arctis Nova 5X Wireless",
         0x230A => "Arctis GameBuds",
         0x2317 => "Arctis GameBuds X",
         0x2236 => "Arctis 7+ Destiny Wireless",
@@ -331,9 +333,13 @@ pub fn ss_default_name(pid: u16) -> &'static str {
         0x1624 | 0x1626 => "Apex Pro Mini Wireless",
         0x162C | 0x162E | 0x1630 | 0x1632 => "Apex Pro TKL Wireless",
         0x1838 | 0x183A | 0x1852 | 0x1854 => "Aerox 3 Wireless",
+        0x1878 | 0x187A => "Aerox 3 Wireless CS2 Dragon Lore",
+        0x1890 => "Aerox 3 Wireless Gen 2",
         0x1858 | 0x185A => "Aerox 5 Wireless",
+        0x185C => "Aerox 5 Wireless Lightfall",
         0x185E | 0x1860 => "Aerox 9 Wireless",
-        0x1842 => "Prime Wireless",
+        0x1874 => "Aerox 9 Wireless WoW Edition",
+        0x1840 | 0x1842 => "Prime Wireless",
         0x1848 => "Prime Mini Wireless",
         0x1830 | 0x1832 => "Rival 3 Wireless",
         0x172B => "Rival 650 Wireless",

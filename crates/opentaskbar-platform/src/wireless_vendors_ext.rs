@@ -1875,6 +1875,16 @@ pub fn compx_default_model_name(vendor_id: u16, product_id: u16) -> &'static str
         (0x373E, _) => "Lamzu / Pulsar 8K Wireless Mouse",
         (0x3434, _) => "Keychron Wireless Mouse",
         (0x260D, _) => "Dareu Wireless Mouse",
+        (0x7768, _) => "AJAZZ Wireless Mouse",
+        (0x2022 | 0x2023, _) => "Darmoshark Wireless Mouse",
+        (0x3662, _) => "Pwnage Wireless Mouse",
+        (0x35AB, _) => "Higround Wireless Mouse",
+        (0x25AA, _) => "Philips Evnia Wireless Mouse",
+        (0x35BB, _) => "HECATE Wireless Mouse",
+        (0x3738 | 0x3299, _) => "ENDORFY Wireless Mouse",
+        (0x12D1, _) => "HUAWEI Wireless Mouse",
+        (0x047D, _) => "Kensington Wireless Trackball",
+        (0x25A7 | 0x14A5 | 0x363C | 0x369B | 0x379A, _) => "2.4G Wireless Mouse",
         (0x24AE, _) => "Rapoo Wireless Mouse",
         (0x3554, 0xF507) => "Pulsar X2 V2 Wireless",
         (0x3554, 0xF508) => "Pulsar X2H Wireless",
@@ -2161,8 +2171,9 @@ pub fn classify_wireless_device_kind(
             // SteelSeries Aerox / Prime / Rival wireless mice
             (
                 0x1038,
-                0x1838 | 0x183A | 0x1852 | 0x1854 | 0x1858 | 0x185A | 0x185E | 0x1860 | 0x1842
-                | 0x1848 | 0x1830 | 0x1832 | 0x172B,
+                0x1838 | 0x183A | 0x1840 | 0x1852 | 0x1854 | 0x1858 | 0x185A | 0x185C | 0x185E
+                | 0x1860 | 0x1874 | 0x1878 | 0x187A | 0x1890 | 0x1842 | 0x1848 | 0x1830 | 0x1832
+                | 0x172B,
             ) => return WirelessDeviceKind::Mouse,
             // SteelSeries Arctis / Nova headsets
             (
@@ -2171,8 +2182,9 @@ pub fn classify_wireless_device_kind(
                 | 0x2204 | 0x2206 | 0x2208 | 0x220A | 0x223A | 0x2258 | 0x225A | 0x227A | 0x227E
                 | 0x22A1 | 0x229E | 0x22AD | 0x22A4 | 0x22A5 | 0x22A9 | 0x22A7 | 0x2298 | 0x22AB
                 | 0x12F0 | 0x12F2 | 0x12F6 | 0x220E | 0x2212 | 0x2216 | 0x2232 | 0x2234 | 0x2236
-                | 0x223E | 0x2240 | 0x2242 | 0x2253 | 0x2269 | 0x226D | 0x230A | 0x2317 | 0x12B3
-                | 0x12B6 | 0x1260 | 0x12AD | 0x1252 | 0x12D5 | 0x12D7 | 0x12C2 | 0x12C4 | 0x1290,
+                | 0x223E | 0x2240 | 0x2242 | 0x2253 | 0x2264 | 0x2269 | 0x226D | 0x230A | 0x2317
+                | 0x12B3 | 0x12B6 | 0x1260 | 0x12AD | 0x1252 | 0x12D5 | 0x12D7 | 0x12C2 | 0x12C4
+                | 0x1290,
             ) => return WirelessDeviceKind::Headphones,
             // Corsair wireless headsets (Legacy Void/HS70 + Bragi Virtuoso/HS80/Void v2)
             (
@@ -2186,9 +2198,9 @@ pub fn classify_wireless_device_kind(
             // Razer wireless headsets and earbuds (read-only audio families)
             (
                 0x1532,
-                0x051C | 0x051E | 0x0528 | 0x052C | 0x0536 | 0x0565 | 0x0567 | 0x0568 | 0x056B
-                | 0x056C | 0x056E | 0x0574 | 0x0576 | 0x0577 | 0x0579 | 0x057A | 0x057C | 0x057D
-                | 0x0587 | 0x0588 | 0x0A4E | 0x0A55 | 0x0A5B | 0x0A64,
+                0x051A | 0x051C | 0x051E | 0x0528 | 0x052C | 0x0536 | 0x0565 | 0x0567 | 0x0568
+                | 0x056B | 0x056C | 0x056E | 0x0574 | 0x0576 | 0x0577 | 0x0579 | 0x057A | 0x057C
+                | 0x057D | 0x0587 | 0x0588 | 0x0A4E | 0x0A55 | 0x0A5B | 0x0A64 | 0x101B | 0x101E,
             ) => return WirelessDeviceKind::Headphones,
             // QCY H3 Pro, Xbox Wireless Headset, Skullcandy PLYR headsets
             (0x3654, 0x4A55) | (0x045E, 0x0B17) | (0x34F0, 0x3210 | 0x5310) => {
@@ -2234,7 +2246,7 @@ pub fn classify_wireless_device_kind(
                 return WirelessDeviceKind::Headphones;
             }
             // Audeze Maxwell / Maxwell 2 wireless headsets
-            (0x3329, 0x4B18 | 0x4B19 | 0x4B1A | 0x4B1E | 0x4B28 | 0x4B29) => {
+            (0x3329, 0x4B18 | 0x4B19 | 0x4B1A | 0x4B1E | 0x4B28 | 0x4B29 | 0x4BA8 | 0x4BA9) => {
                 return WirelessDeviceKind::Headphones;
             }
             // Jabra GNP wireless headsets and Link dongles
