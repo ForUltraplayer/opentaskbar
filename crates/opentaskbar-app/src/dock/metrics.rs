@@ -1,5 +1,53 @@
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
+use std::borrow::Cow;
+
+use opentaskbar_shell::appbar::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
+use opentaskbar_shell::native_tray::{NativeBar, NativeBarPending};
+
 use crate::dock::*;
+
+/// Space kept between the visible dock and a native taskbar it runs beside.
+pub(crate) const NATIVE_BAR_GAP_DIPS: f32 = 8.0;
+/// Outer margin of a side dock's window.
+pub(crate) const SIDE_DOCK_MARGIN_DIPS: f32 = 12.0;
+
+/// `monitor` without the strip of `px` pixels along `edge` (`ABE_*`).
+fn trimmed(monitor: &MonitorInfo, edge: u32, px: i32) -> MonitorInfo {
+    let mut area = monitor.clone();
+    match edge {
+        ABE_LEFT => area.left = (area.left + px).min(area.right - 1),
+        ABE_TOP => area.top = (area.top + px).min(area.bottom - 1),
+        ABE_RIGHT => area.right = (area.right - px).max(area.left + 1),
+        ABE_BOTTOM => area.bottom = (area.bottom - px).max(area.top + 1),
+        _ => {}
+    }
+    area
+}
+
+/// The native taskbar to stay clear of after a new measurement. Explorer being
+/// gone for a moment is not a change: the dock keeps its place until it returns.
+pub(crate) fn next_native_bar(
+    current: Option<NativeBar>,
+    replaces_taskbar: bool,
+    measured: Result<Option<NativeBar>, NativeBarPending>,
+) -> Option<NativeBar> {
+    if replaces_taskbar {
+        None
+    } else {
+        measured.unwrap_or(current)
+    }
+}
+
+/// Measures the native taskbar on `monitor` unless this session hides it.
+pub(crate) fn measure_native_bar(monitor: usize, current: Option<NativeBar>) -> Option<NativeBar> {
+    let replaces = !crate::taskbar_consent::native_taskbar_stays();
+    let measured = if replaces {
+        Ok(None)
+    } else {
+        opentaskbar_shell::native_tray::native_bar_on_monitor(monitor)
+    };
+    next_native_bar(current, replaces, measured)
+}
 
 pub fn guid_eq(a: windows_sys::core::GUID, b: windows_sys::core::GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
@@ -37,9 +85,99 @@ pub struct EffectiveMetrics {
     pub(crate) live_rest_content_dips: Option<f32>,
     /// Main-axis span held for the edit-mode Done slot (0 outside edit mode).
     pub(crate) edit_reserve_dips: f32,
+    /// Visible native taskbar on this dock's display.
+    pub(crate) native_bar: Option<NativeBar>,
 }
 
 impl EffectiveMetrics {
+    /// [`Self::for_monitor`] beside a visible native taskbar.
+    pub(crate) fn beside_native_bar(
+        settings: &DockSettings,
+        monitor: &MonitorInfo,
+        native_bar: Option<NativeBar>,
+    ) -> Self {
+        let probe = Self {
+            native_bar,
+            ..Self::default()
+        };
+        let width = probe.dock_area_size(settings, monitor).0 as f32;
+        Self {
+            native_bar,
+            ..Self::for_monitor(settings, width / monitor.dpi_scale, monitor.dpi_scale)
+        }
+    }
+
+    /// Part of `monitor` the dock is placed in: everything except a visible
+    /// native taskbar and the gap to it.
+    pub(crate) fn dock_area<'a>(
+        &self,
+        settings: &DockSettings,
+        monitor: &'a MonitorInfo,
+    ) -> Cow<'a, MonitorInfo> {
+        self.native_bar.map_or(Cow::Borrowed(monitor), |bar| {
+            let gap = self.native_bar_gap_px(bar, settings, monitor.dpi_scale);
+            Cow::Owned(trimmed(monitor, bar.edge, bar.thickness_px + gap))
+        })
+    }
+
+    /// Width and height of [`Self::dock_area`], cheap enough for every frame.
+    pub(crate) fn dock_area_size(
+        &self,
+        settings: &DockSettings,
+        monitor: &MonitorInfo,
+    ) -> (i32, i32) {
+        let (width, height) = (monitor.width(), monitor.height());
+        let Some(bar) = self.native_bar else {
+            return (width, height);
+        };
+        let taken = bar.thickness_px + self.native_bar_gap_px(bar, settings, monitor.dpi_scale);
+        if matches!(bar.edge, ABE_LEFT | ABE_RIGHT) {
+            ((width - taken).max(1), height)
+        } else {
+            (width, (height - taken).max(1))
+        }
+    }
+
+    /// Pixels to add so the visible dock ends [`NATIVE_BAR_GAP_DIPS`] before the
+    /// bar. The dock window already holds a margin of its own on some sides; it
+    /// counts towards the gap, and a larger one is kept.
+    fn native_bar_gap_px(&self, bar: NativeBar, settings: &DockSettings, dpi: f32) -> i32 {
+        let edge = effective_edge(settings);
+        let own = if layout::is_vertical(edge) {
+            SIDE_DOCK_MARGIN_DIPS
+        } else if bar.edge == ABE_BOTTOM {
+            self.bottom_inset_dips()
+        } else {
+            0.0
+        };
+        let px = |dips: f32| (dips * dpi).round() as i32;
+        (px(NATIVE_BAR_GAP_DIPS) - px(own)).max(0)
+    }
+
+    /// Part of `monitor` a visible native taskbar leaves free, without the gap.
+    pub(crate) fn free_area<'a>(&self, monitor: &'a MonitorInfo) -> Cow<'a, MonitorInfo> {
+        self.native_bar.map_or(Cow::Borrowed(monitor), |bar| {
+            Cow::Owned(trimmed(monitor, bar.edge, bar.thickness_px))
+        })
+    }
+
+    /// AppBar rectangle of a dock of `window_width` x `strip_px`. Below a bottom
+    /// dock it always reaches the display edge: the shell cuts its own bar out,
+    /// and an auto-hidden bar has no strip that could be cut out.
+    pub(crate) fn appbar_rect(
+        &self,
+        settings: &DockSettings,
+        monitor: &MonitorInfo,
+        window_width: i32,
+        strip_px: i32,
+    ) -> RECT {
+        let edge = effective_edge(settings);
+        if layout::is_vertical(edge) {
+            return monitor_appbar_rect(edge, &self.free_area(monitor), window_width, strip_px);
+        }
+        let below = monitor.bottom - self.dock_area(settings, monitor).bottom;
+        monitor_appbar_rect(edge, monitor, window_width, strip_px + below)
+    }
     /// `_dpi_scale` is retained for the existing callers only: the native
     /// taskbar thickness is resolved with Explorer's own tray DPI, never with
     /// the dock's combined DPI scale (which includes the user dock multiplier).
@@ -106,6 +244,7 @@ impl EffectiveMetrics {
             widget_densities,
             live_rest_content_dips: None,
             edit_reserve_dips: 0.0,
+            native_bar: None,
         }
     }
 

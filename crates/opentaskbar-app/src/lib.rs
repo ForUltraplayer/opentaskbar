@@ -379,7 +379,8 @@ pub(crate) fn native_flyout_reposition_enabled_for(
 /// leave the window-writer active while the reposition thread is stopped.
 #[cfg(windows)]
 pub(crate) fn apply_native_flyout_reposition(settings: &opentaskbar_core::settings::DockSettings) {
-    let enabled = native_flyout_reposition_enabled(settings);
+    let enabled =
+        taskbar_consent::replacement_enabled() && native_flyout_reposition_enabled(settings);
     opentaskbar_shell::flyout_writer::set_enabled(Some(enabled));
     opentaskbar_shell::flyout_reposition::set_enabled(Some(enabled));
     // The Start/Search fast paths run on the UI thread before the worker is
@@ -1051,7 +1052,9 @@ pub fn run() {
             opentaskbar_core::log::error(
                 "Dock panicked on the UI thread; restoring taskbar from journal.",
             );
-            opentaskbar_shell::taskbar::restore_from_journal();
+            if opentaskbar_shell::journal::has_pending() {
+                opentaskbar_shell::taskbar::restore_from_journal();
+            }
         }
         platform::start_menu_state::uninstall_hook();
         platform::taskbar_pin_monitor::stop_watch();

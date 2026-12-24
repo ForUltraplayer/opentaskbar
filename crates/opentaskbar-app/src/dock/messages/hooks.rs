@@ -734,9 +734,10 @@ impl DockState {
 
         // Dropping files on the Win11 Show Desktop corner moves (or Ctrl+copies) them
         // to the Desktop through a real SHFileOperation with Explorer undo support.
+        let area = self.dock_area();
         let over_desktop_corner = self.settings.show_desktop_button
-            && (self.monitor.right - screen_pt.x).unsigned_abs() <= 24
-            && (self.monitor.bottom - screen_pt.y).unsigned_abs() <= 48;
+            && (area.right - screen_pt.x).unsigned_abs() <= 24
+            && (area.bottom - screen_pt.y).unsigned_abs() <= 48;
         if over_desktop_corner {
             let copy = win32::is_ctrl_down();
             let paths: Vec<String> = files.to_vec();

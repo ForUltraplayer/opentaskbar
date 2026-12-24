@@ -480,6 +480,9 @@ unsafe extern "system" fn dock_wnd_proc(
             defer_dock_message(hwnd as usize, WM_REFRESH_DISPLAY, dpi);
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
+        if msg == WM_APP_NATIVE_BAR || work_area_changed(msg, wparam) {
+            defer_dock_message(hwnd as usize, WM_APP_NATIVE_BAR, 0);
+        }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     if msg == WM_CREATE {
@@ -528,6 +531,12 @@ unsafe extern "system" fn dock_wnd_proc(
                 opentaskbar_core::log::error("Could not queue system theme change");
             }
         }
+    }
+
+    if work_area_changed(msg, wparam) {
+        // Leaves the synchronous broadcast first; repeats end in one comparison.
+        // SAFETY: a pointer-free message to this thread's own dock window.
+        unsafe { PostMessageW(hwnd, WM_APP_NATIVE_BAR, 0, 0) };
     }
 
     if msg != 0 && msg == state.reload_msg {
@@ -1031,6 +1040,10 @@ unsafe extern "system" fn dock_wnd_proc(
             state.invoke_accessible(wparam);
             0
         }
+        WM_APP_NATIVE_BAR => {
+            state.refresh_native_bar();
+            0
+        }
         WM_APP_SHELL_RESTARTED => {
             state.shell_restarted();
             0
@@ -1168,13 +1181,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // so edge motion cannot reach it through ordinary mouse messages.
             // Each dock judges the point against its own monitor and edge.
             let (x, y) = layout::unpack_cursor_point(lparam);
-            let at_edge = layout::is_at_edge_trigger(
-                effective_edge(&state.settings),
-                &state.monitor,
-                x,
-                y,
-                state.dpi,
-            );
+            let at_edge = state.cursor_at_dock_edge(effective_edge(&state.settings), x, y);
             if crate::dock::autohide::edge_reveal_requested(
                 at_edge,
                 state.target_hidden,
@@ -1443,6 +1450,9 @@ unsafe extern "system" fn dock_wnd_proc(
                         && (monitor.dpi_scale * 96.0).round() as u32 != dpi
                 });
             state.check_display_change(dpi_changed);
+            if !crate::dock::run::rebuild_pending() {
+                state.refresh_native_bar();
+            }
             if msg == WM_REFRESH_DISPLAY {
                 return 0;
             }
@@ -1830,6 +1840,12 @@ unsafe extern "system" fn dock_wnd_proc(
     }
 }
 
+/// Explorer moved, resized, showed or hid a taskbar, or some AppBar changed.
+const fn work_area_changed(msg: u32, wparam: WPARAM) -> bool {
+    msg == WM_SETTINGCHANGE
+        && wparam == windows_sys::Win32::UI::WindowsAndMessaging::SPI_SETWORKAREA as usize
+}
+
 impl DockState {
     fn retry_taskbar_start(&mut self) {
         if !crate::taskbar_consent::replacement_enabled() {
@@ -1843,14 +1859,12 @@ impl DockState {
         } else {
             0
         };
-        if !matches!(
-            opentaskbar_shell::taskbar::begin_replacement(self.hwnd, auto_hide, height),
-            opentaskbar_shell::taskbar::ReplacementStart::ShellPending
-        ) {
-            self.taskbar_start_retries = 0;
-        } else if self.taskbar_start_retries == 0 {
+        let start = opentaskbar_shell::taskbar::begin_replacement(self.hwnd, auto_hide, height);
+        self.taskbar_start_retries =
+            crate::dock::run::taskbar_started(start, self.taskbar_start_retries);
+        if !crate::taskbar_consent::replacement_enabled() {
             opentaskbar_core::log::warn(
-                "Windows Shell did not become ready; leaving the native taskbar available.",
+                "The native taskbar could not be replaced; leaving it available.",
             );
         }
     }
@@ -3663,7 +3677,11 @@ impl DockState {
             opentaskbar_shell::session::rearm_degraded_if_pending();
             crate::dock::run::acknowledge_update_startup();
             crate::recover_pending_shell_identity();
-            let _ = opentaskbar_shell::taskbar::ensure_hidden();
+            if opentaskbar_shell::taskbar::keep_recovery_armed() {
+                let _ = opentaskbar_shell::taskbar::ensure_hidden();
+            } else {
+                crate::dock::run::taskbar_replacement_lost();
+            }
         }
         // Track the user's real target app for the Keyboard Layout widget.
         self.note_external_foreground();

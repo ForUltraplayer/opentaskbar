@@ -421,7 +421,8 @@ impl DockState {
         }
         // Re-resolve effective geometry/density for this monitor before any
         // rebuild; the cached values feed every subsequent hot-path frame.
-        self.effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
+        self.effective =
+            EffectiveMetrics::beside_native_bar(&next, &self.monitor, self.effective.native_bar);
         self.replace_settings(next);
         self.sync_clipboard_history_listener();
         self.sync_screen_time_tracking();
@@ -545,7 +546,8 @@ impl DockState {
             .effective
             .height_dips
             .unwrap_or_else(|| pill_height_dips(&self.settings));
-        let next_effective = EffectiveMetrics::for_monitor(&next, self.mon_w_dips(), self.dpi);
+        let next_effective =
+            EffectiveMetrics::beside_native_bar(&next, &self.monitor, self.effective.native_bar);
         let next_profile = next_effective.size_profile(&next);
         let next_base = next_profile.cell;
         let next_pill_h = next_effective
@@ -714,7 +716,38 @@ impl DockState {
         }
     }
 
+    /// Follows a native taskbar that appeared, left, moved or changed size.
+    /// Called on work-area, display and shell-restart notices only. The dock's
+    /// own reservation raises the first of these too; it does not change the
+    /// measured bar, so that notice ends here.
+    pub(crate) fn refresh_native_bar(&mut self) {
+        let previous = self.effective.native_bar;
+        let bar = measure_native_bar(self.monitor.handle, previous);
+        if !self.is_secondary
+            && !self.appbar_registered
+            && !self.appbar_recovery_pending
+            && !crate::taskbar_consent::replacement_enabled()
+        {
+            // The replacement did not start or ended: reserve the dock's own strip
+            // and leave the Win shortcuts and flyouts to Windows again.
+            let strip_px = self.effective.reserved_strip_px(&self.settings, self.dpi);
+            self.sync_standalone_appbar(strip_px);
+            sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
+            crate::apply_native_flyout_reposition(&self.settings);
+        }
+        if bar == previous {
+            return;
+        }
+        opentaskbar_core::log::info(format!(
+            "Native taskbar changed from {previous:?} to {bar:?}; moving the dock."
+        ));
+        self.effective.native_bar = bar;
+        // The size settle that follows also renews the reservation.
+        self.apply_sizing_live(self.settings.clone());
+    }
+
     pub(crate) fn shell_restarted(&mut self) {
+        self.refresh_native_bar();
         self.appbar_recovery_attempts = 0;
         if self.appbar_registered {
             self.appbar_registered = false;
@@ -738,7 +771,7 @@ impl DockState {
             let corner_h = self.effective.corner_height_dips(&self.settings);
             if corner.update_for_edge(
                 effective_edge(&self.settings),
-                self.monitor.clone(),
+                self.dock_area().into_owned(),
                 corner_h,
                 self.is_dark,
                 corner_visible,
@@ -805,7 +838,9 @@ impl DockState {
         }
         let edge = effective_edge(&self.settings);
         let (_, _, width, _) = self.window_rect_for_layout();
-        let requested = monitor_appbar_rect(edge, &self.monitor, width, strip_px);
+        let requested = self
+            .effective
+            .appbar_rect(&self.settings, &self.monitor, width, strip_px);
         let edge = layout::appbar_position_flags(edge);
         if opentaskbar_shell::appbar::set_position_pinned(
             self.hwnd,
@@ -924,7 +959,8 @@ impl DockState {
             };
             requested
         } else {
-            monitor_appbar_rect(edge_kind, &self.monitor, window.2, strip_px)
+            self.effective
+                .appbar_rect(&self.settings, &self.monitor, window.2, strip_px)
         };
         if !monitor_appbar_needs_update(self.last_monitor_appbar, edge, requested) {
             return;

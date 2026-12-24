@@ -5,6 +5,8 @@ use crate::dock::*;
 
 // Never retain WM_DPICHANGED's borrowed RECT across a nested message loop.
 pub(crate) const WM_REFRESH_DISPLAY: u32 = WM_APP + 0x39;
+/// Measure the native taskbar again and move the dock if it changed.
+pub(crate) const WM_APP_NATIVE_BAR: u32 = WM_APP + 0x3F;
 thread_local! {
     static DEFERRED_MESSAGES: std::cell::RefCell<Vec<(usize, u32, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }

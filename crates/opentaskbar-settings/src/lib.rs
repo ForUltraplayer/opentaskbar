@@ -205,6 +205,17 @@ pub(crate) fn resolve_detected_location(
     ))
 }
 
+/// Brings the Windows taskbar back on request. A running dock would hide it again at
+/// once, so it is asked to close first, which restores the taskbar on its way out.
+pub fn restore_windows_taskbar() {
+    use opentaskbar_core::external_command::ExternalCommand;
+    use opentaskbar_platform::command_bridge::send_command_to_running_dock;
+
+    if !send_command_to_running_dock(&ExternalCommand::Quit) {
+        opentaskbar_shell::taskbar::restore_from_journal();
+    }
+}
+
 mod a11y;
 mod backup;
 pub mod components;

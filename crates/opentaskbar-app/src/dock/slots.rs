@@ -2565,6 +2565,8 @@ pub fn compute_window_rect_with(
     monitor: &MonitorInfo,
     effective: &EffectiveMetrics,
 ) -> (i32, i32, i32, i32) {
+    let area = effective.dock_area(settings, monitor);
+    let monitor = area.as_ref();
     let dpi = monitor.dpi_scale;
     let mon_w_dips = monitor.width() as f32 / dpi;
     let (width_dips, height_dips) =
@@ -2574,9 +2576,9 @@ pub fn compute_window_rect_with(
     let monitor_left = monitor.left;
     let monitor_width = monitor.width();
     // `DockMetrics.SideInset` for side docks; bottom gap is baked into the window's
-    // internal `bottom_inset_dips()` so the HWND stays flush with `monitor.bottom` (never
+    // internal `bottom_inset_dips()` so the HWND stays flush with the dock area (never
     // doubling `VERTICAL_EDGE_GAP` and never clipping the bottom Clear Crystal shadow).
-    let margin_px = (12.0 * dpi).round() as i32;
+    let margin_px = (SIDE_DOCK_MARGIN_DIPS * dpi).round() as i32;
     let edge = effective_edge(settings);
     if layout::is_vertical(edge) {
         // Side docks: the strip length runs along Y, thickness along X. Height is content

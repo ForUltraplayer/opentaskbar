@@ -176,7 +176,7 @@ impl DockState {
                     self.size_profile().cell + self.slot_gap(),
                     22.0,
                     self.settings.show_desktop_button,
-                    self.monitor.height() as f32 / self.dpi - 24.0,
+                    self.mon_h_dips() - 24.0,
                 )
             } else {
                 content_min_with_widgets_with_profile(
@@ -193,7 +193,7 @@ impl DockState {
                 scroll_min_pill_width_with(self.size_profile()).min(natural_w)
             };
             let max_w = if vertical {
-                self.monitor.height() as f32 / self.dpi - 24.0
+                self.mon_h_dips() - 24.0
             } else {
                 (self.mon_w_dips() - 16.0).max(min_w)
             };

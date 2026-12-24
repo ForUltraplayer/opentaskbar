@@ -651,4 +651,6 @@ unsafe extern "system" {
 }
 
 #[cfg(test)]
+mod native_bar_tests;
+#[cfg(test)]
 mod tests;
