@@ -14,7 +14,29 @@ jobs:
           GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
           set -euo pipefail
-          gh api repos/alztrk/winget-pkgs --jq 'if .fork and .parent.full_name == "microsoft/winget-pkgs" and .permissions.push then "WinGet fork access verified" else error("Missing fork or push permission") end'
+          : "${GH_TOKEN:?Missing WINGET_TOKEN secret}"
+          # Opening cross-fork PRs on microsoft/winget-pkgs requires a classic PAT
+          # with public_repo (or repo) scope; fine-grained PATs omit X-OAuth-Scopes
+          # and cannot target another owner's public repository.
+          scopes=$(gh api -i user | awk 'BEGIN{IGNORECASE=1} /^\r?$/ {hdr=1; next} !hdr && /^x-oauth-scopes:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print}')
+          if [[ -z "$scopes" ]]; then
+            echo "::error::WINGET_TOKEN is not a classic PAT with public_repo scope (no X-OAuth-Scopes header). Fine-grained PATs cannot open cross-fork PRs on microsoft/winget-pkgs." >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$scopes" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -Eq '^(public_repo|repo)$'; then
+            echo "::error::WINGET_TOKEN is missing public_repo (or repo) scope (found: $scopes)." >&2
+            exit 1
+          fi
+          gh api repos/alztrk/winget-pkgs --jq 'if .fork and .parent.full_name == "microsoft/winget-pkgs" then "WinGet fork metadata verified" else error("Invalid WinGet fork") end'
+          # Verify real Git push authorization (receive-pack) without modifying any ref.
+          status=$(printf 'Authorization: Basic %s\n' "$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" | \
+            curl --silent --show-error --output /dev/null --write-out '%{http_code}' --header @- \
+            "https://github.com/alztrk/winget-pkgs.git/info/refs?service=git-receive-pack")
+          if [[ "$status" != 200 ]]; then
+            echo "::error::WINGET_TOKEN cannot push to alztrk/winget-pkgs (git-receive-pack HTTP $status)." >&2
+            exit 1
+          fi
+          echo "WinGet push access verified"
       - name: Check Microsoft Store application access
         env:
           TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}

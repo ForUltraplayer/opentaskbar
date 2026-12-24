@@ -421,13 +421,19 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$TAG" == "v$version-stable" ]]
           branch="opentaskbar-$version"
-          path="manifests/o/OpenTaskbar/OpenTaskbar/$version"
+          package_dir="manifests/o/OpenTaskbar/OpenTaskbar"
+          path="$package_dir/$version"
           base=$(gh api repos/microsoft/winget-pkgs --jq .default_branch)
           existing=$(gh pr list -R microsoft/winget-pkgs --state open --head "alztrk:$branch" --json url --jq '.[0].url // empty')
           if [[ -n "$existing" ]]; then echo "$existing" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
           if gh api "repos/microsoft/winget-pkgs/contents/$path?ref=$base" >/dev/null 2>&1; then
             echo "Version already exists upstream; inspect before resubmitting" >&2; exit 1
           fi
+          pr_kind="New package"
+          if gh api "repos/microsoft/winget-pkgs/contents/$package_dir?ref=$base" >/dev/null 2>&1; then
+            pr_kind="New version"
+          fi
+          pr_title="$pr_kind: OpenTaskbar.OpenTaskbar version $version"
           gh auth setup-git
           git clone --depth 1 --filter=blob:none --sparse --branch "$base" https://github.com/microsoft/winget-pkgs.git upstream
           cd upstream
@@ -436,9 +442,9 @@ jobs:
           mkdir -p "$path"
           cp ../manifests/OpenTaskbar.OpenTaskbar*.yaml "$path/"
           git add -- "$path"
-          git -c user.name='OpenTaskbar Release CI' -c user.email='alztrk@users.noreply.github.com' commit -m "New version: OpenTaskbar.OpenTaskbar version $version"
+          git -c user.name='OpenTaskbar Release CI' -c user.email='alztrk@users.noreply.github.com' commit -m "$pr_title"
           git push https://github.com/alztrk/winget-pkgs.git "HEAD:refs/heads/$branch"
-          gh pr create -R microsoft/winget-pkgs --base "$base" --head "alztrk:$branch" --title "New version: OpenTaskbar.OpenTaskbar version $version" --body "Stable OpenTaskbar release: https://github.com/alztrk/opentaskbar/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
+          gh pr create -R microsoft/winget-pkgs --base "$base" --head "alztrk:$branch" --title "$pr_title" --body "Stable OpenTaskbar release: https://github.com/alztrk/opentaskbar/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
 
   store-submit:
     name: Submit stable Microsoft Store packages
