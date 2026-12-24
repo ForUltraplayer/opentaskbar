@@ -1109,13 +1109,15 @@ pub fn group_member_matches_window(member_path: &str, window: &RunningWindow) ->
         || pin_specs_match(member, w_exe)
 }
 
-pub fn group_member_matches_slot(
-    member_path: &str,
+/// Matches an app identity spec against `slot` using only in-memory slot, pin
+/// and running-window state (never touches the filesystem).
+pub fn app_spec_matches_slot(
+    spec: &str,
     slot: &DockSlot,
     pins: &[PinnedApp],
     running_windows: &[RunningWindow],
 ) -> bool {
-    let member = member_path.trim();
+    let member = spec.trim();
     if member.is_empty() {
         return false;
     }
@@ -1146,18 +1148,16 @@ pub fn group_member_matches_slot(
     {
         return true;
     }
-    // Last resort, only after every fast path missed: the member spec and the
-    // slot launch path may be different persisted forms of the same app (a
-    // `.lnk` shortcut vs its resolved exe, or a packaged AppsFolder target).
-    if pin_specs_match(member, &slot.launch_path) {
-        return true;
-    }
-    // `pin_specs_match` builds pins from paths, which needs the files to exist;
-    // an in-memory pin model already carrying the shortcut's resolved target
-    // covers the same cross-form match without touching the filesystem. The
-    // target is also compared directly because `spec_matches_pin` only consults
-    // it for packaged pins, while a classic shortcut pin has no AUMID.
+    specs_share_pin(member, slot.launch_path.trim(), pins)
+}
+
+/// Whether one pin answers to both specs. A pin model already carrying the
+/// shortcut's resolved target covers cross-form matches (`.lnk` vs exe, packaged
+/// targets) without touching the filesystem.
+pub(crate) fn specs_share_pin(first: &str, second: &str, pins: &[PinnedApp]) -> bool {
     pins.iter().any(|pin| {
+        // The target is also compared directly because `spec_matches_pin` only
+        // consults it for packaged pins, while a classic shortcut pin has no AUMID.
         let target_matches = |spec: &str| {
             pin.target_exe.as_deref().is_some_and(|target| {
                 let target = target.trim();
@@ -1166,10 +1166,26 @@ pub fn group_member_matches_slot(
                     && target.eq_ignore_ascii_case(spec)
             })
         };
-        (pins::spec_matches_pin(member, pin) || target_matches(member))
-            && (pins::spec_matches_pin(slot.launch_path.trim(), pin)
-                || target_matches(slot.launch_path.trim()))
+        [first, second]
+            .iter()
+            .all(|spec| pins::spec_matches_pin(spec, pin) || target_matches(spec))
     })
+}
+
+pub fn group_member_matches_slot(
+    member_path: &str,
+    slot: &DockSlot,
+    pins: &[PinnedApp],
+    running_windows: &[RunningWindow],
+) -> bool {
+    let member = member_path.trim();
+    if member.is_empty() {
+        return false;
+    }
+    // Last resort after the in-memory checks miss: `pin_specs_match` resolves
+    // cross-form specs (e.g. a `.lnk` shortcut vs its resolved exe) on disk.
+    app_spec_matches_slot(member, slot, pins, running_windows)
+        || pin_specs_match(member, &slot.launch_path)
 }
 
 /// Windows of a combined group list that belong to the primary (first)
@@ -2565,6 +2581,8 @@ pub fn compute_window_rect_with(
     monitor: &MonitorInfo,
     effective: &EffectiveMetrics,
 ) -> (i32, i32, i32, i32) {
+    let area = effective.dock_area(settings, monitor);
+    let monitor = area.as_ref();
     let dpi = monitor.dpi_scale;
     let mon_w_dips = monitor.width() as f32 / dpi;
     let (width_dips, height_dips) =
@@ -2574,9 +2592,9 @@ pub fn compute_window_rect_with(
     let monitor_left = monitor.left;
     let monitor_width = monitor.width();
     // `DockMetrics.SideInset` for side docks; bottom gap is baked into the window's
-    // internal `bottom_inset_dips()` so the HWND stays flush with `monitor.bottom` (never
+    // internal `bottom_inset_dips()` so the HWND stays flush with the dock area (never
     // doubling `VERTICAL_EDGE_GAP` and never clipping the bottom Clear Crystal shadow).
-    let margin_px = (12.0 * dpi).round() as i32;
+    let margin_px = (SIDE_DOCK_MARGIN_DIPS * dpi).round() as i32;
     let edge = effective_edge(settings);
     if layout::is_vertical(edge) {
         // Side docks: the strip length runs along Y, thickness along X. Height is content
@@ -3209,13 +3227,31 @@ impl DockState {
                         pill_span,
                         axis.rect(start, widget_cross_start, end, widget_cross_end),
                     );
+                    let rect = client_px_rect(rect, dpi);
+                    // While the keyboard is on a button of the chip, the chip is named
+                    // after what Enter does now.
+                    if let Some(button) = self.focused_button(&widget.id) {
+                        let name = self.widget_runtime.build_hover_tooltip(
+                            &widget.id,
+                            Some(button),
+                            &self.settings,
+                        );
+                        pool.want(
+                            hwnd,
+                            &widget.order_token,
+                            DockAccessibleKind::Widget,
+                            &name,
+                            rect,
+                        );
+                        continue;
+                    }
                     pool.want_localized(
                         hwnd,
                         &widget.order_token,
                         DockAccessibleKind::Widget,
                         LocaleNameKey::Widget(widget.id.clone()),
                         language,
-                        client_px_rect(rect, dpi),
+                        rect,
                     );
                 }
                 layout::ContentItem::Start | layout::ContentItem::Tray => {}

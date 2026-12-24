@@ -376,6 +376,12 @@ pub fn forced_colors_enabled() -> bool {
     hc.dwFlags & 0x0000_0001 != 0
 }
 
+/// Whether this session is shown over Remote Desktop.
+pub fn is_remote_session() -> bool {
+    // SAFETY: SM_REMOTESESSION is a read-only system metric with no pointer arguments.
+    unsafe { GetSystemMetrics(windows_sys::Win32::UI::WindowsAndMessaging::SM_REMOTESESSION) != 0 }
+}
+
 /// Opaque text/background pair selected by the current Windows contrast theme.
 /// RGB color tuple `(r, g, b)` (same representation as `opentaskbar_design::Rgb`).
 pub type Rgb = (u8, u8, u8);

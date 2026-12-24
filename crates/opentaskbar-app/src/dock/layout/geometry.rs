@@ -445,6 +445,24 @@ pub(crate) fn mirror_main_x_for(
     }
 }
 
+/// Pointer position on the chip in logical `rect` and the chip's size, both in chip DIPs.
+/// Chips with inline controls are painted in one order in every language, so on a
+/// right-to-left dock their zones count from the physical left edge as well.
+pub(crate) fn chip_point_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    container: (f32, f32),
+    rect: crate::dock::DipRect,
+    fit: f32,
+    (mx, my): (f32, f32),
+) -> ((f32, f32), (f32, f32)) {
+    let left = mirror_main_span_for(axis, direction, container, rect.0, rect.2).0;
+    (
+        ((mx - left) / fit, (my - rect.1) / fit),
+        ((rect.2 - rect.0) / fit, (rect.3 - rect.1) / fit),
+    )
+}
+
 /// Involution mapping logical main <-> physical main across `span` (`(start, end)`)
 /// for horizontal RTL docks. Returns `x` unchanged in LTR and on vertical docks.
 #[inline]
@@ -1012,6 +1030,36 @@ pub fn appbar_position_flags(edge: DockEdge) -> u32 {
 #[cfg(test)]
 mod dock_axis_rtl_tests {
     use super::*;
+
+    #[test]
+    fn chip_points_count_from_the_physical_left_edge_in_both_directions() {
+        use opentaskbar_ui::direction::Direction;
+
+        // A 100 DIP chip at 2x near the start of a dock from 40 to 1040.
+        let (dock, chip, fit) = ((40.0, 1040.0), (60.0, 10.0, 260.0, 90.0), 2.0);
+        let point =
+            |axis, direction, pointer| chip_point_for(axis, direction, dock, chip, fit, pointer);
+        let horizontal = DockAxis::Horizontal;
+        assert_eq!(
+            point(horizontal, Direction::Ltr, (80.0, 50.0)),
+            ((10.0, 20.0), (100.0, 40.0))
+        );
+        // Right to left, the same chip is drawn from 820 to 1020.
+        assert_eq!(
+            point(horizontal, Direction::Rtl, (840.0, 50.0)),
+            ((10.0, 20.0), (100.0, 40.0))
+        );
+        assert_eq!(
+            point(horizontal, Direction::Rtl, (1020.0, 50.0)).0,
+            (100.0, 20.0)
+        );
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            assert_eq!(
+                point(DockAxis::Vertical, direction, (80.0, 50.0)).0,
+                (10.0, 20.0)
+            );
+        }
+    }
     use opentaskbar_ui::direction::Direction;
 
     #[test]

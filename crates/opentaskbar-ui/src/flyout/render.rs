@@ -81,6 +81,16 @@ pub struct FlyoutState<'a> {
     /// height and the current vertical offset (only that area scrolls).
     pub(crate) process_bounds: Option<ProcessTableBounds>,
     pub(crate) process_scroll_y: i32,
+    /// Smooth-scroll interpolation state for flyout vertical scroll, process
+    /// table scroll and horizontal image strip scroll (0-CPU when settled).
+    pub(crate) scroll_target_y: f32,
+    pub(crate) scroll_pos_y: f32,
+    pub(crate) process_scroll_target_y: f32,
+    pub(crate) process_scroll_pos_y: f32,
+    pub(crate) strip_scroll_target_x: f32,
+    pub(crate) strip_scroll_pos_x: f32,
+    pub(crate) scroll_anim: bool,
+    pub(crate) scroll_frame: Instant,
     pub(crate) targets: Vec<HitTarget>,
     pub(crate) tray_click: TrayClickState,
     pub(crate) hovered_id: Option<u32>,
@@ -106,6 +116,9 @@ pub struct FlyoutState<'a> {
     pub(crate) row_drag: Option<RowDrag>,
     /// `(id, track rect, is_seek)` — the third field selects `Seek` vs `Slider` events.
     pub(crate) dragging_slider: Option<(u32, RECT, bool)>,
+    /// Last dispatched slider drag sample `(id, rounded_step, timestamp)` to
+    /// coalesce high-polling-rate mouse moves without losing endpoint accuracy.
+    pub(crate) last_slider_dispatch: Option<(u32, i32, Instant)>,
     /// In-place C2 `TextInput` editor: `(id, buffer)`.
     pub(crate) editing: Option<(u32, String)>,
     pub(crate) pending_surrogate: Option<u16>,

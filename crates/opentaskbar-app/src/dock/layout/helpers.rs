@@ -40,7 +40,8 @@ pub use opentaskbar_design::tokens::{
     MotionPolicy, effective_animations_enabled, resolve_motion_policy,
 };
 pub use opentaskbar_ui::chip_spec::{
-    QUICK_SETTINGS_ZONES, QuickSettingsLayout, quick_settings_layout, quick_settings_zone,
+    QUICK_SETTINGS_ZONES, QuickSettingsLayout, quick_settings_drawn_zones, quick_settings_layout,
+    quick_settings_zone,
 };
 
 pub use opentaskbar_ui::layout::effective_decorative_motion_enabled;
@@ -581,6 +582,16 @@ pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32
     } else {
         rel_x
     }
+}
+
+/// Click position on the original Quick Settings chip that presses button `zone`, wherever
+/// the user put it.
+pub(crate) fn quick_settings_click_x(zone: u8, width: f32) -> f32 {
+    let zones =
+        quick_settings_layout(width, &opentaskbar_core::settings::QuickSettingsGroup::ALL).zones;
+    zones
+        .get(usize::from(zone))
+        .map_or(0.0, |(left, right)| (left + right) * 0.5)
 }
 
 /// Click position on the original Screenshot chip that captures the mode under `rel_x` in

@@ -13,6 +13,7 @@ mod power_mode_styles;
 mod productivity;
 mod resources;
 mod screen_time;
+mod squeeze;
 mod text;
 pub(crate) mod weather;
 pub(crate) mod wireless_battery;

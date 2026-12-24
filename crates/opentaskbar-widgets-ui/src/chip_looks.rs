@@ -36,6 +36,7 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
             caption: text(loc::Key::WidgetDetailNoBattery),
             share: None,
             tone: MarkTone::Muted,
+            battery: true,
         },
         WidgetChipSpec::BatteryLiquid {
             percent, charging, ..
@@ -53,6 +54,7 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
                 caption: text(caption),
                 share: share(*percent),
                 tone,
+                battery: true,
             }
         }
         WidgetChipSpec::Audio { volume, muted } => {
@@ -74,6 +76,7 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
                 caption: String::new(),
                 share: share(level),
                 tone,
+                battery: false,
             }
         }
         WidgetChipSpec::Brightness {
@@ -103,9 +106,11 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
             } else {
                 MarkTone::Muted
             },
+            battery: false,
         },
-        WidgetChipSpec::QuickSettings { pills } => ChipLookData::Controls {
+        WidgetChipSpec::QuickSettings { pills, order } => ChipLookData::Controls {
             on: pills.each_ref().map(|(_, on)| *on),
+            order: *order,
             labels: [
                 text(loc::Key::WiFi),
                 "BT".to_owned(),
@@ -140,6 +145,8 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
                     (true, true) => loc::Key::ChipLookDisplayOn,
                     (true, false) => loc::Key::AwakeSystemOnly,
                 }),
+                until: None,
+                share: None,
                 tone: match mood {
                     CaffeineMood::Off => MarkTone::Muted,
                     CaffeineMood::ActiveTimed => MarkTone::Warn,
@@ -293,6 +300,20 @@ fn countdown_state(running: bool, remaining: u64, total: u64) -> TimerState {
     }
 }
 
+/// Elapsed part of the minute a stopwatch is in.
+fn minute_share(secs: u64, centis: u32) -> Option<u16> {
+    Some(permille(
+        ((secs % 60) as f32 + centis as f32 / 100.0) / 60.0,
+    ))
+}
+
+/// Wall clock time `left` seconds after `now`, both counted from midnight.
+pub fn clock_after(now: u32, left: u64, clock_24_hour: bool) -> String {
+    const DAY_MINUTES: u64 = 24 * 60;
+    let minute = (u64::from(now) + left + 30) / 60 % DAY_MINUTES;
+    telemetry::format_world_time((minute / 60) as u8, (minute % 60) as u8, clock_24_hour)
+}
+
 fn share_left(remaining: u64, total: u64) -> Option<u16> {
     (total > 0).then(|| permille(remaining as f32 / total as f32))
 }
@@ -408,13 +429,17 @@ impl WidgetRuntime {
                     is_night,
                     ..
                 },
-            ) => Some(ChipLookData::City {
-                code: code.clone(),
-                city: city.clone(),
-                time: time.clone(),
-                utc: utc_offset.clone(),
-                night: *is_night,
-            }),
+            ) => {
+                let now = self.live_city_time(self.worldclock_chip_city(id, settings));
+                Some(ChipLookData::City {
+                    code: code.clone(),
+                    city: city.clone(),
+                    time: time.clone(),
+                    utc: utc_offset.clone(),
+                    night: *is_night,
+                    minute: Some(u16::from(now.hour) * 60 + u16::from(now.minute)),
+                })
+            }
             (
                 ChipLookFamily::Prayer,
                 WidgetChipSpec::Prayer {
@@ -453,8 +478,13 @@ impl WidgetRuntime {
                     state,
                     time: text.clone(),
                     total: None,
-                    share: None,
+                    share: minute_share(self.stopwatch_secs, self.stopwatch_cs),
                     label: timer_label(state),
+                    laps: match self.stopwatch_laps.len() {
+                        0 => String::new(),
+                        laps => loc::t(loc::Key::StopwatchLapCount.arg(&laps.to_string())),
+                    },
+                    sessions: None,
                 })
             }
             (ChipLookFamily::Countdown, WidgetChipSpec::Timed { running, text, .. }) => {
@@ -467,6 +497,8 @@ impl WidgetRuntime {
                     total: (total > 0).then(|| format_mm_secs(total)),
                     share: share_left(remaining, total),
                     label: timer_label(state),
+                    laps: String::new(),
+                    sessions: None,
                 })
             }
             (ChipLookFamily::Focus, WidgetChipSpec::Timed { running, text, .. }) => {
@@ -491,7 +523,33 @@ impl WidgetRuntime {
                     total: Some(format_mm_secs(total)),
                     share: share_left(session.remaining_secs, total),
                     label: loc::t(phase).to_owned(),
+                    laps: String::new(),
+                    sessions: Some(session.round_progress()),
                 })
+            }
+            (ChipLookFamily::Awake, base) => {
+                let mut data = control_look_data(base)?;
+                if let ChipLookData::Awake {
+                    active: true,
+                    until,
+                    share,
+                    ..
+                } = &mut data
+                {
+                    let session = self.awake.snapshot(settings, std::time::Instant::now());
+                    // Whole minutes, so the fill moves no more often than the text does.
+                    *share = session.remaining_secs.zip(session.preset_minutes).and_then(
+                        |(left, minutes)| {
+                            let left = left.div_ceil(60) as f32;
+                            (minutes > 0).then(|| permille(left / minutes as f32))
+                        },
+                    );
+                    *until = session.remaining_secs.map(|left| {
+                        let now = opentaskbar_widgets::screen_time::local_now().1;
+                        clock_after(now, left, settings.clock_24_hour)
+                    });
+                }
+                Some(data)
             }
             (_, base) => control_look_data(base),
         }
@@ -883,6 +941,51 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_awake_session_names_its_end_and_others_have_none() {
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("awake", ChipLook::Stripe);
+        let runtime = WidgetRuntime::with_settings(&settings);
+        assert!(matches!(
+            styled(&runtime, "awake", ChipLook::Stripe),
+            ChipLookData::Awake {
+                active: false,
+                until: None,
+                share: None,
+                ..
+            }
+        ));
+        for (now, left, end) in [
+            (0, 90 * 60, "01:30"),
+            (22 * 3600 + 45 * 60, 90 * 60, "00:15"),
+            // The last seconds of a minute do not show the minute before the end.
+            (9 * 3600 + 59, 60 * 60, "10:01"),
+        ] {
+            assert_eq!(clock_after(now, left, true), end);
+        }
+        assert_ne!(clock_after(0, 0, false), clock_after(12 * 3600, 0, false));
+    }
+
+    #[test]
+    fn stopwatch_looks_count_laps_and_turn_once_a_minute() {
+        let mut runtime = WidgetRuntime::with_settings(&DockSettings::default());
+        let read = |runtime: &WidgetRuntime| match styled(runtime, "stopwatch", ChipLook::Stripe) {
+            ChipLookData::Timer {
+                share,
+                laps,
+                total: None,
+                sessions: None,
+                ..
+            } => (share, laps),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(read(&runtime), (Some(0), String::new()));
+        (runtime.stopwatch_secs, runtime.stopwatch_cs) = (75, 0);
+        runtime.stopwatch_laps = vec![(40, 0), (70, 0)];
+        let laps = loc::t(loc::Key::StopwatchLapCount.arg("2"));
+        assert_eq!(read(&runtime), (Some(250), laps));
+    }
+
+    #[test]
     fn countdown_looks_use_the_running_total_and_never_invent_one() {
         let mut runtime = WidgetRuntime::with_settings(&DockSettings::default());
         let mut read = |running, remaining, total| {
@@ -928,10 +1031,15 @@ mod tests {
                 session.focus_minutes = 25;
                 session.break_minutes = 5;
                 session.long_break_minutes = 15;
+                (session.sessions_target, session.sessions_completed) = (4, 5);
             });
             match styled(&runtime, "focus", ChipLook::Capsule) {
                 ChipLookData::Timer {
-                    kind, state, share, ..
+                    kind,
+                    state,
+                    share,
+                    sessions: Some((1, 4)),
+                    ..
                 } => (kind, state, share),
                 other => panic!("{other:?}"),
             }
@@ -972,6 +1080,9 @@ mod tests {
             panic!("london must be styled");
         };
         assert_eq!(look, ChipLook::UtcBadge);
-        assert!(matches!(data, ChipLookData::City { code, .. } if code == "LON"));
+        assert!(matches!(
+            data,
+            ChipLookData::City { code, minute: Some(0..1440), .. } if code == "LON"
+        ));
     }
 }

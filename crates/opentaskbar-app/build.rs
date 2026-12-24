@@ -26,6 +26,11 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/OpenTaskBar.ico");
 
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // Reserve an 8 MiB main-thread stack on MSVC so deeply nested GPUI settings
+        // modals and dropdown popovers never overflow Windows' default 1 MiB stack.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bin=OpenTaskBar=/STACK:8388608");
+        }
         // Generate the resource script so VERSIONINFO always matches the
         // workspace version (Properties > Details showed blank/gray fields
         // without it, issues #411/#416).

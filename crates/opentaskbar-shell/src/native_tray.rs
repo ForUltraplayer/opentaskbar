@@ -17,14 +17,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetShellWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible,
+    FindWindowExW, GetClassNameW, GetPropW, GetShellWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible,
 };
 
 const TRAY_WINDOW_CLASS: &str = "Shell_TrayWnd";
 const SECONDARY_TRAY_WINDOW_CLASS: &str = "Shell_SecondaryTrayWnd";
 
 use opentaskbar_core::wide;
+
+use crate::appbar::{ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP};
 
 fn process_id(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
@@ -573,6 +575,102 @@ pub fn for_window(owner: usize) -> Option<TaskbarLease> {
     try_acquire()
         .filter(matches)
         .or_else(|| find_secondary_leases().into_iter().find(matches))
+}
+
+/// The strip a native taskbar takes from one display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeBar {
+    /// `ABE_*` edge the bar is docked to.
+    pub edge: u32,
+    /// Physical pixels between that display edge and the bar's inner side.
+    pub thickness_px: i32,
+}
+
+/// Explorer has no visible taskbar to measure right now (startup, restart).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeBarPending;
+
+/// Reads edge and thickness from the bar's own window rectangle.
+///
+/// The work area is deliberately not used: it also contains the dock's own
+/// reservation. An auto-hidden bar keeps its full size while it is parked
+/// outside the display, so it measures the same hidden, sliding and shown.
+#[must_use]
+pub const fn native_bar_from_rects(bar: RECT, monitor: RECT) -> Option<NativeBar> {
+    let (width, height) = (bar.right - bar.left, bar.bottom - bar.top);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let (edge, size, span, reach) = if width >= height {
+        let span = monitor.bottom - monitor.top;
+        if bar.top + bar.bottom >= monitor.top + monitor.bottom {
+            (ABE_BOTTOM, height, span, monitor.bottom - bar.top)
+        } else {
+            (ABE_TOP, height, span, bar.bottom - monitor.top)
+        }
+    } else {
+        let span = monitor.right - monitor.left;
+        if bar.left + bar.right >= monitor.left + monitor.right {
+            (ABE_RIGHT, width, span, monitor.right - bar.left)
+        } else {
+            (ABE_LEFT, width, span, bar.right - monitor.left)
+        }
+    };
+    // A bar floating a little off its edge reaches further in than its own
+    // size. A much larger reach is a stale position during a display change.
+    let thickness_px = if reach > size && reach <= size * 2 {
+        reach
+    } else {
+        size
+    };
+    if thickness_px * 2 >= span {
+        return None;
+    }
+    Some(NativeBar { edge, thickness_px })
+}
+
+/// The visible native taskbar on `monitor`, or `None` when that display has none.
+pub fn native_bar_on_monitor(monitor: usize) -> Result<Option<NativeBar>, NativeBarPending> {
+    // A bar can be added on another display while the cached ones stay valid.
+    invalidate_discovery_cache();
+    // SAFETY: read-only query of a lease-validated window.
+    let visible = |lease: &TaskbarLease| unsafe { IsWindowVisible(lease.hwnd as HWND) } != 0;
+    let primary = try_acquire().filter(visible).ok_or(NativeBarPending)?;
+    let Some(lease) = std::iter::once(primary)
+        .chain(find_secondary_leases())
+        .find(|lease| visible(lease) && tray_monitor(lease) == monitor)
+    else {
+        return Ok(None);
+    };
+    let mut bar = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: both queries only write to the local values.
+    let measured = unsafe {
+        GetWindowRect(lease.hwnd as HWND, &raw mut bar) != 0
+            && GetMonitorInfoW(monitor as _, &raw mut info) != 0
+    };
+    if !measured {
+        return Err(NativeBarPending);
+    }
+    Ok(native_bar_from_rects(bar, info.rcMonitor))
+}
+
+/// Display a taskbar belongs to. An auto-hidden bar mostly lies on the
+/// neighbouring display, so Explorer's own record is preferred to its position.
+fn tray_monitor(lease: &TaskbarLease) -> usize {
+    let name = wide("TaskbarMonitor");
+    // SAFETY: read-only queries of a validated window with a null-terminated name.
+    unsafe {
+        let recorded = GetPropW(lease.hwnd as HWND, name.as_ptr()) as usize;
+        if recorded == 0 {
+            MonitorFromWindow(lease.hwnd as HWND, MONITOR_DEFAULTTONULL) as usize
+        } else {
+            recorded
+        }
+    }
 }
 
 /// Re-validated secondary taskbars; primary tray visibility alone is not enough

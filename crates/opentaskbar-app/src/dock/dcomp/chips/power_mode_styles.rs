@@ -9,7 +9,8 @@
 use crate::dock::dcomp::*;
 use opentaskbar_core::settings::PowerModeAppearance;
 use opentaskbar_ui::chip_spec::{
-    POWER_MODE_CHIP_GAP, POWER_MODE_CHIP_GAUGE, POWER_MODE_CHIP_PAD, PowerModeChipLevel,
+    POWER_MODE_CHIP_GAP, POWER_MODE_CHIP_GAUGE, POWER_MODE_CHIP_PAD, POWER_MODE_STEP_BARS_GAP,
+    PowerModeChipLevel,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
 use windows::Win32::Graphics::Direct2D::{
@@ -354,16 +355,26 @@ pub(super) unsafe fn paint_power_mode_style(
                 )?;
             }
 
-            // 3. Rising Step Bars (3 ascending bars + label)
+            // 3. Rising Step Bars (label, then 3 tall ascending bars)
             PowerModeAppearance::StepBars => {
+                const BAR: f32 = 5.0;
+                const STEP: f32 = 8.0;
                 let text_w = measure_w(args.label, &fmt_label_l);
-                let bars_w = 3.5 * 3.0 + 2.5 * 2.0; // 15.5
-                let inner_w = bars_w + POWER_MODE_CHIP_GAP + text_w;
-                let start_x = ((w - inner_w) * 0.5).max(9.0);
-                let base_y = cy + 7.0;
-                let heights = [6.0_f32, 10.0_f32, 14.0_f32];
-                for (i, &bh) in heights.iter().enumerate() {
-                    let bx = start_x + (i as f32) * 6.0;
+                let bars_w = STEP * 2.0 + BAR;
+                let inner_w = text_w + POWER_MODE_STEP_BARS_GAP + bars_w;
+                let text_l = ((w - inner_w) * 0.5).max(9.0);
+                let bars_l = (text_l + inner_w).min(w - 9.0) - bars_w;
+                draw_text(
+                    args.label,
+                    &fmt_label_l,
+                    rect(text_l, 0.0, bars_l - 4.0, h),
+                    label_brush,
+                );
+                let tallest = (h - 18.0).clamp(12.0, 20.0);
+                let base_y = cy + tallest * 0.5;
+                for (i, part) in [0.4_f32, 0.7, 1.0].into_iter().enumerate() {
+                    let bh = tallest * part;
+                    let bx = bars_l + i as f32 * STEP;
                     let brush = if (i as u8) < tier {
                         &tone_brush
                     } else {
@@ -371,20 +382,13 @@ pub(super) unsafe fn paint_power_mode_style(
                     };
                     dc.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: rect(bx, base_y - bh, bx + 3.5, base_y),
-                            radiusX: 1.5,
-                            radiusY: 1.5,
+                            rect: rect(bx, base_y - bh, bx + BAR, base_y),
+                            radiusX: 1.8,
+                            radiusY: 1.8,
                         },
                         brush,
                     );
                 }
-                let text_l = start_x + bars_w + POWER_MODE_CHIP_GAP;
-                draw_text(
-                    args.label,
-                    &fmt_label_l,
-                    rect(text_l, 0.0, (w - 6.0).max(text_l + 8.0), h),
-                    label_brush,
-                );
             }
 
             // 4. Segmented 3-Tier Bar (label + "tier/3" over 3-segment track)

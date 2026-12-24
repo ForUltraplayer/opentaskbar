@@ -7,6 +7,7 @@
 //! - Dedicated PIDs: `320F:50C3` (AJAZZ AK992, iface 1, 64B, `0x00`), `320F:226F` (Redragon M999,
 //!   32B, `0x02`, Mouse), `373B:1012` (ATK Z87, `0x00`/`0x06`), `373B:305F` (ATK V100, `0x06`),
 //!   `3738:00BB` (ENDORFY Celeris 1800, 64B, `0x00`).
+//! - `320F:5048` (IQUNIX receiver, iface 1, 64B, `0x00`): no sequence echo and no charging state.
 //! - Wireless receivers throttled (`10 min` after reading, `2 min` when silent) so keyboards are
 //!   not kept awake; USB cables polled normally.
 
@@ -21,6 +22,7 @@ use crate::wireless_battery::vendors::*;
 pub const EVISION_VID: u16 = 0x320F;
 pub const EVISION_SHARED_RX_PID: u16 = 0x5088;
 pub const EVISION_SHARED_CABLE_PID: u16 = 0x5055;
+pub const EVISION_IQUNIX_PID: u16 = 0x5048;
 pub const EVISION_AK992_PID: u16 = 0x50C3;
 pub const EVISION_M999_PID: u16 = 0x226F;
 pub const EVISION_ATK_VID: u16 = 0x373B;
@@ -96,7 +98,7 @@ pub fn is_evision_reserved_device(device: &HidDevice) -> bool {
         (device.vid, device.pid),
         (
             EVISION_VID,
-            EVISION_SHARED_CABLE_PID | EVISION_AK992_PID | EVISION_M999_PID
+            EVISION_SHARED_CABLE_PID | EVISION_IQUNIX_PID | EVISION_AK992_PID | EVISION_M999_PID
         ) | (EVISION_ATK_VID, EVISION_ATK_Z87_PID | EVISION_ATK_V100_PID)
             | (EVISION_ENDORFY_VID, EVISION_CELERIS_1800_PID)
     ) || (device.vid == EVISION_VID
@@ -135,7 +137,9 @@ pub fn match_evision_collection(device: &HidDevice) -> Option<EvisionSpec> {
                 kind: WirelessDeviceKind::Keyboard,
             })
         }
-        (EVISION_VID, EVISION_AK992_PID) if len_64 && path_matches_interface(&device.path, 1) => {
+        (EVISION_VID, EVISION_AK992_PID | EVISION_IQUNIX_PID)
+            if len_64 && path_matches_interface(&device.path, 1) =>
+        {
             Some(EvisionSpec {
                 flags: &[0x00],
                 report_len: 64,
@@ -197,6 +201,18 @@ pub fn parse_evision_reply(raw: &[u8], expected_seq: u16) -> Option<(u8, bool)> 
         return None;
     }
     Some((raw[8], matches!(raw[9], 1 | 2)))
+}
+
+/// Parses the IQUNIX receiver reply. It always answers with sequence zero, sets `r[7]` to one
+/// (a request echo has zero there) and carries no charging state: `r[9]` never changes.
+pub fn parse_iqunix_reply(raw: &[u8]) -> Option<(u8, bool)> {
+    if raw.len() < 10
+        || raw[..8] != [0x04, 0x00, 0x00, 0x1A, 0x00, 0x00, 0x00, 0x01]
+        || !(1..=100).contains(&raw[8])
+    {
+        return None;
+    }
+    Some((raw[8], false))
 }
 
 pub(crate) fn probe_evision(
@@ -268,13 +284,20 @@ pub(crate) fn probe_evision(
             let seq = EVISION_SEQ.fetch_add(1, Ordering::Relaxed).max(1);
             let req = build_evision_request(seq, flag, spec.report_len);
             let mut buf = vec![0u8; spec.report_len];
+            let parse = |p: &[u8]| {
+                if device.pid == EVISION_IQUNIX_PID {
+                    parse_iqunix_reply(p)
+                } else {
+                    parse_evision_reply(p, seq)
+                }
+            };
             if let Some(n) = session.transact(
                 &req,
                 &mut buf,
                 remaining_budget_ms(budget, 280).max(50),
-                |p| parse_evision_reply(p, seq).is_some(),
+                |p| parse(p).is_some(),
                 cancel,
-            ) && let Some(val) = parse_evision_reply(&buf[..n], seq)
+            ) && let Some(val) = parse(&buf[..n])
             {
                 live = Some(val);
                 break;
@@ -369,6 +392,17 @@ mod tests {
         // Negative: request echo (r[8]==0 && r[9]==0) -> reject
         let echo = [0x04, 0x01, 0x00, 0x1A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
         assert_eq!(parse_evision_reply(&echo, 1), None);
+
+        // IQUNIX receiver capture: 58%, sequence never echoed, no charging state.
+        let iq = [0x04, 0x00, 0x00, 0x1A, 0x00, 0x00, 0x00, 0x01, 0x3A, 0x01];
+        assert_eq!(parse_iqunix_reply(&iq), Some((58, false)));
+        assert_eq!(parse_iqunix_reply(&iq[..9]), None);
+        assert_eq!(parse_iqunix_reply(&echo), None);
+        for (at, value) in [(3, 0x1B), (7, 0), (8, 0), (8, 101)] {
+            let mut bad = iq;
+            bad[at] = value;
+            assert_eq!(parse_iqunix_reply(&bad), None);
+        }
 
         // 320F:5088 allowlist vs deferred unmatched vs Glorious GMMK
         assert_eq!(

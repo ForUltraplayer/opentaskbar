@@ -65,6 +65,13 @@ impl ChipPreviewRenderer for DockChipPreviewRenderer {
             )
         })
     }
+
+    fn widget_chip_width(&self, spec: &WidgetChipSpec, width: f32, height: f32) -> f32 {
+        match self.engine.get_or_init(DcompEngine::for_previews) {
+            Ok(engine) => engine.preview_chip_width(spec, width, height),
+            Err(_) => width,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -142,5 +149,309 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    use opentaskbar_core::settings::DockSettings;
+    use opentaskbar_settings::{AppearanceSample, ChipSample, appearance_samples};
+
+    /// Smallest size the dock gives a chip while its widgets overflow by default.
+    const NARROW: f32 = 0.84;
+
+    fn paint(
+        renderer: &DockChipPreviewRenderer,
+        chip: &ChipSample,
+        width: f32,
+        scale: f32,
+        dark: bool,
+    ) -> image::RgbaImage {
+        let mut pixels = renderer
+            .paint_widget_chip(
+                &chip.spec,
+                &chip.data,
+                width,
+                chip.height,
+                scale,
+                dark,
+                None,
+                1.0,
+                ChipChrome::FrostedPill,
+            )
+            .expect("paint chip");
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        pixels
+    }
+
+    /// The preview box of a picker card with `chip` on it, as Settings lays it out.
+    fn on_card(chip: &image::RgbaImage, width: f32, scale: f32, dark: bool) -> image::RgbaImage {
+        let (box_w, box_h) = (241.0 * scale, 46.0 * scale);
+        let ground = if dark {
+            [32, 32, 34, 255]
+        } else {
+            [243, 243, 245, 255]
+        };
+        let mut card =
+            image::RgbaImage::from_pixel(box_w as u32, box_h as u32, image::Rgba(ground));
+        let fit = ((box_w - 14.0 * scale) / width).min(1.0);
+        let resized;
+        let chip = if fit < 1.0 {
+            resized = image::imageops::resize(
+                chip,
+                (chip.width() as f32 * fit) as u32,
+                (chip.height() as f32 * fit) as u32,
+                image::imageops::FilterType::Triangle,
+            );
+            &resized
+        } else {
+            chip
+        };
+        let x = (i64::from(card.width()) - i64::from(chip.width())) / 2;
+        let y = (i64::from(card.height()) - i64::from(chip.height())) / 2;
+        image::imageops::overlay(&mut card, chip, x, y);
+        card
+    }
+
+    /// Outlines of what a chip shows, without its colours: a pixel counts when its
+    /// brightness steps against the next one. Rows are packed to compare them quickly.
+    struct Outline {
+        rows: Vec<u128>,
+        width: u32,
+    }
+
+    impl Outline {
+        /// Rows kept per chip, few enough that the widest one fits its columns in a word.
+        const ROWS: u32 = 16;
+
+        fn of(chip: &image::RgbaImage) -> Self {
+            let columns = chip.width() * Self::ROWS / chip.height();
+            assert!(columns < u128::BITS, "chip of {columns} columns");
+            let (w, h) = (columns, Self::ROWS);
+            let mut cells = vec![(0_i32, 0_i32); (w * h) as usize];
+            for (row, line) in chip
+                .as_raw()
+                .chunks_exact(chip.width() as usize * 4)
+                .enumerate()
+            {
+                let row = row as u32 * h / chip.height() * w;
+                for (column, pixel) in line.as_chunks::<4>().0.iter().enumerate() {
+                    let cell = &mut cells[(row + column as u32 * w / chip.width()) as usize];
+                    let light = i32::from(pixel[0]) * 3 + i32::from(pixel[1]) * 6;
+                    cell.0 += (light + i32::from(pixel[2])) / 10;
+                    cell.1 += 1;
+                }
+            }
+            let light = |x: u32, y: u32| {
+                let (sum, count) = cells[(y * w + x) as usize];
+                sum / count.max(1)
+            };
+            let rows = (1..h - 1)
+                .map(|y| {
+                    (1..w - 1)
+                        .filter(|&x| {
+                            let here = light(x, y);
+                            [
+                                light(x + 1, y),
+                                light(x - 1, y),
+                                light(x, y + 1),
+                                light(x, y - 1),
+                            ]
+                            .iter()
+                            .any(|side| (here - side).abs() > 24)
+                        })
+                        .fold(0_u128, |row, x| row | 1 << x)
+                })
+                .collect();
+            Self { rows, width: w }
+        }
+
+        /// Share of the outlines that has no counterpart in `other`, at the best of a few
+        /// horizontal positions.
+        fn distance(&self, other: &Self) -> f32 {
+            let centred = (self.width as i32 - other.width as i32) / 2;
+            [0, centred, self.width as i32 - other.width as i32]
+                .iter()
+                .flat_map(|at| at - 2..=at + 2)
+                .map(|at| {
+                    let (mut both, mut any) = (0, 0);
+                    for (left, right) in self.rows.iter().zip(&other.rows) {
+                        let right = if at >= 0 { right << at } else { right >> -at };
+                        both += (left & right).count_ones();
+                        any += (left | right).count_ones();
+                    }
+                    1.0 - both as f32 / any.max(1) as f32
+                })
+                .fold(1.0, f32::min)
+        }
+    }
+
+    /// Looks of one widget must differ in shape, not only in colour, on their cards and on a
+    /// roomy or crowded dock, and every card must show its whole design.
+    #[test]
+    fn every_look_keeps_a_design_of_its_own_at_every_size() {
+        install();
+        opentaskbar_core::i18n::set_language("en-US");
+        let renderer = DockChipPreviewRenderer::new();
+        let settings = DockSettings::default();
+        let mut nearest = Vec::new();
+        for (dark, scale) in [(true, 1.0), (false, 1.5)] {
+            let samples = appearance_samples(&settings, dark);
+            for looks in samples.chunk_by(|a, b| a.widget == b.widget) {
+                let outlines = looks
+                    .iter()
+                    .map(|look| {
+                        let name = format!("{} {}", look.widget, look.look);
+                        let (card, live) = (&look.card, &look.live);
+                        let needed =
+                            renderer.widget_chip_width(&card.spec, card.width, card.height);
+                        assert!(
+                            needed <= card.width + 0.5,
+                            "{name}: the card gives {} of {needed}",
+                            card.width
+                        );
+                        // The card scales a wider chip down as a whole, within reading size.
+                        assert!(
+                            card.width * look.card_fit <= 227.0 / 0.8,
+                            "{name}: too wide for its card"
+                        );
+                        let dock = renderer.widget_chip_width(&live.spec, live.width, live.height);
+                        [
+                            (card, card.width, look.card_fit * scale),
+                            (live, dock, scale),
+                            (live, (dock * NARROW).floor(), scale),
+                        ]
+                        .map(|(chip, width, zoom)| {
+                            Outline::of(&paint(&renderer, chip, width, zoom, dark))
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                for (size, tier) in ["card", "dock", "narrow"].iter().enumerate() {
+                    for (at, first) in outlines.iter().enumerate() {
+                        for (offset, second) in outlines[at + 1..].iter().enumerate() {
+                            let distance = first[size].distance(&second[size]);
+                            nearest.push((
+                                distance,
+                                format!(
+                                    "{} {tier} dark={dark}: {} / {}",
+                                    looks[at].widget,
+                                    looks[at].look,
+                                    looks[at + 1 + offset].look
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (distance, pair) in nearest.iter().take(12) {
+            eprintln!("{distance:.2} {pair}");
+        }
+        let (distance, pair) = &nearest[0];
+        assert!(*distance >= 0.15, "{pair} look alike: {distance:.2}");
+    }
+
+    /// A crowded dock paints a fixed design smaller as a whole: names, times and counts
+    /// used to lose their ends there.
+    #[test]
+    fn a_crowded_dock_scales_fixed_designs_instead_of_cutting_them() {
+        install();
+        opentaskbar_core::i18n::set_language("en-US");
+        let renderer = DockChipPreviewRenderer::new();
+        // Original looks of the others keep the shorter readouts they always had.
+        let every_look = ["powermode", "aiusage_opencode", "screentime"];
+        let restyled = [
+            "netspeed",
+            "stats",
+            "storage",
+            "weather",
+            "bluetoothbattery",
+        ];
+        let mut checked = 0;
+        for look in appearance_samples(&DockSettings::default(), true) {
+            let original = look.look.ends_with("Original") || look.look.ends_with("Classic");
+            let widget = look.widget.as_str();
+            if !every_look.contains(&widget) && (original || !restyled.contains(&widget)) {
+                continue;
+            }
+            let live = &look.live;
+            let dock = renderer.widget_chip_width(&live.spec, live.width, live.height);
+            let crowded = paint(&renderer, live, dock * NARROW, 2.0, true);
+            let taller = ChipSample {
+                spec: live.spec.clone(),
+                data: ChipPaintData::Live,
+                width: dock,
+                height: live.height / NARROW,
+            };
+            let scaled = paint(&renderer, &taller, dock, 2.0 * NARROW, true);
+            let distance = Outline::of(&crowded).distance(&Outline::of(&scaled));
+            eprintln!("{distance:.2} {widget} {}", look.look);
+            assert!(distance < 0.2, "{widget} {}: {distance:.2}", look.look);
+            checked += 1;
+        }
+        assert!(checked > 30, "only {checked} looks checked");
+    }
+
+    /// Writes every look of every picker as PNGs for a visual review.
+    #[test]
+    fn dump_appearance_gallery() {
+        use std::fmt::Write as _;
+        let Some(dir) = std::env::var_os("OPENTASKBAR_DUMP_APPEARANCES") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create directory");
+        let language = std::env::var("OPENTASKBAR_DUMP_LANGUAGE").unwrap_or("tr-TR".into());
+        opentaskbar_core::i18n::set_language(&language);
+        let dark = std::env::var_os("OPENTASKBAR_DUMP_LIGHT").is_none();
+        let scale = std::env::var("OPENTASKBAR_DUMP_SCALE")
+            .ok()
+            .and_then(|scale| scale.parse().ok())
+            .unwrap_or(1.0_f32);
+        let settings = DockSettings::default();
+        let renderer = DockChipPreviewRenderer::new();
+        let estimated = appearance_samples(&settings, dark);
+        install();
+        let measured = appearance_samples(&settings, dark);
+        let mut manifest = String::new();
+        for (index, (before, after)) in estimated.iter().zip(&measured).enumerate() {
+            let save = |kind: &str, image: &image::RgbaImage| {
+                image
+                    .save(dir.join(format!("{index:03}-{kind}.png")))
+                    .expect("save image");
+            };
+            let card = |sample: &AppearanceSample| {
+                let (chip, zoom) = (&sample.card, sample.card_fit * scale);
+                let pixels = paint(&renderer, chip, chip.width, zoom, dark);
+                on_card(&pixels, chip.width * zoom, scale, dark)
+            };
+            save("before", &card(before));
+            save("after", &card(after));
+            let live = |sample: &AppearanceSample| {
+                paint(&renderer, &sample.live, sample.live.width, scale, dark)
+            };
+            save("live-before", &live(before));
+            save("live", &live(after));
+            let dock =
+                renderer.widget_chip_width(&after.live.spec, after.live.width, after.live.height);
+            save("dock", &paint(&renderer, &after.live, dock, scale, dark));
+            let narrow = (dock * NARROW).floor();
+            save(
+                "narrow",
+                &paint(&renderer, &after.live, narrow, scale, dark),
+            );
+            let _ = writeln!(
+                manifest,
+                "{index:03}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{dock}",
+                after.widget,
+                after.look,
+                opentaskbar_core::i18n::t(after.look),
+                before.card.width,
+                after.card.width,
+                before.live.width,
+                after.live.width,
+            );
+        }
+        std::fs::write(dir.join("manifest.tsv"), manifest).expect("write manifest");
     }
 }

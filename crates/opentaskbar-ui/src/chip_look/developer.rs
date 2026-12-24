@@ -54,8 +54,14 @@ impl Pen<'_> {
                 growth,
                 growing,
                 period,
+                trend,
+                goal,
                 ..
-            } => self.draw_stars((stars, growth, period), *growing, look, detail),
+            } => {
+                let texts = (stars.as_str(), growth.as_str(), period.as_str());
+                let goal = (goal.0.as_str(), ratio(goal.1));
+                self.draw_stars(texts, *growing, trend, goal, look, detail);
+            }
             ChipLookData::Repo { .. } => self.draw_repo(data, look, detail),
             ChipLookData::Service { .. } => self.draw_service(data, look, detail),
             ChipLookData::Traffic { .. } => self.draw_traffic(data, look, detail),
@@ -144,7 +150,7 @@ impl Pen<'_> {
             pulls,
             issues,
             total,
-            open,
+            share,
             ..
         } = data
         else {
@@ -156,14 +162,23 @@ impl Pen<'_> {
         let total = total.as_ref().filter(|_| look == Look::Count);
         match detail {
             Detail::Tiny => return self.tiny(total.unwrap_or(&pulls)),
-            Detail::Lean => {
-                if let Some(total) = total {
-                    self.icon(IslandDevIcon::GitHub, MarkInk::Secondary);
-                    return self.time(total, 12.0);
+            Detail::Lean => match look {
+                Look::Badge => return self.icon_badge(IslandDevIcon::PullRequest, &pulls, GOOD),
+                Look::Stacked => {
+                    return self.both_counts(&pulls, &issues, (11.0, 0.0), MarkInk::Primary);
                 }
-                self.icon(IslandDevIcon::PullRequest, GOOD);
-                return self.time(&pulls, 12.0);
-            }
+                Look::Stripe => {
+                    return self.split_counts(&pulls, &issues, share.map(ratio), 10.0);
+                }
+                _ => {
+                    if let Some(total) = total {
+                        self.icon(IslandDevIcon::GitHub, MarkInk::Secondary);
+                        return self.time(total, 12.0);
+                    }
+                    self.icon(IslandDevIcon::PullRequest, GOOD);
+                    return self.time(&pulls, 12.0);
+                }
+            },
             Detail::Full => {}
         }
         match look {
@@ -198,15 +213,65 @@ impl Pen<'_> {
                 );
                 self.x = right;
             }
-            Look::Stripe => {
-                self.stripe(*open, GOOD);
-                self.both_counts(&pulls, &issues, (13.0, 0.0), MarkInk::Primary);
-            }
+            Look::Stripe => self.split_counts(&pulls, &issues, share.map(ratio), 24.0),
             _ => {
                 self.icon(IslandDevIcon::PullRequest, GOOD);
                 self.time(&pulls, 14.0);
             }
         }
+    }
+
+    /// Both counts at the ends of a bar that is split in their proportion.
+    fn split_counts(&mut self, pulls: &str, issues: &str, share: Option<f32>, gap: f32) {
+        const SIZE: f32 = 12.0;
+        const JOINT: f32 = 2.0;
+        let left = self.x;
+        let ink = MarkInk::Primary;
+        self.icon_count(IslandDevIcon::PullRequest, pulls, (SIZE, -4.5), GOOD, ink);
+        self.x += gap;
+        self.icon_count(IslandDevIcon::Issue, issues, (SIZE, -4.5), ACCENT, ink);
+        let right = self.x;
+        let Some(share) = share else {
+            return self.bar(left, right, 9.0, 4.0, None, MUTED);
+        };
+        let middle = left + (right - left) * share;
+        if share <= 0.0 || share >= 1.0 {
+            let ink = if share > 0.0 { GOOD } else { ACCENT };
+            return self.bar(left, right, 9.0, 4.0, Some(1.0), ink);
+        }
+        // Neither side of a split gets thinner than its own round end.
+        let middle = middle.clamp(left + 4.0 + JOINT, right - 4.0 - JOINT);
+        self.bar(left, middle - JOINT * 0.5, 9.0, 4.0, Some(1.0), GOOD);
+        self.bar(middle + JOINT * 0.5, right, 9.0, 4.0, Some(1.0), ACCENT);
+    }
+
+    /// The last week as a chain with a link for every active day, today last.
+    fn chain(&mut self, days: &[u8]) {
+        const LINK: f32 = 6.0;
+        for day in days {
+            if *day > 0 {
+                self.marks.push(ChipMark::Dot {
+                    cx: self.x + LINK * 0.5,
+                    radius: LINK * 0.5,
+                    ink: GOOD,
+                });
+            } else {
+                self.bar(self.x, self.x + LINK, 0.0, 2.0, None, MUTED);
+            }
+            self.x += LINK + 2.0;
+        }
+        self.x -= 2.0;
+    }
+
+    fn day_columns(&mut self, days: &[u8; DAY_COLUMNS], width: f32) {
+        self.marks.push(ChipMark::Days {
+            left: self.x,
+            right: self.x + width,
+            height: self.graphic * 0.6,
+            levels: *days,
+            ink: GOOD,
+        });
+        self.x += width;
     }
 
     fn draw_contributions(
@@ -220,28 +285,44 @@ impl Pen<'_> {
     ) {
         let ink = if active { GOOD } else { MUTED };
         let value = if look == Look::Streak { streak } else { count };
+        let busy = days.iter().filter(|day| **day > 0).count();
         if look == Look::Capsule {
-            self.body(active.then_some(1.0), GOOD);
+            let share = busy as f32 / DAY_COLUMNS as f32;
+            self.body((busy > 0).then_some(share), GOOD);
         }
         if detail == Detail::Tiny {
             return self.tiny(value);
         }
-        self.icon(icon, ink);
         if detail == Detail::Lean {
-            return self.time(value, 12.0);
+            match look {
+                Look::Days => {
+                    self.time(value, 12.0);
+                    self.x += 7.0;
+                    return self.day_columns(days, 34.0);
+                }
+                Look::Stacked => return self.detailed(count, streak, 12.0),
+                Look::Streak => {
+                    self.time(value, 12.0);
+                    self.x += 7.0;
+                    return self.chain(&days[DAY_COLUMNS - 3..]);
+                }
+                _ => {
+                    self.icon(icon, ink);
+                    return self.time(value, 12.0);
+                }
+            }
         }
+        self.icon(icon, ink);
         match look {
-            Look::Streak | Look::Days => {
+            Look::Streak => {
                 self.time(value, 13.0);
                 self.x += 9.0;
-                self.marks.push(ChipMark::Days {
-                    left: self.x,
-                    right: self.x + 46.0,
-                    height: self.graphic * 0.6,
-                    levels: *days,
-                    ink: GOOD,
-                });
-                self.x += 46.0;
+                self.chain(&days[DAY_COLUMNS - 7..]);
+            }
+            Look::Days => {
+                self.time(value, 13.0);
+                self.x += 9.0;
+                self.day_columns(days, 46.0);
             }
             Look::Stacked => {
                 self.detailed(&format!("{count} · {label}"), streak, 12.0);
@@ -249,7 +330,8 @@ impl Pen<'_> {
             Look::Capsule => {
                 self.time(count, 13.0);
                 self.x += 7.0;
-                self.caption(label);
+                // Spells the fill out, so it does not depend on its colour.
+                self.caption(&format!("{busy}/{DAY_COLUMNS}"));
             }
             _ => self.time(count, 14.0),
         }
@@ -259,37 +341,52 @@ impl Pen<'_> {
         &mut self,
         (stars, growth, period): (&str, &str, &str),
         growing: bool,
+        trend: &[u16],
+        (goal, reached): (&str, f32),
         look: Look,
         detail: Detail,
     ) {
         let ink = if growing { GOOD } else { MUTED };
         if look == Look::Capsule {
-            self.body(growing.then_some(1.0), WARN);
+            self.body(Some(reached), WARN);
         }
         if detail == Detail::Tiny {
             return self.tiny(stars);
         }
-        if look == Look::Stripe {
-            self.stripe(growing, WARN);
+        let full = detail == Detail::Full;
+        if look == Look::Stacked && !full {
+            return self.detailed(stars, growth, 12.0);
         }
         self.icon(IslandDevIcon::Star, WARN);
-        if detail == Detail::Lean {
-            return self.time(stars, 12.0);
-        }
+        let size = if full { 13.0 } else { 12.0 };
         match look {
-            Look::Badge => {
-                self.time(stars, 13.0);
+            Look::Badge if full => {
+                // What is new comes first, the total is the footnote.
+                let width = self.time_width(growth, 14.0);
+                self.run(growth, 14.0, true, width, ink);
                 self.x += 8.0;
-                self.badge(growth, ink);
+                self.badge(stars, WARN);
             }
+            Look::Badge => self.badge(stars, WARN),
             Look::Stacked => self.detailed(stars, &format!("{growth} · {period}"), 12.5),
-            Look::Minimal => self.time(stars, 14.0),
-            _ => {
-                self.time(stars, 13.0);
-                self.x += 7.0;
-                let width = self.time_width(growth, 11.0);
-                self.run(growth, 11.0, true, width, ink);
+            Look::Stripe => {
+                self.time(stars, size);
+                self.x += 8.0;
+                if trend.len() > 1 {
+                    self.trend(trend, if full { 46.0 } else { 28.0 }, ink);
+                } else {
+                    let width = self.time_width(growth, 11.0);
+                    self.run(growth, 11.0, true, width, ink);
+                }
             }
+            Look::Capsule => {
+                self.time(stars, size);
+                if full {
+                    self.x += 6.0;
+                    self.caption(&format!("/ {goal}"));
+                }
+            }
+            _ => self.time(stars, if full { 14.0 } else { size }),
         }
     }
 
@@ -317,19 +414,62 @@ impl Pen<'_> {
         } else {
             self.icon(IslandDevIcon::GitBranch, ink);
         }
+        let joined = |parts: [Option<&str>; 2]| {
+            let parts: Vec<_> = parts.into_iter().flatten().collect();
+            parts.join(" · ")
+        };
+        let status = joined([sync.as_deref(), changes.as_deref()]);
         if detail == Detail::Lean {
             // A long branch gives way before the mark of its state does.
             let room = self.available.map_or(NAME_MAX, |chip| {
                 (chip - self.x - self.trailing - 1.0).max(BRANCH_MIN)
             });
-            let width = self.text_width(heading, 12.0, true).min(NAME_MAX).min(room);
-            return self.value_only(heading, 12.0, width);
+            let caption = match look {
+                Look::Badge => sync.as_deref().or(changes.as_deref()),
+                Look::Commit => commit.as_deref(),
+                Look::Stacked => Some(name.as_str()),
+                Look::Stripe => changes.as_deref(),
+                _ => None,
+            };
+            let size = if caption.is_some() { 11.0 } else { 12.0 };
+            let width = self.text_width(heading, size, true).min(NAME_MAX).min(room);
+            let Some(caption) = caption else {
+                return self.value_only(heading, size, width);
+            };
+            // Both lines share the room; the first one names the branch in every look.
+            let caption_width = self.text_width(caption, 9.0, false).min(room);
+            let (left, right) = (self.x, self.x + width.max(caption_width));
+            let lead = MarkAlign::Leading;
+            self.text(
+                heading,
+                size,
+                true,
+                lead,
+                left,
+                right,
+                -5.5,
+                MarkInk::Primary,
+            );
+            self.text(
+                caption,
+                9.0,
+                false,
+                lead,
+                left,
+                right,
+                7.5,
+                MarkInk::Secondary,
+            );
+            self.x = right;
+            return;
         }
-        let status = [sync.as_deref(), changes.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
+        if look == Look::Stripe
+            && let Some(changes) = changes
+        {
+            // The state of the working tree leads, its place follows.
+            let place = joined([Some(heading), sync.as_deref()]);
+            return self.detailed(changes, &place, 12.5);
+        }
         if look == Look::Stacked && !status.is_empty() {
             return self.repo_lines(name, branch.as_deref(), &status);
         }
@@ -436,7 +576,7 @@ pub(super) mod tests {
             pulls: pulls.map(Into::into),
             issues: issues.map(Into::into),
             total: total.map(Into::into),
-            open: total != Some("0"),
+            share: total.filter(|total| *total != "0").map(|_| 360),
             stale: issues.is_none(),
         }
     }
@@ -459,6 +599,12 @@ pub(super) mod tests {
             growth: growth.into(),
             growing: growth != "0",
             period: "Last 30 days".into(),
+            trend: if growth == "0" {
+                Vec::new()
+            } else {
+                vec![0, 300, 1000]
+            },
+            goal: ("20K".into(), 920),
             stale,
         }
     }
@@ -584,23 +730,88 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn quiet_days_leave_the_capsule_and_the_stripe_empty() {
+    fn quiet_days_and_empty_lists_light_nothing() {
         let lit = |data: &ChipLookData, look| {
-            layout(data, look, None, &measure).marks.iter().any(|mark| {
-                matches!(
-                    mark,
-                    ChipMark::Body { ratio: Some(_), .. } | ChipMark::Column { ratio: Some(_), .. }
-                )
-            })
+            layout(data, look, None, &measure)
+                .marks
+                .iter()
+                .filter(|mark| {
+                    matches!(
+                        mark,
+                        ChipMark::Body { ratio: Some(_), .. }
+                            | ChipMark::Bar { ratio: Some(_), .. }
+                            | ChipMark::Dot { .. }
+                    )
+                })
+                .count()
         };
         let quiet = contributions("0", [0; DAY_COLUMNS]);
         let busy = contributions("6", [4; DAY_COLUMNS]);
-        assert!(!lit(&quiet, Look::Capsule) && lit(&busy, Look::Capsule));
-        for look in [Look::Capsule, Look::Stripe] {
-            assert!(!lit(&stars("0", false), look) && lit(&stars("+9", false), look));
-        }
+        assert_eq!(
+            (lit(&quiet, Look::Capsule), lit(&busy, Look::Capsule)),
+            (0, 1)
+        );
+        // One link for every active day of the last week.
+        let mixed = contributions("6", [4, 4, 4, 0, 1, 0, 2, 3, 0, 1]);
+        assert_eq!(
+            [&quiet, &mixed, &busy].map(|days| lit(days, Look::Streak)),
+            [0, 4, 7]
+        );
         let nothing_open = pulls(Some("0"), Some("0"), Some("0"));
-        let open = pulls(Some("0"), Some("2"), Some("2"));
-        assert!(!lit(&nothing_open, Look::Stripe) && lit(&open, Look::Stripe));
+        let unknown = pulls(Some("4"), None, None);
+        let open = pulls(Some("4"), Some("7"), Some("11"));
+        assert_eq!(
+            [&nothing_open, &unknown, &open].map(|data| lit(data, Look::Stripe)),
+            [0, 0, 2]
+        );
+    }
+
+    #[test]
+    fn the_level_of_days_and_stars_is_spelled_beside_its_fill() {
+        let body = |data: &ChipLookData| {
+            let chip = layout(data, Look::Capsule, None, &measure);
+            let level = chip.marks.iter().find_map(|mark| match mark {
+                ChipMark::Body { ratio, .. } => *ratio,
+                _ => None,
+            });
+            let texts = texts(&chip).join(" ");
+            (level, texts)
+        };
+        let (level, shown) = body(&contributions("6", [1, 0, 2, 0, 3, 4, 1, 0, 2, 4]));
+        assert_eq!(level, Some(0.7));
+        assert!(shown.contains("7/10"), "{shown}");
+        let (level, shown) = body(&stars("0", false));
+        assert_eq!(level, Some(0.92));
+        assert!(shown.contains("/ 20K"), "{shown}");
+    }
+
+    #[test]
+    fn a_month_without_a_series_shows_its_growth_instead_of_a_line() {
+        let line = |data: &ChipLookData| {
+            layout(data, Look::Stripe, None, &measure)
+                .marks
+                .iter()
+                .any(|mark| matches!(mark, ChipMark::Trend { .. }))
+        };
+        assert!(line(&stars("+9", false)) && !line(&stars("0", false)));
+        let chip = layout(&stars("0", false), Look::Stripe, None, &measure);
+        assert!(texts(&chip).contains(&"0"));
+    }
+
+    #[test]
+    fn repository_state_leads_only_while_it_is_shown() {
+        let lead = |data: &ChipLookData| {
+            let chip = layout(data, Look::Stripe, None, &measure);
+            texts(&chip)[0].to_owned()
+        };
+        assert_eq!(
+            lead(&repo("opentaskbar", Some("main"), Some("↑2"))),
+            "3 changed"
+        );
+        let mut hidden = repo("opentaskbar", Some("main"), Some("↑2"));
+        if let ChipLookData::Repo { changes, clean, .. } = &mut hidden {
+            (*changes, *clean) = (None, None);
+        }
+        assert_eq!(lead(&hidden), "main");
     }
 }

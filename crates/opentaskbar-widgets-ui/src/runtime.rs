@@ -610,12 +610,30 @@ impl WidgetRuntime {
         }
         // Shared focus/break session: crossing a phase boundary plays the Asterisk chime.
         if settings.is_widget_enabled("focus") || self.focus.snapshot().running {
+            let totals = |runtime: &Self| {
+                runtime
+                    .focus
+                    .with(|s| (s.sessions_completed, s.focus_minutes_total))
+                    .unwrap_or_default()
+            };
+            let before = totals(self);
             let event = self.focus.advance(whole_secs, now);
+            let after = totals(self);
             match event {
                 FocusEvent::PhaseEnded(FocusPhase::Focus) | FocusEvent::CycleCompleted => {
                     play_break_chime()
                 }
                 _ => {}
+            }
+            // Only time that ran out here counts; a skipped phase ends elsewhere.
+            let sessions = after.0.saturating_sub(before.0);
+            if sessions > 0 {
+                crate::insights::focus::record_finished_sessions(
+                    self,
+                    settings,
+                    sessions,
+                    after.1.saturating_sub(before.1),
+                );
             }
             self.sync_focus_mirrors();
         }
@@ -1333,10 +1351,14 @@ impl WidgetRuntime {
         let show_ram = settings.stats_meters & 2 != 0;
         let show_gpu = settings.stats_meters & 16 != 0;
         let show_gpu_temp = settings.stats_meters & 32 != 0;
+        let sample_gpu = show_gpu
+            || show_gpu_temp
+            || settings
+                .insight_enabled(opentaskbar_core::settings::WidgetInsight::StatsTemperature);
         (self.cpu_pct, self.ram_pct) = self.stats.sample();
         telemetry::update_system_uptime_string(&mut self.stats_uptime);
         self.sample_top_processes_async(now);
-        if (show_gpu || show_gpu_temp)
+        if sample_gpu
             && let Some((pct, temp)) =
                 telemetry::sample_gpu_temp_and_engine(&mut self.gpu_engine_name)
         {
@@ -1345,7 +1367,7 @@ impl WidgetRuntime {
             self.stats.push_gpu_history(pct as f32 / 100.0);
             self.gpu_samples = self.gpu_samples.saturating_add(1);
             self.gpu_misses = 0;
-        } else if show_gpu || show_gpu_temp {
+        } else if sample_gpu {
             self.gpu_misses = self.gpu_misses.saturating_add(1);
             if self.gpu_misses >= 5 {
                 self.gpu_samples = 0;
@@ -1394,6 +1416,7 @@ impl WidgetRuntime {
         };
         self.tick(settings);
         self.flyout_samples_widget = None;
+        self.poll_open_insights(open_id, settings);
         let runtime = &*self;
         refresh_all(&|id| runtime.chip_spec(id, settings, is_dark));
     }
@@ -1770,6 +1793,15 @@ impl WidgetRuntime {
             self.net_monitor.sync(
                 now,
                 setting_bool(settings, NET_SPEED_PER_APP_SETTING, false),
+            );
+        }
+        if due.contains(PollSource::Sensors) {
+            self.poll_insights(
+                settings,
+                crate::insights::PollContext {
+                    now,
+                    remote_allowed: allow_decorative_fetch(),
+                },
             );
         }
         if due.contains(PollSource::Weather) && settings.is_widget_enabled("weather") {

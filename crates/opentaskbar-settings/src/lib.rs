@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use opentaskbar_design::brush::{BrushSpec, GradientSpec, Hsv, MAX_GRADIENT_STOPS};
 use opentaskbar_design::fonts;
 use opentaskbar_design::spatial_glass::{
-    SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+    FrostedSurface, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
 };
 use opentaskbar_design::theme::{
     SurfaceKind, ThemeManager, apply_token_overrides, sync_from_settings, theme_surface_tint,
@@ -102,6 +102,17 @@ pub trait ChipPreviewRenderer {
         border_thickness: f32,
         chrome: opentaskbar_ui::chip_spec::ChipChrome,
     ) -> windows::core::Result<image::RgbaImage>;
+
+    /// Width in DIPs at which the dock paints `spec` whole, measured with the fonts it
+    /// paints with. `width` is an estimate, returned for a chip of a fixed width.
+    fn widget_chip_width(
+        &self,
+        _spec: &opentaskbar_ui::chip_spec::WidgetChipSpec,
+        width: f32,
+        _height: f32,
+    ) -> f32 {
+        width
+    }
 }
 
 thread_local! {
@@ -205,10 +216,22 @@ pub(crate) fn resolve_detected_location(
     ))
 }
 
+/// Brings the Windows taskbar back on request. A running dock would hide it again at
+/// once, so it is asked to close first, which restores the taskbar on its way out.
+pub fn restore_windows_taskbar() {
+    use opentaskbar_core::external_command::ExternalCommand;
+    use opentaskbar_platform::command_bridge::send_command_to_running_dock;
+
+    if !send_command_to_running_dock(&ExternalCommand::Quit) {
+        opentaskbar_shell::taskbar::restore_from_journal();
+    }
+}
+
 mod a11y;
 mod backup;
 pub mod components;
 pub(crate) mod group_editor;
+mod icon_previews;
 mod model;
 mod pages;
 mod plainui_theme;
@@ -239,6 +262,38 @@ fn settings_window_options(
         size(px(WIN_W), px(WIN_H)),
         loc::t(loc::Key::SettingsTitle).to_owned(),
         transparent,
+    )
+}
+
+/// Glass of the Settings window.
+///
+/// The original look keeps the shared glass. A clear dock gives the window one frosted
+/// body for every page: the controls stay sharp because only the desktop behind the
+/// window is blurred. An active theme pack keeps its own tinted glass, and high contrast
+/// turns the frosted glass off.
+pub(crate) fn settings_glass_config(settings: &DockSettings, is_dark: bool) -> SpatialGlassConfig {
+    let mut config = SpatialGlassConfig::from_settings(
+        settings,
+        settings.settings_background,
+        settings.settings_opacity,
+        is_dark,
+        false,
+    );
+    let clear = settings.uses_clear_glass();
+    if clear && opentaskbar_platform::win32_helpers::forced_colors_enabled() {
+        config.enabled = false;
+        return config;
+    }
+    if !clear || opentaskbar_design::theme::has_active_theme_customization() {
+        // The theme tints the glass, but its edge stays neutral: an accent rim
+        // draws a coloured line around the whole window.
+        let (tint_rgb, _) = theme_surface_tint("SettingsBackground", "AccentBrush");
+        return config.with_theme_tint(tint_rgb, None);
+    }
+    config.with_frosted_body(
+        FrostedSurface::Window,
+        settings.settings_opacity,
+        opentaskbar_design::windows_palette::live_backdrop_available(),
     )
 }
 
@@ -329,14 +384,7 @@ pub fn run_settings_window(
             opentaskbar_design::windows_palette::system_is_dark()
         }
     };
-    let initial_glass = SpatialGlassConfig::from_settings(
-        &loaded,
-        loaded.settings_background,
-        loaded.settings_opacity,
-        initial_is_dark,
-        false,
-    )
-    .enabled;
+    let initial_glass = settings_glass_config(&loaded, initial_is_dark).enabled;
     let initial_transparent = needs_transparent_surface(
         initial_glass,
         loaded.settings_background,

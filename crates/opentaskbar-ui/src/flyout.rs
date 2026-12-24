@@ -67,7 +67,7 @@ use super::menu::BorderStyle;
 use crate::text_input::{MAX_TEXT_CHARS, normalize_numeric, push_char};
 use crate::win32;
 use opentaskbar_design::spatial_glass::{
-    DCompForeground, SpatialGlassHost, configure_host_backdrop_window,
+    DCompForeground, FrostedBody, SpatialGlassHost, configure_host_backdrop_window,
 };
 use opentaskbar_design::{self, Rgb};
 use opentaskbar_widgets::telemetry;

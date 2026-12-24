@@ -12,8 +12,8 @@
 
 use opentaskbar_core::settings::WeatherAppearance;
 use opentaskbar_ui::weather_style::{
-    WeatherChipStyleData, classic_lines, compact_sub_label, metrics_sub_label, pill_parts,
-    secondary_text,
+    CLASSIC_GAP, WeatherChipStyleData, classic_lines, compact_sub_label, metrics_sub_label,
+    pill_parts, secondary_text,
 };
 use opentaskbar_widgets::telemetry::WeatherKind;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
@@ -182,57 +182,54 @@ pub(crate) unsafe fn paint_weather_styled_chip(
     let border_alpha = if is_dark { 0.36 } else { 0.32 };
 
     match style.appearance.resolved() {
+        // The condition in words first; the temperature leads the line below it.
         WeatherAppearance::Classic => {
-            let temp_fmt = if mini { fmt_11_b_l } else { fmt_15_b_l };
-            let temp_w = measure_text_w(temp, temp_fmt).max(if mini { 24.0 } else { 30.0 });
-            let (l1, l2) = classic_lines(place, condition, style);
-            let has_stack = !l1.is_empty() || !l2.is_empty();
-            let icon_l = if has_stack {
-                pad_x
-            } else {
-                ((width_dips - icon_sz - gap - temp_w) * 0.5).max(pad_x)
-            };
+            let (headline, detail) = classic_lines(place, condition, style);
+            let icon_sz = icon_sz + 4.0;
+            let text_l = pad_x + icon_sz + gap;
+            let text_r = (width_dips - pad_x).max(text_l + 18.0);
             draw_glyph(
                 glyph,
                 rect(
-                    icon_l,
+                    pad_x,
                     cy - icon_sz * 0.5,
-                    icon_l + icon_sz,
+                    pad_x + icon_sz,
                     cy + icon_sz * 0.5,
                 ),
                 icon_sz,
                 accent,
                 0.98,
             )?;
-            let temp_l = icon_l + icon_sz + gap;
-            let temp_r = if has_stack {
-                (temp_l + temp_w + 2.0).min(width_dips - pad_x)
+            if headline.is_empty() {
+                draw_text(
+                    temp,
+                    if mini { fmt_11_b_l } else { fmt_15_b_l },
+                    rect(text_l, 0.0, text_r, height_dips),
+                    p_brush,
+                );
             } else {
-                width_dips - pad_x
-            };
-            draw_text(
-                temp,
-                temp_fmt,
-                rect(temp_l, 0.0, temp_r, height_dips),
-                p_brush,
-            );
-            if has_stack {
-                let sx = temp_r + gap * 0.75;
-                let sr = (width_dips - pad_x).max(sx + 10.0);
-                if l2.is_empty() {
-                    let line_fmt = if mini { fmt_9_l } else { fmt_11_b_l };
-                    draw_text(&l1, line_fmt, rect(sx, 0.0, sr, height_dips), p_brush);
+                let (headline_fmt, temp_fmt, detail_fmt) = if mini {
+                    (fmt_11_b_l, fmt_10_b_l, fmt_9_l)
                 } else {
+                    (fmt_13_b_l, fmt_11_b_l, fmt_10_l)
+                };
+                let below = rect(text_l, cy, text_r, (cy + 13.5).min(height_dips - 1.0));
+                draw_text(
+                    &headline,
+                    headline_fmt,
+                    rect(text_l, (cy - 15.0).max(1.0), text_r, cy + 1.0),
+                    p_brush,
+                );
+                draw_text(temp, temp_fmt, below, p_brush);
+                let detail_l = text_l + measure_text_w(temp, temp_fmt) + CLASSIC_GAP;
+                if !detail.is_empty() && detail_l + 12.0 < text_r {
                     draw_text(
-                        &l1,
-                        fmt_11_b_l,
-                        rect(sx, (cy - 13.0).max(2.0), sr, cy + 1.0),
-                        p_brush,
-                    );
-                    draw_text(
-                        &l2,
-                        fmt_10_l,
-                        rect(sx, cy - 0.5, sr, (cy + 13.0).min(height_dips - 2.0)),
+                        &detail,
+                        detail_fmt,
+                        D2D_RECT_F {
+                            left: detail_l,
+                            ..below
+                        },
                         s_brush,
                     );
                 }

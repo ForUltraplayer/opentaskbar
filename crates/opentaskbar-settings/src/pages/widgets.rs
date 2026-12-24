@@ -89,6 +89,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
             s.set_widget_density_per_widget(defaults.widget_density_per_widget());
         }
         s.extra.remove("ShrinkPriority");
+        s.personalization.groups.clear();
         return;
     };
     s.dynamic_island_placements
@@ -100,6 +101,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
     );
     // Covers every location of the widget; a no-op for widgets without chip looks.
     s.set_chip_look(id.as_str(), settings::ChipLook::Original);
+    s.clear_widget_personal(id.as_str());
     let keys: &[&str] = match id.as_str() {
         "clock" => {
             s.clock_24_hour = defaults.clock_24_hour;
@@ -427,6 +429,7 @@ impl SettingsView {
             shrink_priority,
             SettingRowLayout::Inline,
         ));
+        density_rows.extend(self.render_widget_profile_rows(t, cx));
         density_rows
     }
 
@@ -667,6 +670,7 @@ impl SettingsView {
                     .into_any_element(),
                 );
                 rows.extend(self.render_widget_inline_settings(id, t, window, cx));
+                rows.extend(self.render_widget_personal_rows(id, t, window, cx));
             }
         }
         heading = heading.child(

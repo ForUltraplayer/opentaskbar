@@ -853,6 +853,7 @@ impl DockSettings {
         canonicalize_density_map(&mut self.widget_density_overrides);
         canonicalize_placements(&mut self.dynamic_island_placements);
         canonicalize_island_orders(&mut self.dynamic_island_widget_orders);
+        self.personalization.normalize();
         for profile in &mut self.profiles {
             repair_widget_lists(&mut profile.enabled_widgets, &mut profile.installed_widgets);
             normalize_widget_ids(&mut profile.widget_order);
@@ -1149,6 +1150,7 @@ impl DockSettings {
         // App groups: trim/drop blank or duplicate members, drop memberless
         // groups and fill in a missing id (existing ids are layout tokens).
         self.normalize_app_groups();
+        normalize_app_icon_styles(&mut self.app_icon_styles);
     }
 }
 
@@ -1777,6 +1779,7 @@ pub fn update_settings(
     // the writer; the caller gets back exactly what was persisted.
     next.canonicalize_widget_keys();
     next.normalize_app_groups();
+    normalize_app_icon_styles(&mut next.app_icon_styles);
     write_canonical_settings_to_locked(path, &next)?;
     Ok(Some(next))
 }
@@ -1788,6 +1791,7 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     let mut canonical = settings.clone();
     canonical.canonicalize_widget_keys();
     canonical.normalize_app_groups();
+    normalize_app_icon_styles(&mut canonical.app_icon_styles);
     write_canonical_settings_to_locked(path, &canonical)
 }
 
@@ -1980,10 +1984,11 @@ pub fn merge_edited_settings(
     }
 
     /// Stable per-element identity for object arrays: non-empty `Id` when
-    /// present (`AppGroups`), otherwise non-empty `Name` (`Profiles`).
+    /// present (`AppGroups`), otherwise non-empty `Name` (`Profiles`),
+    /// otherwise non-empty `App` (`AppIconStyles`).
     fn object_identity(value: &Value) -> Option<String> {
         let object = value.as_object()?;
-        for key in ["Id", "Name"] {
+        for key in ["Id", "Name", "App"] {
             if let Some(text) = object.get(key).and_then(Value::as_str)
                 && !text.is_empty()
             {

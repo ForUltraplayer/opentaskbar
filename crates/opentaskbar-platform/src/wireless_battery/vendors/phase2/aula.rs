@@ -7,7 +7,7 @@
 //! 2. AULA HFD (`0C45:FEFC` rx on `FF80:0001`, `0C45:80A1` MINI60HE MAX cable on `FF68:0061`)
 //! 3. AULA HERO (`372E:103E` cable 64B `09 87 ... 6E`, `372E:106C` 8K rx 20B 5-frame ACK protocol)
 //! 4. AULA Mice: V9 Max+/X9 (`320F:22A0/22B7/22BA`), SC580 (`088D:062E`/`089D:062F`),
-//!    SC580SE (`248D:5B5E`/`5B5F`), Kunlun X5 (`38A6:28F9`).
+//!    EWEADN S9 (`089D:062F` on `FF01:0010`), SC580SE (`248D:5B5E`/`5B5F`), Kunlun X5 (`38A6:28F9`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -49,6 +49,7 @@ pub enum AulaProtocol {
     Hero8kReceiver106c,
     MouseV9Max { require_start_ack: bool },
     MouseSc580,
+    MouseEweadnS9,
     MouseSc580Se,
     MouseKunlunX5,
 }
@@ -192,6 +193,15 @@ pub fn match_aula_collection(
             if device.usage_page == 0xFF02 && device.input_len == 33 && device.output_len == 33 =>
         {
             Some(AulaProtocol::MouseSc580)
+        }
+        (0x089D, 0x062F)
+            if device.usage_page == 0xFF01
+                && device.usage == 0x0010
+                && device.input_len == 33
+                && device.output_len == 33
+                && path_matches_interface(&device.path, 2) =>
+        {
+            Some(AulaProtocol::MouseEweadnS9)
         }
         (0x248D, 0x5B5E | 0x5B5F)
             if device.usage_page == 0xFF00
@@ -349,6 +359,11 @@ pub fn parse_v9_max_reply(raw: &[u8]) -> Option<(u8, bool)> {
 
 /// Parses AULA SC580 (`088D:062E`/`089D:062F`) reply (`sum8(r[4..=30]) == r[31]`).
 pub fn parse_sc580_reply(raw: &[u8]) -> Option<(u8, bool)> {
+    parse_sc580_model_reply(raw, b"M137")
+}
+
+/// Same frame for a caller-selected four-character model tag (`M156` is the EWEADN S9).
+pub fn parse_sc580_model_reply(raw: &[u8], model: &[u8; 4]) -> Option<(u8, bool)> {
     let r = if raw.len() == 33 && raw[0] == 0x00 {
         &raw[1..]
     } else {
@@ -359,7 +374,7 @@ pub fn parse_sc580_reply(raw: &[u8]) -> Option<(u8, bool)> {
         || r[1] != 0x00
         || r[3] < 0x0B
         || r[14] == 0
-        || &r[4..8] != b"M137"
+        || &r[4..8] != model
         || r[31] != sum8(&r[4..=30])
         || r[13] > 100
         || r[12] > 2
@@ -589,6 +604,7 @@ pub(crate) fn probe_aula(
         let (kind, default_name) = match proto {
             AulaProtocol::MouseV9Max { .. } => (WirelessDeviceKind::Mouse, "AULA Wireless Mouse"),
             AulaProtocol::MouseSc580 => (WirelessDeviceKind::Mouse, "AULA SC580"),
+            AulaProtocol::MouseEweadnS9 => (WirelessDeviceKind::Mouse, "EWEADN S9"),
             AulaProtocol::MouseSc580Se => (WirelessDeviceKind::Mouse, "AULA SC580SE"),
             AulaProtocol::MouseKunlunX5 => (WirelessDeviceKind::Mouse, "AULA Kunlun X5"),
             AulaProtocol::F108ProSonix => (WirelessDeviceKind::Keyboard, "AULA F108 Pro"),
@@ -756,6 +772,23 @@ pub(crate) fn probe_aula(
                     )
                     .and_then(|n| parse_sc580_reply(&buf[..n]))
             }
+            AulaProtocol::MouseEweadnS9 => {
+                let Some(session) = HidSession::open(&device.path, false) else {
+                    continue;
+                };
+                let mut req = [0u8; 33];
+                req[1] = 0x30;
+                let mut buf = [0u8; 33];
+                session
+                    .transact(
+                        &req,
+                        &mut buf,
+                        remaining_budget_ms(budget, 240).max(50),
+                        |p| parse_sc580_model_reply(p, b"M156").is_some(),
+                        cancel,
+                    )
+                    .and_then(|n| parse_sc580_model_reply(&buf[..n], b"M156"))
+            }
             AulaProtocol::MouseSc580Se => {
                 let Some(session) = HidSession::open(&device.path, true) else {
                     continue;
@@ -853,6 +886,7 @@ pub fn format_diagnostics(device: &HidDevice, probe: &mut dyn FnMut(&str, Result
         Some(AulaProtocol::Hero8kReceiver106c) => Ok("aula_hero_8k"),
         Some(AulaProtocol::MouseV9Max { .. }) => Ok("aula_v9_max"),
         Some(AulaProtocol::MouseSc580) => Ok("aula_sc580"),
+        Some(AulaProtocol::MouseEweadnS9) => Ok("eweadn_s9"),
         Some(AulaProtocol::MouseSc580Se) => Ok("aula_sc580se"),
         Some(AulaProtocol::MouseKunlunX5) => Ok("aula_kunlun_x5"),
         None => Err("usage_page_iface_or_length"),
@@ -960,6 +994,20 @@ mod tests {
         assert_eq!(parse_sc580_reply(&sc), Some((58, true)));
         sc[31] ^= 1;
         assert_eq!(parse_sc580_reply(&sc), None);
+
+        // EWEADN S9 captures: 89% and 83%, not charging, same checksum with model M156.
+        for (level, checksum) in [(0x59u8, 0x99u8), (0x53, 0x93)] {
+            let mut s9 = [0u8; 33];
+            s9[..16].copy_from_slice(&[
+                0x00, 0x30, 0x00, 0x01, 0x0B, 0x4D, 0x31, 0x35, 0x36, 0x01, 0x16, 0x95, 0xAA, 0x00,
+                level, 0x01,
+            ]);
+            s9[32] = checksum;
+            assert_eq!(parse_sc580_model_reply(&s9, b"M156"), Some((level, false)));
+            assert_eq!(parse_sc580_reply(&s9), None);
+            s9[32] ^= 1;
+            assert_eq!(parse_sc580_model_reply(&s9, b"M156"), None);
+        }
 
         // V9 Max+ reply
         let mut v9 = [0u8; 64];

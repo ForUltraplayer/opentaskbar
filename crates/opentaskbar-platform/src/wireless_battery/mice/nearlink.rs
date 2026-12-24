@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::atomic::AtomicU16;
 static COUNTER: AtomicU16 = AtomicU16::new(1);
+const AHUB_POWER: u8 = 0x13;
+const AHUB_AWAKE: u8 = 0x14;
 
 fn request(p: Profile, t: Transport, cmd: u8) -> [u8; 64] {
     let mut b = [0; 64];
@@ -21,6 +23,7 @@ fn request(p: Profile, t: Transport, cmd: u8) -> [u8; 64] {
         }
         A0 => b[..2].copy_from_slice(&[0xa0, 2]),
         Press => b[..2].copy_from_slice(&[6, 5]),
+        Ahub => b[..2].copy_from_slice(&[0x0b, cmd]),
         _ => {}
     }
     b
@@ -47,7 +50,20 @@ fn parse(p: Profile, b: &[u8], cmd: u8, id: u8) -> Option<Power> {
         A0 if b.len() >= 23 && b.starts_with(&[0xa1, 2]) && b[20..22] == [2, 0x25] && b[22] > 0 => {
             level(b[22], false)
         }
-        Press if b.len() >= 14 && b.starts_with(&[6, 5, 0x26]) => level(b[13], false),
+        Press if b.len() >= 14 && b.starts_with(&[6, 5]) && matches!(b[2], 0x24 | 0x26) => {
+            level(b[13], false)
+        }
+        Ahub if cmd == AHUB_AWAKE && b.len() >= 5 && b.starts_with(&[0x0a, cmd, 3, 0]) => {
+            Some((b[4], false))
+        }
+        // The level counts only while the receiver reports a linked mouse.
+        Ahub if cmd == AHUB_POWER
+            && b.len() >= 21
+            && b.starts_with(&[0x0a, cmd, 0x37, 0])
+            && b[20] == 1 =>
+        {
+            level(b[18], b[17] == 1).filter(|r| r.0 > 0)
+        }
         _ => None,
     }
 }
@@ -62,6 +78,13 @@ pub(super) fn read(w: &Window<'_>, s: &HidSession, p: Profile, t: Transport) -> 
             |frame| parse(p, frame, cmd, b[0]),
         )
     };
+    if p == Ahub {
+        return if query(AHUB_AWAKE)?.0 == 0 {
+            None
+        } else {
+            query(AHUB_POWER)
+        };
+    }
     let mut power = query(7)?;
     if p == NK {
         power.1 = query(15).is_some_and(|v| v.1);
@@ -112,6 +135,9 @@ mod tests {
                 assert_eq!(decode(&frame), None);
             }
         }
+        // The other receiver of this family answers with a shorter frame.
+        let short = [6, 5, 0x24, 0, 0, 1, 0, 0x2e, 0x6d, 0x0f, 0x10, 1, 1, 0x5a];
+        assert_eq!(parse(Press, &short, 7, 6), Some((90, false)));
         assert_eq!(
             request(NK, Transport::Rx, 7)[..8],
             [8, 0x7d, 0x72, 2, 0, 1, 7, 1]
@@ -120,5 +146,30 @@ mod tests {
         assert_eq!(request(NK, Cable, 7)[1], 0x7c);
         assert_eq!(request(NK, Cable, 15)[1], 0x84);
         assert_eq!(request(Zero, Cable, 7)[1], 0x7d);
+    }
+    #[test]
+    fn ahub_captures() {
+        assert_eq!(
+            request(Ahub, Transport::Rx, AHUB_POWER)[..3],
+            [0x0b, 0x13, 0]
+        );
+        let power = |b: &[u8]| parse(Ahub, b, AHUB_POWER, 0x0b);
+        let mut frame = [
+            0x0a, 0x13, 0x37, 0, 0, 0xfe, 0xf6, 0x98, 0xcd, 0xe3, 0x85, 0x2b, 1, 0x2b, 1, 2, 1, 0,
+            0x48, 0, 1,
+        ];
+        assert_eq!(power(&frame), Some((72, false)));
+        assert_eq!(power(&frame[..20]), None);
+        (frame[17], frame[18]) = (1, 0x60);
+        assert_eq!(power(&frame), Some((96, true)));
+        for (at, value) in [(0, 0x0b), (1, 0x14), (3, 1), (18, 0), (18, 101), (20, 0)] {
+            let mut bad = frame;
+            bad[at] = value;
+            assert_eq!(power(&bad), None);
+        }
+        let awake = |b: &[u8]| parse(Ahub, b, AHUB_AWAKE, 0x0b).map(|r| r.0 != 0);
+        assert_eq!(awake(&[0x0a, 0x14, 3, 0, 1]), Some(true));
+        assert_eq!(awake(&[0x0a, 0x14, 3, 0, 0, 1]), Some(false));
+        assert_eq!(awake(&frame), None);
     }
 }

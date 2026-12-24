@@ -9,7 +9,7 @@ use crate::*;
 /// Settings key bumped on clear so the running dock reloads and re-reads the emptied store.
 const SCREEN_TIME_CLEARED_SEQ_KEY: &str = "ScreenTimeClearedSeq";
 
-fn style_title_and_desc(style: ScreenTimeChipStyle) -> (&'static str, &'static str) {
+pub(super) fn style_title_and_desc(style: ScreenTimeChipStyle) -> (&'static str, &'static str) {
     match style {
         ScreenTimeChipStyle::AppStack => ("ScreenTimeStyleAppStack", "ScreenTimeStyleAppStackDesc"),
         ScreenTimeChipStyle::TimeOnly => ("ScreenTimeStyleTimeOnly", "ScreenTimeStyleTimeOnlyDesc"),

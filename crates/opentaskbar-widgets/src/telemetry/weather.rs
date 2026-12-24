@@ -159,6 +159,8 @@ pub struct WeatherCache {
     pub forecast_kinds: Vec<WeatherKind>,
     /// Upcoming hourly points for the flyout strip.
     pub hourly: Vec<WeatherHourlyPoint>,
+    /// UTC offset of the place, whose local time the hour labels use.
+    pub utc_offset_secs: Option<i32>,
     /// Whether the last fetch failed; cached readings may still be shown as stale.
     pub fetch_failed: bool,
     /// Raw WMO code of the current conditions, for detailed condition art.
@@ -494,6 +496,7 @@ pub(super) fn set_requested_city(cache: &mut WeatherCache, city: &str) -> bool {
     cache.forecast_hi_lo_c.clear();
     cache.forecast_kinds.clear();
     cache.hourly.clear();
+    cache.utc_offset_secs = None;
     cache.fetch_failed = false;
     cache.wmo_code = None;
     cache.kind = WeatherKind::default();
@@ -1144,6 +1147,7 @@ struct WeatherReading {
     forecast_hi_lo: Vec<(Option<f64>, Option<f64>)>,
     forecast_kinds: Vec<WeatherKind>,
     hourly: Vec<WeatherHourlyPoint>,
+    utc_offset_secs: Option<i32>,
     wmo_code: i64,
 }
 
@@ -1170,6 +1174,7 @@ impl WeatherReading {
         cache.forecast_hi_lo_c = self.forecast_hi_lo;
         cache.forecast_kinds = self.forecast_kinds;
         cache.hourly = self.hourly;
+        cache.utc_offset_secs = self.utc_offset_secs;
         cache.wmo_code = Some(self.wmo_code);
         cache.fetch_failed = false;
     }
@@ -1248,6 +1253,11 @@ fn parse_weather_reading(root: &serde_json::Value, place_name: String) -> Option
     }
 
     let hourly = parse_weather_hourly(root);
+    let utc_offset_secs = root
+        .get("utc_offset_seconds")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|secs| i32::try_from(secs).ok())
+        .filter(|secs| secs.abs() <= 14 * 3600);
 
     Some(WeatherReading {
         place: place_name,
@@ -1268,6 +1278,7 @@ fn parse_weather_reading(root: &serde_json::Value, place_name: String) -> Option
         forecast_hi_lo,
         forecast_kinds,
         hourly,
+        utc_offset_secs,
         wmo_code: code,
     })
 }

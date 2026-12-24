@@ -12,7 +12,8 @@ use plainui::style::{Style, StyleColor};
 use crate::pages::themes::ThemeCardSpec;
 
 use opentaskbar_core::settings::{
-    ActiveIndicatorStyle, DockCornerStyle, DockShellStyle, GlassRimStyle, IconContainerStyle,
+    ActiveIndicatorStyle, DockCornerStyle, DockGlassMaterial, DockShellStyle, GlassRimStyle,
+    IconContainerStyle,
 };
 
 const THEME_CARD_GAP: f32 = 12.0;
@@ -462,6 +463,52 @@ impl SettingsView {
                 rim_dd,
                 SettingRowLayout::Inline,
             )];
+
+            if self.settings.dock_background == SurfaceBackground::Glass {
+                let material_dd = self.enum_dropdown_win(
+                    "themes-dock-glass-material",
+                    t,
+                    vec![
+                        (
+                            loc::t(loc::Key::GlassMaterialOriginal),
+                            DockGlassMaterial::Original,
+                        ),
+                        (
+                            loc::t(loc::Key::GlassMaterialThinClear),
+                            DockGlassMaterial::ThinClear,
+                        ),
+                        (
+                            loc::t(loc::Key::GlassMaterialLensEdge),
+                            DockGlassMaterial::LensEdge,
+                        ),
+                        (
+                            loc::t(loc::Key::GlassMaterialLightFrost),
+                            DockGlassMaterial::LightFrost,
+                        ),
+                    ],
+                    self.settings.dock_glass_material,
+                    |this, material, win, cx| {
+                        if this.settings.dock_glass_material != material {
+                            this.settings.dock_glass_material = material;
+                            this.settings.active_shell_preset = None;
+                            this.apply_theme_change(Some(win), cx);
+                        }
+                    },
+                    cx,
+                );
+                glass_rows.insert(
+                    0,
+                    self.setting_row(
+                        Some("GlassMaterialLabel"),
+                        t,
+                        None,
+                        loc::t(loc::Key::GlassMaterialLabel),
+                        None,
+                        material_dd,
+                        SettingRowLayout::Inline,
+                    ),
+                );
+            }
 
             let any_glass = self.settings.dock_background == SurfaceBackground::Glass
                 || self.settings.dynamic_island_background == SurfaceBackground::Glass
@@ -1205,6 +1252,8 @@ impl SettingsView {
                     .child(surface_card)
                     .into_any_element(),
             );
+
+            out.push(self.render_icon_appearance(t, is_dark, cx));
 
             // Shell button icon colors
             out.push(setting_section(

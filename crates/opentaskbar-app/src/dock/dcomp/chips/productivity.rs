@@ -76,7 +76,7 @@ fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
     (blend(a.0, b.0), blend(a.1, b.1), blend(a.2, b.2))
 }
 
-fn smoothstep(x: f32) -> f32 {
+pub(super) fn smoothstep(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }

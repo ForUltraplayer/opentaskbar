@@ -134,6 +134,43 @@ pub fn get_taskbar_state() -> u32 {
     appbar::get_state("GetState") & appbar::SUPPORTED_STATE_MASK
 }
 
+fn hidden_secondary_tray() -> bool {
+    has_secondary_trays()
+        && native_tray::find_secondary_leases().iter().any(|lease| {
+            lease.is_valid() &&
+            // SAFETY: lease-validated Explorer-owned secondary taskbar.
+            unsafe { IsWindowVisible(lease.hwnd as HWND) } == 0
+        })
+}
+
+/// Keeps crash recovery behind a hidden taskbar. Called from the dock's poll
+/// timer; costs one liveness query while everything is fine. A watchdog that
+/// was ended from outside is started again, and if that fails the taskbar is
+/// handed back. Returns `false` when that ended the replacement.
+pub fn keep_recovery_armed() -> bool {
+    if !session::replacement_active() || watchdog::is_armed() {
+        return true;
+    }
+    log::warn("The watchdog is gone; starting it again.");
+    heal_journal();
+    watchdog::arm();
+    if watchdog::is_armed() {
+        return true;
+    }
+    log::error("No crash recovery available; restoring the native taskbar.");
+    teardown_replacement();
+    false
+}
+
+/// Whether this process has anything to give back. Without a takeover the
+/// taskbar is not ours to show: the user may keep it hidden with another tool.
+fn owes_restore() -> bool {
+    session_baseline().is_some()
+        || journal::has_pending()
+        || watchdog::is_armed()
+        || REGISTERED_APPBAR.load(Ordering::SeqCst) != 0
+}
+
 /// `IsNativeTaskbarVisible`: primary *and* every secondary tray must be
 /// visible before a journal may be deleted.
 fn native_taskbar_is_visible() -> bool {
@@ -498,6 +535,12 @@ pub fn begin_replacement(
         // prior journal and let recovery finish before a new takeover.
         if !native_tray::tray_is_presented(&lease) {
             log::warn("Cannot record native taskbar content while the tray is not presented.");
+            return ReplacementStart::ShellPending;
+        }
+        // A restore shows every bar. One that something else keeps hidden would
+        // then appear against the user's choice, so do not take over at all.
+        if hidden_secondary_tray() {
+            log::warn("A secondary taskbar is hidden already; replacement was not started.");
             return ReplacementStart::ShellPending;
         }
         let Some(content) = native_tray::primary_content(&lease, 0) else {
@@ -1043,6 +1086,10 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
     if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst)
         && !(final_shutdown && journal::has_pending())
     {
+        return;
+    }
+    if !owes_restore() {
+        let _ = flyout_writer::restore();
         return;
     }
     // Restore first, verify second, signal third. The legacy notify call in

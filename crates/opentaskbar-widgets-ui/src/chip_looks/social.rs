@@ -2,8 +2,9 @@
 //! original chips.
 
 use super::*;
+use opentaskbar_ui::chip_look::next_milestone;
 use std::time::{Duration, Instant};
-use telemetry::{SocialFollowerPlatform, SocialWidgetSnapshot};
+use telemetry::{SocialFollowerPlatform, SocialFollowerStats, SocialWidgetSnapshot, YouTubeStats};
 
 /// Age at which a live state is marked as old. It changes faster than a follower count.
 const STREAM_STALE_AFTER: Duration = Duration::from_mins(15);
@@ -53,15 +54,18 @@ struct Reading {
     /// Localization key of the last failure.
     error: Option<&'static str>,
     fetched: Option<Instant>,
+    /// Exact follower count; `None` when the account hides it.
+    followers: Option<u64>,
 }
 
 impl Reading {
-    fn of<T>(snap: &SocialWidgetSnapshot<T>) -> Self {
+    fn of<T>(snap: &SocialWidgetSnapshot<T>, followers: impl FnOnce(&T) -> Option<u64>) -> Self {
         Self {
             known: snap.data.is_some(),
             loading: snap.loading,
             error: snap.error.map(telemetry::SocialError::status_key),
             fetched: snap.last_fetch,
+            followers: snap.data.as_ref().and_then(followers),
         }
     }
 
@@ -107,6 +111,7 @@ impl WidgetRuntime {
                 loading: cache.loading,
                 error: cache.error.then_some(FAILED),
                 fetched: cache.last_fetch,
+                followers: None,
             };
             let look = stream_look(&KICK, &watched, channels, reading, now);
             drop(cache);
@@ -128,6 +133,7 @@ impl WidgetRuntime {
             loading: cache.loading,
             error: cache.error.then_some(FAILED),
             fetched: cache.last_fetch,
+            followers: None,
         };
         let look = stream_look(&TWITCH, &watched, channels, reading, now);
         drop(cache);
@@ -136,16 +142,20 @@ impl WidgetRuntime {
 
     /// Texts come from the original chip, which read the same snapshot.
     pub(super) fn audience_look_data(&self, base: &WidgetChipSpec) -> Option<ChipLookData> {
+        let public = |stats: &YouTubeStats| {
+            (!stats.hidden_subscriber_count).then_some(stats.subscriber_count)
+        };
+        let all = |stats: &SocialFollowerStats| Some(stats.followers);
         let reading = {
             let cache = self.social.lock().ok()?;
             match base {
-                WidgetChipSpec::Social { .. } => Reading::of(&cache.youtube),
+                WidgetChipSpec::Social { .. } => Reading::of(&cache.youtube, public),
                 WidgetChipSpec::SocialFollowers { platform, .. } => match platform {
-                    SocialFollowerPlatform::YouTube => Reading::of(&cache.youtube),
-                    SocialFollowerPlatform::Twitch => Reading::of(&cache.twitch),
-                    SocialFollowerPlatform::Kick => Reading::of(&cache.kick),
-                    SocialFollowerPlatform::Instagram => Reading::of(&cache.instagram),
-                    SocialFollowerPlatform::X => Reading::of(&cache.x),
+                    SocialFollowerPlatform::YouTube => Reading::of(&cache.youtube, public),
+                    SocialFollowerPlatform::Twitch => Reading::of(&cache.twitch, all),
+                    SocialFollowerPlatform::Kick => Reading::of(&cache.kick, all),
+                    SocialFollowerPlatform::Instagram => Reading::of(&cache.instagram, all),
+                    SocialFollowerPlatform::X => Reading::of(&cache.x, all),
                 },
                 _ => return None,
             }
@@ -250,18 +260,29 @@ fn audience_look(base: &WidgetChipSpec, reading: Reading, now: Instant) -> Optio
     if !reading.known {
         return Some(reading.waiting(icon, None));
     }
+    // Written like the count itself.
+    let compact = |goal| match base {
+        WidgetChipSpec::Social { .. } => telemetry::format_social_compact_count(goal),
+        _ => telemetry::format_social_compact_count_for_locale(goal, loc::language()),
+    };
     Some(ChipLookData::Audience {
         icon,
         name: name.clone(),
         count: count.clone(),
         label: label.to_owned(),
         following,
+        goal: reading.followers.map(|followers| {
+            let goal = next_milestone(followers);
+            let share = permille((followers as f64 / goal as f64) as f32);
+            (compact(goal), share)
+        }),
         stale: reading.stale(AUDIENCE_STALE_AFTER, now),
     })
 }
 
 /// Fills a stream or follower chip without data with sample values for a settings preview.
 pub(super) fn fill_sample(spec: &mut WidgetChipSpec) {
+    const SUBSCRIBERS: u64 = 134_500;
     let WidgetChipSpec::Styled {
         base,
         data: data @ ChipLookData::Waiting { .. },
@@ -286,8 +307,9 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec) {
             now,
         )
     };
-    let known = Reading {
+    let known = |followers| Reading {
         known: true,
+        followers: Some(followers),
         ..Reading::default()
     };
     let sample = match &**base {
@@ -303,13 +325,14 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec) {
             } = &mut base
             {
                 "Kent Arşivi".clone_into(label);
-                *value_text = telemetry::format_social_compact_count(134_500);
+                *value_text = telemetry::format_social_compact_count(SUBSCRIBERS);
                 *configured = true;
             }
-            audience_look(&base, known, now)
+            audience_look(&base, known(SUBSCRIBERS), now)
         }
         WidgetChipSpec::SocialFollowers { .. } => {
             let mut base = (**base).clone();
+            let mut total = 0;
             if let WidgetChipSpec::SocialFollowers {
                 platform,
                 handle,
@@ -322,7 +345,7 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec) {
                 let (name, followers, following) = match platform {
                     SocialFollowerPlatform::Twitch => ("@denizplays", 48_240, 0),
                     SocialFollowerPlatform::Kick => ("@eceatolye", 12_680, 0),
-                    SocialFollowerPlatform::YouTube => ("@kentarsivi", 134_500, 0),
+                    SocialFollowerPlatform::YouTube => ("@kentarsivi", SUBSCRIBERS, 0),
                     SocialFollowerPlatform::Instagram => ("@arda.dev", 18_940, 312),
                     SocialFollowerPlatform::X => ("@kspinf", 6_890, 248),
                 };
@@ -332,13 +355,14 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec) {
                 if handle.is_empty() {
                     name.clone_into(handle);
                 }
+                total = followers;
                 *primary_count = format(followers);
                 if let Some(count) = secondary_count {
                     *count = format(following);
                 }
                 *configured = true;
             }
-            audience_look(&base, known, now)
+            audience_look(&base, known(total), now)
         }
         _ => None,
     };
@@ -350,7 +374,7 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use telemetry::{KickChannelStatus, SocialFollowerStats, TwitchChannelStatus, YouTubeStats};
+    use telemetry::{KickChannelStatus, TwitchChannelStatus};
 
     fn watching(names: &[&str]) -> DockSettings {
         let mut settings = DockSettings::default();
@@ -577,18 +601,32 @@ mod tests {
                 name,
                 count,
                 following: None,
+                goal: Some(goal),
                 stale,
                 ..
-            } => (name, count, stale),
+            } => (name, count, goal, stale),
             other => panic!("{id}: {other:?}"),
         };
         assert_eq!(
             read("social_twitch"),
-            ("@deniz".to_owned(), "0".to_owned(), false)
+            (
+                "@deniz".to_owned(),
+                "0".to_owned(),
+                ("10".to_owned(), 0),
+                false
+            )
         );
         assert_eq!(
             read("social_kick"),
-            ("@ece".to_owned(), "950".to_owned(), true)
+            (
+                "@ece".to_owned(),
+                "950".to_owned(),
+                (
+                    telemetry::format_social_compact_count_for_locale(1_000, loc::language()),
+                    950
+                ),
+                true
+            )
         );
         settings.social_kick_handle.clear();
         assert!(matches!(

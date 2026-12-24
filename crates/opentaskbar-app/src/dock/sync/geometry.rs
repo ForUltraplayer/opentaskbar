@@ -353,14 +353,7 @@ impl DockState {
                     .icon_retries
                     .get(icon_key.as_ref())
                     .is_some_and(|retry| {
-                        let expected_sig = match self.icon_surfaces.get(icon_key.as_ref()) {
-                            Some(loaded) if loaded.upgrade_prefix_len > 0 => {
-                                &slot.icon_candidates
-                                    [..loaded.upgrade_prefix_len.min(slot.icon_candidates.len())]
-                            }
-                            _ => slot.icon_candidates.as_slice(),
-                        };
-                        retry.signature != expected_sig
+                        !retry.applies_to(&slot.icon_candidates, &slot.icon_source)
                     });
                 if should_clear && self.icon_retries.remove(icon_key.as_ref()).is_some() {
                     self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);
@@ -609,6 +602,7 @@ impl DockState {
         }
         self.sync_slot_alerts_and_icon_retries();
         self.sync_window_close_timer();
+        changed |= self.sync_icon_styles();
         self.request_missing_icons();
         self.prune_icon_surfaces();
         changed
@@ -765,7 +759,7 @@ impl DockState {
             } else {
                 profile.shelf + layout::HEADROOM_DIPS
             };
-            let max_main = (self.monitor.height() as f32 / self.dpi - 24.0).max(1.0);
+            let max_main = (self.mon_h_dips() - 24.0).max(1.0);
             let natural_main = self.effective.live_rest_content_dips.unwrap_or_else(|| {
                 layout::side_dock_height_dips(
                     self.slots.len() + 3,
@@ -801,7 +795,22 @@ impl DockState {
     }
 
     pub(crate) fn mon_w_dips(&self) -> f32 {
-        self.monitor.width() as f32 / self.dpi
+        self.effective
+            .dock_area_size(&self.settings, &self.monitor)
+            .0 as f32
+            / self.dpi
+    }
+
+    pub(crate) fn mon_h_dips(&self) -> f32 {
+        self.effective
+            .dock_area_size(&self.settings, &self.monitor)
+            .1 as f32
+            / self.dpi
+    }
+
+    /// Part of this dock's display it is placed in, clear of a native taskbar.
+    pub(crate) fn dock_area(&self) -> std::borrow::Cow<'_, MonitorInfo> {
+        self.effective.dock_area(&self.settings, &self.monitor)
     }
 
     pub(crate) fn island_separation(&self, apps_w: f32) -> Option<(f32, f32)> {

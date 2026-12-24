@@ -126,7 +126,7 @@ impl SettingsView {
                             t,
                             s.restore_windows_taskbar,
                             ButtonVariant::Warning,
-                            |_, _, _| opentaskbar_shell::taskbar::restore_from_journal(),
+                            |_, _, _| crate::restore_windows_taskbar(),
                         ),
                         SettingRowLayout::Inline,
                     ),

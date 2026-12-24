@@ -293,3 +293,70 @@ fn interactive_shell_structure_is_initialized() {
     );
     assert!(is_shell_initialized());
 }
+
+const fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+const fn bar(edge: u32, thickness_px: i32) -> Option<NativeBar> {
+    Some(NativeBar { edge, thickness_px })
+}
+
+#[test]
+fn native_bar_is_measured_on_every_edge() {
+    let screen = rect(0, 0, 1920, 1080);
+    for (window, expected) in [
+        (rect(0, 1032, 1920, 1080), bar(ABE_BOTTOM, 48)),
+        (rect(0, 0, 1920, 48), bar(ABE_TOP, 48)),
+        (rect(0, 0, 62, 1080), bar(ABE_LEFT, 62)),
+        (rect(1858, 0, 1920, 1080), bar(ABE_RIGHT, 62)),
+        // Floating 6 px above the edge: the gap below it is taken as well.
+        (rect(200, 1026, 1720, 1074), bar(ABE_BOTTOM, 54)),
+        (rect(0, 0, 0, 0), None),
+        (rect(0, 0, 1920, 1080), None),
+    ] {
+        assert_eq!(native_bar_from_rects(window, screen), expected);
+    }
+}
+
+#[test]
+fn an_auto_hidden_bar_measures_the_same_in_every_phase() {
+    let left = rect(-2560, -200, 0, 1240);
+    for top in [1192, 1200, 1215, 1238] {
+        assert_eq!(
+            native_bar_from_rects(rect(-2560, top, 0, top + 48), left),
+            bar(ABE_BOTTOM, 48),
+            "bar top {top}"
+        );
+    }
+    for x in [-2560, -2590, -2620] {
+        assert_eq!(
+            native_bar_from_rects(rect(x, -200, x + 62, 1240), left),
+            bar(ABE_LEFT, 62),
+            "bar left {x}"
+        );
+    }
+}
+
+#[test]
+fn a_stale_position_during_a_display_change_keeps_the_real_thickness() {
+    // The display grew from 1080 to 1440 lines before Explorer moved its bar.
+    assert_eq!(
+        native_bar_from_rects(rect(0, 1032, 1920, 1080), rect(0, 0, 2560, 1440)),
+        bar(ABE_BOTTOM, 48)
+    );
+}
+
+#[test]
+#[ignore = "requires an interactive desktop with a visible taskbar; read-only"]
+fn interactive_native_bar_is_measured_on_its_display() {
+    let lease = try_acquire().expect("native taskbar");
+    let measured = native_bar_on_monitor(tray_monitor(&lease)).expect("visible taskbar");
+    println!("{measured:?}");
+    assert!(measured.is_some());
+}

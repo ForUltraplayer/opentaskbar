@@ -17,6 +17,10 @@ use crate::dock::dcomp::*;
 const WIFI_GLYPH: &str = "\u{E701}";
 const ARROW_DOWN_GLYPH: &str = "\u{E74B}";
 const ARROW_UP_GLYPH: &str = "\u{E74A}";
+/// Between a number and its unit.
+const UNIT_GAP: f32 = 2.5;
+/// Slack that keeps a measured text from being trimmed by rounding.
+const SLACK: f32 = 1.0;
 
 #[inline]
 fn down_rgb(is_dark: bool) -> Rgb {
@@ -41,13 +45,16 @@ fn split_speed(text: &str) -> (&str, &str) {
     text.rsplit_once(' ').unwrap_or((text, ""))
 }
 
-/// Compact unit label for the `CompactColumns` appearance.
-fn short_unit(unit: &str) -> &str {
-    match unit {
-        "Mbps" => "Mb",
-        "Kbps" => "Kb",
-        other => other,
-    }
+/// Number and the longest spelling of its unit that fit in `room` together: `MB/s`, then
+/// `MB`, then the number alone. `measure` returns the width of a number with a unit.
+fn fit_speed(text: &str, room: f32, measure: impl Fn(&str, &str) -> f32) -> (&str, &str) {
+    let (number, unit) = split_speed(text);
+    let short = unit.trim_end_matches("/s").trim_end_matches("ps");
+    let unit = [unit, short]
+        .into_iter()
+        .find(|unit| measure(number, unit) <= room)
+        .unwrap_or("");
+    (number, unit)
 }
 
 /// Renders one of the 6 Network Speed appearances into `dc`.
@@ -105,6 +112,32 @@ where
     };
     let right_edge = (width_dips - pad_x).max(content_x + 12.0);
     let avail_w = (right_edge - content_x).max(12.0);
+    // A bold number with a small unit after it.
+    let speed_width = |number: &str, unit: &str| {
+        let unit_width = if unit.is_empty() {
+            0.0
+        } else {
+            UNIT_GAP + measure_text_w(unit, fmt_9_l)
+        };
+        measure_text_w(number, fmt_11_b_l) + unit_width
+    };
+    let draw_speed = |number: &str, unit: &str, left: f32, right: f32, cy: f32| {
+        let unit_left = left + measure_text_w(number, fmt_11_b_l) + UNIT_GAP;
+        draw_text(
+            number,
+            fmt_11_b_l,
+            rect(left, cy - 9.0, right, cy + 9.0),
+            p_brush,
+        );
+        if !unit.is_empty() {
+            draw_text(
+                unit,
+                fmt_9_l,
+                rect(unit_left, cy - 8.0, right, cy + 9.5),
+                s_brush,
+            );
+        }
+    };
 
     match appearance.resolved() {
         NetSpeedAppearance::Original | NetSpeedAppearance::Unknown => {}
@@ -176,78 +209,85 @@ where
         NetSpeedAppearance::Horizontal => {
             let div_x = content_x + avail_w * 0.5;
             let gap = 5.0_f32;
-            let left_r = (div_x - gap).max(content_x + 12.0);
-            let right_l = (div_x + gap).min(right_edge - 12.0);
-
-            draw_glyph(
-                ARROW_DOWN_GLYPH,
-                rect(content_x, cy - 6.0, content_x + 11.0, cy + 6.0),
-                10.0,
-                down_col,
-                0.98,
-            )?;
-            draw_text(
-                down,
-                fmt_11_b_l,
-                rect(content_x + 12.5, 0.0, left_r, height_dips),
-                p_brush,
-            );
-
-            draw_vdiv(div_x, (height_dips - 18.0).clamp(12.0, 18.0));
-
-            draw_glyph(
-                ARROW_UP_GLYPH,
-                rect(right_l, cy - 6.0, right_l + 11.0, cy + 6.0),
-                10.0,
-                up_col,
-                0.98,
-            )?;
-            draw_text(
-                up,
-                fmt_11_b_l,
-                rect(right_l + 12.5, 0.0, right_edge, height_dips),
-                p_brush,
-            );
-        }
-
-        NetSpeedAppearance::DirectionBars => {
-            let div_x = content_x + avail_w * 0.5;
-            let gap = 5.5_f32;
-            let col_w = ((avail_w - gap * 2.0) * 0.5).max(20.0);
-            let bar_h = 2.5_f32;
-            let bar_y = (cy + 6.5).min(height_dips - 6.0);
-            let text_top = (cy - 11.0).max(3.0);
-            let text_bot = (bar_y - 2.0).max(text_top + 10.0);
-
-            let cols = [
-                (content_x, ARROW_DOWN_GLYPH, down_col, down, down_ratio),
-                (div_x + gap, ARROW_UP_GLYPH, up_col, up, up_ratio),
+            let halves = [
+                (content_x, div_x - gap, ARROW_DOWN_GLYPH, down_col, down),
+                (div_x + gap, right_edge, ARROW_UP_GLYPH, up_col, up),
             ];
-            draw_vdiv(div_x, (height_dips - 14.0).clamp(14.0, 22.0));
-
-            for (cx_left, glyph, col, text, ratio) in cols {
+            for (left, right, glyph, col, text) in halves {
                 draw_glyph(
                     glyph,
-                    rect(cx_left, text_top, cx_left + 10.5, text_bot),
-                    9.5,
+                    rect(left, cy - 6.0, left + 11.0, cy + 6.0),
+                    10.0,
                     col,
                     0.98,
                 )?;
-                draw_text(
-                    text,
-                    fmt_10_b_l,
-                    rect(
-                        cx_left + 12.0,
-                        text_top - 1.0,
-                        cx_left + col_w,
-                        text_bot + 1.0,
-                    ),
-                    p_brush,
-                );
+                let left = left + 12.5;
+                let (number, unit) = fit_speed(text, right - left - SLACK, speed_width);
+                draw_speed(number, unit, left, right.max(left + 4.0), cy);
+            }
+            draw_vdiv(div_x, (height_dips - 18.0).clamp(12.0, 18.0));
+        }
+
+        // One meter with zero in the middle: downloads fill it to the left, uploads to the
+        // right, each under its own speed.
+        NetSpeedAppearance::DirectionBars => {
+            let mid = content_x + avail_w * 0.5;
+            let gap = 2.5_f32;
+            let bar_h = 4.0_f32;
+            let bar_y = (cy + 6.0).min(height_dips - 8.0);
+            let text_cy = bar_y - 10.5;
+            let room = avail_w * 0.5 - 6.0 - 12.0;
+
+            let (number, unit) = fit_speed(down, room - SLACK, speed_width);
+            draw_glyph(
+                ARROW_DOWN_GLYPH,
+                rect(content_x, text_cy - 6.0, content_x + 10.5, text_cy + 6.0),
+                9.5,
+                down_col,
+                0.98,
+            )?;
+            draw_speed(number, unit, content_x + 12.0, mid - 4.0, text_cy);
+            let (number, unit) = fit_speed(up, room - SLACK, speed_width);
+            draw_glyph(
+                ARROW_UP_GLYPH,
+                rect(right_edge - 10.5, text_cy - 6.0, right_edge, text_cy + 6.0),
+                9.5,
+                up_col,
+                0.98,
+            )?;
+            let up_right = right_edge - 12.0;
+            let up_left = (up_right - speed_width(number, unit) - SLACK).max(mid + 4.0);
+            draw_speed(number, unit, up_left, up_right, text_cy);
+
+            let half = mid - gap - content_x;
+            let bars = [
+                (content_x, mid - gap, down_ratio, down_col, true),
+                (mid + gap, right_edge, up_ratio, up_col, false),
+            ];
+            for (left, right, ratio, col, leftwards) in bars {
+                let fill = (half * ratio.clamp(0.0, 1.0)).max(if ratio > 0.0 { 2.0 } else { 0.0 });
                 unsafe {
-                    draw_bar(
-                        dc, cx_left, bar_y, col_w, bar_h, 1.25, ratio, 1.5, tr_brush, col, 0.96,
-                    )?;
+                    let track = rrect(left, bar_y, right, bar_y + bar_h, bar_h * 0.5);
+                    dc.FillRoundedRectangle(&track, tr_brush);
+                    if fill > 0.0 {
+                        let (left, right) = if leftwards {
+                            (right - fill, right)
+                        } else {
+                            (left, left + fill)
+                        };
+                        let bar = rrect(left, bar_y, right, bar_y + bar_h, bar_h * 0.5);
+                        let brush =
+                            dc.CreateSolidColorBrush(&tone.rgba(col.0, col.1, col.2, 0.96), None)?;
+                        dc.FillRoundedRectangle(&bar, &brush);
+                    }
+                    let zero = rrect(
+                        mid - 0.75,
+                        bar_y - 2.5,
+                        mid + 0.75,
+                        bar_y + bar_h + 2.5,
+                        0.75,
+                    );
+                    dc.FillRoundedRectangle(&zero, s_brush);
                 }
             }
         }
@@ -281,9 +321,11 @@ where
                         dc.FillRoundedRectangle(&fill_rr, &fill_b);
                     }
                 }
-                let (num, unit) = split_speed(text);
                 let text_l = px_left + bar_w + 5.0;
                 let text_r = (px_left + pair_w).max(text_l + 8.0);
+                let (num, unit) = fit_speed(text, text_r - text_l - SLACK, |_, unit| {
+                    measure_text_w(unit, fmt_9_l)
+                });
                 draw_text(
                     num,
                     fmt_11_b_l,
@@ -291,7 +333,7 @@ where
                     p_brush,
                 );
                 draw_text(
-                    short_unit(unit),
+                    unit,
                     fmt_9_l,
                     rect(text_l, cy, text_r, (cy + 12.0).min(height_dips - 2.0)),
                     s_brush,
@@ -351,6 +393,10 @@ where
                     dc.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
                 }
                 let inner_l = px_left + 6.0;
+                let room = pill_w - 6.0 - 11.0 - 4.0;
+                let (number, unit) = fit_speed(text, room - SLACK, |number, unit| {
+                    measure_text_w(format!("{number} {unit}").trim_end(), fmt_10_b_l)
+                });
                 draw_glyph(
                     glyph,
                     rect(inner_l, pill_y, inner_l + 9.5, pill_y + pill_h),
@@ -359,7 +405,7 @@ where
                     0.98,
                 )?;
                 draw_text(
-                    text,
+                    format!("{number} {unit}").trim_end(),
                     fmt_10_b_l,
                     rect(
                         inner_l + 11.0,
@@ -374,6 +420,7 @@ where
 
         NetSpeedAppearance::SingleFocus => {
             let (
+                primary_glyph,
                 primary_label,
                 primary_text,
                 primary_col,
@@ -383,6 +430,7 @@ where
                 sec_col,
             ) = if down_dominant {
                 (
+                    ARROW_DOWN_GLYPH,
                     loc::t("SpeedTestDownload"),
                     down,
                     down_col,
@@ -393,6 +441,7 @@ where
                 )
             } else {
                 (
+                    ARROW_UP_GLYPH,
                     loc::t("SpeedTestUpload"),
                     up,
                     up_col,
@@ -415,19 +464,25 @@ where
             let top_y = (cy - 11.5).max(3.0);
             let top_bot = (bar_y - 2.0).max(top_y + 10.0);
 
-            let val_w = measure_text_w(primary_text, fmt_11_b_l);
-            let val_x = (content_x + main_w - val_w).max(content_x + 28.0);
-            draw_text(
-                primary_label,
-                fmt_9_l,
-                rect(
-                    content_x,
-                    top_y + 1.0,
-                    (val_x - 3.0).max(content_x + 10.0),
-                    top_bot,
-                ),
-                s_brush,
-            );
+            let val_w = measure_text_w(primary_text, fmt_11_b_l) + SLACK;
+            let val_x = (content_x + main_w - val_w).max(content_x + 12.0);
+            // A direction whose name does not fit whole is an arrow, never half a word.
+            if measure_text_w(primary_label, fmt_9_l) + SLACK <= val_x - 4.0 - content_x {
+                draw_text(
+                    primary_label,
+                    fmt_9_l,
+                    rect(content_x, top_y + 1.0, val_x - 4.0, top_bot),
+                    s_brush,
+                );
+            } else {
+                draw_glyph(
+                    primary_glyph,
+                    rect(content_x, top_y, content_x + 11.0, top_bot),
+                    10.0,
+                    primary_col,
+                    0.98,
+                )?;
+            }
             let primary_brush = unsafe {
                 dc.CreateSolidColorBrush(
                     &tone.rgba(primary_col.0, primary_col.1, primary_col.2, 0.98),
@@ -523,4 +578,32 @@ where
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_speed_drops_its_unit_before_any_digit() {
+        let width = |number: &str, unit: &str| (number.len() + unit.len()) as f32;
+        for (text, spellings) in [
+            (
+                "12.4 MB/s",
+                [("12.4", "MB/s"), ("12.4", "MB"), ("12.4", "")],
+            ),
+            ("940 Mbps", [("940", "Mbps"), ("940", "Mb"), ("940", "")]),
+            ("0 B/s", [("0", "B/s"), ("0", "B"), ("0", "")]),
+        ] {
+            for (number, unit) in spellings {
+                let room = width(number, unit);
+                assert_eq!(
+                    fit_speed(text, room, width),
+                    (number, unit),
+                    "{text} {room}"
+                );
+            }
+        }
+        assert_eq!(fit_speed("—", 0.0, width), ("—", ""));
+    }
 }

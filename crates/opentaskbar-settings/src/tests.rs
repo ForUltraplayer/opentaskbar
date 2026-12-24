@@ -596,6 +596,7 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("lib.rs"),
         include_str!("a11y.rs"),
         include_str!("backup.rs"),
+        include_str!("icon_previews.rs"),
         include_str!("model.rs"),
         include_str!("model/actions.rs"),
         include_str!("model/fields.rs"),
@@ -619,9 +620,11 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("widget_cards/developer_drawer.rs"),
         include_str!("widget_cards/drawer.rs"),
         include_str!("widget_cards/helpers.rs"),
+        include_str!("widget_cards/insights.rs"),
         include_str!("widget_cards/media_style_picker.rs"),
         include_str!("widget_cards/net_speed.rs"),
         include_str!("widget_cards/opencode_drawer.rs"),
+        include_str!("widget_cards/personalize.rs"),
         include_str!("widget_cards/preview.rs"),
         include_str!("widget_cards/resource_pickers.rs"),
         include_str!("widget_cards/screen_time.rs"),
@@ -646,10 +649,12 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         include_str!("pages/themes/animations.rs"),
         include_str!("pages/themes/brush_picker.rs"),
         include_str!("pages/themes/cards.rs"),
+        include_str!("pages/themes/icon_appearance.rs"),
         include_str!("pages/themes/page.rs"),
         include_str!("pages/themes/studio.rs"),
         include_str!("pages/troubleshooting.rs"),
         include_str!("pages/weather.rs"),
+        include_str!("pages/widget_profiles.rs"),
         include_str!("pages/widgets.rs"),
         include_str!("components.rs"),
         include_str!("components/buttons.rs"),
@@ -2003,6 +2008,11 @@ fn rendered_row_ids() -> std::collections::HashSet<String> {
     for widget in opentaskbar_widgets_ui::catalog_widgets() {
         ids.insert(format!("widget-{}", widget.id));
     }
+    // Widget extras bind their rows through `insight_row_id`.
+    for insight in opentaskbar_core::settings::WidgetInsight::ALL {
+        ids.insert(insight.key().to_owned());
+    }
+    ids.insert("FinancePriceAlerts:Stock".to_owned());
     ids
 }
 
@@ -4251,4 +4261,218 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
         Look::Classic
     );
     assert!(cx.update(|window, _| handles[0].is_focused(window)));
+}
+
+#[test]
+fn icon_appearance_app_list_deduplicates_filters_unpinned_adds_groups_and_orphan_overrides() {
+    use crate::icon_previews::build_app_list;
+    use opentaskbar_core::settings::{AppIconStyle, DockAppGroup, IconStyle};
+    use opentaskbar_platform::pins::PinnedApp;
+
+    let make_pin = |name: &str, path: &str, exe: Option<&str>| PinnedApp {
+        name: name.to_owned(),
+        launch_path: path.to_owned(),
+        target_exe: exe.map(str::to_owned),
+        aumid: None,
+        icon_source: path.to_owned(),
+    };
+
+    let system_pins = vec![
+        make_pin("Alpha", r"C:\Pins\Alpha.lnk", Some(r"C:\Apps\Alpha.exe")),
+        make_pin("Beta", r"C:\Pins\Beta.lnk", Some(r"C:\Apps\Beta.exe")),
+        make_pin(
+            "Alpha Duplicate",
+            r"C:\Pins\AlphaCopy.lnk",
+            Some(r"C:\Apps\Alpha.exe"),
+        ),
+    ];
+
+    let settings = DockSettings {
+        user_unpinned_apps: vec![r"C:\Apps\Beta.exe".to_owned()],
+        user_pinned_apps: vec![
+            r"C:\Apps\Alpha.exe".to_owned(),
+            r"C:\Apps\Gamma.exe".to_owned(),
+        ],
+        app_groups: vec![DockAppGroup {
+            id: "dev".to_owned(),
+            name: "Dev".to_owned(),
+            executable_paths: vec![
+                r"C:\Apps\Gamma.exe".to_owned(),
+                r"C:\Apps\Delta.exe".to_owned(),
+            ],
+        }],
+        app_icon_styles: vec![
+            AppIconStyle {
+                app: r"C:\Apps\Alpha.exe".to_owned(),
+                style: IconStyle::Neon,
+            },
+            AppIconStyle {
+                app: r"C:\Apps\Orphan.exe".to_owned(),
+                style: IconStyle::Round,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let rows = build_app_list(system_pins, &settings, |path| match path {
+        r"C:\Apps\Alpha.exe" => Some(make_pin("Alpha", path, Some(path))),
+        r"C:\Apps\Gamma.exe" => Some(make_pin("Gamma", path, Some(path))),
+        r"C:\Apps\Delta.exe" => Some(make_pin("Delta", path, Some(path))),
+        _ => None,
+    });
+
+    let specs: Vec<&str> = rows.iter().map(|row| row.spec.as_str()).collect();
+    assert_eq!(
+        specs,
+        vec![
+            r"C:\Apps\Alpha.exe",
+            r"C:\Apps\Gamma.exe",
+            r"C:\Apps\Delta.exe",
+            r"C:\Apps\Orphan.exe",
+        ]
+    );
+    assert_eq!(rows[0].name, "Alpha");
+    assert_eq!(rows[3].name, "Orphan");
+}
+
+#[test]
+fn icon_appearance_effective_look_uses_override_or_global_and_resolves_unknown() {
+    use crate::icon_previews::effective_app_style;
+    use opentaskbar_core::settings::IconStyle;
+
+    let mut settings = DockSettings {
+        icon_style: IconStyle::LiquidGlass,
+        ..Default::default()
+    };
+    assert_eq!(
+        effective_app_style(&settings, r"C:\Apps\Code.exe"),
+        IconStyle::LiquidGlass
+    );
+
+    assert!(settings.set_app_icon_style(r"C:\Apps\Code.exe", IconStyle::Original));
+    assert_eq!(
+        effective_app_style(&settings, r"C:\Apps\Code.exe"),
+        IconStyle::Original
+    );
+
+    assert!(settings.reset_app_icon_style(r"C:\Apps\Code.exe"));
+    assert_eq!(
+        effective_app_style(&settings, r"C:\Apps\Code.exe"),
+        IconStyle::LiquidGlass
+    );
+
+    settings.icon_style = IconStyle::Unknown;
+    assert_eq!(
+        effective_app_style(&settings, r"C:\Apps\Code.exe"),
+        IconStyle::Original
+    );
+}
+
+#[test]
+fn icon_appearance_preview_requests_deduplicate_and_re_request_only_tone_dependent_looks() {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use crate::icon_previews::{
+        AppIconRow, PreviewCache, PreviewKey, PreviewSource, desired_preview_keys,
+        raw_icon_to_render_image,
+    };
+    use opentaskbar_core::settings::IconStyle;
+    use opentaskbar_platform::icon_cache::RawIcon;
+
+    let apps = vec![
+        AppIconRow {
+            spec: "a.exe".to_owned(),
+            name: "A".to_owned(),
+            icon_candidates: vec!["a.exe".to_owned()],
+        },
+        AppIconRow {
+            spec: "b.exe".to_owned(),
+            name: "B".to_owned(),
+            icon_candidates: vec!["b.exe".to_owned()],
+        },
+    ];
+    let card_sources = vec![
+        PreviewSource::App("a.exe".to_owned()),
+        PreviewSource::App("b.exe".to_owned()),
+    ];
+    let available: HashSet<String> = ["a.exe".to_owned(), "b.exe".to_owned()]
+        .into_iter()
+        .collect();
+    let settings = DockSettings::default();
+
+    let desired_light = desired_preview_keys(&apps, &card_sources, &available, &settings, false);
+    assert_eq!(desired_light.len(), IconStyle::ALL.len() * 2);
+
+    let mut cache = PreviewCache::default();
+    let first = cache.sync_requests(&desired_light);
+    assert_eq!(first.len(), IconStyle::ALL.len() * 2);
+    // In-flight keys must not be requested a second time.
+    assert_eq!(
+        cache.sync_requests(&desired_light),
+        Vec::<PreviewKey>::new()
+    );
+
+    let dummy_icon = RawIcon {
+        width: 1,
+        height: 1,
+        pixels: Arc::from([255u8, 255, 255, 255]),
+    };
+    let dummy_image = raw_icon_to_render_image(&dummy_icon).expect("1x1 image");
+    for key in first {
+        cache.complete(key, Some(Arc::clone(&dummy_image)));
+    }
+    // Finished keys must not be requested again either.
+    assert_eq!(
+        cache.sync_requests(&desired_light),
+        Vec::<PreviewKey>::new()
+    );
+
+    // Switching light -> dark must only request tone-dependent looks and keep the rest cached.
+    let desired_dark = desired_preview_keys(&apps, &card_sources, &available, &settings, true);
+    let tone_requests = cache.sync_requests(&desired_dark);
+    assert_eq!(tone_requests.len(), 4 * 2);
+    for key in &tone_requests {
+        assert!(
+            matches!(
+                key.look.style(),
+                IconStyle::Monochrome
+                    | IconStyle::FrostedGlass
+                    | IconStyle::LiquidGlass
+                    | IconStyle::MinimalLine
+            ),
+            "unexpected theme-change request for {:?}",
+            key.look.style()
+        );
+    }
+    // The 4 tone-independent looks (x 2 apps) remain finished; the 4 old-tone looks were pruned.
+    assert_eq!(cache.finished.len(), 4 * 2);
+}
+
+#[test]
+fn icon_appearance_search_catalog_pairs_with_rendered_rows_and_descriptions() {
+    let entries = settings_search::catalog(
+        &DockSettings::default(),
+        true,
+        &crate::search_widget_refs(),
+        opentaskbar_platform::uri_protocol::is_supported(),
+    );
+    let rendered = rendered_row_ids();
+    for (row_id, desc_key) in [
+        ("IconStyle", "SettingDescIconStyle"),
+        ("AppIconStyles", "SettingDescAppIconStyles"),
+    ] {
+        assert!(
+            rendered.contains(row_id),
+            "{row_id} must be rendered with a literal setting_row(Some(...))"
+        );
+        assert_eq!(super::setting_description_key(row_id), Some(desc_key));
+        let hits: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.row_id == row_id)
+            .collect();
+        assert_eq!(hits.len(), 1, "expected one search entry for {row_id}");
+        assert_eq!(hits[0].page, SettingsPage::Themes);
+        assert_eq!(hits[0].section, loc::t("SectionIconAppearance"));
+    }
 }

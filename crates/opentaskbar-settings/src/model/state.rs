@@ -189,22 +189,17 @@ impl SettingsView {
                 opentaskbar_design::windows_palette::system_is_dark()
             }
         };
-        let initial_theme = UiTheme::for_settings_background(
+        let glass_cfg = crate::settings_glass_config(&settings, is_dark);
+        let mut initial_theme = UiTheme::for_settings_background(
             is_dark,
             settings.settings_background,
             settings.settings_opacity,
         )
         .with_focus_visible(false);
+        if glass_cfg.frosted.is_some() {
+            initial_theme = initial_theme.with_frosted_levels(is_dark);
+        }
         crate::plainui_theme::sync_global_theme(&initial_theme, is_dark);
-        let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
-        let glass_cfg = SpatialGlassConfig::from_settings(
-            &settings,
-            settings.settings_background,
-            settings.settings_opacity,
-            is_dark,
-            false,
-        )
-        .with_theme_tint(tint_rgb, rim_rgb);
         let transparent = crate::needs_transparent_surface(
             glass_cfg.enabled,
             settings.settings_background,
@@ -421,6 +416,7 @@ impl SettingsView {
             github_activity_secret_focus,
             github_activity_key_status: None,
             github_activity_repository_status: None,
+            insight_status: None,
             email_accounts,
             email_credentials_present,
             email_client_id_changed,
@@ -469,6 +465,7 @@ impl SettingsView {
             saved_settings: settings.clone(),
             settings,
             widget_previews: None,
+            icon_previews: std::cell::RefCell::new(None),
             widget_runtime,
             custom_widget_errors: HashMap::new(),
             last_rendered_page: initial_page,
@@ -616,7 +613,16 @@ impl SettingsView {
                                 opentaskbar_design::theme::windows_palette_differs(
                                     &opentaskbar_design::windows_palette::read_for(dark),
                                 );
-                            if polarity_changed || palette_changed {
+                            // Transparency effects and high contrast change the glass
+                            // without touching the palette.
+                            let glass = crate::settings_glass_config(&view.settings, dark);
+                            let glass_changed = view
+                                .last_glass_sync
+                                .is_some_and(|(config, ..)| config != glass)
+                                || view
+                                    .last_glass_hwnd_state
+                                    .is_some_and(|(_, enabled, _)| enabled != glass.enabled);
+                            if polarity_changed || palette_changed || glass_changed {
                                 sync_from_settings(&view.settings);
                                 cx.notify();
                             }
@@ -1638,7 +1644,7 @@ impl SettingsView {
         }
     }
 
-    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss_brush_picker_state(&mut self) {
         if self.brush_picker_open {
             // Close cancels: put the brush back the way it was when the card
             // opened, so the live PlainUI picker never leaks a half-made edit.
@@ -1660,6 +1666,12 @@ impl SettingsView {
             self.brush_picker_open = false;
             self.brush_modal_offset = (0.0, 0.0);
             self.brush_drag_origin = None;
+        }
+    }
+
+    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.brush_picker_open {
+            self.dismiss_brush_picker_state();
             self.restore_overlay_focus(window, cx);
             cx.notify();
         }
@@ -1680,6 +1692,9 @@ impl SettingsView {
     pub(crate) fn open_widget_editor(&mut self, editor: WidgetEditor, cx: &mut Context<Self>) {
         self.finish_stepper_edit(cx);
         self.open_dropdown = None;
+        if self.brush_picker_open && self.brush_picker_target == BrushPickerTarget::WidgetGlass {
+            self.dismiss_brush_picker_state();
+        }
         match &editor {
             WidgetEditor::Widget(id) if id == "weather" => self.ensure_weather_cities_loaded(cx),
             WidgetEditor::Widget(id) if id == "prayer" => self.ensure_prayer_cities_loaded(cx),
@@ -1705,6 +1720,9 @@ impl SettingsView {
         let Some(panel) = self.widget_panel.take() else {
             return;
         };
+        if self.brush_picker_open && self.brush_picker_target == BrushPickerTarget::WidgetGlass {
+            self.dismiss_brush_picker_state();
+        }
         self.open_dropdown = None;
         if !apply {
             self.cancel_stepper_edit(cx);

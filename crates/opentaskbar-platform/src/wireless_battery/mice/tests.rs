@@ -234,3 +234,186 @@ fn split_reports_require_one_physical_sibling() {
     d.container = "b".into();
     assert!(sibling(&d, &[input], 0xff04, 16).is_none());
 }
+fn split_device(id: u32) -> HidDevice {
+    HidDevice {
+        vid: (id >> 16) as u16,
+        pid: id as u16,
+        path: "&mi_01&col03".into(),
+        usage_page: 0xff02,
+        usage: 2,
+        input_len: 0,
+        output_len: 0,
+        feature_len: 17,
+        serial: String::new(),
+        container: "a".into(),
+        product: String::new(),
+        battery_caps: vec![],
+    }
+}
+#[test]
+fn split_receivers_match_only_their_feature_collection() {
+    for (id, expected) in [
+        (0x25A7_FA7B, SplitPct),
+        (0x25A7_FA7C, SplitPct),
+        (0x25A7_FA07, SplitTen),
+        (0x25A7_FA7E, SplitTen),
+        (0x14A5_C009, SplitPct),
+    ] {
+        let mut d = split_device(id);
+        assert_eq!(profile(&d), Some(expected));
+        // Every collection of a listed receiver stays reserved, whatever its shape.
+        (d.input_len, d.output_len, d.feature_len) = (17, 17, 0);
+        assert!(profile(&d).is_none() && reserved(&d));
+    }
+    // Headset receivers and an ID without a descriptor dump are not queried.
+    for id in [0x3554_FD01, 0x3554_FD13, 0x292B_F112, 0x25A7_FA08] {
+        assert!(profile(&split_device(id)).is_none());
+    }
+}
+#[test]
+fn split_levels_follow_their_documented_scale() {
+    let frame = |level: u8, charging: u8| {
+        let mut b = [9, 4, 0, 0, 0, 2, level, charging, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        checksum(&mut b);
+        b
+    };
+    assert_eq!(frame(8, 0)[16], 0x3e);
+    let read = |p, b: &[u8]| we(b, 4, true).and_then(|power| split_level(p, power));
+    assert_eq!(read(SplitTen, &frame(8, 0)), Some((80, false)));
+    assert_eq!(read(SplitTen, &frame(10, 1)), Some((100, true)));
+    assert_eq!(read(SplitTen, &frame(15, 0)), None);
+    assert_eq!(read(SplitPct, &frame(8, 0)), Some((8, false)));
+    assert_eq!(read(SplitPct, &frame(15, 0)), Some((15, false)));
+    let mut bad = frame(15, 0);
+    bad[16] ^= 1;
+    assert_eq!(read(SplitPct, &bad), None);
+}
+#[test]
+fn documented_direct_ids_keep_their_transport_and_collection() {
+    for (id, transport) in [
+        (0x3710_3414, Cable),
+        (0x373B_11D9, Transport::Rx),
+        (0x373B_11E4, Cable),
+        (0x3554_F503, Transport::Rx),
+        (0x3554_F511, Cable),
+        (0x3554_F523, Transport::Rx),
+        (0x3554_F535, Transport::Rx),
+        (0x3554_FB08, Transport::Rx),
+        (0x3710_5502, Transport::Rx),
+        (0x373B_104B, Cable),
+        (0x373B_111A, Transport::Rx),
+        (0x373B_11D8, Transport::Rx),
+        (0x373B_12CC, Transport::Rx),
+    ] {
+        let mut d = split_device(id);
+        (d.input_len, d.output_len, d.feature_len) = (17, 17, 0);
+        assert_eq!(profile(&d), Some(C17));
+        assert!(entry(&d).is_some_and(|(_, t)| t == transport));
+        d.usage_page ^= 0x40;
+        assert!(profile(&d).is_none());
+    }
+}
+#[test]
+fn receiver_captures_keep_their_level() {
+    let direct = [8, 4, 0, 0, 0, 2, 0x46, 0, 0x0f, 0x81, 0, 0, 0, 0, 0, 0];
+    let mut frame = [0; 17];
+    frame[..16].copy_from_slice(&direct);
+    checksum(&mut frame);
+    assert_eq!(c17(&frame, false), Some((70, false)));
+    frame[6..10].copy_from_slice(&[0x5f, 1, 0x0f, 0xec]);
+    frame[16] = 0xec;
+    assert_eq!(c17(&frame, false), Some((95, true)));
+    let split = |level, charging| {
+        let mut b = [9, 4, 0, 0, 0, 2, level, charging, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        checksum(&mut b);
+        we(&b, 4, true).and_then(|power| split_level(SplitPct, power))
+    };
+    assert_eq!(split(0x37, 0), Some((55, false)));
+    assert_eq!(split(0x4b, 1), Some((75, true)));
+}
+#[test]
+fn nearlink_receivers_match_only_their_own_collection() {
+    for (id, expected, page, usage) in [
+        (0x7768_642E, Press, 0xffb2, 1),
+        (0x363C_ED00, Ahub, 0xffa0, 2),
+    ] {
+        let mut d = split_device(id);
+        (d.input_len, d.output_len, d.feature_len) = (64, 64, 0);
+        (d.usage_page, d.usage) = (page, usage);
+        assert_eq!(profile(&d), Some(expected));
+        d.usage_page = 0xffaa;
+        assert!(profile(&d).is_none() && reserved(&d));
+    }
+}
+/// IDs known only from a descriptor, their vendor family or an incomplete capture. No request may
+/// be sent to them, whatever collection they expose, until their own protocol is documented.
+/// Thirteen of them are split receivers whose level scale is unknown as well.
+const HELD: &[u32] = &[
+    0x047D_80D6,
+    0x12D1_10D8,
+    0x2022_2865,
+    0x2022_2869,
+    0x2023_F006,
+    0x2023_F024,
+    0x25A7_FA09,
+    0x25A7_FA0A,
+    0x25A7_FA34,
+    0x25A7_FA48,
+    0x25A7_FA49,
+    0x25A7_FA55,
+    0x25A7_FA99,
+    0x25AA_400F,
+    0x260D_1026,
+    0x260D_1062,
+    0x260D_1079,
+    0x260D_1112,
+    0x260D_1118,
+    0x260D_1125,
+    0x3299_5406,
+    0x3554_F501,
+    0x3554_F5B9,
+    0x3554_FB1A,
+    0x3554_FB45,
+    0x35AB_0004,
+    0x35BB_D011,
+    0x363C_FF9F,
+    0x3662_2004,
+    0x3662_2006,
+    0x369B_0184,
+    0x3710_3507,
+    0x3710_3524,
+    0x3710_7503,
+    0x3738_00AE,
+    0x379A_3331,
+    0x379A_3906,
+    0x379A_3907,
+    0x379A_3930,
+    0x7768_6425,
+    0x7768_6426,
+    0x7768_642D,
+    0x7768_6D26,
+];
+#[test]
+fn ids_without_protocol_evidence_are_never_queried() {
+    assert_eq!(HELD.len(), 43);
+    for &id in HELD {
+        let mut d = split_device(id);
+        assert!(entry(&d).is_none() && !reserved(&d), "{id:08X}");
+        for shape in [
+            (0xff02, 2, 0, 0, 17),
+            (0xff02, 2, 17, 17, 0),
+            (0xffff, 0, 0, 0, 65),
+            (0xffb2, 1, 64, 64, 0),
+            (0xffa0, 2, 64, 64, 0),
+        ] {
+            (
+                d.usage_page,
+                d.usage,
+                d.input_len,
+                d.output_len,
+                d.feature_len,
+            ) = shape;
+            assert!(profile(&d).is_none(), "{id:08X}");
+        }
+    }
+}

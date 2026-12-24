@@ -1172,7 +1172,7 @@ impl DynamicIslandWindow {
             raw_dpi: self.monitor.dpi_scale.max(0.1),
             fit: 1.0,
             is_dark: self.is_dark,
-            chrome: ChipChrome::Bare,
+            skin: ChipChrome::Bare.into(),
             border_rgb: self
                 .settings
                 .widget_border_color

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use opentaskbar_core::i18n as loc;
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{DockSettings, QuickSettingsGroup, QuickSettingsOrder};
 use opentaskbar_design::Rgb;
 use opentaskbar_widgets::media_ambient::AmbientPalette;
 
@@ -245,6 +245,8 @@ pub struct MediaChipHint {
     pub adaptive_backdrop_active: bool,
     /// Accent RGB derived from album artwork when adaptive background is enabled.
     pub ambient_accent: Option<Rgb>,
+    /// Opt-in accent of the progress track, taken from the cover art.
+    pub progress_accent: Option<Rgb>,
     /// Visual style selected for the Media taskbar chip (`Original` by default).
     pub style: opentaskbar_core::settings::MediaChipStyle,
     /// Title width preset for text-bearing styles.
@@ -410,12 +412,14 @@ pub enum WidgetChipSpec {
         weekday: String,
         hour: u8,
         minute: u8,
+        second: Option<u8>,
         day: u8,
         month_short: String,
         weekday_full: String,
         year: i32,
         tz_label: String,
         numeric_date: bool,
+        font: Option<String>,
     },
     /// Offline World Clock atmospheric chip: sun/moon glyph + 3-letter city code + live time.
     WorldClock {
@@ -610,7 +614,11 @@ pub enum WidgetChipSpec {
         show_percent: bool,
     },
     /// `QuickSettingsWidget.xaml`: 3 compact `27x27` toggle pills (`Wi-Fi`, `Bluetooth`, `Night Light/Focus`)
-    QuickSettings { pills: [(String, bool); 3] },
+    QuickSettings {
+        pills: [(String, bool); 3],
+        /// Button groups from left to right.
+        order: QuickSettingsOrder,
+    },
     /// Screenshot widget: left-aligned crop icon + 3 compact mode triggers (`Region`, `Window`, `Full screen`).
     Screenshot {
         region_label: &'static str,
@@ -909,11 +917,69 @@ impl WidgetChipSpec {
         if vertical { self.unstyled() } else { self }.live_ambient()
     }
 
+    /// The chip without the detail columns an expansion adds after it.
+    #[must_use]
+    pub fn body(&self) -> &Self {
+        match self {
+            Self::Styled {
+                base,
+                data: crate::chip_look::ChipLookData::Extended(_),
+                ..
+            } => base,
+            _ => self,
+        }
+    }
+
+    /// Details and buttons after the body, if there are any.
+    #[must_use]
+    pub fn tail(&self) -> Option<&crate::chip_look::ChipTail> {
+        match self {
+            Self::Styled {
+                data: crate::chip_look::ChipLookData::Extended(tail),
+                ..
+            } => Some(tail),
+            _ => None,
+        }
+    }
+
+    /// Puts the Quick Settings buttons in the user's order, whatever look the chip has.
+    pub fn order_buttons(&mut self, groups: QuickSettingsOrder) {
+        match self {
+            Self::QuickSettings { order, .. } => *order = groups,
+            Self::Styled { base, data, .. } => {
+                if let crate::chip_look::ChipLookData::Controls { order, .. } = data {
+                    *order = groups;
+                }
+                base.order_buttons(groups);
+            }
+            _ => {}
+        }
+    }
+
+    /// Room the detail columns take after the body; 0 for a chip that is not extended.
+    #[must_use]
+    pub fn extension_width_with(
+        &self,
+        measure: &dyn Fn(&str, f32, bool, bool) -> Option<f32>,
+    ) -> f32 {
+        let Self::Styled {
+            look,
+            data: data @ crate::chip_look::ChipLookData::Extended(_),
+            ..
+        } = self
+        else {
+            return 0.0;
+        };
+        let measure =
+            |text: &str, size: f32, bold: bool| measure(text, size, bold, false).unwrap_or(0.0);
+        crate::chip_look::layout(data, *look, None, &measure).width
+    }
+
     /// Data of the widget without its opt-in dock look.
     #[must_use]
     pub fn unstyled(&self) -> &Self {
         match self {
-            Self::Styled { base, .. } | Self::AiStyled { base, .. } => base,
+            Self::Styled { base, .. } | Self::AiStyled { base, .. } => base.unstyled(),
             _ => self,
         }
     }
@@ -1081,8 +1147,24 @@ impl WidgetChipSpec {
             }
             return;
         }
-        if let Self::Styled { look, data, .. } = self {
+        if let Self::Styled { base, look, data } = self {
+            if let crate::chip_look::ChipLookData::Extended(tail) = data {
+                base.write_cache_key(out);
+                let _ = write!(out, "|ext={tail:?}");
+                return;
+            }
             let _ = write!(out, "Styled|{look:?}|{data:?}");
+            if matches!(self.unstyled(), Self::Media { .. }) {
+                // The card takes its colours, and an arranged chip its cover, from the artwork.
+                let hint = chip_media_hint();
+                let _ = write!(
+                    out,
+                    "|{}:{}:{}",
+                    hint.adaptive_backdrop_active,
+                    hint.artwork_revision,
+                    hint.cover_path.as_deref().unwrap_or(""),
+                );
+            }
             return;
         }
         if let Self::AiStyled {
@@ -1172,7 +1254,7 @@ impl WidgetChipSpec {
                 let hint = chip_media_hint();
                 let _ = write!(
                     out,
-                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}:{}:{}:{}:{}",
+                    "Media|{title}|{artist}|{position_text}|{duration_text}|m={}:{}:{}:{:?}:{}:{}:{}:{:?}:{:?}:{}:{}:{}:{}",
                     hint.playing,
                     (hint.progress.clamp(0.0, 1.0) * 200.0).round() as u32,
                     hint.has_media,
@@ -1181,6 +1263,7 @@ impl WidgetChipSpec {
                     hint.cover_path.as_deref().unwrap_or(""),
                     hint.adaptive_backdrop_active,
                     hint.ambient_accent,
+                    hint.progress_accent,
                     hint.style.as_str(),
                     hint.title_width.as_str(),
                     hint.adaptive_bg_enabled,
@@ -1227,12 +1310,12 @@ impl WidgetChipSpec {
             Self::Clock {
                 time,
                 date,
-                weekday,
+                weekday_full,
                 ..
             } => vec![
                 line("WidgetDetailTime", time.clone()),
                 line("WidgetDate", date.clone()),
-                line("WidgetDetailDay", weekday.clone()),
+                line("WidgetDetailDay", weekday_full.clone()),
             ],
             Self::WorldClock {
                 city,
@@ -1512,23 +1595,23 @@ impl WidgetChipSpec {
                 }
                 out
             }
-            Self::QuickSettings { pills } => {
-                const KEYS: [&str; 3] = ["WiFi", "Bluetooth", "NightLight"];
-                pills
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (_, on))| {
-                        line(
-                            KEYS.get(i).copied().unwrap_or("WidgetQuickSettings"),
-                            if *on {
-                                loc::t(loc::Key::WidgetDetailOn).to_owned()
-                            } else {
-                                loc::t(loc::Key::WidgetDetailOff).to_owned()
-                            },
-                        )
-                    })
-                    .collect()
-            }
+            Self::QuickSettings { pills, order } => order
+                .iter()
+                .filter_map(|group| {
+                    let pill = match group {
+                        QuickSettingsGroup::WiFi => 0,
+                        QuickSettingsGroup::Bluetooth => 1,
+                        QuickSettingsGroup::NightLight => 2,
+                        QuickSettingsGroup::Panel => return None,
+                    };
+                    let state = if pills[pill].1 {
+                        loc::t(loc::Key::WidgetDetailOn)
+                    } else {
+                        loc::t(loc::Key::WidgetDetailOff)
+                    };
+                    Some(line(group.label_key(), state.to_owned()))
+                })
+                .collect(),
             Self::Screenshot {
                 region_label,
                 window_label,
@@ -1836,7 +1919,19 @@ impl WidgetChipSpec {
         &self,
         measure: impl Fn(&str, f32, bool, bool) -> Option<f32>,
     ) -> Option<f32> {
+        self.count_chip_width_dyn(&measure)
+    }
+
+    fn count_chip_width_dyn(
+        &self,
+        measure: &dyn Fn(&str, f32, bool, bool) -> Option<f32>,
+    ) -> Option<f32> {
         match self {
+            Self::Styled {
+                base,
+                data: crate::chip_look::ChipLookData::Extended(_),
+                ..
+            } => Some(base.count_chip_width_dyn(measure)? + self.extension_width_with(measure)),
             Self::Styled { look, data, .. } => {
                 let measure = |text: &str, size: f32, bold: bool| {
                     measure(text, size, bold, false).unwrap_or(0.0)
@@ -1993,11 +2088,11 @@ impl WidgetChipSpec {
                     Look::GaugeLabel | Look::Unknown => power_mode_chip_width(text_w),
                     Look::IconOnly => 36.0,
                     Look::StepBars => (POWER_MODE_CHIP_PAD
-                        + 15.0
-                        + POWER_MODE_CHIP_GAP
                         + opt_text_w
+                        + POWER_MODE_STEP_BARS_GAP
+                        + 21.0
                         + POWER_MODE_CHIP_PAD)
-                        .max(82.0),
+                        .max(86.0),
                     Look::SegmentedTier => {
                         let tier_w = measure("3/3", 10.0, false, false).unwrap_or(18.0);
                         (POWER_MODE_CHIP_PAD + opt_text_w + 8.0 + tier_w + POWER_MODE_CHIP_PAD)
@@ -2439,6 +2534,8 @@ pub fn screen_time_chip_width_for_style(
 pub const POWER_MODE_CHIP_PAD: f32 = 11.0;
 pub const POWER_MODE_CHIP_GAUGE: f32 = 16.0;
 pub const POWER_MODE_CHIP_GAP: f32 = 6.5;
+/// Room between the profile name and the tall bars of the step bars look.
+pub const POWER_MODE_STEP_BARS_GAP: f32 = 9.0;
 
 #[must_use]
 pub fn power_mode_chip_width(text_w: f32) -> f32 {
@@ -2476,14 +2573,34 @@ impl ProductivityChip {
 
 /// Quick Settings chip has six hover/click zones: Wi-Fi toggle, Wi-Fi picker,
 /// Bluetooth toggle, Bluetooth picker, Night light, and the full-flyout chevron.
+/// A zone keeps its number wherever the user puts its button.
 pub const QUICK_SETTINGS_ZONES: u8 = 6;
 
 pub struct QuickSettingsLayout {
     pub scale: f32,
+    /// Left and right edge of each button, by zone number.
     pub zones: [(f32, f32); QUICK_SETTINGS_ZONES as usize],
 }
 
-pub fn quick_settings_layout(width: f32) -> QuickSettingsLayout {
+/// Zone numbers in the order they are drawn, left to right.
+#[must_use]
+pub fn quick_settings_drawn_zones(
+    order: &QuickSettingsOrder,
+) -> [u8; QUICK_SETTINGS_ZONES as usize] {
+    let zones = order.iter().flat_map(|group| match group {
+        QuickSettingsGroup::WiFi => &[0_u8, 1][..],
+        QuickSettingsGroup::Bluetooth => &[2, 3],
+        QuickSettingsGroup::NightLight => &[4],
+        QuickSettingsGroup::Panel => &[5],
+    });
+    let mut drawn = [0; QUICK_SETTINGS_ZONES as usize];
+    for (slot, zone) in drawn.iter_mut().zip(zones) {
+        *slot = *zone;
+    }
+    drawn
+}
+
+pub fn quick_settings_layout(width: f32, order: &QuickSettingsOrder) -> QuickSettingsLayout {
     let width = if width.is_finite() && width > 1.0 {
         width
     } else {
@@ -2496,36 +2613,34 @@ pub fn quick_settings_layout(width: f32) -> QuickSettingsLayout {
     let circle = 30.0;
     let content = (icon + chevron) * 2.0 + gap * 3.0 + circle * 2.0;
     let scale = (width / (content + pad * 2.0)).min(1.0);
-    let start = (width - content * scale) * 0.5;
-    let mut x = start;
-    let zones = [
-        (icon, 0.0),
-        (chevron, gap),
-        (icon, 0.0),
-        (chevron, gap),
-        (circle, gap),
-        (circle, 0.0),
-    ]
-    .map(|(size, trailing_gap)| {
-        let left = x;
-        let right = left + size * scale;
+    let mut x = (width - content * scale) * 0.5;
+    let mut zones = [(0.0, 0.0); QUICK_SETTINGS_ZONES as usize];
+    for zone in quick_settings_drawn_zones(order) {
+        let (size, trailing_gap) = match zone {
+            0 | 2 => (icon, 0.0),
+            1 | 3 => (chevron, gap),
+            _ => (circle, gap),
+        };
+        let right = x + size * scale;
+        zones[usize::from(zone)] = (x, right);
         x = right + trailing_gap * scale;
-        (left, right)
-    });
+    }
     QuickSettingsLayout { scale, zones }
 }
 
-pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
+/// Zone number of the button under `rel_x`. A gap belongs to the button after it.
+pub fn quick_settings_zone(rel_x: f32, width: f32, order: &QuickSettingsOrder) -> u8 {
     let x = if rel_x.is_finite() {
         rel_x.max(0.0)
     } else {
         0.0
     };
-    quick_settings_layout(width)
-        .zones
-        .iter()
-        .position(|&(_, right)| x < right)
-        .map_or(QUICK_SETTINGS_ZONES - 1, |i| i as u8)
+    let zones = quick_settings_layout(width, order).zones;
+    let drawn = quick_settings_drawn_zones(order);
+    drawn
+        .into_iter()
+        .find(|zone| x < zones[usize::from(*zone)].1)
+        .unwrap_or(drawn[drawn.len() - 1])
 }
 
 /// Resolves chip selection fill and stroke from the active semantic palette so custom theme
@@ -2656,6 +2771,7 @@ pub struct PowerModeChipTransition {
     pub to_label: std::sync::Arc<str>,
     pub needle_ratio: f32,
     pub progress: f32,
+    pub from_available: bool,
     pub available: bool,
 }
 
@@ -3105,6 +3221,7 @@ pub enum ChipPaintData {
     AwakeTransition(AwakeChipCrossfade),
     PowerModeTransition(PowerModeChipTransition),
     WirelessMotion(WirelessChipMotionState),
+    ClockHand { lag_degrees: f32 },
 }
 
 #[cfg(test)]
@@ -3484,8 +3601,13 @@ mod count_chip_layout_tests {
             style: MediaChipStyle::CoverRing,
             title_width: MediaTitleWidth::Wide,
             color_intensity: 35,
+            ..base.clone()
+        });
+        let k_progress = key_for(MediaChipHint {
+            progress_accent: Some((10, 20, 30)),
             ..base
         });
+        assert_ne!(k_orig, k_progress);
         assert_ne!(k_orig, k_ring);
         assert_ne!(k_ring, k_wide);
         assert_ne!(k_wide, k_intensity);
@@ -3594,5 +3716,41 @@ mod count_chip_layout_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn clock_cache_key_changes_with_second_and_font() {
+        let make = |second: Option<u8>, font: Option<&str>| {
+            let spec = WidgetChipSpec::Clock {
+                layout: opentaskbar_core::settings::ClockDateLayout::Beside,
+                appearance: opentaskbar_core::settings::ClockAppearance::AnalogDial,
+                sky_time: crate::atmosphere::SkyTime::from_minutes(10 * 60),
+                time: "10:00".to_owned(),
+                date: "24 Dec".to_owned(),
+                weekday: "Thu".to_owned(),
+                hour: 10,
+                minute: 0,
+                second,
+                day: 24,
+                month_short: "Dec".to_owned(),
+                weekday_full: "Thursday".to_owned(),
+                year: 2026,
+                tz_label: "UTC+0".to_owned(),
+                numeric_date: false,
+                font: font.map(str::to_owned),
+            };
+            let mut key = String::new();
+            spec.write_cache_key(&mut key);
+            key
+        };
+
+        assert_ne!(make(None, None), make(Some(0), None));
+        assert_ne!(make(Some(12), None), make(Some(13), None));
+        assert_ne!(make(None, None), make(None, Some("Consolas")));
+        assert_ne!(make(None, Some("Consolas")), make(None, Some("Georgia")));
+        assert_eq!(
+            make(Some(30), Some("Consolas")),
+            make(Some(30), Some("Consolas"))
+        );
     }
 }

@@ -3,6 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::dock::autohide::hide_slide_needs_frames;
+use crate::dock::state::live_backdrop_available;
 use crate::dock::*;
 use opentaskbar_core::settings::{
     ActiveIndicatorStyle, DockCornerStyle, DockShellStyle, GlassRimStyle, IconContainerStyle,
@@ -96,6 +97,7 @@ impl DockState {
         if self.widgets_timer_slow && self.widget_anim_gate_open() {
             self.arm_widgets_timer(false);
             self.sync_clock_second_timer();
+            self.sync_rotation_timer();
         }
         if !self.widget_anim_parked
             || !self.widget_anim_gate_open()
@@ -311,6 +313,7 @@ impl DockState {
             if let Some(live) = &mut wv.live_ambient {
                 live.mesh.hide_and_pause();
             }
+            wv.clock_hand.finish();
         }
         self.dcomp.commit_if_dirty();
         unsafe {
@@ -351,6 +354,8 @@ impl DockState {
             // SAFETY: arming this dock's own one-shot timer on its UI thread.
             unsafe { SetTimer(self.hwnd as HWND, TIMER_GRAPHICS_RECOVERY, 1, None) };
         }
+        // Drives and shares may be back after a lock or sleep; missing icons start over.
+        self.icon_retries.clear();
         self.sync_slots(false);
         self.sync_window_close_timer();
         self.sync_clock_second_timer();
@@ -1101,9 +1106,15 @@ impl DockState {
         }
     }
 
+    /// The chips this dock shows: [`Self::expanded_dock_widgets`] after the visibility
+    /// rules and with one chip per rotating group.
+    pub(crate) fn configured_dock_widgets(&self) -> Vec<widgets::WidgetDescriptorHandle> {
+        self.personalized_widgets(self.expanded_dock_widgets())
+    }
+
     /// Visible dock widgets in `settings.widget_order` (canonical, case-insensitive),
     /// unlisted widgets keeping their catalog order.
-    pub(crate) fn configured_dock_widgets(&self) -> Vec<widgets::WidgetDescriptorHandle> {
+    pub(super) fn expanded_dock_widgets(&self) -> Vec<widgets::WidgetDescriptorHandle> {
         let active: Vec<widgets::WidgetDescriptorHandle> = self
             .effective
             .active_widgets
@@ -1196,15 +1207,17 @@ impl DockState {
                 self.paint_dock_widget_chip(index);
             }
         }
+        self.sync_chip_expand();
     }
 
     /// Draws widget `index` if its content, size or interaction changed since
     /// its last surface. Returns `true` when it was redrawn.
     pub(crate) fn paint_dock_widget_chip(&mut self, index: usize) -> bool {
-        let Some(spec) = self.widget_visuals.get(index).map(|wv| {
-            self.widget_runtime
-                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark)
-        }) else {
+        let Some(spec) = self
+            .widget_visuals
+            .get(index)
+            .map(|wv| self.dock_spec(wv.id.as_str()))
+        else {
             return false;
         };
         self.paint_dock_widget_chip_with_spec(index, &spec)
@@ -1229,6 +1242,8 @@ impl DockState {
             WidgetInteraction::Pressed(self.hovered_widget_sub)
         } else if self.hovered_widget.as_deref() == Some(id) {
             WidgetInteraction::Hovered(self.hovered_widget_sub)
+        } else if let Some(button) = self.focused_button(id) {
+            WidgetInteraction::Hovered(Some(button))
         } else {
             WidgetInteraction::Idle
         };
@@ -1266,6 +1281,22 @@ impl DockState {
                 );
             } else if mesh_changed {
                 mesh.hide_and_pause();
+            }
+        }
+        if let dcomp::WidgetChipSpec::Clock { second, .. } = spec {
+            let animate = self.widget_visuals[index]
+                .clock_hand
+                .needs_motion_check(*second)
+                && self.clock_hand_motion_enabled();
+            if self.widget_visuals[index]
+                .clock_hand
+                .observe(*second, animate)
+            {
+                self.wakes.set_at(
+                    super::wake_scheduler::WakeSource::ClockHand,
+                    Instant::now() + ClockHandMotion::STEP_INTERVAL,
+                );
+                self.arm_wake_timer();
             }
         }
         let paint = self.chip_paint(&self.settings);
@@ -1318,11 +1349,7 @@ impl DockState {
             grab_offset_dips,
             widget_id: crate::widgets::registry::canonical_widget_id(widget.id.as_str()).to_owned(),
             content: WidgetGhostContent::Chip {
-                spec: self.widget_runtime.chip_spec(
-                    widget.id.as_str(),
-                    &self.settings,
-                    self.is_dark,
-                ),
+                spec: self.dock_spec(widget.id.as_str()),
                 vertical,
             },
             size_dips: if vertical {
@@ -1333,8 +1360,11 @@ impl DockState {
             dpi: self.dpi,
             raw_dpi: (self.monitor.dpi_scale / dock_scale).max(0.1),
             fit,
-            is_dark: self.is_dark,
-            chrome: dcomp::ChipChrome::for_dock(&self.settings),
+            is_dark: personalize::chip_is_dark(&widget.id, &self.settings, self.is_dark),
+            skin: dcomp::ChipSkin {
+                chrome: dcomp::ChipChrome::for_dock(&self.settings),
+                glass: personalize::chip_glass(&widget.id, &self.settings),
+            },
             border_rgb: self
                 .settings
                 .widget_border_color
@@ -1357,7 +1387,7 @@ impl DockState {
 
         let slot = self.slots.get(index)?;
         let key = slot_icon_key(slot)?;
-        let icon = self.icon_surfaces.get(key.as_ref())?.raw.clone()?;
+        let icon = self.displayed_icon_art(key.as_ref())?;
         let vertical = layout::is_vertical(effective_edge(&self.settings));
         let dock_scale =
             (self.settings.display_dock_scale(self.monitor.settings_id()) as f32).max(0.1);
@@ -1387,6 +1417,39 @@ impl DockState {
     /// without a spec (overflow routing, a widget-set rebuild) fall back to
     /// building it here, only for the widgets whose width actually reads it.
     fn widget_full_width_for_spec(&self, id: &str, spec: Option<&dcomp::WidgetChipSpec>) -> f32 {
+        let expanded = (spec.is_none() && self.chip_has_tail(id)).then(|| self.dock_spec(id));
+        let spec = spec.or(expanded.as_ref());
+        let tail = spec.map_or(0.0, |spec| self.chip_tail_dips(spec));
+        self.chip_body_full_width(id, spec.map(dcomp::WidgetChipSpec::body)) + tail
+    }
+
+    /// Room the details of an expanded chip take on this dock.
+    fn chip_tail_dips(&self, spec: &dcomp::WidgetChipSpec) -> f32 {
+        self.dcomp.chip_extension_width(spec) * self.widget_fit_scale()
+    }
+
+    /// Whether anything follows chip `id`: its details while it is expanded, or the button
+    /// that opens them.
+    fn chip_has_tail(&self, id: &str) -> bool {
+        self.widget_runtime.expanded_chip.as_deref() == Some(id)
+            || widgets::personalize::has_closed_tail(&self.settings, id)
+    }
+
+    /// [`Self::chip_tail_dips`] of chip `id`, without building the spec of a chip that has
+    /// no tail.
+    pub(crate) fn expanded_tail_dips(&self, id: &str) -> f32 {
+        if self.chip_has_tail(id) {
+            self.chip_tail_dips(&self.dock_spec(id))
+        } else {
+            0.0
+        }
+    }
+
+    /// Width of the chip without expanded details.
+    fn chip_body_full_width(&self, id: &str, spec: Option<&dcomp::WidgetChipSpec>) -> f32 {
+        if let Some(width) = self.composed_chip_width(id, spec) {
+            return width * self.widget_fit_scale();
+        }
         let width = self.widget_runtime.widget_width_dips_for_density(
             id,
             &self.settings,
@@ -1395,11 +1458,7 @@ impl DockState {
         let measured_with_spec = |measure: &dyn Fn(&dcomp::WidgetChipSpec) -> f32| -> f32 {
             match spec {
                 Some(spec) => measure(spec),
-                None => measure(
-                    &self
-                        .widget_runtime
-                        .chip_spec(id, &self.settings, self.is_dark),
-                ),
+                None => measure(&self.dock_spec(id)),
             }
         };
         let width = if widgets::LivePlatform::from_widget_id(id).is_some() {
@@ -1441,18 +1500,74 @@ impl DockState {
         width * self.widget_fit_scale()
     }
 
+    /// Width of a chip whose parts the user arranged or that is expanded right now.
+    fn composed_chip_width(&self, id: &str, spec: Option<&dcomp::WidgetChipSpec>) -> Option<f32> {
+        use opentaskbar_ui::chip_look::ChipLookData;
+
+        let personal = self.settings.widget_personal(id)?;
+        let expanded = self.widget_runtime.expanded_chip.as_deref() == Some(id);
+        if personal.layout.is_none() && !(personal.expand && expanded) {
+            return None;
+        }
+        let measure = |spec: &dcomp::WidgetChipSpec| {
+            // A chip without parts to arrange, such as a signed-out inbox, stays as it is.
+            matches!(
+                spec,
+                dcomp::WidgetChipSpec::Styled {
+                    data: ChipLookData::Composed(_),
+                    ..
+                }
+            )
+            .then(|| self.dcomp.dock_count_chip_width(spec))
+            .flatten()
+        };
+        match spec {
+            Some(spec) => measure(spec),
+            None => measure(&self.dock_spec(id)),
+        }
+    }
+
     /// Whether `id` is a Keep Awake chip that eases its own width and content. The opt-in
     /// looks resize like every other widget.
     pub(crate) fn animates_awake_chip(&self, id: &str) -> bool {
         widgets::registry::canonical_widget_id(id) == "awake"
-            && self.settings.chip_look(id).is_original()
+            && (self.settings.chip_look(id).is_original() || self.chip_is_arranged(id))
+    }
+
+    /// Whether `id` is a Power Mode chip that moves its own needle and width.
+    pub(crate) fn animates_power_mode_chip(&self, id: &str) -> bool {
+        widgets::registry::canonical_widget_id(id) == "powermode"
+    }
+
+    /// Whether the chip at `index` eases to the width of `spec` by itself instead of
+    /// resizing together with its neighbours. An arranged chip does so only while what it
+    /// shows changes; arranging it is a resize like any other.
+    pub(crate) fn eases_own_width(&self, index: usize, spec: &dcomp::WidgetChipSpec) -> bool {
+        use opentaskbar_ui::chip_spec::{AwakeVisualState, PowerModeVisualState};
+
+        let Some(wv) = self.widget_visuals.get(index) else {
+            return false;
+        };
+        let always = !self.chip_is_arranged(&wv.id);
+        if self.animates_awake_chip(&wv.id) {
+            self.awake_motion_enabled()
+                && (always
+                    || wv.awake_anim.is_some()
+                    || wv.awake_state.is_some()
+                        && wv.awake_state != AwakeVisualState::from_spec(spec.unstyled()))
+        } else if self.animates_power_mode_chip(&wv.id) {
+            self.power_mode_motion_enabled()
+                && (always
+                    || wv.power_mode_anim.is_some()
+                    || wv.power_mode_state.is_some()
+                        && wv.power_mode_state != PowerModeVisualState::from_spec(spec.unstyled()))
+        } else {
+            false
+        }
     }
 
     fn clock_min_width_dips(&self) -> Option<f32> {
-        let spec = self
-            .widget_runtime
-            .chip_spec("clock", &self.settings, self.is_dark);
-        self.dcomp.dock_clock_min_width(&spec)
+        self.dcomp.dock_clock_min_width(&self.dock_spec("clock"))
     }
 
     fn clock_min_width_from(&self, specs: &[dcomp::WidgetChipSpec]) -> Option<f32> {
@@ -1486,8 +1601,7 @@ impl DockState {
     /// from unchanged runtime state.
     fn chip_spec_pass(&self) -> Vec<dcomp::WidgetChipSpec> {
         chip_specs_for_pass(self.widget_visuals.iter().map(|wv| wv.id.as_str()), |id| {
-            self.widget_runtime
-                .chip_spec(id, &self.settings, self.is_dark)
+            self.dock_spec(id)
         })
     }
 
@@ -1510,6 +1624,7 @@ impl DockState {
                 }
             })
             .collect();
+        self.hold_group_widths(&mut full);
         let next = if vertical
             || self.widget_visuals.is_empty()
             || layout::themed_full_width_active(&self.settings)
@@ -1523,13 +1638,7 @@ impl DockState {
             let current_sum: f32 = self.widget_visuals.iter().map(|wv| wv.width_dips).sum();
             let fit = self.widget_fit_scale();
             let natural = self.rest_content_width_at(Instant::now()) - current_sum + full_sum;
-            let mon_w = self.mon_w_dips();
-            let available = self
-                .effective
-                .width_dips
-                .map_or(mon_w - 16.0, |w| w.min(mon_w - 16.0))
-                .max(200.0);
-            let overflow = natural - available;
+            let overflow = natural - self.content_span_limit();
             if !widget_needs_shrink(overflow) {
                 self.widget_shrink.clear();
                 return full;
@@ -1578,23 +1687,35 @@ impl DockState {
         full
     }
 
+    /// Widest content the pill takes before its widgets shrink.
+    pub(super) fn content_span_limit(&self) -> f32 {
+        let mon_w = self.mon_w_dips();
+        self.effective
+            .width_dips
+            .map_or(mon_w - 16.0, |w| w.min(mon_w - 16.0))
+            .max(200.0)
+    }
+
     /// Reconciles `widget_visuals` with the enabled widgets. Returns `true` when
     /// the set changed (the visual tree was rebuilt), so callers re-size the window.
     pub(crate) fn sync_widget_visuals(&mut self) -> bool {
         let active = self.ordered_dock_widgets();
+        let places = self.rotation_places(&active);
         let same = self.widget_visuals.len() == active.len()
             && self
                 .widget_visuals
                 .iter()
                 .zip(active.iter())
                 .all(|(v, d)| v.id == d.id.as_ref());
-        if same {
+        if same || self.swap_rotated_chips(&active, &places) {
+            self.adopt_rotation_places(&places);
             return false;
         }
         self.widget_visuals.clear();
         *self.tray_order_cache.get_mut() = None;
         self.effective.window.set(None);
-        for wd in active {
+        let places = places.into_iter().chain(std::iter::repeat(None));
+        for (wd, place) in active.into_iter().zip(places) {
             if let (Ok(bg), Ok(node)) = (self.dcomp.create_node(), self.dcomp.create_node()) {
                 bg.hide();
                 let open = self.widget_open_width_for(wd.id.as_ref());
@@ -1627,28 +1748,29 @@ impl DockState {
                 let wireless_state = if widgets::registry::canonical_widget_id(wd.id.as_ref())
                     == "bluetoothbattery"
                 {
-                    let spec =
-                        self.widget_runtime
-                            .chip_spec(wd.id.as_ref(), &self.settings, self.is_dark);
-                    WirelessChipSnapshot::from_spec(&spec)
+                    WirelessChipSnapshot::from_spec(&self.dock_spec(wd.id.as_ref()))
                 } else {
                     None
                 };
+                let (rotation_group, order_token) = place.map_or_else(
+                    || (None, personalize::widget_order_token(wd.id.as_ref())),
+                    |(group, token)| (Some(group), token),
+                );
+                let tail_dips = self.expanded_tail_dips(wd.id.as_ref());
                 self.widget_visuals.push(WidgetVisual {
-                    order_token: format!(
-                        "widget:{}",
-                        settings::canonical_widget_order_id(wd.id.as_ref())
-                    ),
+                    order_token,
                     slide_x: 0.0,
                     slide_vel_x: 0.0,
                     id: wd.id.to_string(),
                     width_dips,
+                    tail_dips,
                     awake_state,
                     awake_anim: None,
                     power_mode_state,
                     power_mode_anim: None,
                     wireless_state,
                     wireless_anim: None,
+                    clock_hand: ClockHandMotion::default(),
                     bg,
                     media_ambient,
                     live_ambient: widgets::LivePlatform::from_widget_id(wd.id.as_ref())
@@ -1658,6 +1780,7 @@ impl DockState {
                     last_key: String::new(),
                     glass_hover: None,
                     pulsing: false,
+                    rotation_group,
                 });
             }
         }
@@ -1702,9 +1825,14 @@ impl DockState {
         )
     }
 
-    /// Index of the dock clock chip while it shows seconds.
+    /// Index of the dock clock chip while it shows seconds (digital seconds or analog second hand).
     pub(crate) fn seconds_clock_index(&self) -> Option<usize> {
-        if !self.settings.clock_show_seconds {
+        let analog_second_hand = self
+            .settings
+            .insight_enabled(opentaskbar_core::settings::WidgetInsight::ClockSecondHand)
+            && self.settings.clock_appearance.resolved()
+                == opentaskbar_core::settings::ClockAppearance::AnalogDial;
+        if !self.settings.clock_show_seconds && !analog_second_hand {
             return None;
         }
         self.widget_visuals.iter().position(|wv| wv.id == "clock")
@@ -1721,6 +1849,13 @@ impl DockState {
             || self.seconds_clock_index().is_none()
         {
             self.wakes.cancel(source);
+            self.wakes
+                .cancel(super::wake_scheduler::WakeSource::ClockHand);
+            for wv in &mut self.widget_visuals {
+                if wv.id == "clock" {
+                    wv.clock_hand.finish();
+                }
+            }
             self.arm_wake_timer();
             return;
         }
@@ -1851,6 +1986,15 @@ impl DockState {
             && self.hide_motion.value < 0.95
     }
 
+    /// Whether the analog clock second hand may glide between seconds.
+    /// Gated on horizontal layout, motion settings, visibility and fullscreen cover.
+    pub(crate) fn clock_hand_motion_enabled(&self) -> bool {
+        self.awake_motion_enabled()
+            && !self.is_suspended()
+            && !self.target_hidden
+            && !self.fullscreen_on_own_monitor
+    }
+
     /// Lazily registers or tears down OS power-setting notifications strictly while
     /// the Power Mode widget is enabled on this dock (or the main Dynamic Island).
     pub(crate) fn sync_power_mode_watcher(&mut self) {
@@ -1899,19 +2043,43 @@ impl DockState {
             .sum()
     }
 
+    /// Details open and close at once. Only the chip itself eases its width, so a running
+    /// transition moves along by the same amount. Returns whether the details changed.
+    fn adopt_chip_tail(&mut self, index: usize, spec: &dcomp::WidgetChipSpec) -> bool {
+        let tail = self.chip_tail_dips(spec);
+        let wv = &mut self.widget_visuals[index];
+        let growth = tail - wv.tail_dips;
+        if growth == 0.0 {
+            return false;
+        }
+        wv.tail_dips = tail;
+        wv.width_dips += growth;
+        if let Some(anim) = wv.awake_anim.as_mut() {
+            anim.target_width += growth;
+        }
+        if let Some(anim) = wv.power_mode_anim.as_mut() {
+            anim.target_width += growth;
+        }
+        wv.last_key.clear();
+        true
+    }
+
     /// Synchronises the Power Mode pill's smooth needle spring + label crossfade transition.
     pub(crate) fn sync_power_mode_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
-        let Some(spec) = self.widget_visuals.get(index).map(|wv| {
-            self.widget_runtime
-                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark)
-        }) else {
-            return (false, false);
-        };
-        let Some(next_state) = opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(&spec)
+        let Some(spec) = self
+            .widget_visuals
+            .get(index)
+            .map(|wv| self.dock_spec(wv.id.as_str()))
         else {
             return (false, false);
         };
-        let animate = self.power_mode_motion_enabled();
+        let Some(next_state) =
+            opentaskbar_ui::chip_spec::PowerModeVisualState::from_spec(spec.unstyled())
+        else {
+            return (false, false);
+        };
+        let tail_changed = self.adopt_chip_tail(index, &spec);
+        let animate = self.eases_own_width(index, &spec);
         let wv = &mut self.widget_visuals[index];
         if !animate {
             let changed = (live_w - wv.width_dips).abs() > 0.5
@@ -1923,9 +2091,9 @@ impl DockState {
             if changed {
                 wv.last_key.clear();
             }
-            return (false, changed);
+            return (false, changed || tail_changed);
         }
-        let mut needs_bounds = false;
+        let mut needs_bounds = tail_changed;
         if let Some(anim) = wv.power_mode_anim.as_mut() {
             if anim.to != next_state || (anim.target_width - live_w).abs() > 0.5 {
                 let prev_reserve = anim.window_reserve(wv.width_dips);
@@ -1953,16 +2121,17 @@ impl DockState {
             wv.last_key.clear();
             return (true, needs_bounds);
         }
-        (false, false)
+        (false, needs_bounds)
     }
 
     /// Synchronises the Keep Awake chip's smooth width + content transition against
     /// its latest live target width. Returns `(animating, needs_window_bounds)`.
     pub(crate) fn sync_awake_transition(&mut self, index: usize, live_w: f32) -> (bool, bool) {
-        let Some(spec) = self.widget_visuals.get(index).map(|wv| {
-            self.widget_runtime
-                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark)
-        }) else {
+        let Some(spec) = self
+            .widget_visuals
+            .get(index)
+            .map(|wv| self.dock_spec(wv.id.as_str()))
+        else {
             return (false, false);
         };
         self.sync_awake_transition_with_spec(index, live_w, &spec)
@@ -1975,10 +2144,13 @@ impl DockState {
         live_w: f32,
         spec: &dcomp::WidgetChipSpec,
     ) -> (bool, bool) {
-        let Some(next_state) = opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(spec) else {
+        let Some(next_state) =
+            opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(spec.unstyled())
+        else {
             return (false, false);
         };
-        let animate = self.awake_motion_enabled();
+        let tail_changed = self.adopt_chip_tail(index, spec);
+        let animate = self.eases_own_width(index, spec);
         let wv = &mut self.widget_visuals[index];
         if !animate {
             let changed = (live_w - wv.width_dips).abs() > 0.5 || wv.awake_anim.is_some();
@@ -1988,9 +2160,9 @@ impl DockState {
             if changed {
                 wv.last_key.clear();
             }
-            return (false, changed);
+            return (false, changed || tail_changed);
         }
-        let mut needs_bounds = false;
+        let mut needs_bounds = tail_changed;
         if let Some(anim) = wv.awake_anim.as_mut() {
             if anim.to != next_state || (anim.target_width - live_w).abs() > 0.5 {
                 let prev_reserve = anim.window_reserve(wv.width_dips);
@@ -2015,7 +2187,7 @@ impl DockState {
             wv.last_key.clear();
             return (true, needs_bounds);
         }
-        (false, false)
+        (false, needs_bounds)
     }
 
     /// The fully hidden dock's widget refresh: keeps the runtime's timers,
@@ -2048,15 +2220,14 @@ impl DockState {
         trigger_sheen: bool,
     ) -> bool {
         let animate = self.animations_effective() && self.widget_anim_gate_open();
-        let spec = self.widget_runtime.chip_spec(
-            self.widget_visuals[index].id.as_str(),
-            &self.settings,
-            self.is_dark,
-        );
-        let Some(next_state) = WirelessChipSnapshot::from_spec(&spec) else {
+        let spec = self.dock_spec(self.widget_visuals[index].id.as_str());
+        let next_state = WirelessChipSnapshot::from_spec(&spec);
+        let wv = &mut self.widget_visuals[index];
+        let Some(next_state) = next_state else {
+            wv.wireless_anim = None;
+            wv.wireless_state = None;
             return false;
         };
-        let wv = &mut self.widget_visuals[index];
         if !animate {
             let had_anim = wv.wireless_anim.take().is_some();
             wv.wireless_state = Some(next_state);
@@ -2133,6 +2304,7 @@ impl DockState {
         if dynamic_island::is_modal_flyout_active() {
             return false;
         }
+        self.sync_chip_expand();
         // A newly enabled/removed widget changes the strip width; the window
         // must follow, or the pill stays clamped to the old window (bogus
         // overflow + scroll chevrons) until some unrelated resize happens.
@@ -2162,6 +2334,9 @@ impl DockState {
                 self.widget_runtime.tick_animation(settings);
             }
         }
+        // The rules read what this poll left in memory.
+        let rules_changed = poll && !ordering && self.evaluate_visibility_rules();
+        let structure_changed = (rules_changed && self.sync_widget_visuals()) || structure_changed;
         // The islands share this runtime: they only re-render what changed.
         if let Some(island) = &mut self.dynamic_island {
             island.tick();
@@ -2180,19 +2355,21 @@ impl DockState {
         let mut changed = false;
         let mut width_changed = false;
         let mut awake_animating = false;
-        let awake_anim_allowed = self.awake_motion_enabled();
-        let power_mode_anim_allowed = self.power_mode_motion_enabled();
         // A resizing widget reflows the strip: its neighbours and the pill
         // glide from where they show (captured only when a width jumps; the
-        // Keep Awake and Power Mode chips animate their own width smoothly so they skip FLIP).
+        // Keep Awake and Power Mode chips animate their own width smoothly so they skip FLIP,
+        // except for the details that open and close after them).
         let reflow = if live_widths
             .iter()
             .zip(&self.widget_visuals)
-            .any(|(live_w, wv)| {
-                let cid = widgets::registry::canonical_widget_id(wv.id.as_str());
-                let self_animated = (awake_anim_allowed && self.animates_awake_chip(&wv.id))
-                    || (power_mode_anim_allowed && cid == "powermode");
-                !self_animated && (live_w - wv.width_dips).abs() > 0.5
+            .zip(&specs)
+            .enumerate()
+            .any(|(index, ((live_w, wv), spec))| {
+                if self.eases_own_width(index, spec) {
+                    (self.chip_tail_dips(spec) - wv.tail_dips).abs() > 0.5
+                } else {
+                    (live_w - wv.width_dips).abs() > 0.5
+                }
             }) {
             self.reflow_snapshot()
         } else {
@@ -2204,7 +2381,7 @@ impl DockState {
             let (is_awake, is_power_mode, is_wireless) =
                 match widgets::registry::canonical_widget_id(id) {
                     "awake" => (self.animates_awake_chip(id), false, false),
-                    "powermode" => (false, true, false),
+                    "powermode" => (false, self.animates_power_mode_chip(id), false),
                     "bluetoothbattery" => (false, false, true),
                     _ => (false, false, false),
                 };
@@ -2220,8 +2397,14 @@ impl DockState {
                 awake_animating |= animating;
                 width_changed |= needs_bounds;
             } else {
+                let tail = spec.map_or(0.0, |spec| self.chip_tail_dips(spec));
                 let wv = &mut self.widget_visuals[index];
+                wv.tail_dips = tail;
                 wv.awake_anim = None;
+                wv.power_mode_anim = None;
+                // Nothing eases from here once the chip animates itself again.
+                wv.awake_state = None;
+                wv.power_mode_state = None;
                 if (live_w - wv.width_dips).abs() > 0.5 {
                     wv.width_dips = live_w;
                     wv.last_key.clear();
@@ -2374,6 +2557,9 @@ pub(crate) struct DockSurfacePaint {
     pub(crate) pill_bg: design::Rgb,
 }
 
+/// Outline of a clear dock when the system cannot run the glass host at all.
+const CLEAR_FALLBACK_EDGE: (u8, u8, u8, f32) = (0xff, 0xff, 0xff, 0.5);
+
 impl DockRenderSnapshot {
     /// Resolves the snapshot from the same inputs on every path.
     ///
@@ -2512,16 +2698,19 @@ impl DockRenderSnapshot {
     /// Shared by the initial setup and the live rebuild so background opacity,
     /// border weight, custom border colour and the OLED black pill cannot drift
     /// between the two paths. `glass_host_active` decides whether the Clear
-    /// Crystal host owns the rim instead of the DComp border.
+    /// Crystal host owns the rim instead of the DComp border. A `clear` look never
+    /// fills the pill: without the host it is an empty body with a light outline.
     pub(crate) fn paint(
         &self,
         settings: &DockSettings,
         glass_host_active: bool,
+        clear: bool,
     ) -> DockSurfacePaint {
         let true_black = self.dock_background == SurfaceBackground::TrueBlack;
         // Opacity is general: Solid/TrueBlack draw the pill at the surface
         // opacity instead of forcing it opaque (only `None` is frameless).
         let bg_alpha = match self.dock_background {
+            _ if clear => 0.0_f32,
             SurfaceBackground::None => 0.0_f32,
             SurfaceBackground::Solid => settings.dock_opacity.clamp(0.0, 1.0) as f32,
             SurfaceBackground::Glass | SurfaceBackground::Unknown if glass_host_active => 0.0_f32,
@@ -2541,12 +2730,22 @@ impl DockRenderSnapshot {
             0.0
         } else if self.custom_border_rgb.is_some() {
             0.65
+        } else if clear && !glass_host_active {
+            CLEAR_FALLBACK_EDGE.3
         } else {
             self.bd_rgba.3
         };
-        let user_bd =
-            self.custom_border_rgb
-                .unwrap_or((self.bd_rgba.0, self.bd_rgba.1, self.bd_rgba.2));
+        let user_bd = self
+            .custom_border_rgb
+            .unwrap_or(if clear && !glass_host_active {
+                (
+                    CLEAR_FALLBACK_EDGE.0,
+                    CLEAR_FALLBACK_EDGE.1,
+                    CLEAR_FALLBACK_EDGE.2,
+                )
+            } else {
+                (self.bd_rgba.0, self.bd_rgba.1, self.bd_rgba.2)
+            });
         let pill_bg = if true_black {
             (0_u8, 0_u8, 0_u8)
         } else {
@@ -2614,16 +2813,28 @@ impl ThemeSyncMode {
 /// The constructor and the live rebuild share it so the theme tint is applied
 /// exactly once with the same OLED-aware background: a `TrueBlack` dock keeps
 /// the plain material (no tint), every other background gets the theme/preset
-/// tint.
+/// tint. This is the only place that applies the dock's glass material, so
+/// menus, flyouts and the island keep the shared look.
 pub(crate) fn glass_config(
     settings: &DockSettings,
     dock_background: SurfaceBackground,
-    is_dark: bool,
+    appearance: super::state::SystemAppearance,
 ) -> design::spatial_glass::SpatialGlassConfig {
+    let is_dark = appearance.is_dark;
+    // High contrast keeps the denser original glass: the clear looks would leave the
+    // dock without a readable body.
+    let clear = appearance.system_colors.is_none()
+        && design::spatial_glass::ClearOptics::for_material(settings.dock_glass_material).is_some();
+    // A clear look has no body, so full opacity must not turn it into a solid fill.
+    let opacity = if clear {
+        settings.dock_opacity.min(0.99)
+    } else {
+        settings.dock_opacity
+    };
     let mut config = design::spatial_glass::SpatialGlassConfig::from_settings(
         settings,
         dock_background,
-        settings.dock_opacity,
+        opacity,
         is_dark,
         false,
     );
@@ -2639,6 +2850,12 @@ pub(crate) fn glass_config(
             tint.or(frosty.then_some(icy_tint)),
             rim.or(frosty.then_some((230, 246, 255))),
         );
+    }
+    if clear {
+        config = config.with_dock_material(settings.dock_glass_material);
+        if !appearance.transparency {
+            config = config.without_live_backdrop();
+        }
     }
     config
 }
@@ -2739,6 +2956,13 @@ impl DockState {
             self.rebuild_theme_surfaces();
             self.update_visuals();
         }
+        // Energy saver suspends the live backdrop without a settings notification.
+        if self.settings.uses_clear_glass()
+            && live_backdrop_available() != self.applied_appearance().transparency
+        {
+            // SAFETY: the dock HWND belongs to this thread; the handler re-checks.
+            unsafe { PostMessageW(self.hwnd as HWND, WM_APP_SYSTEM_THEME_CHANGED, 0, 0) };
+        }
         let burn = burn_in_shift_px(&self.settings, self.burn_in_epoch.elapsed().as_secs() / 60);
         if burn != self.burn_in_applied {
             self.burn_in_applied = burn;
@@ -2833,7 +3057,7 @@ impl DockState {
         );
         let accent = snapshot.accent;
 
-        let glass_cfg = glass_config(&self.settings, dock_background, is_dark);
+        let glass_cfg = glass_config(&self.settings, dock_background, self.applied_appearance());
         if glass_cfg.enabled {
             if let Some(ref mut glass) = self.spatial_glass {
                 glass.apply_config(glass_cfg);
@@ -2854,7 +3078,11 @@ impl DockState {
 
         // One paint policy for the pill, shared with the initial setup: no
         // second copy of the background/border alpha rules can drift here.
-        let paint = snapshot.paint(&self.settings, glass_host_active);
+        let paint = snapshot.paint(
+            &self.settings,
+            glass_host_active,
+            glass_cfg.optics.is_some(),
+        );
         let true_black = paint.true_black;
         let bg_alpha = paint.bg_alpha;
         let bd_alpha = paint.bd_alpha;
@@ -2864,7 +3092,8 @@ impl DockState {
         let pill_border = (user_bd.0, user_bd.1, user_bd.2, bd_alpha);
         let pill_flat = true_black
             || snapshot.effective_background == SurfaceBackground::Solid
-            || self.settings.glass_rim_style == GlassRimStyle::None;
+            || self.settings.glass_rim_style == GlassRimStyle::None
+            || glass_cfg.optics.is_some();
         let pill_radius_px = radius * dpi;
         let pill_h_px = pill_h * dpi;
         let pill_bw = self.settings.dock_border_thickness.clamp(0.0, 8.0) as f32;
@@ -3245,6 +3474,7 @@ impl DockState {
         // Glyph halos follow the (possibly just-changed) pill tone; entries
         // whose halo flips get a fresh generation so visuals rebind above.
         self.refresh_icon_backdrops();
+        self.sync_icon_styles();
         if mode.rebuilds_tree() {
             self.rebuild_visual_tree();
         }
@@ -3294,7 +3524,14 @@ impl DockState {
         true
     }
 
-    pub(crate) fn sync_keyboard_focus_visual(&mut self, cells: &[layout::PlacedCell], dpi: f32) {
+    /// Moves the focus ring to the focused cell, or to the button the keyboard reached
+    /// inside a chip. `cells` are logical; the ring is placed in physical coordinates.
+    pub(crate) fn sync_keyboard_focus_visual(
+        &mut self,
+        cells: &[layout::PlacedCell],
+        pill_span: (f32, f32),
+        dpi: f32,
+    ) {
         let Some(token) = self.keyboard_focus.as_deref() else {
             self.keyboard_focus_scroll_node.hide();
             self.keyboard_focus_pill_node.hide();
@@ -3326,8 +3563,13 @@ impl DockState {
             };
             (cell.item, cell.rect, self.content_item_slide_x(cell.item))
         };
-        let (left, top, right, bottom) = rect;
-        let (left, right) = (left + slide_x, right + slide_x);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let rect = (rect.0 + slide_x, rect.1, rect.2 + slide_x, rect.3);
+        let (left, top, right, bottom) = axis.phys_rect(pill_span, rect);
+        // Buttons of a chip count from its physical left edge in every language.
+        let (left, right) = self
+            .focused_button_span()
+            .map_or((left, right), |(from, to)| (left + from, left + to));
         let color = design::active_palette(self.is_dark).selected_stroke;
         let margin_px = (layout::KEYBOARD_FOCUS_MARGIN_DIPS * dpi).ceil().max(2.0) as u32;
         let stroke_px = (layout::KEYBOARD_FOCUS_STROKE_DIPS * dpi).round().max(1.0) as u32;

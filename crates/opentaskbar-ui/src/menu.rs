@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::HWND as WinHwnd;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
@@ -91,7 +91,8 @@ use opentaskbar_core::placement::{
 use opentaskbar_design::fonts;
 use opentaskbar_design::icons::{self, AppIcon};
 use opentaskbar_design::spatial_glass::{
-    DCompForeground, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+    DCompForeground, FrostedBody, FrostedSurface, SpatialGlassConfig, SpatialGlassHost,
+    configure_host_backdrop_window,
 };
 use opentaskbar_design::{self, Rgb};
 
@@ -318,6 +319,8 @@ pub struct BorderStyle {
     pub glass_tint_alpha: f32,
     /// Full optical Clear Crystal configuration used by `SpatialGlassHost` in Glass mode.
     pub glass_config: SpatialGlassConfig,
+    /// Text/background pair of a menu that follows a clear dock in high contrast.
+    pub system_colors: Option<(Rgb, Rgb)>,
 }
 
 impl BorderStyle {
@@ -342,6 +345,21 @@ impl BorderStyle {
             false,
         )
         .with_theme_tint(tint, rim);
+        if !settings.uses_clear_glass() {
+            return style;
+        }
+        style.system_colors = crate::win32::forced_window_colors();
+        if style.system_colors.is_some() {
+            // High contrast: opaque system colours, nothing behind the text.
+            style.glass_mode = false;
+            style.glass_config.enabled = false;
+        } else if !opentaskbar_design::theme::has_active_theme_customization() {
+            style.glass_config = style.glass_config.with_frosted_body(
+                FrostedSurface::Menu,
+                settings.menu_opacity,
+                opentaskbar_design::windows_palette::live_backdrop_available(),
+            );
+        }
         style
     }
 
@@ -386,6 +404,7 @@ impl BorderStyle {
             glass_mode: true,
             glass_tint_alpha: clear_crystal_tint_alpha(0.9, is_dark),
             glass_config: SpatialGlassConfig::default_glass(is_dark, 0.9),
+            system_colors: None,
         }
     }
 }

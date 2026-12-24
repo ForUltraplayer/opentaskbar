@@ -5,8 +5,8 @@ use crate::wireless_vendors_ext::compx_default_model_name;
 mod catalog;
 mod feature00;
 use Profile::{
-    A0, A5, A83, C17, Dw, EG4, Ec, G83, GWnew, GWold, HX, JM, Lamzu, Mad, NK, Nano, Press, Star,
-    Ultimate, Ulx, We60, We61, Zero,
+    A0, A5, A83, Ahub, C17, Dw, EG4, Ec, G83, GWnew, GWold, HX, JM, Lamzu, Mad, NK, Nano, Press,
+    SplitPct, SplitTen, Star, Ultimate, Ulx, We60, We61, Zero,
 };
 use Transport::{Cable, Unknown};
 use catalog::DEVICES;
@@ -29,6 +29,8 @@ pub(super) enum Profile {
     Zero,
     Ultimate,
     Press,
+    /// Receiver that reports the link, the sleep state and the level separately.
+    Ahub,
     A0,
     C17,
     JM,
@@ -37,6 +39,10 @@ pub(super) enum Profile {
     Mad,
     We60,
     We61,
+    /// Split feature/input receiver whose level byte is a percentage.
+    SplitPct,
+    /// Split receiver whose level byte is in steps of ten percent.
+    SplitTen,
     EG4,
     Ulx,
     Star,
@@ -54,6 +60,8 @@ impl Profile {
             EG4 => "EG4",
             We60 => "Split-1960",
             We61 => "Split-1961",
+            SplitPct => "Split-percent",
+            SplitTen => "Split-tenths",
             Ec => "Zowie-EC",
             Dw => "Zowie-DW",
             Star => "FM-Starlight",
@@ -63,6 +71,7 @@ impl Profile {
             Ultimate => "Ultimate",
             A0 => "A0",
             Press => "Press",
+            Ahub => "AHUB",
             GWnew => "GWnew",
             GWold => "GWold",
             HX => "HX",
@@ -108,7 +117,8 @@ fn shape(d: &HidDevice, p: Profile, t: Transport) -> bool {
         NK | Zero => (page, u, i, o) == (0xff05, 1, 64, 64),
         Ultimate => (page, u, i, o) == (if t == Cable { 0xffb2 } else { 0xffb3 }, 1, 64, 64),
         Press => (page, u, i, o) == (0xffb2, 1, 64, 64),
-        A0 => (page, u, i, o) == (0xffa0, 2, 64, 64),
+        A0 | Ahub => (page, u, i, o) == (0xffa0, 2, 64, 64),
+        SplitPct | SplitTen => (page, u, i, o, f) == (0xff02, 2, 0, 0, 17),
         C17 | JM => {
             (page, u, i, o) == (0xff02, 2, 17, 17)
                 && (p == JM
@@ -190,6 +200,13 @@ fn nano(b: &[u8], mad: bool) -> Option<Power> {
     }
     let n = b[8] & 127;
     level(n, b[8] >= 128).filter(|_| mad || n != 0)
+}
+fn split_level(p: Profile, power: Power) -> Option<Power> {
+    match (p, power.0) {
+        (SplitTen, n @ 0..=10) => Some((n * 10, power.1)),
+        (SplitTen, _) => None,
+        _ => Some(power),
+    }
 }
 fn we(b: &[u8], cmd: u8, strict: bool) -> Option<Power> {
     if b.len() != 17
@@ -450,7 +467,7 @@ impl Window<'_> {
             return None;
         }
         let input = match p {
-            We60 | We61 => sibling(d, all, 0xff01, 17)?,
+            We60 | We61 | SplitPct | SplitTen => sibling(d, all, 0xff01, 17)?,
             Dw => sibling(d, all, 0xff04, 16)?,
             _ => d,
         };
@@ -469,7 +486,7 @@ impl Window<'_> {
         let out = output.as_ref().unwrap_or(&s);
         self.left()?;
         match p {
-            NK | Zero | Ultimate | Press | A0 => nearlink::read(self, &s, p, t),
+            NK | Zero | Ultimate | Press | Ahub | A0 => nearlink::read(self, &s, p, t),
             C17 | JM => {
                 if key(d) == 0x260D_1175 {
                     let mut identify = [0; 17];
@@ -499,16 +516,16 @@ impl Window<'_> {
                 out.set_feature(&req).then_some(())?;
                 self.receive(&s, d.input_len, 700, |b| nano(b, p == Mad))
             }
-            We60 | We61 => {
+            We60 | We61 | SplitPct | SplitTen => {
                 let query = |cmd| {
                     self.left()?;
                     let mut req = build_compx_request();
                     req[1] = cmd;
                     req[16] = 0x4d - cmd;
                     out.set_feature(&req).then_some(())?;
-                    self.receive(&s, 17, 1000, |b| we(b, cmd, p == We60))
+                    self.receive(&s, 17, 1000, |b| we(b, cmd, p != We61))
                 };
-                let power = query(4)?;
+                let power = split_level(p, query(4)?)?;
                 (p == We61 || power.1 || query(3)?.0 == 1).then_some(power)
             }
             Ec | Dw => {

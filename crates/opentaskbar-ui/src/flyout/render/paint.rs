@@ -93,7 +93,13 @@ impl FlyoutState<'_> {
         let tooltip_fit = &mut self.tray_ui.tooltip;
         let _ = self.shadow_rings;
 
-        let pal = opentaskbar_design::active_palette_with_border(is_dark, Some(border.rgb));
+        let mut pal = opentaskbar_design::active_palette_with_border(is_dark, Some(border.rgb));
+        if use_spatial_glass && border.glass_config.frosted.is_some() {
+            // The frosted body lets more of the backdrop through than the stock palette
+            // expects from its secondary text.
+            pal.text_secondary = FrostedBody::secondary_ink(is_dark);
+        }
+        let pal = pal;
         // Theme packs / editor tokens tint glass cards and hovers with the live palette;
         // the stock theme keeps the neutral white veils below.
         let themed = opentaskbar_design::theme::has_active_theme_customization();
@@ -7886,6 +7892,14 @@ pub fn render_flyout_spec_offscreen(
         strip_scroll_x: 0,
         process_bounds,
         process_scroll_y: 0,
+        scroll_target_y: 0.0,
+        scroll_pos_y: 0.0,
+        process_scroll_target_y: 0.0,
+        process_scroll_pos_y: 0.0,
+        strip_scroll_target_x: 0.0,
+        strip_scroll_pos_x: 0.0,
+        scroll_anim: false,
+        scroll_frame: Instant::now(),
         targets,
         tray_click: TrayClickState::default(),
         hovered_id: None,
@@ -7909,6 +7923,7 @@ pub fn render_flyout_spec_offscreen(
         wireless_battery_frame: Instant::now(),
         row_drag: None,
         dragging_slider: None,
+        last_slider_dispatch: None,
         editing: None,
         pending_surrogate: None,
         keyboard_index: None,
@@ -8264,6 +8279,14 @@ pub(crate) fn offscreen_state(
         strip_scroll_x: 0,
         process_bounds: process_table_bounds(spec, width_px, safe_dpi),
         process_scroll_y: 0,
+        scroll_target_y: 0.0,
+        scroll_pos_y: 0.0,
+        process_scroll_target_y: 0.0,
+        process_scroll_pos_y: 0.0,
+        strip_scroll_target_x: 0.0,
+        strip_scroll_pos_x: 0.0,
+        scroll_anim: false,
+        scroll_frame: now,
         targets,
         tray_click: TrayClickState::default(),
         hovered_id,
@@ -8279,6 +8302,7 @@ pub(crate) fn offscreen_state(
         wireless_battery_frame: now,
         row_drag: None,
         dragging_slider: None,
+        last_slider_dispatch: None,
         editing: None,
         pending_surrogate: None,
         keyboard_index: None,

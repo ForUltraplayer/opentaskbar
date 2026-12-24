@@ -6,9 +6,36 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### App icon looks
+
+- Choose how app icons are drawn on the dock: Original (default), Monochrome, Frosted glass, Liquid Glass, Neon, Round, Squircle or Minimal line. Any app can have its own look, from Settings or from its right-click menu, and can go back to the shared one.
+- Each icon is processed once in the background and kept in memory only. Nothing runs per frame, app files and shortcuts stay untouched, and high contrast always shows the original icons.
+
+### Widget personalization
+
+- Choose which parts a widget chip shows (icon, label, value, graph) and in which order.
+- Let several widgets take turns in one place on the Dock, by time, mouse wheel or Page Up / Page Down.
+- Expand a chip with its details on hover or keyboard focus. On a full or vertical Dock the details appear in its tooltip instead.
+- The screenshot chip expands through a small arrow beside it and offers the last capture's name, copy and folder, so its capture buttons never move under the pointer.
+- Put the quick settings buttons in any order. Clicks, tooltips, looks and the keyboard follow it: Down enters the buttons, Left and Right walk them, Enter presses one and Up leaves.
+- Power mode, keep awake and Bluetooth battery chips keep their animations when their parts are rearranged.
+- Show a widget only while a condition holds, such as the battery below 30%, activity or a time of day.
+- Give a widget its own glass color and opacity.
+- Try ready-made gaming, work, minimal, streamer and developer profiles with a preview and undo that keeps your later edits. Accounts are never touched.
+- All of these are off by default, and existing settings files keep their look.
+
 ### Show Desktop
 
 - `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
+
+### Clear glass
+
+- Themes > Dock offers three colourless looks for a glass Dock: Thin Clear, Lens Edge and Light Frost. Original stays the default, and existing settings keep their look.
+- With one of these looks selected, glass menus, their submenus and the glass Settings window use a readable frosted body. High contrast keeps the system colours, and the live backdrop is dropped when transparency effects are off or energy saver is on.
+
+### Wireless battery devices
+
+- Read the battery of more wireless mice, keyboards and headsets. Receivers that push their state are only listened to, and a device is queried only when its exact ID and collection have a documented protocol.
 
 ### Windows taskbar recovery
 
@@ -19,11 +46,15 @@ gated against it by `cargo xtask gate version`.
 - Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
 - Retain recovery state through failed shell operations and recheck it after final process exit.
 - Recover a dock whose UI remains unresponsive, and preserve newer dock sessions during recovery.
+- Place the Dock beside a native taskbar that stays visible instead of drawing over it, and move it back once the replacement is active.
+- Restoring the taskbar from Settings asks a running Dock to close first, so the taskbar is not hidden again at once.
 
 ### Dock interaction
 
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
 - Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
+- Keep a loaded icon while a better source is still resolving, publish each icon as soon as it is ready and stop reloading failed icons on every poll.
+- Pick sharper window and file icons before falling back to a scaled one.
 
 ### Multi-monitor behavior
 

@@ -18,11 +18,11 @@ use plainui::semantic_actions::{ActionError, SemanticAction};
 
 use crate::*;
 
-pub(super) struct AppearanceOption {
-    pub(super) key: &'static str,
-    pub(super) title: String,
-    pub(super) description: String,
-    pub(super) preview: AnyElement,
+pub(crate) struct AppearanceOption {
+    pub(crate) key: &'static str,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) preview: AnyElement,
 }
 
 /// Option reached from `index` with an unmodified `key` in the two-column picker grid,
@@ -105,7 +105,7 @@ impl SettingsView {
     /// the 2-column grid of remaining options (used by Clock so `Original` stands
     /// cleanly above the 2x3 opt-in appearance grid).
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub(super) fn render_appearance_options(
+    pub(crate) fn render_appearance_options(
         &self,
         title: String,
         options: Vec<AppearanceOption>,

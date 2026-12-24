@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::WidgetDescriptor;
 use opentaskbar_platform::privacy_dots::launch_windows_snipping;
+use opentaskbar_ui::chip_look::TailAction;
 
 /// Widget ID for the screenshot chip.
 pub const SCREENSHOT_WIDGET_ID: &str = "screenshot";
@@ -88,6 +89,24 @@ pub fn copy_last_screenshot_to_clipboard() -> bool {
     }
     let bottom_up = top_down_rgba_to_bottom_up_bgra(w as usize, h as usize, rgba.as_raw());
     copy_dib_to_clipboard(w as i32, h as i32, &bottom_up).is_ok()
+}
+
+/// Runs a button from the details of the dock chip. Returns `false` when nothing happened.
+pub fn handle_tail_action(action: TailAction) -> bool {
+    match action {
+        // Opening the details is up to the dock.
+        TailAction::Expand => false,
+        TailAction::CopyScreenshot => {
+            // Decoding a large image would hold up the dock.
+            let _ = opentaskbar_core::threads::spawn_shared(|| {
+                if !copy_last_screenshot_to_clipboard() {
+                    opentaskbar_core::log::error("Could not copy the last screenshot.");
+                }
+            });
+            true
+        }
+        TailAction::OpenScreenshotFolder => open_screenshots_folder(),
+    }
 }
 
 /// Widget descriptor for the screenshot widget.

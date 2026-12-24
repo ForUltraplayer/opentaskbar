@@ -66,8 +66,22 @@ fn traffic_look(
         change,
         movement,
         trend: trend_points(snap.daily.iter().map(|day| day.count as f64)),
+        periods: snap.trend_pct.and_then(period_shares),
         active: telemetry::analytics_snapshot_is_active(snap),
         stale: aged || snap.error.is_some(),
+    })
+}
+
+/// This period and the one before it as shares of the larger one, from the reported change.
+fn period_shares(change: f64) -> Option<(u16, u16)> {
+    let growth = 1.0 + change / 100.0;
+    (growth.is_finite() && growth >= 0.0).then(|| {
+        let share = |ratio: f64| permille(ratio as f32);
+        if growth > 1.0 {
+            (1000, share(growth.recip()))
+        } else {
+            (share(growth), 1000)
+        }
     })
 }
 
@@ -145,6 +159,21 @@ mod tests {
                 other => panic!("{id}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn periods_compare_with_the_larger_one() {
+        assert_eq!(period_shares(0.0), Some((1000, 1000)));
+        assert_eq!(period_shares(25.0), Some((1000, 800)));
+        assert_eq!(period_shares(-40.0), Some((600, 1000)));
+        assert_eq!(period_shares(-100.0), Some((0, 1000)));
+        assert_eq!(period_shares(f64::NAN), None);
+        assert_eq!(period_shares(f64::INFINITY), None);
+        assert_eq!(
+            period_shares(-140.0),
+            None,
+            "less than nothing is not a count"
+        );
     }
 
     #[test]

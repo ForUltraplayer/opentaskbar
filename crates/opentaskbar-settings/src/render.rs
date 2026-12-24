@@ -641,6 +641,9 @@ impl SettingsView {
                 .set_offset(gpui::point(px(0.0), px(0.0)));
             if self.page == SettingsPage::Themes {
                 self.theme_packs_cache = None;
+            } else {
+                // Icon previews live only while their page is open.
+                *self.icon_previews.get_mut() = None;
             }
             self.last_rendered_page = self.page;
             self.page_transition_started = Some(std::time::Instant::now());
@@ -666,12 +669,29 @@ impl SettingsView {
         let maximized = window.is_maximized();
         let needs_transparent_surface = self.sync_settings_glass(window);
         self.sync_ai_identity_cache_for_page(cx);
-        let t = UiTheme::for_settings_background(
-            is_dark,
-            self.settings.settings_background,
-            self.settings.settings_opacity,
-        )
-        .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
+        let frosted = self
+            .last_glass_sync
+            .is_some_and(|(config, ..)| config.frosted.is_some());
+        // Without its glass host the frosted window has no body: paint it opaque instead
+        // of leaving the text on the bare desktop.
+        let glass_missing = self.settings.uses_clear_glass()
+            && self
+                .last_glass_hwnd_state
+                .is_some_and(|(_, enabled, _)| enabled)
+            && self.spatial_glass.is_none();
+        let (background, opacity) = if glass_missing {
+            (opentaskbar_core::settings::SurfaceBackground::Solid, 1.0)
+        } else {
+            (
+                self.settings.settings_background,
+                self.settings.settings_opacity,
+            )
+        };
+        let mut t = UiTheme::for_settings_background(is_dark, background, opacity)
+            .with_focus_visible(current_focus_modality(window, cx) == InputModality::Keyboard);
+        if frosted {
+            t = t.with_frosted_levels(is_dark);
+        }
         let theme_animating = crate::plainui_theme::sync_global_theme_animated(
             &t,
             is_dark,
@@ -689,16 +709,10 @@ impl SettingsView {
         } else {
             settings_corner_radius(window_chrome::is_windows_11())
         };
-        let glass_rim_active = self.spatial_glass.is_some() && {
-            let cfg = SpatialGlassConfig::from_settings(
-                &self.settings,
-                self.settings.settings_background,
-                self.settings.settings_opacity,
-                is_dark,
-                false,
-            );
-            cfg.enabled && cfg.edge_glow > 0.0
-        };
+        let glass_rim_active = self.spatial_glass.is_some()
+            && self
+                .last_glass_sync
+                .is_some_and(|(config, ..)| config.edge_glow > 0.0);
         let root_border_width = if settings_root_draws_border(glass_rim_active)
             && self.settings.settings_border_thickness > 0.0
         {
@@ -2025,8 +2039,9 @@ impl SettingsView {
         // stay clickable), results card sliding/fading below the field, and the animated
         // search field moving smoothly between its compact titlebar rest pill and center.
         let search_backdrop = search_overlay_visible.then(|| {
-            let scrim_base = (t.canvas_bg & 0xffff_ff00) | 0xff;
-            let scrim = scale_rgba_alpha(scrim_base, 0.86 * search_progress);
+            // The frosted canvas has no colour of its own; the popover fill keeps the polarity.
+            let scrim_rgb = if frosted { t.popover_bg } else { t.canvas_bg };
+            let scrim = scale_rgba_alpha((scrim_rgb & 0xffff_ff00) | 0xff, 0.86 * search_progress);
             div()
                 .id("settings-search-backdrop")
                 .absolute()

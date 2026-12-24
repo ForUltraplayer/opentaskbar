@@ -166,6 +166,21 @@ pub enum GlassRimStyle {
     Unknown,
 }
 
+/// Glass look of the dock surface. `Original` follows the shared glass sliders;
+/// the clear looks refract the desktop at the rim and add no tint. Glass menus and
+/// the glass Settings window follow a clear dock with a colourless frosted body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockGlassMaterial {
+    #[default]
+    Original,
+    ThinClear,
+    LensEdge,
+    LightFrost,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DockContentAlignment {
     Left,
@@ -264,7 +279,7 @@ pub enum NetSpeedAppearance {
     /// Single-line horizontal download and upload flow separated by a divider.
     #[serde(alias = "horizontal")]
     Horizontal,
-    /// Download and upload values paired with 2 px activity hairlines.
+    /// Download and upload values over one bar that grows from the middle to both sides.
     #[serde(
         alias = "bars",
         alias = "direction-bars",
@@ -443,7 +458,7 @@ pub enum SystemStatsAppearance {
     #[default]
     #[serde(alias = "original", alias = "classic", alias = "default")]
     Original,
-    /// Compact side-by-side columns with inline tag/value header, colored bar, and optional temperature chip.
+    /// Upright level bar beside each value and its name, and an optional temperature chip.
     #[serde(alias = "columns")]
     Columns,
     /// Live 60-sample sparklines paired with labels and percentages.
@@ -2392,6 +2407,13 @@ pub struct DockSettings {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub chip_looks: BTreeMap<String, ChipLook>,
+    /// Opt-in chip layouts, visibility rules, widget glass and rotating groups.
+    #[serde(
+        rename = "WidgetPersonalization",
+        default,
+        skip_serializing_if = "WidgetPersonalization::is_empty"
+    )]
+    pub personalization: WidgetPersonalization,
     #[serde(default = "default_true")]
     pub show_start_button: bool,
     pub show_search_button: bool,
@@ -2494,6 +2516,12 @@ pub struct DockSettings {
     /// Optional per-icon bubble container (default `None` = bare icon cells).
     #[serde(default)]
     pub icon_container_style: IconContainerStyle,
+    /// Global look applied to dock app icons (default `Original`).
+    #[serde(default)]
+    pub icon_style: IconStyle,
+    /// Per-app icon look overrides, keyed by launch spec (case-insensitive).
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub app_icon_styles: Vec<AppIconStyle>,
     /// Icon bubble fill opacity (`0.0..=1.0`, default `0.35`).
     #[serde(default = "default_icon_container_opacity")]
     pub icon_container_opacity: f64,
@@ -2503,6 +2531,9 @@ pub struct DockSettings {
     /// Optical rim treatment of the glass surface (default `Sheen`).
     #[serde(default)]
     pub glass_rim_style: GlassRimStyle,
+    /// Glass look of the dock only (default `Original`).
+    #[serde(default)]
+    pub dock_glass_material: DockGlassMaterial,
     /// Fine film-grain intensity mixed into the glass fill (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub glass_noise: f64,
@@ -2677,6 +2708,7 @@ impl Default for DockSettings {
             opencode_compact: false,
             ai_widget_styles: BTreeMap::new(),
             chip_looks: BTreeMap::new(),
+            personalization: WidgetPersonalization::default(),
             show_start_button: true,
             show_search_button: true,
             show_task_view_button: true,
@@ -2731,9 +2763,12 @@ impl Default for DockSettings {
             dock_corner_style: DockCornerStyle::Theme,
             island_gap_dips: default_island_gap_dips(),
             icon_container_style: IconContainerStyle::None,
+            icon_style: IconStyle::Original,
+            app_icon_styles: Vec::new(),
             icon_container_opacity: default_icon_container_opacity(),
             active_indicator_style: ActiveIndicatorStyle::Dot,
             glass_rim_style: GlassRimStyle::Sheen,
+            dock_glass_material: DockGlassMaterial::Original,
             glass_noise: 0.0,
             glass_readability: default_glass_readability(),
             active_shell_preset: None,
@@ -2780,6 +2815,20 @@ impl DockSettings {
             Some(TemperatureUnit::Celsius) => TemperatureUnit::Celsius,
             Some(TemperatureUnit::Unknown) | None => self.weather_unit,
         }
+    }
+
+    /// Whether the user chose one of the clear glass looks for a glass dock. Glass menus
+    /// and the glass Settings window follow this choice; everything else keeps the
+    /// original glass.
+    #[must_use]
+    pub fn uses_clear_glass(&self) -> bool {
+        self.dock_background == SurfaceBackground::Glass
+            && matches!(
+                self.dock_glass_material,
+                DockGlassMaterial::ThinClear
+                    | DockGlassMaterial::LensEdge
+                    | DockGlassMaterial::LightFrost
+            )
     }
 
     /// Returns a normalized uppercase drive letter (`'A'..='Z'`) when a single drive

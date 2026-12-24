@@ -147,7 +147,7 @@ pub const fn opencode_width_dips(
             if compact {
                 118.0
             } else if show_reset {
-                238.0
+                262.0
             } else {
                 216.0
             }

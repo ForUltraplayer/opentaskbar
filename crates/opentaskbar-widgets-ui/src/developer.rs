@@ -332,6 +332,15 @@ pub fn sample_heatmap_cells(id: &str) -> [u8; HEATMAP_DOCK_DAYS] {
     }
 }
 
+/// Whether the shared `dev_github_activity` feed currently has a fetch in flight.
+pub(crate) fn github_activity_loading() -> bool {
+    FEEDS.lock().is_ok_and(|feeds| {
+        feeds
+            .get(&Widget::GitHubActivity.group())
+            .is_some_and(|feed| feed.busy && feed.widgets.contains(&Widget::GitHubActivity))
+    })
+}
+
 pub(crate) fn snapshot(
     widget: Widget,
     settings: &DockSettings,

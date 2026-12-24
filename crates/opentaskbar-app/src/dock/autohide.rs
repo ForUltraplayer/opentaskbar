@@ -748,6 +748,19 @@ impl DockState {
         }
     }
 
+    /// Reveal band of a hidden dock: the display edge, and beside a native
+    /// taskbar also the band next to that bar where the dock really sits.
+    pub(crate) fn cursor_at_dock_edge(&self, edge: DockEdge, x: i32, y: i32) -> bool {
+        cursor_at_monitor_edge(edge, &self.monitor, x, y, self.dpi)
+            || cursor_at_monitor_edge(
+                edge,
+                &self.effective.free_area(&self.monitor),
+                x,
+                y,
+                self.dpi,
+            )
+    }
+
     pub(crate) fn evaluate_auto_hide_inner(&mut self, allow_cross_process: bool) {
         let now = Instant::now();
         // Keep the CPU-side progress fresh while a native flight plays: the
@@ -777,7 +790,7 @@ impl DockState {
         let mut pt = POINT { x: 0, y: 0 };
         let at_edge = !suppress_launcher_edge
             && unsafe { GetCursorPos(&mut pt) != 0 }
-            && cursor_at_monitor_edge(edge, &self.monitor, pt.x, pt.y, self.dpi);
+            && self.cursor_at_dock_edge(edge, pt.x, pt.y);
         let overlap = if self.settings.auto_hide == AutoHideMode::Smart {
             if allow_cross_process {
                 // `dirty` comes only from a real shell/foreground change; even then
@@ -1064,7 +1077,7 @@ impl DockState {
             if self.show_desktop_corner.is_none() {
                 self.show_desktop_corner = ShowDesktopCorner::new_for_edge(
                     effective_edge(&self.settings),
-                    self.monitor.clone(),
+                    self.dock_area().into_owned(),
                     self.effective.corner_height_dips(&self.settings),
                     self.is_dark,
                     corner_visible,

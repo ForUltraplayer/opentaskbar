@@ -2373,6 +2373,7 @@ impl SettingsView {
         ) {
             rows.splice(0..0, self.chip_look_rows(wid, t, cx));
         }
+        rows.extend(self.render_insight_rows(wid, t, window, cx));
         rows.extend(self.render_widget_shared_drawer_rows(wid, t, cx));
         rows
     }

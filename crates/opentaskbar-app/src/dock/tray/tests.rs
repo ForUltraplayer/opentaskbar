@@ -1223,3 +1223,21 @@ fn grid_actions_stack_only_when_a_translation_is_too_long() {
         }
     }
 }
+
+#[test]
+fn transparent_flashing_tray_icon_falls_back_to_visible_artwork() {
+    use opentaskbar_platform::icon_cache::RawIcon;
+
+    let blank = RawIcon {
+        width: 2,
+        height: 2,
+        pixels: vec![0; 16].into(),
+    };
+    let visible = RawIcon {
+        width: 2,
+        height: 2,
+        pixels: vec![255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
+    };
+    assert!(!super::has_visible_pixels(&blank));
+    assert!(super::has_visible_pixels(&visible));
+}

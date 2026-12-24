@@ -425,6 +425,154 @@ fn danger_ink_on(fill: opentaskbar_design::tokens::Rgba, base: Rgb, alpha: f32) 
     (ink.r, ink.g, ink.b)
 }
 
+/// Keeps the one-DIP hover edge inside the filled pill.
+fn hover_edge_rect(pill: D2D1_ROUNDED_RECT) -> D2D1_ROUNDED_RECT {
+    let rect = pill.rect;
+    D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: rect.left + 0.5,
+            top: rect.top + 0.5,
+            right: (rect.right - 0.5).max(rect.left + 0.5),
+            bottom: (rect.bottom - 0.5).max(rect.top + 0.5),
+        },
+        radiusX: (pill.radiusX - 0.5).max(0.0),
+        radiusY: (pill.radiusY - 0.5).max(0.0),
+    }
+}
+
+/// Every colour of one menu paint, resolved for the surface below the text.
+pub(crate) struct MenuInks {
+    pub(crate) clear: D2D1_COLOR_F,
+    pub(crate) hover: D2D1_COLOR_F,
+    /// Soft outline of the hovered row; transparent outside frosted glass.
+    pub(crate) hover_edge: D2D1_COLOR_F,
+    pub(crate) danger_hover: D2D1_COLOR_F,
+    pub(crate) danger_hover_border: D2D1_COLOR_F,
+    pub(crate) text: D2D1_COLOR_F,
+    pub(crate) text_active: D2D1_COLOR_F,
+    pub(crate) icon: D2D1_COLOR_F,
+    pub(crate) hint: D2D1_COLOR_F,
+    pub(crate) hint_active: D2D1_COLOR_F,
+    pub(crate) chevron_open: D2D1_COLOR_F,
+    pub(crate) danger_idle: D2D1_COLOR_F,
+    pub(crate) danger: D2D1_COLOR_F,
+    pub(crate) separator: D2D1_COLOR_F,
+    pub(crate) accent: D2D1_COLOR_F,
+    pub(crate) border: Rgb,
+}
+
+impl MenuInks {
+    pub(crate) fn resolve(
+        is_dark: bool,
+        border: BorderStyle,
+        acrylic: bool,
+        transparent_glass_bg: bool,
+    ) -> Self {
+        use opentaskbar_design::tokens::Rgba;
+
+        let col = |c: Rgb, a: f32| rgba_f(c.0, c.1, c.2, a);
+        if let Some((ink, base)) = border.system_colors {
+            // High contrast: the hovered row swaps the system pair.
+            return Self {
+                clear: col(base, 1.0),
+                hover: col(ink, 1.0),
+                hover_edge: col(ink, 1.0),
+                danger_hover: col(ink, 1.0),
+                danger_hover_border: col(ink, 1.0),
+                text: col(ink, 1.0),
+                text_active: col(base, 1.0),
+                icon: col(ink, 1.0),
+                hint: col(ink, 1.0),
+                hint_active: col(base, 1.0),
+                chevron_open: col(base, 1.0),
+                danger_idle: col(ink, 1.0),
+                danger: col(base, 1.0),
+                separator: col(ink, 1.0),
+                accent: col(ink, 1.0),
+                border: ink,
+            };
+        }
+        // Live (theme-pack / editor aware) palette; identical to the base palette for the
+        // stock theme.
+        let pal = opentaskbar_design::active_palette(is_dark);
+        let themed = opentaskbar_design::theme::has_active_theme_customization();
+        let frosted = border.glass_config.frosted.filter(|_| transparent_glass_bg);
+
+        // Transparent Glass keeps a fully clear background so `SpatialGlassHost` shows through.
+        let clear = if transparent_glass_bg {
+            rgba_f(0, 0, 0, 0.0)
+        } else if acrylic {
+            let alpha = if is_dark {
+                border.glass_tint_alpha.clamp(0.14, 0.45)
+            } else {
+                border.glass_tint_alpha.clamp(0.18, 0.50)
+            };
+            col(pal.surface, alpha)
+        } else {
+            col(pal.surface, 0.98)
+        };
+        // Stock glass keeps its neutral veil hover; themed glass and opaque menus use the
+        // palette hover colour.
+        let hover = if transparent_glass_bg && !themed {
+            if is_dark {
+                rgba_f(0xff, 0xff, 0xff, 0.13)
+            } else {
+                rgba_f(0x00, 0x00, 0x00, 0.08)
+            }
+        } else {
+            col(pal.hover, if transparent_glass_bg { 0.62 } else { 0.95 })
+        };
+        let hover_edge = match (frosted.is_some(), is_dark) {
+            (true, true) => rgba_f(0xff, 0xff, 0xff, 0.14),
+            (true, false) => rgba_f(0x00, 0x00, 0x00, 0.10),
+            (false, _) => rgba_f(0, 0, 0, 0.0),
+        };
+        let danger_hover_alpha: f32 = if is_dark { 0.26 } else { 0.18 };
+        let text = col(pal.text_primary, if is_dark { 0.99 } else { 0.98 });
+        let hint = if frosted.is_some() {
+            col(FrostedBody::secondary_ink(is_dark), 0.96)
+        } else {
+            col(pal.text_secondary, 0.92)
+        };
+        // Destructive ink is resolved against the surface it is painted on: the
+        // idle row uses the plain menu material at 0.86 alpha, the hovered row the
+        // composited danger tint at full alpha. Both polarities keep >= 4.5:1 while
+        // the danger hue is preserved.
+        let fill = frosted.map_or(pal.surface, |body| body.hardest_body(is_dark));
+        let menu_fill = Rgba::from_rgb(fill.0, fill.1, fill.2);
+        let danger_hover_fill = Rgba::from_rgb(pal.danger.0, pal.danger.1, pal.danger.2)
+            .with_alpha((danger_hover_alpha * 255.0).round() as u8)
+            .composite_over(menu_fill);
+        let separator = match (frosted.is_some(), is_dark) {
+            (true, true) => rgba_f(0xff, 0xff, 0xff, 0.16),
+            (true, false) => rgba_f(0x00, 0x00, 0x00, 0.14),
+            (false, _) => col(pal.sep_rgb, if transparent_glass_bg { 0.85 } else { 1.0 }),
+        };
+        Self {
+            clear,
+            hover,
+            hover_edge,
+            danger_hover: col(pal.danger, danger_hover_alpha),
+            danger_hover_border: col(pal.danger_fg, if is_dark { 0.35 } else { 0.28 }),
+            text,
+            text_active: text,
+            icon: col(pal.text_primary, if is_dark { 0.86 } else { 0.84 }),
+            hint,
+            hint_active: if frosted.is_some() { text } else { hint },
+            chevron_open: if frosted.is_some() {
+                text
+            } else {
+                col(pal.accent, 1.0)
+            },
+            danger_idle: col(danger_ink_on(menu_fill, pal.danger_fg, 0.86), 0.86),
+            danger: col(danger_ink_on(danger_hover_fill, pal.danger_fg, 1.0), 1.0),
+            separator,
+            accent: col(pal.accent, 1.0),
+            border: border.rgb,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_menu_entries_rt(
     rt: &ID2D1RenderTarget,
@@ -448,56 +596,33 @@ pub fn draw_menu_entries_rt(
     scroll_y: i32,
     viewport_h: i32,
 ) -> windows::core::Result<()> {
-    // Live (theme-pack / editor aware) palette; identical to the base palette for the
-    // stock theme.
-    let pal = opentaskbar_design::active_palette(is_dark);
-    let themed = opentaskbar_design::theme::has_active_theme_customization();
-    let col = |c: Rgb, a: f32| rgba_f(c.0, c.1, c.2, a);
+    let MenuInks {
+        clear: clear_col,
+        hover: hover_col,
+        hover_edge: hover_edge_col,
+        danger_hover: danger_hover_col,
+        danger_hover_border: danger_hover_border_col,
+        text: text_col,
+        text_active: text_active_col,
+        icon: icon_col,
+        hint: hint_col,
+        hint_active: hint_active_col,
+        chevron_open: chevron_open_col,
+        danger_idle: danger_idle_col,
+        danger: danger_col,
+        separator: sep_col,
+        accent: accent_col,
+        border: border_rgb,
+    } = MenuInks::resolve(is_dark, border, acrylic, transparent_glass_bg);
 
-    // Transparent Glass keeps a fully clear background so `SpatialGlassHost` shows through.
-    let clear_col = if transparent_glass_bg {
-        rgba_f(0, 0, 0, 0.0)
-    } else if acrylic {
-        let alpha = if is_dark {
-            border.glass_tint_alpha.clamp(0.14, 0.45)
+    // The original menu strokes the outline of its destructive row on the edge itself.
+    let hover_edge = |pill| {
+        if hover_edge_col.a > 0.0 {
+            hover_edge_rect(pill)
         } else {
-            border.glass_tint_alpha.clamp(0.18, 0.50)
-        };
-        col(pal.surface, alpha)
-    } else {
-        col(pal.surface, 0.98)
-    };
-    // Stock glass keeps its neutral veil hover; themed glass and opaque menus use the
-    // palette hover colour.
-    let hover_col = if transparent_glass_bg && !themed {
-        if is_dark {
-            rgba_f(0xff, 0xff, 0xff, 0.13)
-        } else {
-            rgba_f(0x00, 0x00, 0x00, 0.08)
+            pill
         }
-    } else {
-        col(pal.hover, if transparent_glass_bg { 0.62 } else { 0.95 })
     };
-    let danger_hover_alpha = if is_dark { 0.26 } else { 0.18 };
-    let danger_hover_col = col(pal.danger, danger_hover_alpha);
-    let danger_hover_border_col = col(pal.danger_fg, if is_dark { 0.35 } else { 0.28 });
-    let text_col = col(pal.text_primary, if is_dark { 0.99 } else { 0.98 });
-    let icon_col = col(pal.text_primary, if is_dark { 0.86 } else { 0.84 });
-    let hint_col = col(pal.text_secondary, 0.92);
-    // Destructive ink is resolved against the surface it is painted on: the
-    // idle row uses the plain menu material at 0.86 alpha, the hovered row the
-    // composited danger tint at full alpha. Both polarities keep >= 4.5:1 while
-    // the danger hue is preserved.
-    let menu_fill =
-        opentaskbar_design::tokens::Rgba::from_rgb(pal.surface.0, pal.surface.1, pal.surface.2);
-    let danger_hover_fill =
-        opentaskbar_design::tokens::Rgba::from_rgb(pal.danger.0, pal.danger.1, pal.danger.2)
-            .with_alpha((danger_hover_alpha * 255.0).round() as u8)
-            .composite_over(menu_fill);
-    let danger_idle_col = col(danger_ink_on(menu_fill, pal.danger_fg, 0.86), 0.86);
-    let danger_col = col(danger_ink_on(danger_hover_fill, pal.danger_fg, 1.0), 1.0);
-    let sep_col = col(pal.sep_rgb, if transparent_glass_bg { 0.85 } else { 1.0 });
-    let accent_col = col(pal.accent, 1.0);
 
     let dpi = dpi.max(0.5);
     let inv_dpi = 1.0 / dpi;
@@ -517,7 +642,11 @@ pub fn draw_menu_entries_rt(
         let hover_br = rt.CreateSolidColorBrush(&hover_col, None)?;
         let danger_hover_br = rt.CreateSolidColorBrush(&danger_hover_col, None)?;
         let danger_hover_border_br = rt.CreateSolidColorBrush(&danger_hover_border_col, None)?;
+        let hover_edge_br = rt.CreateSolidColorBrush(&hover_edge_col, None)?;
         let text_br = rt.CreateSolidColorBrush(&text_col, None)?;
+        let text_active_br = rt.CreateSolidColorBrush(&text_active_col, None)?;
+        let chevron_open_br = rt.CreateSolidColorBrush(&chevron_open_col, None)?;
+        let hint_active_br = rt.CreateSolidColorBrush(&hint_active_col, None)?;
         let icon_br = rt.CreateSolidColorBrush(&icon_col, None)?;
         let hint_br = rt.CreateSolidColorBrush(&hint_col, None)?;
         let danger_br = rt.CreateSolidColorBrush(&danger_col, None)?;
@@ -599,9 +728,16 @@ pub fn draw_menu_entries_rt(
                                     &hover_br
                                 },
                             );
-                            if *destructive {
-                                rt.DrawRoundedRectangle(&rr, &danger_hover_border_br, 1.0, None);
-                            }
+                            rt.DrawRoundedRectangle(
+                                &hover_edge(rr),
+                                if *destructive {
+                                    &danger_hover_border_br
+                                } else {
+                                    &hover_edge_br
+                                },
+                                1.0,
+                                None,
+                            );
                             if keyboard_focused {
                                 rt.DrawRoundedRectangle(&rr, &accent_br, 2.0, None);
                             }
@@ -613,7 +749,7 @@ pub fn draw_menu_entries_rt(
                         } else if *destructive {
                             &danger_idle_br
                         } else if hovered {
-                            &text_br
+                            &text_active_br
                         } else {
                             &icon_br
                         };
@@ -681,6 +817,8 @@ pub fn draw_menu_entries_rt(
                                 &danger_br
                             } else if *destructive {
                                 &danger_idle_br
+                            } else if hovered {
+                                &text_active_br
                             } else {
                                 &text_br
                             },
@@ -694,7 +832,7 @@ pub fn draw_menu_entries_rt(
                                 &sc_w,
                                 &fmts.hint_fmt,
                                 &text_rect,
-                                &hint_br,
+                                if hovered { &hint_active_br } else { &hint_br },
                                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                                 DWRITE_MEASURING_MODE_NATURAL,
                             );
@@ -744,6 +882,7 @@ pub fn draw_menu_entries_rt(
                                 radiusY: 7.0,
                             };
                             rt.FillRoundedRectangle(&rr, &hover_br);
+                            rt.DrawRoundedRectangle(&hover_edge(rr), &hover_edge_br, 1.0, None);
                             if keyboard_focused {
                                 rt.DrawRoundedRectangle(&rr, &accent_br, 2.0, None);
                             }
@@ -762,7 +901,7 @@ pub fn draw_menu_entries_rt(
                             inline,
                             top,
                             bottom,
-                            if active { &text_br } else { &icon_br },
+                            if active { &text_active_br } else { &icon_br },
                         );
 
                         let label_w: Vec<u16> = label.encode_utf16().collect();
@@ -781,7 +920,7 @@ pub fn draw_menu_entries_rt(
                             &label_w,
                             &fmts.text_fmt,
                             &text_rect,
-                            &text_br,
+                            if active { &text_active_br } else { &text_br },
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
@@ -803,7 +942,9 @@ pub fn draw_menu_entries_rt(
                                 bottom,
                             },
                             if open_submenu_idx == Some(idx) {
-                                &accent_br
+                                &chevron_open_br
+                            } else if active {
+                                &hint_active_br
                             } else {
                                 &hint_br
                             },
@@ -905,7 +1046,7 @@ pub fn draw_menu_entries_rt(
             } else {
                 1.0
             };
-            let stroke_col = rgba_f(border.rgb.0, border.rgb.1, border.rgb.2, stroke_alpha);
+            let stroke_col = rgba_f(border_rgb.0, border_rgb.1, border_rgb.2, stroke_alpha);
             let stroke_br = rt.CreateSolidColorBrush(&stroke_col, None)?;
             let inset = border.width_dips * 0.5;
             let radius = (8.0 - inset).max(1.0);

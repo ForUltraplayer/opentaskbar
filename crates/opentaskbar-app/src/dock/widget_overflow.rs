@@ -153,7 +153,7 @@ impl DockState {
             let configured = self.configured_dock_widgets();
             let vertical = layout::is_vertical(effective_edge(&self.settings));
             let span = if vertical {
-                self.monitor.height() as f32 / self.dpi
+                self.mon_h_dips()
             } else {
                 self.mon_w_dips()
             };

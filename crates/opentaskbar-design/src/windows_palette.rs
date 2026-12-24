@@ -243,9 +243,22 @@ fn read_dword(_: &str, _: &str) -> Option<u32> {
     None
 }
 
-#[cfg(windows)]
-pub(super) fn system_transparency_enabled() -> bool {
+/// Whether the system-wide transparency effects switch is on (the default).
+pub fn system_transparency_enabled() -> bool {
     read_dword(PERSONALIZE_KEY, "EnableTransparency") != Some(0)
+}
+
+/// Whether windows get the live backdrop: transparency effects are on and energy saver is
+/// off. Without it the backdrop brush is solid black.
+#[cfg(windows)]
+pub fn live_backdrop_available() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+    let mut power = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the out pointer is a live local structure.
+    let known = unsafe { GetSystemPowerStatus(&raw mut power) } != 0;
+    let energy_saver = known && power.SystemStatusFlag == 1;
+    !energy_saver && system_transparency_enabled()
 }
 
 /// Reads the taskbar/System light flag first, then falls back to the apps flag.

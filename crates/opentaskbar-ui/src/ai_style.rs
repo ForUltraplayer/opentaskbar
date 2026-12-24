@@ -7,7 +7,10 @@ use opentaskbar_core::settings::AiChipAppearance as Look;
 use opentaskbar_design::{Rgb, remaining_quota_ratio};
 use opentaskbar_widgets::telemetry::ai_provider_meta;
 
-use crate::chip_marks::{ChipLayout, ChipMark, MarkAlign, MarkInk, Pen, fit, percent_text};
+use crate::chip_marks::{
+    ChipLayout, ChipMark, LEAN_GRAPHIC, LEAN_SQUEEZE_MIN, MarkAlign, MarkInk, Pen, SQUEEZE_MIN,
+    fit, percent_text,
+};
 use crate::chip_spec::WidgetChipSpec;
 
 /// Shown for a reading the provider did not report. Never replaced by a zero.
@@ -141,11 +144,16 @@ impl AiStyleView {
 enum Detail {
     Full,
     NoReset,
+    /// Main reading inside the shape of the look, without labels.
+    Compact,
     /// Logo and the main reading.
     Essential,
     /// [`Self::Essential`] in smaller type, so an amount is not cut to `$1…`.
     Tiny,
 }
+
+/// Size of the ring around the logo in the shorter version of its design.
+const LEAN_RING: f32 = 0.85;
 
 /// Lays out `view` with `look`; see [`crate::chip_marks`] for the arguments.
 pub fn layout(
@@ -156,13 +164,24 @@ pub fn layout(
     measure: &dyn Fn(&str, f32, bool) -> f32,
 ) -> ChipLayout {
     let look = view.effective_look(look);
+    // The reset time gives way before the readings are drawn any smaller.
+    let has_tail = show_reset && look != Look::Reset;
     let details = [
-        Detail::Full,
-        Detail::NoReset,
-        Detail::Essential,
-        Detail::Tiny,
+        (Detail::Full, if has_tail { 1.0 } else { SQUEEZE_MIN }),
+        (Detail::NoReset, SQUEEZE_MIN),
+        (Detail::Compact, LEAN_SQUEEZE_MIN),
+        (Detail::Essential, 1.0),
+        (Detail::Tiny, 1.0),
     ];
     fit(CONTENT_LEFT, available, &details, measure, |pen, detail| {
+        if detail == Detail::Compact {
+            // The ring still has to hold the logo.
+            pen.graphic *= if look == Look::Rings {
+                LEAN_RING
+            } else {
+                LEAN_GRAPHIC
+            };
+        }
         pen.draw(view, look, show_reset, detail);
     })
 }
@@ -179,15 +198,20 @@ impl Pen<'_> {
         });
     }
 
-    /// Tight logo and one reading for the narrowest chips.
-    fn essential(&mut self, text: &str, detail: Detail, bold: bool, ink: MarkInk) {
-        let size = if detail == Detail::Tiny { 10.0 } else { 12.0 };
+    /// Smaller logo without the divider.
+    fn tight_lead(&mut self) {
         self.marks.push(ChipMark::Logo {
             cx: 15.0,
             size: 14.0,
         });
         self.x = 26.0;
         self.trailing = 7.0;
+    }
+
+    /// Tight logo and one reading for the narrowest chips.
+    fn essential(&mut self, text: &str, detail: Detail, bold: bool, ink: MarkInk) {
+        let size = if detail == Detail::Tiny { 10.0 } else { 12.0 };
+        self.tight_lead();
         let right = self.x + self.text_width(text, size, bold);
         self.text(
             text,
@@ -262,11 +286,19 @@ impl Pen<'_> {
                     return;
                 }
                 let reported = !first.reset.is_empty() && first.reset != MISSING;
-                if look == Look::Reset && detail == Detail::NoReset && reported {
+                if look == Look::Reset && detail != Detail::Full && reported {
                     // The countdown is the point of this look: it replaces the caption.
-                    self.lead();
+                    if detail == Detail::Compact {
+                        self.tight_lead();
+                    } else {
+                        self.lead();
+                    }
                     let width = self.percent_width(&first.percent, 12.0);
                     self.stack(&first.percent, width, &first.reset, 12.0);
+                    return;
+                }
+                if detail == Detail::Compact {
+                    self.compact_quota(windows, first, look);
                     return;
                 }
                 let has_reset = detail == Detail::Full && reported;
@@ -296,6 +328,125 @@ impl Pen<'_> {
             size: (radius * 0.98).min(13.0),
         });
         self.x = 8.0 + self.graphic + 7.0;
+    }
+
+    /// The priority window in the shape of its look: a narrow chip loses the labels
+    /// before the ring, columns, capsule, dial or meter that name the look.
+    fn compact_quota(&mut self, windows: &[AiStyleWindow], first: &AiStyleWindow, look: Look) {
+        let ink = MarkInk::Level(first.color);
+        let percent = first.percent.as_str();
+        if look == Look::Rings {
+            self.logo_ring(first.ratio, ink);
+            self.trailing = 7.0;
+            let width = self.percent_width(percent, 11.0);
+            return self.value_only(percent, 11.0, width);
+        }
+        self.tight_lead();
+        match look {
+            Look::Columns => {
+                for window in windows.iter().take(2) {
+                    self.marks.push(ChipMark::Column {
+                        left: self.x,
+                        width: 5.0,
+                        height: self.graphic - 4.0,
+                        ratio: window.ratio,
+                        ink: MarkInk::Level(window.color),
+                    });
+                    self.x += 8.0;
+                }
+                self.x += 1.0;
+                let width = self.percent_width(percent, 12.0);
+                self.value_only(percent, 12.0, width);
+            }
+            Look::Capsules => {
+                let width = self.percent_width(percent, 11.0);
+                let right = self.x + width + 16.0;
+                self.reading_pill(percent, right, first.ratio, ink);
+            }
+            Look::Gauge => {
+                self.half_dial(first.ratio, ink);
+                let width = self.percent_width(percent, 11.0);
+                self.value_only(percent, 11.0, width);
+            }
+            Look::Segments => {
+                let right = self.x + self.percent_width(percent, 12.0).max(38.0);
+                self.over_segments(percent, right, first.ratio, ink, 5);
+            }
+            _ => {
+                let right = self.x + self.percent_width(percent, 12.0).max(34.0);
+                self.text(
+                    percent,
+                    12.0,
+                    true,
+                    MarkAlign::Leading,
+                    self.x,
+                    right,
+                    -4.0,
+                    MarkInk::Primary,
+                );
+                self.bar(self.x, right, 8.0, 4.0, first.ratio, ink);
+                self.x = right;
+            }
+        }
+    }
+
+    /// Reading centred in a pill that fills with it.
+    fn reading_pill(&mut self, value: &str, right: f32, ratio: Option<f32>, ink: MarkInk) {
+        self.marks.push(ChipMark::Pill {
+            left: self.x,
+            right,
+            height: 20.0 * self.font * self.scale,
+            ratio,
+            ink,
+        });
+        self.text(
+            value,
+            11.0,
+            true,
+            MarkAlign::Center,
+            self.x + 7.0,
+            right - 7.0,
+            0.0,
+            MarkInk::Primary,
+        );
+        self.x = right;
+    }
+
+    fn half_dial(&mut self, ratio: Option<f32>, ink: MarkInk) {
+        let radius = 14.0 * self.graphic / 28.0;
+        self.marks.push(ChipMark::Arc {
+            cx: self.x + radius + 1.5,
+            dy: radius * 0.5,
+            radius,
+            stroke: 3.5,
+            half: true,
+            ratio,
+            ink,
+        });
+        self.x += radius * 2.0 + 10.0;
+    }
+
+    /// Reading over a stepped meter that reaches from the pen to `right`.
+    fn over_segments(
+        &mut self,
+        value: &str,
+        right: f32,
+        ratio: Option<f32>,
+        ink: MarkInk,
+        steps: usize,
+    ) {
+        self.text(
+            value,
+            12.0,
+            true,
+            MarkAlign::Leading,
+            self.x,
+            right,
+            -5.0,
+            MarkInk::Primary,
+        );
+        self.segments(steps, right, ratio, ink);
+        self.x = right;
     }
 
     fn draw_quota(
@@ -423,17 +574,7 @@ impl Pen<'_> {
             }
             Look::Gauge => {
                 self.lead();
-                let radius = 14.0 * self.graphic / 28.0;
-                self.marks.push(ChipMark::Arc {
-                    cx: self.x + radius + 1.5,
-                    dy: radius * 0.5,
-                    radius,
-                    stroke: 3.5,
-                    half: true,
-                    ratio: first.ratio,
-                    ink,
-                });
-                self.x += radius * 2.0 + 10.0;
+                self.half_dial(first.ratio, ink);
                 let width = self.percent_width(&first.percent, 12.0);
                 self.stack(&first.percent, width, &first.label, 12.0);
             }
@@ -507,101 +648,104 @@ impl Pen<'_> {
     ) {
         // Balances are provider text: long currencies are trimmed, not allowed to sprawl.
         let width_of = |pen: &Self, size: f32| pen.text_width(value, size, true).min(130.0);
-        match detail {
-            Detail::Full => {}
-            Detail::NoReset => {
-                self.lead();
-                let width = width_of(self, 12.0);
-                self.value_only(value, 12.0, width);
-                return;
+        if matches!(detail, Detail::Essential | Detail::Tiny) {
+            self.essential(value, detail, true, MarkInk::Primary);
+            return;
+        }
+        // Balances have no reset time to drop.
+        let compact = detail == Detail::Compact;
+        if look == Look::Rings {
+            self.logo_ring(ratio, MarkInk::Brand);
+            let width = width_of(self, 12.0);
+            if compact {
+                self.trailing = 7.0;
+                let width = width_of(self, 11.0);
+                return self.value_only(value, 11.0, width);
             }
-            Detail::Essential | Detail::Tiny => {
-                self.essential(value, detail, true, MarkInk::Primary);
-                return;
-            }
+            let caption = ratio.map_or_else(|| name.to_owned(), percent_text);
+            return self.stack(value, width, &caption, 12.0);
+        }
+        if compact {
+            self.tight_lead();
+        } else {
+            self.lead();
         }
         match look {
-            Look::Rings => {
-                self.logo_ring(ratio, MarkInk::Brand);
-                let width = width_of(self, 12.0);
-                let caption = ratio.map_or_else(|| name.to_owned(), percent_text);
-                self.stack(value, width, &caption, 12.0);
-            }
             Look::Segments => {
-                self.lead();
-                let right = self.x + width_of(self, 12.0).max(64.0);
-                self.text(
-                    value,
-                    12.0,
-                    true,
-                    MarkAlign::Leading,
-                    self.x,
-                    right,
-                    -5.0,
-                    MarkInk::Primary,
-                );
-                self.segments(10, right, ratio, MarkInk::Brand);
-                self.x = right;
+                let (floor, steps) = if compact { (38.0, 5) } else { (64.0, 10) };
+                let right = self.x + width_of(self, 12.0).max(floor);
+                self.over_segments(value, right, ratio, MarkInk::Brand, steps);
             }
-            Look::Split => {
-                self.lead();
-                let (whole, rest) = split_amount(value);
-                let whole_width = self.text_width(whole, 16.0, true).min(130.0);
-                self.value_only(whole, 16.0, whole_width);
-                if !rest.is_empty() {
-                    let right = self.x + self.text_width(rest, 10.0, true).min(70.0);
+            Look::Split => self.split_balance(value, compact),
+            Look::Badge => {
+                if !compact {
+                    let right = self.x + self.text_width(name, 10.0, true);
                     self.text(
-                        rest,
+                        name,
                         10.0,
                         true,
                         MarkAlign::Leading,
                         self.x,
                         right,
-                        2.5,
+                        0.0,
                         MarkInk::Secondary,
                     );
-                    self.x = right;
+                    self.x = right + 7.0;
                 }
-            }
-            Look::Badge => {
-                self.lead();
-                let right = self.x + self.text_width(name, 10.0, true);
-                self.text(
-                    name,
-                    10.0,
-                    true,
-                    MarkAlign::Leading,
-                    self.x,
-                    right,
-                    0.0,
-                    MarkInk::Secondary,
-                );
-                self.x = right + 7.0;
                 let right = self.x + width_of(self, 11.0) + 16.0;
-                self.marks.push(ChipMark::Pill {
-                    left: self.x,
-                    right,
-                    height: 20.0 * self.font * self.scale,
-                    ratio: (value != MISSING).then(|| ratio.unwrap_or(1.0)),
-                    ink: MarkInk::Brand,
-                });
-                self.text(
-                    value,
-                    11.0,
-                    true,
-                    MarkAlign::Center,
-                    self.x + 7.0,
-                    right - 7.0,
-                    0.0,
-                    MarkInk::Primary,
-                );
-                self.x = right;
+                let level = (value != MISSING).then(|| ratio.unwrap_or(1.0));
+                self.reading_pill(value, right, level, MarkInk::Brand);
             }
             _ => {
-                self.lead();
-                let width = width_of(self, 14.0);
-                self.value_only(value, 14.0, width);
+                let size = if compact { 12.0 } else { 14.0 };
+                let width = width_of(self, size);
+                self.value_only(value, size, width);
             }
+        }
+    }
+
+    /// Currency in a tile of its own, then the whole amount with small decimals.
+    fn split_balance(&mut self, value: &str, compact: bool) {
+        let (symbol, amount) = split_currency(value);
+        let (whole_size, rest_size) = if compact { (13.0, 9.0) } else { (16.0, 10.0) };
+        if let Some(symbol) = symbol {
+            let side = 22.0 * self.font * self.scale;
+            let width = (self.text_width(symbol, 11.0, true) + 10.0).max(side);
+            self.marks.push(ChipMark::Pill {
+                left: self.x,
+                right: self.x + width,
+                height: side,
+                ratio: Some(1.0),
+                ink: MarkInk::Brand,
+            });
+            self.text(
+                symbol,
+                11.0,
+                true,
+                MarkAlign::Center,
+                self.x + 2.0,
+                self.x + width - 2.0,
+                0.0,
+                MarkInk::Primary,
+            );
+            self.x += width + 7.0;
+        }
+        let (whole, rest) = split_amount(amount);
+        let whole_width = self.text_width(whole, whole_size, true).min(130.0);
+        self.value_only(whole, whole_size, whole_width);
+        if !rest.is_empty() {
+            let right = self.x + self.text_width(rest, rest_size, true).min(70.0);
+            self.text(
+                rest,
+                rest_size,
+                true,
+                MarkAlign::Leading,
+                self.x,
+                right,
+                2.5,
+                MarkInk::Secondary,
+            );
+            self.x = right;
         }
     }
 
@@ -649,6 +793,25 @@ impl Pen<'_> {
             MarkInk::Primary,
         );
         self.x = right;
+    }
+}
+
+/// Splits `$12.50` or `12.50 CNY` into its currency and amount. A value that is not one
+/// plain amount keeps its text whole.
+fn split_currency(value: &str) -> (Option<&str>, &str) {
+    let digit = |c: char| c.is_ascii_digit();
+    let (Some(from), Some(to)) = (value.find(digit), value.rfind(digit)) else {
+        return (None, value);
+    };
+    let (before, after) = (value[..from].trim(), value[to + 1..].trim());
+    let currency = |text: &str| {
+        (1..=3).contains(&text.chars().count())
+            && !text.contains(|c: char| c == '-' || c == '−' || c == '%' || c.is_whitespace())
+    };
+    match (before, after) {
+        (symbol, "") if currency(symbol) => (Some(symbol), &value[from..=to]),
+        ("", code) if currency(code) => (Some(code), &value[from..=to]),
+        _ => (None, value),
     }
 }
 
@@ -859,11 +1022,20 @@ mod tests {
         for &look in &AiWidgetFamily::CreditBalance.appearances()[1..] {
             let natural = layout(&amount, look, true, None, &measure).width;
             let fitted = layout(&amount, look, true, Some((natural * 0.82, 40.0)), &measure);
-            let whole = fitted.marks.iter().any(|mark| {
-                matches!(mark, ChipMark::Text { text, size, left, right, .. }
-                    if text == "$6.20" && right - left >= measure(text, *size, true))
-            });
-            assert!(whole, "{look:?}: {:?}", fitted.marks);
+            for mark in &fitted.marks {
+                if let ChipMark::Text {
+                    text,
+                    size,
+                    left,
+                    right,
+                    ..
+                } = mark
+                {
+                    let needed = measure(text, *size, true) * fitted.scale;
+                    assert!(right - left >= needed, "{look:?} trims {text}");
+                }
+            }
+            assert!(texts(&fitted).concat().contains("$6.20"), "{look:?}");
         }
         let quota = AiStyleView::from_spec(&quota("aiusage_claude", &[Some(0.4); 2])).unwrap();
         let natural = layout(&quota, Look::Reset, true, None, &measure).width;
@@ -875,6 +1047,68 @@ mod tests {
             &measure,
         );
         assert!(texts(&fitted).contains(&"2h 14m"));
+    }
+
+    /// Shapes and texts of a layout without their colours, sizes and places.
+    fn outline(layout: &ChipLayout) -> String {
+        layout
+            .marks
+            .iter()
+            .map(|mark| match mark {
+                ChipMark::Text { text, .. } => format!("text {text};"),
+                ChipMark::Arc { half, .. } => format!("arc {half};"),
+                mark => {
+                    let shape = format!("{mark:?}");
+                    let name = shape.split([' ', '{']).next().unwrap_or_default();
+                    format!("{name};")
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn looks_of_a_provider_keep_their_own_shape_on_a_narrow_chip() {
+        for (id, spec) in [
+            ("aiusage_claude", quota("aiusage_claude", &[Some(0.36); 2])),
+            ("aiusage_cursor", quota("aiusage_cursor", &[Some(0.36)])),
+            (
+                "aiusage_openrouter",
+                balance("aiusage_openrouter", "OpenRouter", "$12.50", Some(0.62)),
+            ),
+            (
+                "aiusage_kimi",
+                balance("aiusage_kimi", "Kimi", "$12.50", None),
+            ),
+        ] {
+            let view = AiStyleView::from_spec(&spec).unwrap();
+            let family = AiWidgetFamily::for_widget(id).unwrap();
+            for share in [1.0, 0.84, 0.72] {
+                let mut seen: Vec<(Look, String)> = Vec::new();
+                for &look in &family.appearances()[1..] {
+                    let natural = layout(&view, look, false, None, &measure).width;
+                    let size = Some((natural * share, 40.0));
+                    let outline = outline(&layout(&view, look, false, size, &measure));
+                    let twin = seen.iter().find(|(_, other)| *other == outline);
+                    assert!(twin.is_none(), "{id} {share}: {look:?} looks like {twin:?}");
+                    seen.push((look, outline));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowded_dock_drops_the_reset_time_and_keeps_the_design() {
+        let view = AiStyleView::from_spec(&quota("aiusage_claude", &[Some(0.36); 2])).unwrap();
+        for &look in &AiWidgetFamily::DualQuota.appearances()[1..] {
+            let natural = layout(&view, look, true, None, &measure).width;
+            let narrow = layout(&view, look, true, Some((natural * 0.84, 40.0)), &measure);
+            let plain = layout(&view, look, false, None, &measure);
+            assert_eq!(
+                outline(&narrow),
+                outline(&plain),
+                "{look:?} loses more than its reset time"
+            );
+        }
     }
 
     #[test]
@@ -967,6 +1201,15 @@ mod tests {
             key(&base, Look::Columns, false),
             key(&other_week, Look::Columns, false)
         );
+    }
+
+    #[test]
+    fn currencies_leave_an_amount_whole_when_they_are_not_one() {
+        assert_eq!(split_currency("$12.50"), (Some("$"), "12.50"));
+        assert_eq!(split_currency("104.20 CNY"), (Some("CNY"), "104.20"));
+        for whole in ["12.50", "-$3.10", "—", "", "62% left", "$5 / $10 left"] {
+            assert_eq!(split_currency(whole), (None, whole));
+        }
     }
 
     #[test]

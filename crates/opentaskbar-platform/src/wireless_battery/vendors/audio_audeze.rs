@@ -1,10 +1,11 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 //! Audeze Maxwell & Maxwell 2 (`VID 0x3329`) wireless headset battery reader.
 //!
-//! Covers 6 explicitly listed PIDs:
+//! Covers 7 explicitly listed PIDs:
 //! - Maxwell PlayStation: `3329:4B1A` (USB cable, polled first) / `3329:4B19` (2.4 GHz dongle)
 //! - Maxwell Xbox: `3329:4B1E` (USB cable, polled first) / `3329:4B18` (2.4 GHz dongle)
-//! - Maxwell 2: `3329:4B29` (PlayStation dongle), `3329:4B28` (Xbox dongle)
+//! - Maxwell 2: `3329:4B29` (PlayStation dongle), `3329:4B28` (Xbox dongle),
+//!   `3329:4BA9` (Maxwell 2 ANC dongle, same request confirmed on hardware)
 //!
 //! Sends only the single read-only Airoha RACE battery GET (`0xD6 0x0C 0x00`) on
 //! `0xFF13:0x0001` via 62-byte Output Report `0x06` + control `HidD_GetInputReport(0x07, 62)`.
@@ -80,6 +81,12 @@ const AUDEZE_AUDIO_PROFILES: &[AudezeAudioProfile] = &[
         0x4B28,
         AudezeLinkKind::Dongle,
         "Audeze Maxwell 2 Xbox",
+    ),
+    audeze_profile(
+        0x4BA9,
+        0x4BA9,
+        AudezeLinkKind::Dongle,
+        "Audeze Maxwell 2 ANC",
     ),
 ];
 
@@ -448,7 +455,7 @@ mod tests {
 
     #[test]
     fn audeze_collections_unlinked_guard_and_zero_suppression() {
-        for pid in [0x4B1Au16, 0x4B19, 0x4B1E, 0x4B18, 0x4B29, 0x4B28] {
+        for pid in [0x4B1Au16, 0x4B19, 0x4B1E, 0x4B18, 0x4B29, 0x4B28, 0x4BA9] {
             assert_eq!(
                 audeze_audio_collection_match(&hid(pid, 0xFF13, 0x0001, 62, 62, "Audeze Maxwell")),
                 Ok("audeze_race_ff13")

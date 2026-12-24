@@ -6,6 +6,7 @@ use crate::dock::flyouts::hide_dock_tooltip;
 use crate::dock::run::ShutdownReason;
 use crate::dock::wake_scheduler::{WakeBatch, WakeSource};
 use crate::dock::*;
+use opentaskbar_ui::chip_look::TailAction;
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GetAncestor, MA_ACTIVATE, MA_NOACTIVATE, WM_CAPTURECHANGED, WM_COPYDATA,
@@ -480,6 +481,9 @@ unsafe extern "system" fn dock_wnd_proc(
             defer_dock_message(hwnd as usize, WM_REFRESH_DISPLAY, dpi);
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
+        if msg == WM_APP_NATIVE_BAR || work_area_changed(msg, wparam) {
+            defer_dock_message(hwnd as usize, WM_APP_NATIVE_BAR, 0);
+        }
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     if msg == WM_CREATE {
@@ -528,6 +532,12 @@ unsafe extern "system" fn dock_wnd_proc(
                 opentaskbar_core::log::error("Could not queue system theme change");
             }
         }
+    }
+
+    if work_area_changed(msg, wparam) {
+        // Leaves the synchronous broadcast first; repeats end in one comparison.
+        // SAFETY: a pointer-free message to this thread's own dock window.
+        unsafe { PostMessageW(hwnd, WM_APP_NATIVE_BAR, 0, 0) };
     }
 
     if msg != 0 && msg == state.reload_msg {
@@ -1031,6 +1041,10 @@ unsafe extern "system" fn dock_wnd_proc(
             state.invoke_accessible(wparam);
             0
         }
+        WM_APP_NATIVE_BAR => {
+            state.refresh_native_bar();
+            0
+        }
         WM_APP_SHELL_RESTARTED => {
             state.shell_restarted();
             0
@@ -1168,13 +1182,7 @@ unsafe extern "system" fn dock_wnd_proc(
             // so edge motion cannot reach it through ordinary mouse messages.
             // Each dock judges the point against its own monitor and edge.
             let (x, y) = layout::unpack_cursor_point(lparam);
-            let at_edge = layout::is_at_edge_trigger(
-                effective_edge(&state.settings),
-                &state.monitor,
-                x,
-                y,
-                state.dpi,
-            );
+            let at_edge = state.cursor_at_dock_edge(effective_edge(&state.settings), x, y);
             if crate::dock::autohide::edge_reveal_requested(
                 at_edge,
                 state.target_hidden,
@@ -1443,6 +1451,9 @@ unsafe extern "system" fn dock_wnd_proc(
                         && (monitor.dpi_scale * 96.0).round() as u32 != dpi
                 });
             state.check_display_change(dpi_changed);
+            if !crate::dock::run::rebuild_pending() {
+                state.refresh_native_bar();
+            }
             if msg == WM_REFRESH_DISPLAY {
                 return 0;
             }
@@ -1830,6 +1841,12 @@ unsafe extern "system" fn dock_wnd_proc(
     }
 }
 
+/// Explorer moved, resized, showed or hid a taskbar, or some AppBar changed.
+const fn work_area_changed(msg: u32, wparam: WPARAM) -> bool {
+    msg == WM_SETTINGCHANGE
+        && wparam == windows_sys::Win32::UI::WindowsAndMessaging::SPI_SETWORKAREA as usize
+}
+
 impl DockState {
     fn retry_taskbar_start(&mut self) {
         if !crate::taskbar_consent::replacement_enabled() {
@@ -1843,14 +1860,12 @@ impl DockState {
         } else {
             0
         };
-        if !matches!(
-            opentaskbar_shell::taskbar::begin_replacement(self.hwnd, auto_hide, height),
-            opentaskbar_shell::taskbar::ReplacementStart::ShellPending
-        ) {
-            self.taskbar_start_retries = 0;
-        } else if self.taskbar_start_retries == 0 {
+        let start = opentaskbar_shell::taskbar::begin_replacement(self.hwnd, auto_hide, height);
+        self.taskbar_start_retries =
+            crate::dock::run::taskbar_started(start, self.taskbar_start_retries);
+        if !crate::taskbar_consent::replacement_enabled() {
             opentaskbar_core::log::warn(
-                "Windows Shell did not become ready; leaving the native taskbar available.",
+                "The native taskbar could not be replaced; leaving it available.",
             );
         }
     }
@@ -2268,6 +2283,12 @@ impl DockState {
                 .first()
                 .and_then(|first| resolve_terminate_exe(&slot, first, &self.running_windows))
                 .map(str::to_owned);
+            let icon_style = crate::dock::sync::icon_styles::slot_icon_style(
+                &slot,
+                &self.pins,
+                &self.running_windows,
+                &self.settings.app_icon_styles,
+            );
             // The app's own menu commands are merged into the normal right-click
             // menu by show_app_context_menu; no Ctrl modifier is required.
             let action = win32::show_app_context_menu(
@@ -2280,6 +2301,7 @@ impl DockState {
                 slot.group_index.is_some(),
                 &self.settings,
                 self.dock_menu_anchor(),
+                icon_style,
             );
             self.reassert_taskbar_hidden_after_modal();
             match action {
@@ -2383,6 +2405,23 @@ impl DockState {
                                 "Could not save app group ungroup: {error}"
                             ));
                             tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveAppGroup));
+                        }
+                        self.reload_settings_live();
+                    }
+                }
+                AppContextAction::SetIconStyle(style) => {
+                    if crate::dock::sync::icon_styles::set_slot_icon_style(
+                        &mut self.settings,
+                        &slot,
+                        &self.pins,
+                        &self.running_windows,
+                        style,
+                    ) {
+                        if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                            opentaskbar_core::log::error(format!(
+                                "Could not save icon style: {error}"
+                            ));
+                            tray::show_action_error(self.hwnd, loc::t("ErrorSaveIconStyle"));
                         }
                         self.reload_settings_live();
                     }
@@ -2932,6 +2971,7 @@ impl DockState {
         if self.keyboard_focus.is_none() && self.keyboard_hovered_app.is_none() {
             return false;
         }
+        self.drop_chip_button();
         self.keyboard_focus = None;
         if let Some(index) = self.keyboard_hovered_app.take()
             && !preserve_pointer_hover
@@ -2943,11 +2983,13 @@ impl DockState {
         }
         self.keyboard_focus_scroll_node.hide();
         self.keyboard_focus_pill_node.hide();
+        self.sync_chip_expand();
         true
     }
 
     fn set_keyboard_focus_cell(&mut self, cell: Option<layout::ContentCell>, reveal: bool) {
         let previous = self.keyboard_focus.clone();
+        self.drop_chip_button();
         if let Some(index) = self.keyboard_hovered_app.take()
             && self.hovered_idx == Some(index)
         {
@@ -2968,6 +3010,7 @@ impl DockState {
                 self.session_max_scale = layout::MAX_FISHEYE_SCALE;
             }
         }
+        self.sync_chip_expand();
         if reveal {
             self.arm_win_key_reveal();
         }
@@ -3006,11 +3049,18 @@ impl DockState {
         let Some(cell) = self.current_keyboard_focus_cell() else {
             return;
         };
+        let button = match cell.item {
+            layout::ContentItem::Widget(index) => self
+                .widget_visuals
+                .get(index)
+                .and_then(|widget| self.focused_button(&widget.id)),
+            _ => None,
+        };
         self.clear_keyboard_navigation(false);
         match cell.item {
             layout::ContentItem::App(index) => self.activate_keyboard_app(index),
             layout::ContentItem::Stack(index) => self.open_stack_in_explorer(index),
-            layout::ContentItem::Widget(index) => self.activate_keyboard_widget(index),
+            layout::ContentItem::Widget(index) => self.activate_keyboard_widget(index, button),
             layout::ContentItem::Start | layout::ContentItem::Tray => {}
         }
     }
@@ -3070,7 +3120,8 @@ impl DockState {
                 else {
                     return;
                 };
-                self.activate_keyboard_widget(index);
+                let button = self.focused_button(&self.widget_visuals[index].id);
+                self.activate_keyboard_widget(index, button);
             }
             DockAccessibleKind::TrayPin => {
                 let Some(index) = self.active_tray_pins.iter().position(|pin| pin == &key) else {
@@ -3135,7 +3186,8 @@ impl DockState {
         }
     }
 
-    fn activate_keyboard_widget(&mut self, index: usize) {
+    /// Activates chip `index`, or the `button` (hover zone) the keyboard reached inside it.
+    fn activate_keyboard_widget(&mut self, index: usize, button: Option<u8>) {
         let Some(id) = self
             .widget_visuals
             .get(index)
@@ -3152,20 +3204,25 @@ impl DockState {
             return;
         };
         let fit = self.widget_fit_scale();
-        let width = ((rect.2 - rect.0) / fit).max(1.0);
+        let width = self.chip_body_dips(index, ((rect.2 - rect.0) / fit).max(1.0));
         let stopped_blink = self.clear_ai_reset_alert(&id);
         if stopped_blink && widgets::telemetry::chip_click_opens_claude(&id, &self.settings) {
             return;
         }
         let vertical = layout::is_vertical(effective_edge(&self.settings));
-        let outcome = if matches!(id.as_str(), "screenshot" | "awake") {
+        let outcome = if let Some(action) = button.and_then(TailAction::from_zone) {
+            self.press_tail_action(&id, action)
+        } else if matches!(id.as_str(), "screenshot" | "awake") {
             // Keyboard activation selects the whole chip, never an inline control.
             widgets::DirectClickOutcome::OpenFlyout
         } else if vertical && id == "media" {
             self.widget_runtime
                 .handle_vertical_media_click(width * 0.5, width)
         } else {
-            let rel_x = layout::widget_direct_click_x(&id, width * 0.5, vertical);
+            let rel_x = button.map_or_else(
+                || layout::widget_direct_click_x(&id, width * 0.5, vertical),
+                |zone| layout::quick_settings_click_x(zone, width),
+            );
             self.widget_runtime
                 .handle_direct_click(&id, rel_x, width, &mut self.settings)
         };
@@ -3319,14 +3376,18 @@ impl DockState {
             .iter()
             .position(|wv| widgets::registry::canonical_widget_id(wv.id.as_str()) == "powermode")
         {
-            let live_w = self.widget_open_width_for(self.widget_visuals[index].id.as_str());
-            let (animating, needs_bounds) = self.sync_power_mode_transition(index, live_w);
-            let _ = self.paint_dock_widget_chip(index);
-            if needs_bounds {
-                self.sync_window_bounds();
-            }
-            if animating {
-                self.ensure_animation();
+            if self.animates_power_mode_chip(&self.widget_visuals[index].id) {
+                let live_w = self.widget_open_width_for(self.widget_visuals[index].id.as_str());
+                let (animating, needs_bounds) = self.sync_power_mode_transition(index, live_w);
+                let _ = self.paint_dock_widget_chip(index);
+                if needs_bounds {
+                    self.sync_window_bounds();
+                }
+                if animating {
+                    self.ensure_animation();
+                }
+            } else {
+                let _ = self.refresh_widgets_interaction();
             }
             if !self.is_suspended() && !self.target_hidden {
                 self.update_visuals();
@@ -3386,6 +3447,9 @@ impl DockState {
                     self.evaluate_auto_hide();
                     return;
                 }
+                if !self.island.expanded && self.leave_chip_buttons() {
+                    return;
+                }
                 let mut closed_transient =
                     escape_closes_transient(false, false, self.island.expanded);
                 if closed_transient {
@@ -3406,6 +3470,9 @@ impl DockState {
                 self.update_visuals();
             }
             VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                if !self.island.expanded && self.step_chip_button(vk) {
+                    return;
+                }
                 let vertical = layout::is_vertical(effective_edge(&self.settings));
                 let axis_key = if vertical {
                     vk == VK_UP || vk == VK_DOWN
@@ -3440,6 +3507,9 @@ impl DockState {
             VK_HOME | VK_END if !self.island.expanded => {
                 let cell = self.keyboard_focus_edge_cell(vk == VK_END);
                 self.set_keyboard_focus_cell(cell, false);
+            }
+            VK_PRIOR | VK_NEXT if !self.island.expanded => {
+                self.rotate_focused_group(vk == VK_PRIOR);
             }
             _ => {}
         }
@@ -3642,6 +3712,15 @@ impl DockState {
         if due.contains(WakeSource::ClockSecond) {
             self.tick_clock_second();
         }
+        if due.contains(WakeSource::ClockHand) {
+            self.tick_clock_hand();
+        }
+        if due.contains(WakeSource::WidgetRotation) {
+            self.tick_rotation();
+        }
+        if due.contains(WakeSource::WidgetExpand) {
+            self.tick_chip_expand();
+        }
         self.wakes.end_arm_batch();
         self.arm_wake_timer();
     }
@@ -3663,7 +3742,11 @@ impl DockState {
             opentaskbar_shell::session::rearm_degraded_if_pending();
             crate::dock::run::acknowledge_update_startup();
             crate::recover_pending_shell_identity();
-            let _ = opentaskbar_shell::taskbar::ensure_hidden();
+            if opentaskbar_shell::taskbar::keep_recovery_armed() {
+                let _ = opentaskbar_shell::taskbar::ensure_hidden();
+            } else {
+                crate::dock::run::taskbar_replacement_lost();
+            }
         }
         // Track the user's real target app for the Keyboard Layout widget.
         self.note_external_foreground();
@@ -3736,6 +3819,7 @@ impl DockState {
         }
         self.arm_widgets_timer(deadlines_fresh);
         self.sync_clock_second_timer();
+        self.sync_rotation_timer();
         self.display_care_tick();
         self.sync_widget_anim_timer();
     }
@@ -3768,6 +3852,43 @@ impl DockState {
             self.update_visuals();
         }
         self.sync_clock_second_timer();
+    }
+
+    /// Analog clock second-hand glide: advances one eased step and commits the
+    /// repainted chip surface without re-laying out the dock.
+    fn tick_clock_hand(&mut self) {
+        if self.wakes.contains(WakeSource::ClockHand) {
+            // An earlier handler in the same wake batch (ClockSecond or Widgets)
+            // just started a fresh motion; leave its newly armed wake alone.
+            return;
+        }
+        let Some(index) = self.seconds_clock_index() else {
+            return;
+        };
+        if !self.widget_visuals[index].clock_hand.active() {
+            return;
+        }
+        if !self.clock_hand_motion_enabled() {
+            self.widget_visuals[index].clock_hand.finish();
+            if !self.is_suspended()
+                && !self.target_hidden
+                && !self.fullscreen_on_own_monitor
+                && self.paint_dock_widget_chip(index)
+            {
+                self.dcomp.commit_if_dirty();
+            }
+            return;
+        }
+        let more = self.widget_visuals[index].clock_hand.advance();
+        if self.paint_dock_widget_chip(index) {
+            self.dcomp.commit_if_dirty();
+        }
+        if more {
+            self.wakes.set_at(
+                WakeSource::ClockHand,
+                Instant::now() + ClockHandMotion::STEP_INTERVAL,
+            );
+        }
     }
 
     pub(super) fn handle_tray_owner_message(&mut self, message: u32, wparam: usize, lparam: isize) {
