@@ -11,4 +11,5 @@ pub mod search;
 pub mod themes;
 pub mod troubleshooting;
 pub mod weather;
+pub mod widget_profiles;
 pub mod widgets;

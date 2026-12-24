@@ -16,7 +16,7 @@ const MAX_SCAN_ENTRIES: usize = 25_000;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 /// `IOCTL_STORAGE_QUERY_PROPERTY` control code for storage property queries.
-const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+pub(crate) const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 /// `StorageDeviceProperty` (device descriptor, carries the storage bus type).
 const STORAGE_DEVICE_PROPERTY: u32 = 0;
 /// `StorageDeviceSeekPenaltyProperty` (rotational/seek-penalty hint).
@@ -24,17 +24,17 @@ const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: u32 = 7;
 /// `BusTypeNvme` from `STORAGE_DEVICE_DESCRIPTOR.BusType`.
 const BUS_TYPE_NVME: u32 = 17;
 
-const FILE_SHARE_READ: u32 = 0x1;
-const FILE_SHARE_WRITE: u32 = 0x2;
-const OPEN_EXISTING: u32 = 3;
+pub(crate) const FILE_SHARE_READ: u32 = 0x1;
+pub(crate) const FILE_SHARE_WRITE: u32 = 0x2;
+pub(crate) const OPEN_EXISTING: u32 = 3;
 /// `CreateFileW` failure sentinel (`(HANDLE)-1`).
-const INVALID_HANDLE_VALUE: isize = -1;
+pub(crate) const INVALID_HANDLE_VALUE: isize = -1;
 
 // These kernel32 entry points are not exposed by the enabled `windows-sys` feature set,
 // so they are declared locally. Signatures mirror the documented Win32 ABI.
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn CreateFileW(
+    pub(crate) fn CreateFileW(
         lp_file_name: *const u16,
         dw_desired_access: u32,
         dw_share_mode: u32,
@@ -43,7 +43,7 @@ unsafe extern "system" {
         dw_flags_and_attributes: u32,
         h_template_file: *mut c_void,
     ) -> *mut c_void;
-    fn DeviceIoControl(
+    pub(crate) fn DeviceIoControl(
         h_device: *mut c_void,
         dw_io_control_code: u32,
         lp_in_buffer: *const c_void,
@@ -122,7 +122,7 @@ pub struct CleanupResult {
 }
 
 /// Owns a volume handle and closes it exactly once, even on early return.
-struct VolumeHandle(*mut c_void);
+pub(crate) struct VolumeHandle(pub(crate) *mut c_void);
 
 impl Drop for VolumeHandle {
     fn drop(&mut self) {
@@ -134,7 +134,7 @@ impl Drop for VolumeHandle {
 }
 
 /// Opens a volume for metadata-only queries. Access mask `0` needs no elevation.
-fn open_volume(drive: char) -> Option<VolumeHandle> {
+pub(crate) fn open_volume(drive: char) -> Option<VolumeHandle> {
     let path: Vec<u16> = format!("\\\\.\\{drive}:")
         .encode_utf16()
         .chain(std::iter::once(0))

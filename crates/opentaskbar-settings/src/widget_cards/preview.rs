@@ -276,7 +276,7 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
         base => base,
     };
     match base {
-        WidgetChipSpec::QuickSettings { pills } if pills.iter().all(|(_, on)| !on) => {
+        WidgetChipSpec::QuickSettings { pills, .. } if pills.iter().all(|(_, on)| !on) => {
             for ((_, on), sample) in pills.iter_mut().zip(SWITCHES) {
                 *on = sample;
             }
@@ -378,6 +378,7 @@ struct PreviewChip {
     data: ChipPaintData,
     width: f32,
     height: f32,
+    glass: Option<u32>,
     image: OnceCell<Option<Arc<gpui::RenderImage>>>,
 }
 
@@ -388,9 +389,45 @@ pub(super) enum ResourcePreviewOverride {
     Weather(opentaskbar_core::settings::WeatherAppearance),
 }
 
+/// Cache key slice for per-widget personalization so preview entries invalidate
+/// whenever a widget's chip part layout, button order or glass tint changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PersonalPreviewKey {
+    parts: Option<[(opentaskbar_core::settings::ChipPart, bool); 4]>,
+    buttons: Option<opentaskbar_core::settings::QuickSettingsOrder>,
+    glass: Option<(String, u8)>,
+}
+
+impl PersonalPreviewKey {
+    fn for_widget(id: &str, settings: &DockSettings) -> Option<Self> {
+        let personal = settings.widget_personal(id)?;
+        let parts = personal.layout.as_ref().map(|layout| {
+            let mut iter = layout.parts();
+            std::array::from_fn(|_| {
+                iter.next()
+                    .unwrap_or((opentaskbar_core::settings::ChipPart::Icon, true))
+            })
+        });
+        let glass = personal
+            .glass
+            .as_ref()
+            .map(|glass| (glass.color.clone(), glass.opacity));
+        let buttons = personal.buttons;
+        (parts.is_some() || buttons.is_some() || glass.is_some()).then_some(Self {
+            parts,
+            buttons,
+            glass,
+        })
+    }
+}
+
+fn widget_preview_key(id: &str, settings: &DockSettings) -> PreviewKey {
+    PreviewKey::Widget(id.to_owned(), PersonalPreviewKey::for_widget(id, settings))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum PreviewKey {
-    Widget(String),
+    Widget(String, Option<PersonalPreviewKey>),
     Override(&'static str, ResourcePreviewOverride),
     NetSpeedAppearance(opentaskbar_core::settings::NetSpeedAppearance),
     OpenCodeAppearance(opentaskbar_core::settings::OpenCodeAppearance),
@@ -457,7 +494,7 @@ impl WidgetPreviews {
     fn build_chip(&self, runtime: &widgets::WidgetRuntime, key: &PreviewKey) -> PreviewChip {
         let mut settings_override = None;
         let (id, settings): (&str, &DockSettings) = match key {
-            PreviewKey::Widget(id) => (id.as_str(), &self.expanded),
+            PreviewKey::Widget(id, _) => (id.as_str(), &self.expanded),
             PreviewKey::Override(id, ResourcePreviewOverride::Stats(appearance)) => {
                 let mut s = self.expanded.clone();
                 s.stats_appearance = *appearance;
@@ -572,7 +609,7 @@ impl WidgetPreviews {
         let height = match key {
             PreviewKey::Override(_, ResourcePreviewOverride::Weather(_)) => 38.0,
             PreviewKey::Override(_, _) | PreviewKey::WirelessBatteryAppearance(_) => 40.0,
-            PreviewKey::Widget(_)
+            PreviewKey::Widget(_, _)
             | PreviewKey::NetSpeedAppearance(_)
             | PreviewKey::OpenCodeAppearance(_)
             | PreviewKey::AiAppearance(_, _)
@@ -581,7 +618,7 @@ impl WidgetPreviews {
             | PreviewKey::PowerModeAppearance(_) => profile.cell / self.fit,
         };
         let base = runtime.widget_width_dips_for_density(id, settings, 1.0);
-        let mut width = if let PreviewKey::Widget(_) = key {
+        let mut width = if let PreviewKey::Widget(_, _) = key {
             live_preview_width(&spec, base, settings, height)
         } else {
             preview_chip_width(&spec, base, settings, height)
@@ -599,11 +636,23 @@ impl WidgetPreviews {
             style.mini = true;
             width = preview_chip_width(&spec, base, settings, height);
         }
+        let glass = matches!(key, PreviewKey::Widget(_, _))
+            .then(|| {
+                let glass = settings.widget_personal(id)?.glass.as_ref()?;
+                if glass.opacity == 0 {
+                    return None;
+                }
+                let rgb = glass.rgb()?;
+                let alpha = ((u16::from(glass.opacity) * 255 + 50) / 100).min(255) as u8;
+                Some(opentaskbar_design::gpui_rgba(rgb, alpha))
+            })
+            .flatten();
         PreviewChip {
             spec,
             data,
             width,
             height,
+            glass,
             image: OnceCell::new(),
         }
     }
@@ -630,6 +679,7 @@ impl WidgetPreviews {
             data: ChipPaintData::Live,
             width,
             height,
+            glass: None,
             image: OnceCell::new(),
         }
     }
@@ -648,6 +698,7 @@ impl WidgetPreviews {
             data,
             width,
             height: profile.cell / self.fit,
+            glass: None,
             image: OnceCell::new(),
         }
     }
@@ -655,7 +706,7 @@ impl WidgetPreviews {
     /// Scale a card of this kind shows its chip at.
     fn fit_for(&self, key: &PreviewKey, height: f32) -> f32 {
         match key {
-            PreviewKey::Widget(_) => self.fit,
+            PreviewKey::Widget(_, _) => self.fit,
             PreviewKey::Override(_, _)
             | PreviewKey::NetSpeedAppearance(_)
             | PreviewKey::WirelessBatteryAppearance(_) => 0.78,
@@ -708,7 +759,7 @@ impl SettingsView {
     }
 
     pub(crate) fn render_widget_preview(&self, id: &str) -> AnyElement {
-        self.render_preview_entry(PreviewKey::Widget(id.to_owned()))
+        self.render_preview_entry(widget_preview_key(id, &self.settings))
     }
 
     pub(super) fn render_chip_preview(
@@ -721,7 +772,7 @@ impl SettingsView {
             Some(choice) => {
                 self.render_preview_entry(PreviewKey::WirelessBatteryAppearance(choice))
             }
-            None => self.render_preview_entry(PreviewKey::Widget(id.to_owned())),
+            None => self.render_preview_entry(widget_preview_key(id, &self.settings)),
         }
     }
 
@@ -833,7 +884,8 @@ impl SettingsView {
     ) -> AnyElement {
         let width = chip.width * fit;
         let height = chip.height * fit;
-        gpui::canvas(
+        let glass = chip.glass;
+        let canvas = gpui::canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 if bounds.intersect(&window.content_mask().bounds).is_empty() {
@@ -895,8 +947,16 @@ impl SettingsView {
         .max_w(gpui::relative(1.0))
         .min_w_0()
         .h(px(height))
-        .max_h(gpui::relative(1.0))
-        .into_any_element()
+        .max_h(gpui::relative(1.0));
+        match glass {
+            Some(color) => div()
+                .rounded(px((8.0 * fit).max(4.0)))
+                .bg(rgba(color))
+                .overflow_hidden()
+                .child(canvas)
+                .into_any_element(),
+            None => canvas.into_any_element(),
+        }
     }
 
     /// Renders a real Direct2D offscreen preview of a specific `MediaChipStyle`
@@ -1092,7 +1152,7 @@ pub fn appearance_samples(settings: &DockSettings, dark: bool) -> Vec<Appearance
         let mut chosen = settings.clone();
         select(&mut chosen);
         let previews = WidgetPreviews::new(&chosen, dark, 0, 1.0, Arc::default());
-        let live = previews.build_chip(&runtime, &PreviewKey::Widget(widget.to_owned()));
+        let live = previews.build_chip(&runtime, &widget_preview_key(widget, &chosen));
         let (card, card_fit) = match key {
             Some(key) => {
                 let card = cards.build_chip(&runtime, &key);
@@ -1291,19 +1351,38 @@ fn preview_spec(
                 widgets::build_storage_entries(&sample, settings)
             };
             return (
-                WidgetChipSpec::Storage {
-                    drives,
-                    appearance,
-                    entries,
-                    all_entries,
-                    alert_colors: settings.storage_alert_colors,
-                    show_all_drives,
-                },
+                opentaskbar_widgets_ui::personalize::personalize(
+                    id,
+                    WidgetChipSpec::Storage {
+                        drives,
+                        appearance,
+                        entries,
+                        all_entries,
+                        alert_colors: settings.storage_alert_colors,
+                        show_all_drives,
+                    },
+                    settings,
+                    false,
+                ),
                 ChipPaintData::Storage(ratios),
             );
         }
         "media" => {
-            return media_preview_spec_for_style(settings, settings.media_chip_style());
+            let (spec, data) = media_preview_spec_for_style(settings, settings.media_chip_style());
+            let has_layout = settings
+                .widget_personal("media")
+                .is_some_and(|personal| personal.layout.is_some());
+            if !has_layout {
+                return (spec, data);
+            }
+            let previous_hint = opentaskbar_ui::chip_spec::chip_media_hint();
+            if let ChipPaintData::Media(ref hint) = data {
+                opentaskbar_ui::chip_spec::set_chip_media_hint(hint.clone());
+            }
+            let spec =
+                opentaskbar_widgets_ui::personalize::personalize("media", spec, settings, false);
+            opentaskbar_ui::chip_spec::set_chip_media_hint(previous_hint);
+            return (spec, data);
         }
         _ => {}
     }
@@ -1312,7 +1391,10 @@ fn preview_spec(
     } else {
         runtime.chip_spec(id, settings, is_dark)
     };
-    with_preview_fixtures(runtime, id, settings, is_dark, spec)
+    let (spec, data) = with_preview_fixtures(runtime, id, settings, is_dark, spec);
+    // A card shows the chip at rest, without the button that opens its details.
+    let spec = opentaskbar_widgets_ui::personalize::personalize(id, spec, settings, false);
+    (spec.body().clone(), data)
 }
 
 /// Sample of an idle timer, an idle Keep Awake session, a missing battery or display, or
@@ -1325,6 +1407,7 @@ fn chip_look_sample(
 ) -> opentaskbar_ui::chip_look::ChipLookData {
     use opentaskbar_ui::chip_look::{ChipLookData, TimerKind, TimerState};
     match (data, base) {
+        (data @ (ChipLookData::Composed(_) | ChipLookData::Extended(_)), _) => data,
         (
             ChipLookData::Notice(_),
             WidgetChipSpec::Prayer {
@@ -2677,7 +2760,9 @@ mod tests {
                     | ChipLookData::Prayer { .. }
                     | ChipLookData::Controls { .. }
                     | ChipLookData::Layout { .. }
-                    | ChipLookData::Capture(_) => {}
+                    | ChipLookData::Capture(_)
+                    | ChipLookData::Composed(_)
+                    | ChipLookData::Extended(_) => {}
                 }
                 let width = preview_width_for_spec(&spec, 0.0, &settings, 1.0);
                 assert!((40.0..260.0).contains(&width), "{id} {choice:?}: {width}");
@@ -3025,7 +3110,7 @@ mod tests {
             let width = |key: &PreviewKey| previews.build_chip(&runtime, key).width;
             (
                 width(&PreviewKey::AiAppearance(id, look)),
-                width(&PreviewKey::Widget(id.to_owned())),
+                width(&widget_preview_key(id, settings)),
             )
         };
         for &appearance in &looks[1..] {
@@ -3064,9 +3149,10 @@ mod tests {
         };
         let controls = |on: [bool; 3]| WidgetChipSpec::QuickSettings {
             pills: on.map(|on| ("W".to_owned(), on)),
+            order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
         };
         let states = |spec: &WidgetChipSpec| match spec {
-            WidgetChipSpec::QuickSettings { pills } => pills.clone().map(|(_, on)| on),
+            WidgetChipSpec::QuickSettings { pills, .. } => pills.clone().map(|(_, on)| on),
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(
@@ -3137,5 +3223,137 @@ mod tests {
         };
         assert_eq!(share(430), (430, true));
         assert_eq!(share(20), (620, false));
+    }
+
+    #[test]
+    fn personalized_layout_changes_preview_key_and_produces_composed_spec() {
+        use opentaskbar_core::settings::{ChipPart, ChipPartLayout};
+        use opentaskbar_ui::chip_look::ChipLookData;
+
+        let baseline = DockSettings::default();
+        let mut custom = baseline.clone();
+        let mut layout = ChipPartLayout::default();
+        assert!(layout.move_part(ChipPart::Icon, true));
+        custom.set_chip_part_layout("stats", Some(layout));
+
+        assert_ne!(
+            widget_preview_key("stats", &baseline),
+            widget_preview_key("stats", &custom),
+        );
+        let cache = WidgetPreviews::new(&baseline, true, 1, 1.0, Arc::default());
+        assert!(!cache.matches(&custom, true, 1, 1.0));
+
+        let runtime = preview_runtime(&custom);
+        let (spec, _) = preview_spec(&runtime, "stats", &custom, true);
+        assert!(matches!(
+            spec,
+            WidgetChipSpec::Styled {
+                data: ChipLookData::Composed(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn personalized_layout_previews_cover_special_widgets_and_restore_media_hint() {
+        use opentaskbar_core::settings::{ChipPart, ChipPartLayout};
+        use opentaskbar_ui::chip_look::ChipLookData;
+        use opentaskbar_ui::chip_spec::{MediaChipHint, chip_media_hint, set_chip_media_hint};
+
+        let mut layout = ChipPartLayout::default();
+        assert!(layout.move_part(ChipPart::Icon, true));
+
+        let original_hint = chip_media_hint();
+        let sentinel = MediaChipHint {
+            has_media: false,
+            playing: false,
+            progress: 0.25,
+            ..MediaChipHint::default()
+        };
+        set_chip_media_hint(sentinel.clone());
+
+        for id in [
+            "media",
+            "screenshot",
+            "awake",
+            "bluetoothbattery",
+            "powermode",
+            "stopwatch",
+            "countdown",
+            "focus",
+            "filedrop",
+        ] {
+            let baseline = DockSettings::default();
+            let mut custom = baseline.clone();
+            custom.set_chip_part_layout(id, Some(layout.clone()));
+            assert_ne!(
+                widget_preview_key(id, &baseline),
+                widget_preview_key(id, &custom),
+                "{id}"
+            );
+
+            let runtime = preview_runtime(&custom);
+            let (plain, _) = preview_spec(&runtime, id, &baseline, true);
+            assert!(
+                !matches!(
+                    plain,
+                    WidgetChipSpec::Styled {
+                        data: ChipLookData::Composed(_),
+                        ..
+                    }
+                ),
+                "{id} without layout must stay uncomposed"
+            );
+
+            let (composed, _) = preview_spec(&runtime, id, &custom, true);
+            assert!(
+                matches!(
+                    composed,
+                    WidgetChipSpec::Styled {
+                        data: ChipLookData::Composed(_),
+                        ..
+                    }
+                ),
+                "{id} with layout must produce composed spec"
+            );
+            assert!(
+                preview_width_for_spec(&composed, 0.0, &custom, 1.0) > 0.0,
+                "{id} composed width must be computed"
+            );
+        }
+
+        // Quick Settings never becomes composed.
+        let baseline = DockSettings::default();
+        let mut custom = baseline.clone();
+        custom.set_chip_part_layout("quicksettings", Some(layout));
+        assert_eq!(
+            widget_preview_key("quicksettings", &baseline),
+            widget_preview_key("quicksettings", &custom)
+        );
+        let runtime = preview_runtime(&custom);
+        let (qs_spec, _) = preview_spec(&runtime, "quicksettings", &custom, true);
+        assert!(matches!(qs_spec, WidgetChipSpec::QuickSettings { .. }));
+
+        // Its button order does reach the card.
+        let mut order = opentaskbar_core::settings::QuickSettingsGroup::ALL;
+        order.reverse();
+        custom.set_quick_settings_order(order);
+        assert_ne!(
+            widget_preview_key("quicksettings", &baseline),
+            widget_preview_key("quicksettings", &custom)
+        );
+        let (qs_spec, _) = preview_spec(&runtime, "quicksettings", &custom, true);
+        assert!(
+            matches!(qs_spec, WidgetChipSpec::QuickSettings { order: drawn, .. } if drawn == order)
+        );
+
+        // A card shows the chip at rest, without the button that opens its details.
+        custom.set_widget_expand("screenshot", true);
+        let (shot, _) = preview_spec(&runtime, "screenshot", &custom, true);
+        assert!(shot.tail().is_none());
+
+        // Building a media preview must not leak sample data into the live hint.
+        assert_eq!(chip_media_hint(), sentinel);
+        set_chip_media_hint(original_hint);
     }
 }

@@ -24,7 +24,7 @@ use super::{
 ///
 /// The number of an `email:<n>` chip is only a position in the account list, and the
 /// address is too private for a settings key, so every email chip shares the widget's look.
-fn look_widget_id(id: &str) -> &str {
+pub(super) fn look_widget_id(id: &str) -> &str {
     if id.contains(':') {
         if parse_currency_instance_id(id).is_some() {
             return "Currency";

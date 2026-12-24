@@ -219,6 +219,8 @@ pub struct KeyboardLayoutsCache {
 pub struct TooltipTextCache {
     pub id: String,
     pub sub: Option<u8>,
+    /// The text also lists the details of a chip that cannot expand in place.
+    pub details: bool,
     /// Settings that change tooltip text (city/unit/device names) must invalidate the cache
     /// immediately, not after the 500 ms TTL.
     pub settings_key: String,
@@ -495,6 +497,8 @@ pub struct WidgetRuntime {
     /// another dock; `None` in previews and tests, which sample privately.
     pub(crate) net_shared: Option<Arc<Mutex<telemetry::NetSpeedSampler>>>,
     pub(crate) ai_usage: Arc<Mutex<telemetry::AiUsageCache>>,
+    /// State of the opt-in widget extras.
+    pub(crate) insights: Arc<crate::insights::InsightState>,
     pub(crate) social: Arc<Mutex<telemetry::SocialCache>>,
     /// Full `ai_fetch_full` payloads keyed by provider id. Never rendered as `default()`: the
     /// flyout reads the last successfully fetched spend / breakdown / reset / plan / limit data.
@@ -615,6 +619,8 @@ pub struct WidgetRuntime {
     pub release_fingerprint: Option<u64>,
     /// Cross-dock stopwatch/countdown clock; the fields above stay the local mirrors.
     pub(crate) timer_sync: TimerSync,
+    /// Chip ID the dock currently shows expanded.
+    pub expanded_chip: Option<String>,
 }
 
 /// Stopwatch / countdown fields mirrored on every dock runtime.
@@ -952,6 +958,7 @@ struct SharedTelemetry {
     analytics_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     /// Synced-lyrics cache shared by every dock, so one track is fetched once per process.
     lyrics: Arc<Mutex<lyrics::LyricsCache>>,
+    insights: Arc<crate::insights::InsightState>,
     prayer: std::sync::LazyLock<Arc<Mutex<telemetry::PrayerRuntime>>>,
     prayer_extra: std::sync::LazyLock<Arc<Mutex<PrayerExtraRuntimes>>>,
     markets: std::sync::LazyLock<Arc<Mutex<telemetry::MarketsCache>>>,
@@ -1003,6 +1010,7 @@ fn shared_telemetry() -> &'static SharedTelemetry {
         analytics: Arc::default(),
         analytics_live_update: Arc::default(),
         lyrics: Arc::default(),
+        insights: Arc::new(crate::insights::InsightState::live()),
         prayer: std::sync::LazyLock::new(|| {
             Arc::new(Mutex::new(telemetry::PrayerRuntime::default()))
         }),
@@ -1275,6 +1283,7 @@ impl WidgetRuntime {
             notified_low_bt: HashSet::new(),
             net_shared: shared.map(|s| Arc::clone(&s.net)),
             ai_usage: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_usage)),
+            insights: shared.map_or_else(Arc::default, |s| Arc::clone(&s.insights)),
             social: shared.map_or_else(Arc::default, |s| Arc::clone(&s.social)),
             ai_full: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_full)),
             ai_full_in_flight: shared
@@ -1338,6 +1347,7 @@ impl WidgetRuntime {
             release_mask: None,
             release_fingerprint: None,
             timer_sync,
+            expanded_chip: None,
             screen_time: crate::screen_time::shared_screen_time(),
             screen_time_live_update: Arc::new(Mutex::new(None)),
             screen_time_icons: Arc::default(),

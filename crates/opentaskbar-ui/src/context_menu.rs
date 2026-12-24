@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use opentaskbar_core::dynamic_island::{self, WidgetPlacementTarget};
 use opentaskbar_core::i18n as loc;
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{DockSettings, IconStyle};
 use opentaskbar_platform::jumplist::broker::{
     JUMPLIST_ICON_WORKER_ACTIVE, JUMPLIST_SYNC_WAIT_BUDGET, jump_list_key,
     resolve_jump_list_bounded,
@@ -91,6 +91,8 @@ const APP_MENU_MINIMIZE: u32 = 2009;
 const APP_MENU_RESTORE: u32 = 2010;
 const APP_MENU_EDIT_GROUP: u32 = 2011;
 const APP_MENU_UNGROUP: u32 = 2012;
+const APP_MENU_ICON_STYLE_GLOBAL: u32 = 2100;
+const APP_MENU_ICON_STYLE_BASE: u32 = 2101;
 const APP_MENU_ADD_GROUP_BASE: u32 = 2600;
 const APP_MENU_ADD_GROUP_MAX: u32 = 5999;
 const JUMPLIST_ID_BASE: u32 = 2300;
@@ -461,6 +463,8 @@ pub enum AppContextAction {
     RenameGroup,
     /// Dissolves the clicked group while keeping its apps on the dock.
     Ungroup,
+    /// Sets or clears a per-app icon appearance override (`None` = use shared look).
+    SetIconStyle(Option<IconStyle>),
     Minimize,
     Restore,
     Close,
@@ -483,6 +487,17 @@ fn map_add_group_action(id: u32) -> Option<AppContextAction> {
     (APP_MENU_ADD_GROUP_BASE..=APP_MENU_ADD_GROUP_MAX)
         .contains(&id)
         .then(|| AppContextAction::AddToGroup((id - APP_MENU_ADD_GROUP_BASE) as usize))
+}
+
+fn map_icon_style_action(id: u32) -> Option<AppContextAction> {
+    if id == APP_MENU_ICON_STYLE_GLOBAL {
+        return Some(AppContextAction::SetIconStyle(None));
+    }
+    let idx = id.checked_sub(APP_MENU_ICON_STYLE_BASE)? as usize;
+    IconStyle::ALL
+        .get(idx)
+        .copied()
+        .map(|style| AppContextAction::SetIconStyle(Some(style)))
 }
 
 fn map_context_action(id: u32) -> ContextAction {
@@ -1143,11 +1158,15 @@ fn remap_app_native_entries(
 ///   app-specific native menu entries. Empty when the app exposes no custom
 ///   actions (no empty top area and no orphan divider).
 /// - Bottom (fixed, non-scrolling): OpenTaskbar standard actions in fixed order:
-///   1. New window
-///   2. Run as administrator
-///   3. Pin / Unpin
-///   4. Close window (when running)
-///   5. Terminate (when running)
+///   1. App groups submenu
+///   2. Icon look submenu (single apps only)
+///   3. New window
+///   4. Run as administrator
+///   5. Pin / Unpin
+///   6. Minimize / Restore (when running)
+///   7. Close window (when running)
+///   8. Terminate (when running)
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_app_context_menu_sections(
     jump_entries: Vec<MenuEntry>,
     native_entries: Vec<MenuEntry>,
@@ -1156,6 +1175,7 @@ pub(crate) fn build_app_context_menu_sections(
     minimized: bool,
     is_group: bool,
     groups: &[opentaskbar_core::settings::DockAppGroup],
+    icon_style: Option<IconStyle>,
 ) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
     let mut top = Vec::new();
     for entry in jump_entries {
@@ -1222,8 +1242,43 @@ pub(crate) fn build_app_context_menu_sections(
         ));
         MenuEntry::submenu(MenuIcon::Layers, loc::t(loc::Key::AppGroups), group_items)
     };
-    let mut bottom = vec![
-        group_menu,
+    let mut bottom = Vec::with_capacity(8);
+    bottom.push(group_menu);
+    if !is_group {
+        let active_style = icon_style.map(IconStyle::resolved);
+        let global_text = loc::t("AppIconStyleUseGlobal");
+        let global_label = if active_style.is_none() {
+            Cow::Owned(format!("✓ {global_text}"))
+        } else {
+            Cow::Borrowed(global_text)
+        };
+        let mut style_items = Vec::with_capacity(IconStyle::ALL.len() + 2);
+        style_items.push(MenuEntry::item(
+            APP_MENU_ICON_STYLE_GLOBAL,
+            MenuIcon::Refresh,
+            global_label,
+        ));
+        style_items.push(MenuEntry::Separator);
+        for (idx, style) in IconStyle::ALL.iter().copied().enumerate() {
+            let text = loc::t(style.label_key());
+            let label = if active_style == Some(style) {
+                Cow::Owned(format!("✓ {text}"))
+            } else {
+                Cow::Borrowed(text)
+            };
+            style_items.push(MenuEntry::item(
+                APP_MENU_ICON_STYLE_BASE + idx as u32,
+                MenuIcon::None,
+                label,
+            ));
+        }
+        bottom.push(MenuEntry::submenu(
+            MenuIcon::Focus,
+            loc::t("IconStyleMenu"),
+            style_items,
+        ));
+    }
+    bottom.extend([
         MenuEntry::with_shortcut(
             APP_MENU_NEW_WINDOW,
             MenuIcon::Plus,
@@ -1245,7 +1300,7 @@ pub(crate) fn build_app_context_menu_sections(
                 loc::t(loc::Key::PinApplication)
             },
         ),
-    ];
+    ]);
     if running {
         if minimized {
             bottom.push(MenuEntry::item(
@@ -1286,6 +1341,7 @@ pub fn show_app_context_menu(
     is_group: bool,
     settings: &DockSettings,
     anchor: Option<crate::menu::MenuAnchor>,
+    icon_style: Option<IconStyle>,
 ) -> AppContextAction {
     // Keep the command map and session local to this popup, including cancellation.
     let mut jump_entries = Vec::new();
@@ -1407,6 +1463,7 @@ pub fn show_app_context_menu(
         minimized,
         is_group,
         &settings.app_groups,
+        icon_style,
     );
 
     let icon_loader: Option<menu::MenuIconLoader> = if pending_jump_icons.is_empty() {
@@ -1476,6 +1533,9 @@ pub fn show_app_context_menu(
         APP_MENU_EDIT_GROUP => AppContextAction::EditGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
         APP_MENU_UNGROUP => AppContextAction::Ungroup,
+        id if map_icon_style_action(id).is_some() => {
+            map_icon_style_action(id).unwrap_or(AppContextAction::None)
+        }
         APP_MENU_MINIMIZE => AppContextAction::Minimize,
         APP_MENU_RESTORE => AppContextAction::Restore,
         APP_MENU_CLOSE => AppContextAction::Close,

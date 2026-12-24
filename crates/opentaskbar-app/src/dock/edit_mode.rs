@@ -666,6 +666,10 @@ impl DockState {
             self.hovered_widget_sub = None;
             self.set_target_hidden(false);
         }
+        if self.has_hidden_chips() {
+            // Edit mode lists the chips a visibility rule hides; leaving it hides them again.
+            let _ = self.refresh_widgets_interaction();
+        }
         self.sync_edit_reserve();
         if !self.edit.active() && self.edit.chrome.settled_at(0.0) {
             self.clear_edit_visuals();

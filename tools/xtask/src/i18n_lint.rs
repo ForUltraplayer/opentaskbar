@@ -845,6 +845,12 @@ fn check_language_mix(
                         "other.QuickBluetoothOff",
                         "El Bluetooth está desactivado. Actívalo para ver dispositivos."
                     )
+                    // Correct Portuguese; `este` and `que` exist in both languages.
+                    | (
+                        "pt-BR",
+                        "settings.SettingDescChipParts",
+                        "Escolha o que este widget mostra no dock e em que ordem."
+                    )
             ) {
                 continue;
             }

@@ -50,9 +50,21 @@ pub struct CryptoMarketSnapshot {
     pub assets: Vec<CryptoAssetSnapshot>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CryptoCandle {
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum CryptoFetchOutcome {
     Available(CryptoMarketSnapshot),
+    AvailableWithCandles {
+        snapshot: CryptoMarketSnapshot,
+        candles_by_symbol: BTreeMap<String, Vec<CryptoCandle>>,
+    },
 }
 
 pub(super) struct CryptoRefreshRequest<'a> {
@@ -71,10 +83,28 @@ pub struct CryptoCache {
     pub snapshot: Option<CryptoMarketSnapshot>,
     pub status: CryptoStatus,
     pub loading: bool,
+    candles_by_symbol: BTreeMap<String, Vec<CryptoCandle>>,
     last_success: Option<Instant>,
     retry_at: Option<Instant>,
     failures: u8,
     generation: u64,
+}
+
+impl CryptoCache {
+    #[must_use]
+    pub fn candles_for(&self, symbol: &str) -> &[CryptoCandle] {
+        self.candles_by_symbol
+            .get(symbol)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set_candles_for(&mut self, symbol: impl Into<String>, mut candles: Vec<CryptoCandle>) {
+        if candles.len() > MAX_KRAKEN_CANDLES {
+            let start = candles.len() - MAX_KRAKEN_CANDLES;
+            candles.drain(..start);
+        }
+        self.candles_by_symbol.insert(symbol.into(), candles);
+    }
 }
 
 impl Default for CryptoCache {
@@ -86,6 +116,7 @@ impl Default for CryptoCache {
             snapshot: None,
             status: CryptoStatus::Idle,
             loading: false,
+            candles_by_symbol: BTreeMap::new(),
             last_success: None,
             retry_at: None,
             failures: 0,
@@ -231,6 +262,7 @@ fn invalidate_crypto_cache(cache: &mut CryptoCache) {
     cache.snapshot = None;
     cache.status = CryptoStatus::Idle;
     cache.loading = false;
+    cache.candles_by_symbol.clear();
     cache.last_success = None;
     cache.retry_at = None;
     cache.failures = 0;
@@ -257,7 +289,14 @@ fn complete_crypto_fetch(
     }
     guard.loading = false;
     match result {
-        Ok(CryptoFetchOutcome::Available(snapshot)) => {
+        Ok(outcome) => {
+            let (snapshot, candles_by_symbol) = match outcome {
+                CryptoFetchOutcome::Available(snapshot) => (snapshot, BTreeMap::new()),
+                CryptoFetchOutcome::AvailableWithCandles {
+                    snapshot,
+                    candles_by_symbol,
+                } => (snapshot, candles_by_symbol),
+            };
             if !valid_crypto_snapshot(&snapshot, watchlist, quote, period_hours) {
                 mark_crypto_failure(&mut guard, now);
                 return;
@@ -279,6 +318,17 @@ fn complete_crypto_fetch(
             } else {
                 CryptoStatus::Available
             };
+            guard.candles_by_symbol = candles_by_symbol
+                .into_iter()
+                .filter(|(symbol, _)| watchlist.iter().any(|item| item == symbol))
+                .map(|(symbol, mut candles)| {
+                    if candles.len() > MAX_KRAKEN_CANDLES {
+                        let start = candles.len() - MAX_KRAKEN_CANDLES;
+                        candles.drain(..start);
+                    }
+                    (symbol, candles)
+                })
+                .collect();
             guard.snapshot = Some(snapshot);
             guard.last_success = Some(now);
             guard.retry_at = None;
@@ -356,28 +406,36 @@ fn fetch_kraken_crypto_snapshot(
     let (interval_minutes, point_count) = crypto_period_config(period_hours)
         .ok_or_else(|| "crypto period is unsupported".to_owned())?;
     let mut assets = Vec::with_capacity(watchlist.len());
+    let mut candles_by_symbol = BTreeMap::new();
     for (index, symbol) in watchlist.iter().enumerate() {
         if index > 0 {
             std::thread::sleep(REQUEST_SPACING);
         }
-        let mut asset = fetch_kraken_asset(symbol, quote, interval_minutes, point_count)?;
+        let (mut asset, candles) =
+            fetch_kraken_asset(symbol, quote, interval_minutes, point_count)?;
+        if !candles.is_empty() {
+            candles_by_symbol.insert(symbol.clone(), candles);
+        }
         // The one-minute response covers at most twelve hours. Keep the configured
         // minute history and read the rolling day from five-minute closes.
         if include_day_change && period_hours == 1 && asset.status == CryptoAssetStatus::Available {
             std::thread::sleep(REQUEST_SPACING);
             asset.day_change_percent = fetch_kraken_asset(symbol, quote, 5, 288)
                 .ok()
-                .and_then(|day| day.day_change_percent);
+                .and_then(|(day, _)| day.day_change_percent);
         }
         assets.push(asset);
     }
-    Ok(CryptoFetchOutcome::Available(CryptoMarketSnapshot {
-        watchlist: watchlist.to_vec(),
-        quote: quote.to_owned(),
-        period_hours,
-        retrieved_at_unix_ms: unix_now_millis(),
-        assets,
-    }))
+    Ok(CryptoFetchOutcome::AvailableWithCandles {
+        snapshot: CryptoMarketSnapshot {
+            watchlist: watchlist.to_vec(),
+            quote: quote.to_owned(),
+            period_hours,
+            retrieved_at_unix_ms: unix_now_millis(),
+            assets,
+        },
+        candles_by_symbol,
+    })
 }
 
 fn fetch_kraken_asset(
@@ -385,7 +443,7 @@ fn fetch_kraken_asset(
     quote: &str,
     interval_minutes: u32,
     point_count: usize,
-) -> Result<CryptoAssetSnapshot, String> {
+) -> Result<(CryptoAssetSnapshot, Vec<CryptoCandle>), String> {
     let path = format!(
         "/0/public/OHLC?pair={symbol}%2F{quote}&interval={interval_minutes}&assetVersion=1"
     );
@@ -403,19 +461,24 @@ pub(super) fn parse_kraken_ohlc(
     quote: &str,
     interval_minutes: u32,
     point_count: usize,
-) -> Result<CryptoAssetSnapshot, String> {
+) -> Result<(CryptoAssetSnapshot, Vec<CryptoCandle>), String> {
     let pair = format!("{symbol}/{quote}");
-    let unavailable = || CryptoAssetSnapshot {
-        symbol: symbol.to_owned(),
-        pair: pair.clone(),
-        status: CryptoAssetStatus::Unavailable,
-        close_price: None,
-        high_price: None,
-        low_price: None,
-        change_percent: None,
-        day_change_percent: None,
-        history: Vec::new(),
-        last_closed_at_unix: None,
+    let unavailable = || {
+        (
+            CryptoAssetSnapshot {
+                symbol: symbol.to_owned(),
+                pair: pair.clone(),
+                status: CryptoAssetStatus::Unavailable,
+                close_price: None,
+                high_price: None,
+                low_price: None,
+                change_percent: None,
+                day_change_percent: None,
+                history: Vec::new(),
+                last_closed_at_unix: None,
+            },
+            Vec::new(),
+        )
     };
     if body.len() > MAX_KRAKEN_RESPONSE_BYTES {
         return Err("Kraken response exceeds the supported size".to_owned());
@@ -465,6 +528,10 @@ pub(super) fn parse_kraken_ohlc(
         let opened_at = fields[0]
             .as_u64()
             .ok_or_else(|| "Kraken candle timestamp is invalid".to_owned())?;
+        let open = fields[1]
+            .as_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0);
         let high = fields[2]
             .as_str()
             .and_then(|value| value.parse::<f64>().ok())
@@ -479,32 +546,46 @@ pub(super) fn parse_kraken_ohlc(
             .filter(|value| value.is_finite() && *value > 0.0)
             .ok_or_else(|| "Kraken candle close is invalid".to_owned())?;
         if candles.last().is_some_and(
-            |(previous, _, _, _): &(u64, f64, Option<f64>, Option<f64>)| opened_at <= *previous,
+            |(previous, _, _, _, _): &(u64, Option<f64>, f64, Option<f64>, Option<f64>)| {
+                opened_at <= *previous
+            },
         ) {
             return Err("Kraken candles are not ordered".to_owned());
         }
-        candles.push((opened_at, close, high, low));
+        candles.push((opened_at, open, close, high, low));
     }
-    let Some((last_opened_at, close_price, _, _)) = candles.last().copied() else {
+    let Some((last_opened_at, _, close_price, _, _)) = candles.last().copied() else {
         return Ok(unavailable());
     };
     let history_start = candles.len().saturating_sub(point_count);
     let window = &candles[history_start..];
     let history = window
         .iter()
-        .map(|(_, price, _, _)| *price)
+        .map(|(_, _, price, _, _)| *price)
+        .collect::<Vec<_>>();
+    let window_candles = window
+        .iter()
+        .filter_map(|(_, open, close, high, low)| {
+            let (open, high, low) = ((*open)?, (*high)?, (*low)?);
+            (high >= low).then_some(CryptoCandle {
+                open,
+                high,
+                low,
+                close: *close,
+            })
+        })
         .collect::<Vec<_>>();
     let high_price = window
         .iter()
-        .filter_map(|(_, _, high, _)| *high)
+        .filter_map(|(_, _, _, high, _)| *high)
         .reduce(f64::max);
     let low_price = window
         .iter()
-        .filter_map(|(_, _, _, low)| *low)
+        .filter_map(|(_, _, _, _, low)| *low)
         .reduce(f64::min);
     let change_percent = (candles.len() > point_count)
         .then(|| {
-            let previous = candles[candles.len() - point_count - 1].1;
+            let previous = candles[candles.len() - point_count - 1].2;
             (close_price / previous - 1.0) * 100.0
         })
         .filter(|change| change.is_finite());
@@ -512,21 +593,26 @@ pub(super) fn parse_kraken_ohlc(
         let index = candles
             .binary_search_by_key(&start, |candle| candle.0)
             .ok()?;
-        let change = (close_price / candles[index].1 - 1.0) * 100.0;
+        let change = (close_price / candles[index].2 - 1.0) * 100.0;
         change.is_finite().then_some(change)
     });
-    Ok(CryptoAssetSnapshot {
-        symbol: symbol.to_owned(),
-        pair,
-        status: CryptoAssetStatus::Available,
-        close_price: Some(close_price),
-        high_price,
-        low_price,
-        change_percent,
-        day_change_percent,
-        history,
-        last_closed_at_unix: Some(last_opened_at.saturating_add(u64::from(interval_minutes) * 60)),
-    })
+    Ok((
+        CryptoAssetSnapshot {
+            symbol: symbol.to_owned(),
+            pair,
+            status: CryptoAssetStatus::Available,
+            close_price: Some(close_price),
+            high_price,
+            low_price,
+            change_percent,
+            day_change_percent,
+            history,
+            last_closed_at_unix: Some(
+                last_opened_at.saturating_add(u64::from(interval_minutes) * 60),
+            ),
+        },
+        window_candles,
+    ))
 }
 
 // ---- Live-fetched Kraken Spot symbol catalog (zero hardcoded fallback) ----

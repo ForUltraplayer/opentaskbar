@@ -1072,14 +1072,16 @@ impl WidgetRuntime {
             }};
         }
         macro_rules! show_live {
-            ($wid:expr, $init:expr, $handler:expr) => {
+            ($wid:expr, $init:expr, $handler:expr) => {{
+                let init: FlyoutSpec = $init;
+                let init = self.decorate_flyout(background_id, settings, is_dark, init);
                 flyout::show_flyout_live_with_options(
                     $wid,
                     owner_hwnd,
                     is_dark,
                     anchor_x,
                     anchor_y,
-                    $init,
+                    init,
                     border,
                     options.with_background_events(),
                     |ev| match ev {
@@ -1089,10 +1091,13 @@ impl WidgetRuntime {
                         }
                         // A fresh handler per event: it borrows the runtime only
                         // while it runs, which leaves the arm above free to.
-                        ev => ($handler)(ev),
+                        ev => {
+                            let outcome: LiveOutcome = ($handler)(ev);
+                            self.decorate_outcome(background_id, settings, is_dark, outcome)
+                        }
                     },
                 )
-            };
+            }};
         }
         let toggle_app_mute = |idx: usize| {
             if let Some(session) = media_ext::list_app_sessions().get(idx) {
@@ -3751,6 +3756,7 @@ impl WidgetRuntime {
                 let letters: Vec<char> = drives.iter().map(|d| d.letter).collect();
                 let live_handle = flyout::LiveUpdateHandle::new();
                 flyout::set_next_live_update_handle(Some(live_handle.clone()));
+                crate::insights::storage::attach_live_handle(self, live_handle.clone());
                 let shared = Arc::new(Mutex::new(StorageFlyoutState::new(drives)));
                 if !letters.is_empty() {
                     spawn_drive_media_probe(Arc::clone(&shared), letters, live_handle.clone());

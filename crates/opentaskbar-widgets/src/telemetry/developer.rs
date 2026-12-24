@@ -1175,6 +1175,22 @@ fn github_cli_token() -> Option<String> {
     token
 }
 
+/// Last-modified time of any saved GitHub token secret file (`dev_github_token` or
+/// the legacy repository activity token), without spawning the GitHub CLI.
+#[must_use]
+pub fn github_saved_secret_stamp() -> Option<SystemTime> {
+    let primary = DeveloperWidget::GitHubActivity
+        .secret_key()
+        .and_then(super::secret_file_path)
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok());
+    primary.or_else(|| {
+        super::secret_file_path(super::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+    })
+}
+
 /// True when a recent `gh auth token` probe inside [`GH_CLI_TTL`] already confirmed no CLI
 /// login is available, so the UI thread can skip spawning a background refresh until TTL expiry.
 #[must_use]

@@ -228,7 +228,7 @@ impl DcompEngine {
                     WidgetInteraction::Idle,
                     frame.border_rgb,
                     frame.border_width_dips,
-                    frame.chrome,
+                    frame.skin,
                     paint_target,
                 )?;
             }
@@ -245,7 +245,7 @@ impl DcompEngine {
                     WidgetInteraction::Idle,
                     frame.border_rgb,
                     frame.border_width_dips,
-                    frame.chrome,
+                    frame.skin,
                     &ChipPaintData::Live,
                     paint_target,
                 )?;

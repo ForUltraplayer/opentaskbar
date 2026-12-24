@@ -8,7 +8,10 @@
 )]
 use crate::*;
 use opentaskbar_core::i18n::StrTranslationExt as _;
+use opentaskbar_core::settings::QuickSettingsGroup;
 use opentaskbar_ui::atmosphere::SkyTime;
+use opentaskbar_ui::chip_look::TailAction;
+use opentaskbar_ui::media_style::MediaButtonAction;
 
 pub const STOPWATCH_MIN_WIDTH_DIPS: f32 = 110.0;
 pub const STOPWATCH_TEXT_LEFT_DIPS: f32 = 28.0;
@@ -152,7 +155,7 @@ impl MediaSeekBar {
 /// The seek bar under a pointer at (`rel_x`, `rel_y`) DIP inside the dock Media chip, or `None`
 /// outside the bottom timeline row. Hit-testing runs without DirectWrite, so the time labels use
 /// the menu's width estimate; the painter's tabular digits stay within a DIP or two of it.
-pub fn media_chip_seek_bar(
+fn media_chip_seek_bar(
     width_dips: f32,
     height_dips: f32,
     elapsed_text: &str,
@@ -1220,7 +1223,7 @@ impl WidgetRuntime {
                 let has_media = !snap.title.is_empty();
                 let dur_f64 = snap.effective_duration_secs_f64();
                 let pos_f64 = snap.effective_position_secs_f64();
-                let timeline_ready = snap.timeline_status.is_ready() && dur_f64 > 0.0;
+                let timeline_ready = media_timeline_ready(&snap);
                 let progress = if timeline_ready {
                     media_ext::progress_ratio(pos_f64, dur_f64)
                 } else {
@@ -1249,6 +1252,13 @@ impl WidgetRuntime {
                     has_media,
                     adaptive_backdrop_active: ambient_active,
                     ambient_accent: if ambient_active {
+                        palette.map(|p| p.accent)
+                    } else {
+                        None
+                    },
+                    progress_accent: if settings.insight_enabled(
+                        opentaskbar_core::settings::WidgetInsight::MediaCoverProgress,
+                    ) {
                         palette.map(|p| p.accent)
                     } else {
                         None
@@ -1322,6 +1332,7 @@ impl WidgetRuntime {
                         ("\u{E702}".to_owned(), bt),
                         ("\u{E708}".to_owned(), self.night_light_on),
                     ],
+                    order: QuickSettingsGroup::ALL,
                 }
             }
             "quicknotes" => {
@@ -1636,6 +1647,7 @@ impl WidgetRuntime {
         let cached = self.tooltip_text.as_ref().is_some_and(|c| {
             c.id == id
                 && c.sub == sub
+                && !c.details
                 && c.settings_key == settings_key
                 && now.duration_since(c.checked) < Duration::from_millis(500)
         });
@@ -1644,6 +1656,38 @@ impl WidgetRuntime {
             self.tooltip_text = Some(TooltipTextCache {
                 id: id.to_owned(),
                 sub,
+                details: false,
+                settings_key,
+                text,
+                checked: now,
+            });
+        }
+        self.tooltip_text
+            .as_ref()
+            .map_or("", |cache| cache.text.as_str())
+    }
+
+    /// [`Self::hover_tooltip`] plus the lines an expanded chip shows, for a dock where the
+    /// chip cannot grow.
+    pub fn detail_tooltip(&mut self, id: &str, settings: &DockSettings, is_dark: bool) -> &str {
+        let now = Instant::now();
+        let settings_key = tooltip_settings_key(settings);
+        let cached = self.tooltip_text.as_ref().is_some_and(|c| {
+            c.id == id
+                && c.details
+                && c.settings_key == settings_key
+                && now.duration_since(c.checked) < Duration::from_millis(500)
+        });
+        if !cached {
+            let mut text = self.build_hover_tooltip(id, None, settings);
+            let mut spec = self.chip_spec(id, settings, is_dark);
+            spec.order_buttons(settings.quick_settings_order());
+            let lines = personalize::expansion_lines(spec.unstyled(), self.expansion_extra(id));
+            append_detail_lines(&mut text, lines);
+            self.tooltip_text = Some(TooltipTextCache {
+                id: id.to_owned(),
+                sub: None,
+                details: true,
                 settings_key,
                 text,
                 checked: now,
@@ -1745,6 +1789,10 @@ impl WidgetRuntime {
         rel_x: f32,
         width: f32,
     ) -> Option<u8> {
+        // An arranged chip has no tiles.
+        if personalize::has_layout(settings, "bluetoothbattery") {
+            return None;
+        }
         let appearance = settings.wireless_battery_appearance.resolved();
         let tier = opentaskbar_ui::chip_spec::WirelessBatterySizeTier::from_shelf_dips(
             opentaskbar_ui::layout::size_profile(settings).shelf,
@@ -1956,13 +2004,18 @@ impl WidgetRuntime {
                 Some(5) => loc::t(loc::Key::QuickSettingsPanel).to_owned(),
                 _ => loc::t(loc::Key::WidgetQuickSettings).to_owned(),
             },
-            "screenshot" => sub
-                .and_then(|zone| widget_screenshot::CHIP_MODES.get(usize::from(zone)))
-                .map_or_else(
-                    || loc::t(loc::Key::WidgetScreenshot),
-                    |(label, _)| loc::t(label),
-                )
-                .to_owned(),
+            "screenshot" => match sub.and_then(TailAction::from_zone) {
+                Some(TailAction::Expand) => loc::t(loc::Key::WidgetOpenDetails),
+                Some(TailAction::CopyScreenshot) => loc::t(loc::Key::ScreenshotCopy),
+                Some(TailAction::OpenScreenshotFolder) => loc::t(loc::Key::ScreenshotFolder),
+                None => sub
+                    .and_then(|zone| widget_screenshot::CHIP_MODES.get(usize::from(zone)))
+                    .map_or_else(
+                        || loc::t(loc::Key::WidgetScreenshot),
+                        |(label, _)| loc::t(label),
+                    ),
+            }
+            .to_owned(),
             "quicknotes" | "todo" | "filedrop" => self.local_widget_store.lock().map_or_else(
                 |_| loc::t(loc::Key::LocalWidgetDataError).to_owned(),
                 |store| {
@@ -2231,43 +2284,19 @@ impl WidgetRuntime {
             // Each tile names its own device + live percent; the chip edge falls back to the widget name.
             "bluetoothbattery" => {
                 let devices = self.bluetooth_chip_devices(settings);
-                sub.and_then(|tile| devices.get(usize::from(tile)))
-                    .map(|dev| match dev.state {
-                        opentaskbar_ui::chip_spec::WirelessChipState::Disconnected => {
-                            format!("{} · {}", dev.name, loc::t("StockMarketDisconnected"))
-                        }
-                        opentaskbar_ui::chip_spec::WirelessChipState::Sleeping => {
-                            format!(
-                                "{} · {}",
-                                dev.name,
-                                loc::t_fmt("WirelessBatteryStale", &[&format_percent(dev.percent)])
-                            )
-                        }
-                        opentaskbar_ui::chip_spec::WirelessChipState::Charging => {
-                            format!(
-                                "{} · {} · {}",
-                                dev.name,
-                                format_percent(dev.percent),
-                                loc::t("Charging")
-                            )
-                        }
-                        opentaskbar_ui::chip_spec::WirelessChipState::Low => format!(
-                            "{} · {} · {}",
-                            dev.name,
-                            format_percent(dev.percent),
-                            loc::t("WirelessBatteryStateLow")
-                        ),
-                        opentaskbar_ui::chip_spec::WirelessChipState::Critical => format!(
-                            "{} · {} · {}",
-                            dev.name,
-                            format_percent(dev.percent),
-                            loc::t("WirelessBatteryStateCritical")
-                        ),
-                        opentaskbar_ui::chip_spec::WirelessChipState::Normal => {
-                            format!("{} · {}", dev.name, format_percent(dev.percent))
-                        }
-                    })
-                    .unwrap_or_else(|| loc::t("BluetoothBattery").to_owned())
+                // An arranged chip has no tiles to point at, so it names every device.
+                let shown = match sub {
+                    Some(tile) => devices.get(usize::from(tile)).map(std::slice::from_ref),
+                    None => personalize::has_layout(settings, id).then_some(devices.as_slice()),
+                };
+                match shown {
+                    Some(shown) if !shown.is_empty() => shown
+                        .iter()
+                        .map(bluetooth_device_line)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => loc::t("BluetoothBattery").to_owned(),
+                }
             }
             "prayer" => {
                 if let Some(moment) = self.prayer_moment(settings)
@@ -2674,14 +2703,10 @@ impl WidgetRuntime {
         settings: &DockSettings,
     ) -> DirectClickOutcome {
         let has_media = !self.media_snapshot().title.is_empty();
-        if let Some(vk) = media_click_command(
-            settings.media_chip_style(),
-            width_dips,
-            height_dips,
-            has_media,
-            rel_x_dips,
-        ) {
-            self.dispatch_media_command(vk);
+        if let Some((_, action)) =
+            media_button_at(settings, width_dips, height_dips, has_media, rel_x_dips)
+        {
+            self.dispatch_media_command(media_key(action));
         }
         DirectClickOutcome::Handled
     }
@@ -2724,8 +2749,13 @@ impl WidgetRuntime {
             "media" => self.handle_media_click(rel_x_dips, width_dips, 40.0, settings),
             "quicksettings" => {
                 // Six independent zones: Wi-Fi toggle/picker, Bluetooth toggle/picker,
-                // Night light, and the full-flyout chevron.
-                match opentaskbar_ui::chip_spec::quick_settings_zone(rel_x_dips, width_dips) {
+                // Night light, and the full-flyout chevron. A dock whose buttons the user
+                // reordered passes the place of the pressed button on the original chip.
+                match opentaskbar_ui::chip_spec::quick_settings_zone(
+                    rel_x_dips,
+                    width_dips,
+                    &QuickSettingsGroup::ALL,
+                ) {
                     0 => {
                         self.toggle_radio("wifi");
                         DirectClickOutcome::Handled
@@ -3083,15 +3113,22 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
     };
     let month_short: String = telemetry::month_name(info.month).chars().take(3).collect();
     let weekday_full = telemetry::weekday_name(gregorian_weekday(info.year, info.month, info.day));
+    let appearance = settings.clock_appearance.resolved();
+    let second = (settings
+        .insight_enabled(opentaskbar_core::settings::WidgetInsight::ClockSecondHand)
+        && appearance == opentaskbar_core::settings::ClockAppearance::AnalogDial)
+        .then_some(info.second.min(59) as u8);
+    let font = settings.clock_font_family();
     WidgetChipSpec::Clock {
         layout: settings.clock_date_layout,
-        appearance: settings.clock_appearance.resolved(),
+        appearance,
         sky_time: SkyTime::from_minutes(info.hour * 60 + info.minute),
         time,
         date,
         weekday,
         hour: info.hour.min(23) as u8,
         minute: info.minute.min(59) as u8,
+        second,
         day: info.day.clamp(1, 31) as u8,
         month_short,
         weekday_full,
@@ -3099,6 +3136,15 @@ pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
         tz_label: info.tz_label,
         numeric_date: settings.date_style
             == opentaskbar_core::settings::ClockDateStyle::NumericDate,
+        font,
+    }
+}
+
+fn media_key(action: MediaButtonAction) -> u16 {
+    match action {
+        MediaButtonAction::Prev => VK_MEDIA_PREV_TRACK,
+        MediaButtonAction::PlayPause => VK_MEDIA_PLAY_PAUSE,
+        MediaButtonAction::Next => VK_MEDIA_NEXT_TRACK,
     }
 }
 
@@ -3110,14 +3156,216 @@ fn media_click_command(
     has_media: bool,
     rel_x: f32,
 ) -> Option<u16> {
-    use opentaskbar_ui::media_style::{MediaButtonAction, media_hit_button};
-    media_hit_button(style, width_dips, height_dips, has_media, rel_x).map(|(_, action)| {
-        match action {
-            MediaButtonAction::Prev => VK_MEDIA_PREV_TRACK,
-            MediaButtonAction::PlayPause => VK_MEDIA_PLAY_PAUSE,
-            MediaButtonAction::Next => VK_MEDIA_NEXT_TRACK,
+    opentaskbar_ui::media_style::media_hit_button(style, width_dips, height_dips, has_media, rel_x)
+        .map(|(_, action)| media_key(action))
+}
+
+/// Transport button of the horizontal Media chip under `rel_x`: hover index and action.
+#[must_use]
+pub fn media_button_at(
+    settings: &DockSettings,
+    width_dips: f32,
+    height_dips: f32,
+    has_media: bool,
+    rel_x: f32,
+) -> Option<(u8, MediaButtonAction)> {
+    if personalize::has_layout(settings, "media") {
+        let index = opentaskbar_ui::chip_look::composed_transport_at(width_dips, has_media, rel_x)?;
+        let action = match index {
+            0 => MediaButtonAction::Prev,
+            1 => MediaButtonAction::PlayPause,
+            _ => MediaButtonAction::Next,
+        };
+        return Some((index, action));
+    }
+    opentaskbar_ui::media_style::media_hit_button(
+        settings.media_chip_style(),
+        width_dips,
+        height_dips,
+        has_media,
+        rel_x,
+    )
+}
+
+/// Cover and timeline of the arranged Media chip `snap` is painted on; `None` while the user
+/// has not arranged it.
+fn arranged_media_zones(
+    settings: &DockSettings,
+    snap: &telemetry::MediaSessionSnapshot,
+    width_dips: f32,
+    height_dips: f32,
+) -> Option<opentaskbar_ui::chip_look::ComposedMediaZones> {
+    let parts: Vec<_> = settings
+        .widget_personal("media")?
+        .layout
+        .as_ref()?
+        .visible()
+        .collect();
+    let has_media = !snap.title.is_empty();
+    let has_timeline = media_timeline_ready(snap);
+    // The time stands in for a missing artist.
+    let has_artist = !snap.artist.trim().is_empty()
+        || has_timeline
+        || (has_media && snap.timeline_status.is_live());
+    Some(opentaskbar_ui::chip_look::composed_media_zones(
+        &parts,
+        opentaskbar_ui::chip_look::MediaContent {
+            has_media,
+            has_artist,
+            has_timeline,
+        },
+        width_dips,
+        height_dips,
+    ))
+}
+
+/// Whether the item has a length its progress can be drawn in.
+fn media_timeline_ready(snap: &telemetry::MediaSessionSnapshot) -> bool {
+    snap.timeline_status.is_ready() && snap.effective_duration_secs_f64() > 0.0
+}
+
+/// Whether `rel_x` is on the album cover of the horizontal Media chip, which switches the
+/// media session.
+#[must_use]
+pub fn media_art_at(
+    settings: &DockSettings,
+    snap: &telemetry::MediaSessionSnapshot,
+    width_dips: f32,
+    height_dips: f32,
+    rel_x: f32,
+) -> bool {
+    match arranged_media_zones(settings, snap, width_dips, height_dips) {
+        Some(zones) => zones.on_cover(rel_x),
+        None => opentaskbar_ui::media_style::media_art_hit(
+            settings.media_chip_style(),
+            width_dips,
+            height_dips,
+            !snap.title.is_empty(),
+            rel_x,
+        ),
+    }
+}
+
+/// Timeline of the horizontal Media chip under a pointer at (`rel_x`, `rel_y`), or `None`
+/// beside it and while the current item cannot seek.
+#[must_use]
+pub fn media_seek_bar_at(
+    settings: &DockSettings,
+    snap: &telemetry::MediaSessionSnapshot,
+    (width_dips, height_dips): (f32, f32),
+    (rel_x, rel_y): (f32, f32),
+) -> Option<MediaSeekBar> {
+    if !snap.can_seek || !media_timeline_ready(snap) {
+        return None;
+    }
+    if let Some(zones) = arranged_media_zones(settings, snap, width_dips, height_dips) {
+        let (left, right) = zones.timeline_at(rel_x, rel_y, height_dips)?;
+        return Some(MediaSeekBar {
+            left,
+            width: right - left,
+        });
+    }
+    if !opentaskbar_ui::media_style::media_supports_timeline_scrub(settings.media_chip_style()) {
+        return None;
+    }
+    let duration = snap.effective_duration_secs_f64().round().max(0.0) as u64;
+    media_chip_seek_bar(
+        width_dips,
+        height_dips,
+        &media_ext::format_clock(snap.position_secs.min(duration)),
+        &media_ext::format_clock(duration),
+        rel_x,
+        rel_y,
+    )
+}
+
+/// Look whose capture zones the Screenshot chip paints. An arranged chip has the thirds of
+/// the original one.
+#[must_use]
+pub fn capture_look(settings: &DockSettings) -> opentaskbar_core::settings::ChipLook {
+    if personalize::has_layout(settings, "screenshot") {
+        opentaskbar_core::settings::ChipLook::Original
+    } else {
+        settings.chip_look("screenshot")
+    }
+}
+
+/// Most detail lines a tooltip lists under its own text.
+const TOOLTIP_DETAIL_LINES: usize = 4;
+
+/// Name, charge and state of one wireless device for a tooltip.
+fn bluetooth_device_line(dev: &opentaskbar_ui::chip_spec::BluetoothChipDevice) -> String {
+    use opentaskbar_ui::chip_spec::WirelessChipState;
+
+    match dev.state {
+        WirelessChipState::Disconnected => {
+            format!("{} · {}", dev.name, loc::t("StockMarketDisconnected"))
         }
-    })
+        WirelessChipState::Sleeping => {
+            format!(
+                "{} · {}",
+                dev.name,
+                loc::t_fmt("WirelessBatteryStale", &[&format_percent(dev.percent)])
+            )
+        }
+        WirelessChipState::Charging => {
+            format!(
+                "{} · {} · {}",
+                dev.name,
+                format_percent(dev.percent),
+                loc::t("Charging")
+            )
+        }
+        WirelessChipState::Low => format!(
+            "{} · {} · {}",
+            dev.name,
+            format_percent(dev.percent),
+            loc::t("WirelessBatteryStateLow")
+        ),
+        WirelessChipState::Critical => format!(
+            "{} · {} · {}",
+            dev.name,
+            format_percent(dev.percent),
+            loc::t("WirelessBatteryStateCritical")
+        ),
+        WirelessChipState::Normal => {
+            format!("{} · {}", dev.name, format_percent(dev.percent))
+        }
+    }
+}
+
+/// Adds one line per detail the text does not mention yet.
+fn append_detail_lines(text: &mut String, lines: Vec<(String, String)>) {
+    let mut added = 0;
+    for (label, value) in lines {
+        if added == TOOLTIP_DETAIL_LINES {
+            break;
+        }
+        // Short values such as "On" may be part of another word.
+        if value.chars().count() > 3 && text.contains(&value) {
+            continue;
+        }
+        // One line of the text may already pair the two, such as a device and its charge.
+        if text.lines().any(|known| {
+            if label.is_empty() {
+                known == value
+            } else {
+                known.contains(&label) && known.contains(&value)
+            }
+        }) {
+            continue;
+        }
+        let line = if label.is_empty() {
+            value
+        } else {
+            format!("{label}: {value}")
+        };
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&line);
+        added += 1;
+    }
 }
 
 /// A vertical cell never paints the selected media style, so its click zones stay the
@@ -3174,6 +3422,264 @@ mod chip_behavior_tests {
         assert_eq!(full_rows.len(), 2);
         assert!(full_rows[0].1.contains(" / "));
         assert!(full_rows[1].1.contains(" / "));
+    }
+
+    #[test]
+    fn media_zones_follow_the_chip_that_is_painted() {
+        use opentaskbar_core::settings::{ChipPartLayout, MediaChipStyle};
+        use opentaskbar_ui::chip_look::composed_transport_at;
+        use opentaskbar_ui::media_style::{media_art_hit, media_hit_button};
+
+        let mut settings = DockSettings::default();
+        let sweep = || (0_u16..=61).map(|step| f32::from(step) * 4.0);
+        for style in MediaChipStyle::ALL {
+            settings.set_media_chip_style(style);
+            for (has_media, x) in sweep().flat_map(|x| [(true, x), (false, x)]) {
+                assert_eq!(
+                    media_button_at(&settings, 244.0, 40.0, has_media, x),
+                    media_hit_button(style, 244.0, 40.0, has_media, x)
+                );
+                assert_eq!(
+                    media_art_at(&settings, &media_item(has_media), 244.0, 40.0, x),
+                    media_art_hit(style, 244.0, 40.0, has_media, x)
+                );
+            }
+        }
+
+        settings.set_chip_part_layout("media", Some(ChipPartLayout::default()));
+        for (has_media, x) in sweep().flat_map(|x| [(true, x), (false, x)]) {
+            let button = media_button_at(&settings, 244.0, 40.0, has_media, x);
+            assert_eq!(
+                button.map(|(index, _)| index),
+                composed_transport_at(244.0, has_media, x)
+            );
+            let on_cover = media_art_at(&settings, &media_item(has_media), 244.0, 40.0, x);
+            assert!(!(on_cover && button.is_some()));
+        }
+        // The cover comes first in the default order, with or without an item.
+        assert!(media_art_at(
+            &settings,
+            &media_item(true),
+            244.0,
+            40.0,
+            16.0
+        ));
+        assert!(media_art_at(
+            &settings,
+            &media_item(false),
+            244.0,
+            40.0,
+            16.0
+        ));
+        // The single button of a chip without a session is play/pause.
+        assert_eq!(
+            media_button_at(&settings, 244.0, 40.0, false, 230.0),
+            Some((1, MediaButtonAction::PlayPause))
+        );
+    }
+
+    fn media_item(present: bool) -> telemetry::MediaSessionSnapshot {
+        let mut snap = telemetry::MediaSessionSnapshot::default();
+        if present {
+            snap.title = "Midnight City".into();
+            snap.artist = "M83".into();
+            snap.duration_secs = 240;
+            snap.duration_secs_f64 = 240.0;
+            snap.position_secs = 60;
+            snap.position_secs_f64 = 60.0;
+            snap.timeline_status = telemetry::TimelineStatus::Ready;
+            snap.can_seek = true;
+        }
+        snap
+    }
+
+    #[test]
+    fn the_seek_bar_is_on_the_timeline_each_chip_paints() {
+        use opentaskbar_core::settings::{ChipPart, ChipPartLayout, MediaChipStyle};
+
+        let snap = media_item(true);
+        let size = (244.0, 40.0);
+        let hits = |settings: &DockSettings, snap: &telemetry::MediaSessionSnapshot| {
+            let mut hits = Vec::new();
+            for (x, y) in (0_u16..244).flat_map(|x| (0_u16..40).map(move |y| (x, y))) {
+                let point = (f32::from(x), f32::from(y));
+                if let Some(bar) = media_seek_bar_at(settings, snap, size, point) {
+                    hits.push((point, bar));
+                }
+            }
+            hits
+        };
+        let mut settings = DockSettings::default();
+        for style in MediaChipStyle::ALL {
+            settings.set_media_chip_style(style);
+            let row = hits(&settings, &snap);
+            assert_eq!(!row.is_empty(), style == MediaChipStyle::Original);
+            assert!(row.iter().all(|((_, y), _)| *y > 20.0));
+        }
+
+        // Every order keeps the timeline where it is drawn, for every style.
+        for order in [
+            [
+                ChipPart::Icon,
+                ChipPart::Text,
+                ChipPart::Value,
+                ChipPart::Graph,
+            ],
+            [
+                ChipPart::Graph,
+                ChipPart::Value,
+                ChipPart::Text,
+                ChipPart::Icon,
+            ],
+        ] {
+            settings.set_chip_part_layout("media", ChipPartLayout::from_parts(&order, &[]));
+            let band = hits(&settings, &snap);
+            let (_, bar) = *band.first().expect("a timeline");
+            for ((x, y), hit) in band {
+                assert_eq!(hit, bar);
+                assert!((bar.left - 3.0..=bar.left + bar.width + 3.0).contains(&x));
+                assert!((y - 20.0).abs() <= 9.0);
+                assert!(media_button_at(&settings, size.0, size.1, true, x).is_none());
+                assert!(!media_art_at(&settings, &snap, size.0, size.1, x));
+            }
+            assert_eq!(bar.ratio_at(bar.left), 0.0);
+            assert_eq!(bar.ratio_at(bar.left + bar.width * 0.5), 0.5);
+            assert_eq!(bar.ratio_at(bar.left + bar.width + 40.0), 1.0);
+        }
+
+        // Items that cannot seek leave the press to the chip.
+        let mut fixed = media_item(true);
+        fixed.can_seek = false;
+        let mut endless = media_item(true);
+        endless.timeline_status = telemetry::TimelineStatus::LiveStream;
+        for snap in [fixed, endless, media_item(false)] {
+            assert_eq!(
+                hits(&settings, &snap),
+                Vec::<((f32, f32), MediaSeekBar)>::new()
+            );
+        }
+        settings.set_chip_part_layout(
+            "media",
+            ChipPartLayout::from_parts(&[ChipPart::Icon, ChipPart::Value], &[]),
+        );
+        assert_eq!(
+            hits(&settings, &snap),
+            Vec::<((f32, f32), MediaSeekBar)>::new()
+        );
+    }
+
+    /// The zones come from the media item, the paint from the chip built out of it.
+    #[test]
+    fn arranged_media_zones_match_the_chip_that_is_built() {
+        use opentaskbar_core::settings::ChipPartLayout;
+        use opentaskbar_ui::chip_look::{ChipLookData, ComposedChip, ComposedControls, layout};
+        use opentaskbar_ui::chip_marks::ChipMark;
+
+        let mut settings = DockSettings::default();
+        settings.set_chip_part_layout("media", Some(ChipPartLayout::default()));
+        let mut nameless = media_item(true);
+        nameless.artist.clear();
+        let mut live = nameless.clone();
+        live.timeline_status = telemetry::TimelineStatus::LiveStream;
+        for snap in [media_item(true), nameless, live, media_item(false)] {
+            let runtime = WidgetRuntime::default();
+            *runtime.media_session.lock().expect("media session") = snap.clone();
+            let spec = runtime.chip_spec("media", &settings, true);
+            let WidgetChipSpec::Styled {
+                data: ChipLookData::Composed(chip),
+                ..
+            } = personalize::personalize("media", spec, &settings, false)
+            else {
+                panic!("an arranged chip");
+            };
+            // Other tests share the global hint the controls come from.
+            let chip = ChipLookData::Composed(ComposedChip {
+                controls: ComposedControls::Transport {
+                    has_media: !snap.title.is_empty(),
+                    playing: false,
+                },
+                ..chip
+            });
+            for width in [60.0, 120.0, 180.0, 244.0, 320.0] {
+                let painted = layout(
+                    &chip,
+                    opentaskbar_core::settings::ChipLook::Original,
+                    Some((width, 40.0)),
+                    &|text, size, _| text.chars().count() as f32 * size * 0.55,
+                );
+                let zones = arranged_media_zones(&settings, &snap, width, 40.0).expect("arranged");
+                let span = |wanted: fn(&ChipMark) -> bool| {
+                    painted
+                        .marks
+                        .iter()
+                        .find(|mark| wanted(mark))
+                        .map(ChipMark::span)
+                };
+                assert_eq!(
+                    span(|mark| matches!(mark, ChipMark::Cover { .. })),
+                    zones.cover
+                );
+                assert_eq!(
+                    span(|mark| matches!(mark, ChipMark::Bar { .. })),
+                    zones.timeline
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_arranged_screenshot_chip_captures_by_thirds() {
+        use opentaskbar_core::settings::{ChipLook, ChipPartLayout};
+
+        let mut settings = DockSettings::default();
+        settings.set_chip_look("screenshot", ChipLook::Split);
+        assert_eq!(capture_look(&settings), ChipLook::Split);
+        settings.set_chip_part_layout("screenshot", Some(ChipPartLayout::default()));
+        assert_eq!(capture_look(&settings), ChipLook::Original);
+    }
+
+    #[test]
+    fn detail_lines_extend_a_tooltip_without_repeating_it() {
+        let line = |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        let mut text = "Song · Artist".to_owned();
+        append_detail_lines(
+            &mut text,
+            vec![
+                line("Artist", "Artist"),
+                line("Elapsed", "0:10 / 3:00"),
+                line("", "Laps: 3"),
+                line("", "Laps: 3"),
+                line("Wi-Fi", "On"),
+                line("Bluetooth", "On"),
+                line("Night light", "Off"),
+            ],
+        );
+        assert_eq!(
+            text,
+            "Song · Artist\nElapsed: 0:10 / 3:00\nLaps: 3\nWi-Fi: On\nBluetooth: On"
+        );
+    }
+
+    #[test]
+    fn detail_tooltips_do_not_replace_the_cached_short_one() {
+        let settings = DockSettings::default();
+        let mut runtime = WidgetRuntime::with_settings(&settings);
+        let short = runtime
+            .hover_tooltip("stopwatch", None, &settings)
+            .to_owned();
+        let details = runtime
+            .detail_tooltip("stopwatch", &settings, true)
+            .to_owned();
+        assert!(details.starts_with(&short) && details.len() > short.len());
+        assert_eq!(runtime.hover_tooltip("stopwatch", None, &settings), short);
+        // Screenshot has nothing to add before the first capture.
+        let short = runtime
+            .hover_tooltip("screenshot", None, &settings)
+            .to_owned();
+        assert_eq!(
+            runtime.detail_tooltip("screenshot", &settings, true),
+            short.as_str()
+        );
     }
 
     #[test]
@@ -3297,6 +3803,43 @@ mod chip_behavior_tests {
     }
 
     #[test]
+    fn an_arranged_bluetooth_chip_names_every_device_once_in_its_tooltip() {
+        use opentaskbar_core::settings::{ChipPart, ChipPartLayout};
+
+        let mut runtime = WidgetRuntime::default();
+        {
+            let mut cache = runtime.bt_battery.lock().unwrap();
+            for (id, name, percent) in [
+                ("hid:046D:C547:1", "Desk Mouse", 82),
+                ("hid:046D:C548:1", "Desk Keyboard", 9),
+            ] {
+                cache.devices.push(BluetoothBatteryDevice::new(
+                    id.to_owned(),
+                    name.to_owned(),
+                    percent,
+                    BluetoothDeviceKind::Mouse,
+                ));
+            }
+        }
+        let mut settings = DockSettings::default();
+        let plain = runtime.build_hover_tooltip("bluetoothbattery", None, &settings);
+        assert!(!plain.contains("Desk Mouse"), "{plain}");
+
+        settings.set_chip_part_layout(
+            "bluetoothbattery",
+            ChipPartLayout::from_parts(&[ChipPart::Value, ChipPart::Icon], &[]),
+        );
+        let tooltip = runtime.build_hover_tooltip("bluetoothbattery", None, &settings);
+        let details = runtime
+            .detail_tooltip("bluetoothbattery", &settings, true)
+            .to_owned();
+        for name in ["Desk Mouse", "Desk Keyboard"] {
+            assert_eq!(tooltip.matches(name).count(), 1, "{tooltip}");
+            assert_eq!(details.matches(name).count(), 1, "{details}");
+        }
+    }
+
+    #[test]
     fn bluetooth_chip_marks_retained_failed_scan_values_as_stale() {
         let runtime = WidgetRuntime::default();
         {
@@ -3342,5 +3885,38 @@ mod chip_behavior_tests {
         // The title/transport band above the row and points past the edges do not seek.
         assert!(media_chip_seek_bar(w, h, "0:17", "3:33", w * 0.5, 4.0).is_none());
         assert!(media_chip_seek_bar(w, h, "0:17", "3:33", 2.0, y).is_none());
+    }
+
+    #[test]
+    fn clock_chip_spec_second_hand_is_opt_in_and_analog_only() {
+        use opentaskbar_core::settings::{ClockAppearance, WidgetInsight};
+
+        // Default: setting is off, so `second` is None even on AnalogDial.
+        let mut settings = DockSettings {
+            clock_appearance: ClockAppearance::AnalogDial,
+            ..DockSettings::default()
+        };
+        let WidgetChipSpec::Clock { second, font, .. } = clock_chip_spec(&settings) else {
+            panic!("expected Clock chip");
+        };
+        assert_eq!(second, None);
+        assert_eq!(font, None);
+
+        // Enabled on non-analog appearance: still None.
+        settings.set_insight_enabled(WidgetInsight::ClockSecondHand, true);
+        settings.clock_appearance = ClockAppearance::Original;
+        let WidgetChipSpec::Clock { second, .. } = clock_chip_spec(&settings) else {
+            panic!("expected Clock chip");
+        };
+        assert_eq!(second, None);
+
+        // Enabled on AnalogDial: Some(0..=59), and clock_font_family propagates.
+        settings.clock_appearance = ClockAppearance::AnalogDial;
+        settings.set_clock_font_family(Some("Consolas".to_owned()));
+        let WidgetChipSpec::Clock { second, font, .. } = clock_chip_spec(&settings) else {
+            panic!("expected Clock chip");
+        };
+        assert!(second.is_some_and(|s| s < 60));
+        assert_eq!(font.as_deref(), Some("Consolas"));
     }
 }

@@ -5,6 +5,7 @@
 use crate::dock::dcomp::counters::{Counter, record};
 use crate::dock::dcomp::ink::Ink;
 use crate::dock::dcomp::*;
+use opentaskbar_design::fonts::TextCache;
 use opentaskbar_ui::motion::Curve;
 
 // Engine-independent DirectWrite objects and the DirectComposition device,
@@ -18,7 +19,17 @@ use opentaskbar_ui::motion::Curve;
 thread_local! {
     static SHARED_TEXT: RefCell<Option<SharedText>> = const { RefCell::new(None) };
     static SHARED_DCOMP: RefCell<Option<(u64, IDCompositionDevice)>> = const { RefCell::new(None) };
+    // Bounded cache for per-widget custom font formats (e.g. clock font family),
+    // keyed by `(size_sixteenth_pt, bold, align, locale, family)`.
+    static CUSTOM_TEXT_FORMATS: RefCell<CustomTextFormatCache> = RefCell::default();
 }
+
+type CustomTextFormatCache =
+    TextCache<(u16, bool, u8, &'static str, String), IDWriteTextFormat, 64>;
+type CustomChipTextWidthCache = TextCache<(u16, bool, u16, String), TextCache<String, f32, 64>, 16>;
+
+static CUSTOM_CHIP_TEXT_WIDTHS: std::sync::LazyLock<std::sync::Mutex<CustomChipTextWidthCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(TextCache::default()));
 
 /// DirectWrite objects that only depend on the UI font, locale and language
 /// direction, never on the engine's device or window.
@@ -741,6 +752,10 @@ impl DcompEngine {
     /// `InterfaceFont` changes apply on the next redraw instead of after a restart.
     pub fn clear_text_format_cache(&self) {
         clear_shared_text_caches();
+        CUSTOM_TEXT_FORMATS.with_borrow_mut(TextCache::clear);
+        if let Ok(mut widths) = CUSTOM_CHIP_TEXT_WIDTHS.lock() {
+            widths.clear();
+        }
         self.chip_text_layouts.borrow_mut().clear();
         self.tooltip_layouts.borrow_mut().clear();
         // Refresh cached DirectWrite formats so runtime font family, size and
@@ -1056,6 +1071,164 @@ impl DcompEngine {
         align: u8,
     ) -> Result<IDWriteTextFormat> {
         self.cached_text_format_with_mono(size, bold, false, align)
+    }
+
+    /// Returns a cached chip text format using `family` when it is installed on the
+    /// system, falling back to the app UI font when `family` is `None` or missing.
+    pub(crate) fn cached_text_format_for_family(
+        &self,
+        size: f32,
+        bold: bool,
+        align: u8,
+        family: Option<&str>,
+    ) -> Result<IDWriteTextFormat> {
+        let Some(family) = family.map(str::trim).filter(|f| !f.is_empty()) else {
+            return self.cached_text_format(size, bold, align);
+        };
+        let locale = opentaskbar_core::i18n::language();
+        let key = (
+            (size * 16.0).round() as u16,
+            bold,
+            align,
+            locale,
+            family.to_owned(),
+        );
+        if let Some(cached) =
+            CUSTOM_TEXT_FORMATS.with_borrow_mut(|cache| cache.get_mut(&key).cloned())
+        {
+            return Ok(cached);
+        }
+        let fmt = if self.font_family_installed(family) {
+            self.create_chip_text_format(family, size, bold, align, locale)?
+        } else {
+            self.cached_text_format(size, bold, align)?
+        };
+        CUSTOM_TEXT_FORMATS.with_borrow_mut(|cache| cache.insert(key, fmt.clone()));
+        Ok(fmt)
+    }
+
+    /// Cached chip text width measurement keyed by optional custom font `family`.
+    pub(crate) fn measure_cached_chip_text_for_family(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        family: Option<&str>,
+        height: f32,
+    ) -> Option<f32> {
+        let Some(family) = family.map(str::trim).filter(|f| !f.is_empty()) else {
+            return self.measure_cached_chip_text(text, size, bold, height);
+        };
+        if text.is_empty() {
+            return Some(0.0);
+        }
+        let bucket_key = (
+            (size * 16.0).round() as u16,
+            bold,
+            height.max(16.0).round() as u16,
+            family.to_owned(),
+        );
+        if let Some(width) = CUSTOM_CHIP_TEXT_WIDTHS.lock().ok().and_then(|mut cache| {
+            cache
+                .get_mut(&bucket_key)
+                .and_then(|bucket| bucket.get_mut(text))
+                .copied()
+        }) {
+            return Some(width);
+        }
+        let fmt = self
+            .cached_text_format_for_family(size, bold, 1, Some(family))
+            .ok()?;
+        let width = self.measure_chip_text(text, &fmt, height);
+        if text.len() > 256 {
+            return Some(width);
+        }
+        if let Ok(mut cache) = CUSTOM_CHIP_TEXT_WIDTHS.lock() {
+            if let Some(bucket) = cache.get_mut(&bucket_key) {
+                bucket.insert(text.to_owned(), width);
+            } else {
+                let mut bucket = TextCache::default();
+                bucket.insert(text.to_owned(), width);
+                cache.insert(bucket_key, bucket);
+            }
+        }
+        Some(width)
+    }
+
+    fn font_family_installed(&self, family: &str) -> bool {
+        // SAFETY: `self.dwrite_factory` is a live DirectWrite factory on this thread.
+        unsafe {
+            let mut collection: Option<
+                windows::Win32::Graphics::DirectWrite::IDWriteFontCollection,
+            > = None;
+            if self
+                .dwrite_factory
+                .GetSystemFontCollection(&mut collection, false)
+                .is_err()
+            {
+                return false;
+            }
+            let Some(collection) = collection else {
+                return false;
+            };
+            let mut index = 0u32;
+            let mut exists = windows::core::BOOL(0);
+            collection
+                .FindFamilyName(&HSTRING::from(family), &mut index, &mut exists)
+                .is_ok()
+                && exists.as_bool()
+        }
+    }
+
+    fn create_chip_text_format(
+        &self,
+        family: &str,
+        size: f32,
+        bold: bool,
+        align: u8,
+        locale: &'static str,
+    ) -> Result<IDWriteTextFormat> {
+        // SAFETY: `self.dwrite_factory` is a live DirectWrite factory on this thread.
+        unsafe {
+            let fmt = self.dwrite_factory.CreateTextFormat(
+                &HSTRING::from(family),
+                None,
+                if bold {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_MEDIUM
+                },
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                &HSTRING::from(locale),
+            )?;
+            let al = match align {
+                1 => windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
+                2 => windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
+                _ => DWRITE_TEXT_ALIGNMENT_CENTER,
+            };
+            fmt.SetTextAlignment(al)?;
+            fmt.SetReadingDirection(if opentaskbar_core::i18n::direction_for(locale).is_rtl() {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
+            } else {
+                windows::Win32::Graphics::DirectWrite::DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
+            })?;
+            fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            fmt.SetWordWrapping(
+                windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
+            )?;
+            let trim = windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING {
+                granularity:
+                    windows::Win32::Graphics::DirectWrite::DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            if let Ok(ellipsis) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
+                let _ = fmt.SetTrimming(&trim, &ellipsis);
+            }
+            Ok(fmt)
+        }
     }
 
     /// Returns a cached monospace chip text format (Cascadia Mono SemiBold, leading aligned).

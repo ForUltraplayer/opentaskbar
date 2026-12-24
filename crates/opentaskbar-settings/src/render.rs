@@ -641,6 +641,9 @@ impl SettingsView {
                 .set_offset(gpui::point(px(0.0), px(0.0)));
             if self.page == SettingsPage::Themes {
                 self.theme_packs_cache = None;
+            } else {
+                // Icon previews live only while their page is open.
+                *self.icon_previews.get_mut() = None;
             }
             self.last_rendered_page = self.page;
             self.page_transition_started = Some(std::time::Instant::now());

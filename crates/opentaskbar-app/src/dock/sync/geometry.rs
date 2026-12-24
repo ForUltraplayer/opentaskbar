@@ -602,6 +602,7 @@ impl DockState {
         }
         self.sync_slot_alerts_and_icon_retries();
         self.sync_window_close_timer();
+        changed |= self.sync_icon_styles();
         self.request_missing_icons();
         self.prune_icon_surfaces();
         changed

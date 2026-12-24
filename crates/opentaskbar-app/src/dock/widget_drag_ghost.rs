@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::dcomp::{ChipChrome, DcompEngine, WidgetChipSpec};
+use super::dcomp::{ChipSkin, DcompEngine, WidgetChipSpec};
 use crate::widgets::island_system::SystemPill;
 
 const CLASS_NAME: &str = "OpenTaskBarWidgetDragGhost";
@@ -68,7 +68,7 @@ pub(crate) struct WidgetGhostFrame {
     /// Horizontal Dock chip fit scale; `1.0` for the Island and vertical Docks.
     pub(crate) fit: f32,
     pub(crate) is_dark: bool,
-    pub(crate) chrome: ChipChrome,
+    pub(crate) skin: ChipSkin,
     pub(crate) border_rgb: Option<design::Rgb>,
     pub(crate) border_width_dips: f32,
     /// Only the vertical chip needs the settings for its icon resolution.

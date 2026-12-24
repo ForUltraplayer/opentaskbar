@@ -84,6 +84,11 @@ pub enum ChipMark {
         size: f32,
         ink: MarkInk,
     },
+    /// Album cover of the current media item, or a note while it has none.
+    Cover {
+        cx: f32,
+        size: f32,
+    },
     /// Filled state dot.
     Dot {
         cx: f32,
@@ -187,6 +192,7 @@ impl ChipMark {
     pub fn span(&self) -> (f32, f32) {
         match *self {
             Self::Logo { cx, size }
+            | Self::Cover { cx, size }
             | Self::Glyph { cx, size, .. }
             | Self::Picture { cx, size, .. }
             | Self::Icon { cx, size, .. } => (cx - size * 0.5, cx + size * 0.5),
@@ -210,6 +216,7 @@ impl ChipMark {
     pub(crate) fn shift(&mut self, by: f32) {
         match self {
             Self::Logo { cx, .. }
+            | Self::Cover { cx, .. }
             | Self::Glyph { cx, .. }
             | Self::Icon { cx, .. }
             | Self::Picture { cx, .. }
@@ -231,11 +238,45 @@ impl ChipMark {
         }
     }
 
+    /// Moves the mark back towards the place and width of `old`, its counterpart in the
+    /// state before: `1.0` is there, `0.0` is here.
+    pub(crate) fn glide_from(&mut self, old: &Self, back: f32) {
+        let ((old_left, old_right), (left, right)) = (old.span(), self.span());
+        self.shift((old_left - left) * back);
+        if let Self::Text { right: edge, .. } | Self::Bar { right: edge, .. } = self {
+            *edge += (old_right - old_left - (right - left)) * back;
+        }
+    }
+
+    /// Whether `next` shows the same thing in another state of an arranged chip, so the
+    /// mark can glide there instead of fading.
+    pub(crate) fn continues_as(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Picture { icon, .. }, Self::Picture { icon: next, .. }) => icon == next,
+            (
+                Self::Text {
+                    text, size, ink, ..
+                },
+                Self::Text {
+                    text: next_text,
+                    size: next_size,
+                    ink: next_ink,
+                    ..
+                },
+            ) => text == next_text && size == next_size && ink == next_ink,
+            // An empty track is the inline switch, which has no counterpart.
+            (Self::Bar { ratio, .. }, Self::Bar { ratio: next, .. }) => {
+                ratio.is_some() && next.is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// Scales the mark about the leading edge and the chip centre. Glyphs, icons and
     /// texts keep their nominal size, which the painter multiplies by the layout scale.
     fn squeeze(&mut self, by: f32) {
         match self {
-            Self::Logo { cx, size } => {
+            Self::Logo { cx, size } | Self::Cover { cx, size } => {
                 *cx *= by;
                 *size *= by;
             }

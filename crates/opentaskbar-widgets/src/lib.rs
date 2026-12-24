@@ -21,6 +21,7 @@
 pub mod artwork;
 pub mod diagnostics;
 pub mod hover;
+pub mod insights;
 pub mod lyrics;
 pub mod media_ambient;
 pub mod media_ext;

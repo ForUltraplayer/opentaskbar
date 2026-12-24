@@ -11,6 +11,7 @@ use crate::dock::dcomp::color_rgba;
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
 use opentaskbar_core::settings::DockShellStyle;
+use opentaskbar_ui::chip_look::TailAction;
 use opentaskbar_ui::motion::snap_if_rest;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows_sys::Win32::Foundation::SIZE;
@@ -1574,7 +1575,7 @@ impl DockState {
                 );
             }
         }
-        self.sync_keyboard_focus_visual(content, dpi);
+        self.sync_keyboard_focus_visual(content, pill_span, dpi);
         self.sync_edit_visuals(content, pill_rect, &sm);
 
         // 4b. Scroll edge scrim + chevron overlays (only visible when dock content overflows).
@@ -1836,6 +1837,7 @@ impl DockState {
         let (win_x, win_y, _, _) = self
             .last_window_rect
             .unwrap_or_else(|| self.window_rect_for_layout());
+        let focus_tip = self.focused_tip();
         // Borrow text from existing state; allocate only when the surface actually changes.
         // Cow keeps borrowed label strings allocation-free; only localized strings whose source
         // is produced by `loc::t` need an owned buffer.
@@ -1939,7 +1941,7 @@ impl DockState {
                 .get(index)
                 .map_or(0.0, |sv| icon_size * (sv.scale - 1.0).max(0.0));
             Some((Cow::Owned(text), cx, (pill_top - lift).min(pill_top) - 8.0))
-        } else if let Some(wid) = self.hovered_widget.as_deref()
+        } else if let Some(wid) = self.hovered_widget.as_deref().or(focus_tip.as_deref())
             && let Some((span_start, span_end)) = content.iter().find_map(|cell| {
                 let layout::ContentItem::Widget(index) = cell.item else {
                     return None;
@@ -1953,15 +1955,26 @@ impl DockState {
             // A fast sweep can leave the hovered chip behind the pointer (chips that
             // resize or slide under a still cursor are not hit-tested again): never
             // show one chip's label while the pointer is over another.
-            && self
-                .cursor_main_dips(axis)
-                .is_none_or(|main| main >= span_start - 1.0 && main <= span_end + 1.0)
+            && (focus_tip.is_some()
+                || self
+                    .cursor_main_dips(axis)
+                    .is_none_or(|main| main >= span_start - 1.0 && main <= span_end + 1.0))
         {
             let cx = (span_start + span_end) * 0.5;
             let settings = &self.settings;
-            let label = self
-                .widget_runtime
-                .hover_tooltip(wid, self.hovered_widget_sub, settings);
+            let sub = if focus_tip.is_some() {
+                self.focused_button(wid)
+            } else {
+                self.hovered_widget_sub
+            };
+            // Without room to expand, the details of the chip are in its tooltip.
+            let opens_details = sub.is_none_or(|zone| zone == TailAction::Expand.zone());
+            let label = if opens_details && self.personal.details_in_tooltip(wid) {
+                self.widget_runtime
+                    .detail_tooltip(wid, settings, self.is_dark)
+            } else {
+                self.widget_runtime.hover_tooltip(wid, sub, settings)
+            };
             Some((Cow::Borrowed(label), cx, pill_top - 8.0))
         } else if let Some(shell) = self.hovered_shell {
             Some((
@@ -3564,9 +3577,12 @@ impl DockState {
             } else {
                 WidgetInteraction::Idle
             };
-            let spec = self
-                .widget_runtime
-                .chip_spec(wv.id.as_str(), &self.settings, self.is_dark);
+            let spec = personalize::dock_spec_for(
+                &self.widget_runtime,
+                wv.id.as_str(),
+                &self.settings,
+                self.is_dark,
+            );
             changed |= paint.repaint(
                 &self.dcomp,
                 wv,
@@ -3581,6 +3597,7 @@ impl DockState {
     /// The dock-wide inputs of a chip repaint, read before a flyout borrows the runtime.
     pub(crate) fn chip_paint<'a>(&self, settings: &'a DockSettings) -> ChipPaint<'a> {
         ChipPaint {
+            settings,
             vertical_settings: layout::is_vertical(effective_edge(settings)).then_some(settings),
             widget_h: self.size_profile().cell,
             fit: self.widget_fit_scale(),
@@ -3599,6 +3616,7 @@ impl DockState {
 
 /// What repainting one dock chip needs besides its spec and interaction state.
 pub(crate) struct ChipPaint<'a> {
+    settings: &'a DockSettings,
     vertical_settings: Option<&'a DockSettings>,
     widget_h: f32,
     fit: f32,
@@ -3613,6 +3631,7 @@ pub(crate) struct ChipPaint<'a> {
 fn vertical_chip_repaints_use_the_cell_width_and_widget_extent() {
     let settings = DockSettings::default();
     let mut paint = ChipPaint {
+        settings: &settings,
         vertical_settings: Some(&settings),
         widget_h: 40.0,
         fit: 0.8,
@@ -3646,6 +3665,15 @@ impl ChipPaint<'_> {
         key: &mut String,
     ) -> bool {
         let (width, height) = self.surface_size(wv.width_dips);
+        let vertical = self.vertical_settings.is_some();
+        // A live stream draws its own moving backdrop instead of a card.
+        let glass = personalize::chip_glass(wv.id.as_str(), self.settings)
+            .filter(|_| spec.dock_live_ambient(vertical).is_none());
+        let is_dark = glass.map_or(self.is_dark, |glass| glass.is_dark(self.is_dark));
+        let skin = dcomp::ChipSkin {
+            chrome: self.chrome,
+            glass,
+        };
         // Instance chips such as `currency:EUR-TRY` draw with their widget's icon.
         let cell_id = self
             .vertical_settings
@@ -3656,7 +3684,7 @@ impl ChipPaint<'_> {
                 id,
                 spec,
                 (width, height),
-                self.is_dark,
+                is_dark,
                 (self.border_rgb, self.border_width),
                 interaction,
                 self.chrome,
@@ -3665,11 +3693,15 @@ impl ChipPaint<'_> {
             spec.write_dock_surface_key(
                 key,
                 (width, height),
-                self.is_dark,
+                is_dark,
                 (self.border_rgb, self.border_width),
                 interaction,
                 self.chrome,
             );
+        }
+        if let Some(glass) = glass {
+            use std::fmt::Write as _;
+            let _ = write!(key, "|gl={:?}@{}", glass.rgb, glass.opacity);
         }
         let awake_crossfade = wv.awake_anim.as_ref().map(AwakeChipTransition::crossfade);
         let wireless_motion = wv
@@ -3718,6 +3750,13 @@ impl ChipPaint<'_> {
                 (wm.ratios[5] * 100.0).round() as u32,
             );
         }
+        let clock_hand_lag = if cell_id.is_none() && wv.clock_hand.active() {
+            use std::fmt::Write as _;
+            let _ = write!(key, "|ch={}", wv.clock_hand.step());
+            Some(wv.clock_hand.lag_degrees())
+        } else {
+            None
+        };
         if *key == wv.last_key {
             dcomp::counters::record(dcomp::counters::Counter::SurfaceReused);
             return false;
@@ -3731,30 +3770,36 @@ impl ChipPaint<'_> {
                 width,
                 height,
                 self.dpi,
-                self.is_dark,
+                is_dark,
                 interaction,
                 self.border_rgb,
                 self.border_width,
-                self.chrome,
+                skin,
                 |engine, w, h, paint| dcomp::OwnedSurface::draw_into(slot, engine, w, h, paint),
             )
         } else {
-            let paint_data = match (awake_crossfade, power_mode_transition, wireless_motion) {
-                (Some(cf), _, _) => dcomp::ChipPaintData::AwakeTransition(cf),
-                (_, Some(tr), _) => dcomp::ChipPaintData::PowerModeTransition(tr),
-                (_, _, Some(wm)) => dcomp::ChipPaintData::WirelessMotion(wm),
-                (None, None, None) => dcomp::ChipPaintData::Live,
+            let paint_data = match (
+                awake_crossfade,
+                power_mode_transition,
+                wireless_motion,
+                clock_hand_lag,
+            ) {
+                (Some(cf), _, _, _) => dcomp::ChipPaintData::AwakeTransition(cf),
+                (_, Some(tr), _, _) => dcomp::ChipPaintData::PowerModeTransition(tr),
+                (_, _, Some(wm), _) => dcomp::ChipPaintData::WirelessMotion(wm),
+                (_, _, _, Some(lag_degrees)) => dcomp::ChipPaintData::ClockHand { lag_degrees },
+                (None, None, None, None) => dcomp::ChipPaintData::Live,
             };
             engine.paint_widget_chip_surface(
                 spec,
                 width / self.fit,
                 height / self.fit,
                 self.dpi * self.fit,
-                self.is_dark,
+                is_dark,
                 interaction,
                 self.border_rgb,
                 self.border_width,
-                self.chrome,
+                skin,
                 &paint_data,
                 |engine, w, h, paint| dcomp::OwnedSurface::draw_into(slot, engine, w, h, paint),
             )

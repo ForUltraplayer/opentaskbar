@@ -1325,6 +1325,7 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../../opentaskbar-settings/src/lib.rs"),
         include_str!("../../opentaskbar-settings/src/a11y.rs"),
         include_str!("../../opentaskbar-settings/src/backup.rs"),
+        include_str!("../../opentaskbar-settings/src/icon_previews.rs"),
         include_str!("../../opentaskbar-settings/src/model.rs"),
         include_str!("../../opentaskbar-settings/src/model/actions.rs"),
         include_str!("../../opentaskbar-settings/src/model/fields.rs"),
@@ -1348,9 +1349,11 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../../opentaskbar-settings/src/widget_cards/developer_drawer.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/drawer.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/helpers.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/insights.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/media_style_picker.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/net_speed.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/opencode_drawer.rs"),
+        include_str!("../../opentaskbar-settings/src/widget_cards/personalize.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/preview.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/resource_pickers.rs"),
         include_str!("../../opentaskbar-settings/src/widget_cards/screen_time.rs"),
@@ -1375,10 +1378,12 @@ fn every_search_entry_maps_to_real_target_row() {
         include_str!("../../opentaskbar-settings/src/pages/themes/accent.rs"),
         include_str!("../../opentaskbar-settings/src/pages/themes/brush_picker.rs"),
         include_str!("../../opentaskbar-settings/src/pages/themes/cards.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/themes/icon_appearance.rs"),
         include_str!("../../opentaskbar-settings/src/pages/themes/page.rs"),
         include_str!("../../opentaskbar-settings/src/pages/themes/studio.rs"),
         include_str!("../../opentaskbar-settings/src/pages/troubleshooting.rs"),
         include_str!("../../opentaskbar-settings/src/pages/weather.rs"),
+        include_str!("../../opentaskbar-settings/src/pages/widget_profiles.rs"),
         include_str!("../../opentaskbar-settings/src/pages/widgets.rs"),
         include_str!("../../opentaskbar-settings/src/components.rs"),
         include_str!("../../opentaskbar-settings/src/components/buttons.rs"),
@@ -1533,6 +1538,17 @@ fn every_search_entry_maps_to_real_target_row() {
     for id in testing::developer_setting_target_ids() {
         rendered_targets.insert(id.to_owned());
     }
+    // Widget extras bind their rows dynamically with `setting_row(Some(insight_row_id(..)), ..)`.
+    let insights_src = include_str!("../../opentaskbar-settings/src/widget_cards/insights.rs");
+    assert!(
+        insights_src.contains("Some(insight_row_id(wid, insight)),")
+            && insights_src.contains("=> \"FinancePriceAlerts:Stock\""),
+        "insights.rs must continue marking dynamic setting rows"
+    );
+    for insight in opentaskbar_core::settings::WidgetInsight::ALL {
+        rendered_targets.insert(insight.key().to_owned());
+    }
+    rendered_targets.insert("FinancePriceAlerts:Stock".to_owned());
 
     let prev_lang = loc::language();
     for lang in ["en-US", "tr-TR", "ar"] {

@@ -6,6 +6,24 @@ gated against it by `cargo xtask gate version`.
 
 ## Unreleased
 
+### App icon looks
+
+- Choose how app icons are drawn on the dock: Original (default), Monochrome, Frosted glass, Liquid Glass, Neon, Round, Squircle or Minimal line. Any app can have its own look, from Settings or from its right-click menu, and can go back to the shared one.
+- Each icon is processed once in the background and kept in memory only. Nothing runs per frame, app files and shortcuts stay untouched, and high contrast always shows the original icons.
+
+### Widget personalization
+
+- Choose which parts a widget chip shows (icon, label, value, graph) and in which order.
+- Let several widgets take turns in one place on the Dock, by time, mouse wheel or Page Up / Page Down.
+- Expand a chip with its details on hover or keyboard focus. On a full or vertical Dock the details appear in its tooltip instead.
+- The screenshot chip expands through a small arrow beside it and offers the last capture's name, copy and folder, so its capture buttons never move under the pointer.
+- Put the quick settings buttons in any order. Clicks, tooltips, looks and the keyboard follow it: Down enters the buttons, Left and Right walk them, Enter presses one and Up leaves.
+- Power mode, keep awake and Bluetooth battery chips keep their animations when their parts are rearranged.
+- Show a widget only while a condition holds, such as the battery below 30%, activity or a time of day.
+- Give a widget its own glass color and opacity.
+- Try ready-made gaming, work, minimal, streamer and developer profiles with a preview and undo that keeps your later edits. Accounts are never touched.
+- All of these are off by default, and existing settings files keep their look.
+
 ### Show Desktop
 
 - `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.

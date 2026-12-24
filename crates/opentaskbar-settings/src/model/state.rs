@@ -416,6 +416,7 @@ impl SettingsView {
             github_activity_secret_focus,
             github_activity_key_status: None,
             github_activity_repository_status: None,
+            insight_status: None,
             email_accounts,
             email_credentials_present,
             email_client_id_changed,
@@ -464,6 +465,7 @@ impl SettingsView {
             saved_settings: settings.clone(),
             settings,
             widget_previews: None,
+            icon_previews: std::cell::RefCell::new(None),
             widget_runtime,
             custom_widget_errors: HashMap::new(),
             last_rendered_page: initial_page,
@@ -1642,7 +1644,7 @@ impl SettingsView {
         }
     }
 
-    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss_brush_picker_state(&mut self) {
         if self.brush_picker_open {
             // Close cancels: put the brush back the way it was when the card
             // opened, so the live PlainUI picker never leaks a half-made edit.
@@ -1664,6 +1666,12 @@ impl SettingsView {
             self.brush_picker_open = false;
             self.brush_modal_offset = (0.0, 0.0);
             self.brush_drag_origin = None;
+        }
+    }
+
+    pub(crate) fn close_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.brush_picker_open {
+            self.dismiss_brush_picker_state();
             self.restore_overlay_focus(window, cx);
             cx.notify();
         }
@@ -1684,6 +1692,9 @@ impl SettingsView {
     pub(crate) fn open_widget_editor(&mut self, editor: WidgetEditor, cx: &mut Context<Self>) {
         self.finish_stepper_edit(cx);
         self.open_dropdown = None;
+        if self.brush_picker_open && self.brush_picker_target == BrushPickerTarget::WidgetGlass {
+            self.dismiss_brush_picker_state();
+        }
         match &editor {
             WidgetEditor::Widget(id) if id == "weather" => self.ensure_weather_cities_loaded(cx),
             WidgetEditor::Widget(id) if id == "prayer" => self.ensure_prayer_cities_loaded(cx),
@@ -1709,6 +1720,9 @@ impl SettingsView {
         let Some(panel) = self.widget_panel.take() else {
             return;
         };
+        if self.brush_picker_open && self.brush_picker_target == BrushPickerTarget::WidgetGlass {
+            self.dismiss_brush_picker_state();
+        }
         self.open_dropdown = None;
         if !apply {
             self.cancel_stepper_edit(cx);

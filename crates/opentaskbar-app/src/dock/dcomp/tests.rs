@@ -98,6 +98,7 @@ fn details_lines_scale_ai_dual_percentages_and_localize_quicksettings() {
             ("\u{E702}".to_owned(), false),
             ("\u{E708}".to_owned(), true),
         ],
+        order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
     };
     let qs_lines = qs.details_lines();
     assert_eq!(qs_lines.len(), 3);

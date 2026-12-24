@@ -149,6 +149,7 @@ impl PowerModeChipAnim {
             to_label: self.to.label.clone(),
             needle_ratio: self.needle_ratio.clamp(0.0, 1.0),
             progress: self.content_t.clamp(0.0, 1.0),
+            from_available: self.from.available,
             available: self.to.available,
         }
     }
@@ -255,24 +256,46 @@ impl AwakeChipTransition {
 /// polling or permanent background repaints.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WirelessChipSnapshot {
-    pub(crate) appearance: opentaskbar_core::settings::WirelessBatteryAppearance,
+    /// `None` on a chip whose parts the user arranged; it has no appearance to fade in.
+    pub(crate) appearance: Option<opentaskbar_core::settings::WirelessBatteryAppearance>,
     pub(crate) count: usize,
     pub(crate) ratios: [f32; 6],
     pub(crate) charging: [bool; 6],
 }
 
 impl WirelessChipSnapshot {
+    /// `None` when nothing on the chip can move, as on an arranged one without its bars.
     pub(crate) fn from_spec(spec: &opentaskbar_ui::chip_spec::WidgetChipSpec) -> Option<Self> {
-        let opentaskbar_ui::chip_spec::WidgetChipSpec::Bluetooth {
+        use opentaskbar_ui::chip_look::{ChipLookData, MAX_COMPOSED_METRICS};
+        use opentaskbar_ui::chip_spec::WidgetChipSpec;
+
+        let WidgetChipSpec::Bluetooth {
             appearance,
             tier,
             devices,
-        } = spec
+        } = spec.unstyled()
         else {
             return None;
         };
-        let (shown, _, _) =
-            opentaskbar_ui::chip_spec::bluetooth_visible_selection(*appearance, *tier, devices);
+        let (appearance, shown) = match spec.body() {
+            WidgetChipSpec::Bluetooth { .. } => {
+                let (shown, _, _) = opentaskbar_ui::chip_spec::bluetooth_visible_selection(
+                    *appearance,
+                    *tier,
+                    devices,
+                );
+                (Some(appearance.resolved()), shown)
+            }
+            WidgetChipSpec::Styled {
+                data: ChipLookData::Composed(chip),
+                ..
+            } if chip.parts.contains(&settings::ChipPart::Graph) => {
+                let mut shown = opentaskbar_ui::chip_spec::bluetooth_priority_order(devices);
+                shown.truncate(MAX_COMPOSED_METRICS);
+                (None, shown)
+            }
+            _ => return None,
+        };
         let mut ratios = [0.0_f32; 6];
         let mut charging = [false; 6];
         for (slot, &dev_idx) in shown.iter().take(6).enumerate() {
@@ -286,7 +309,7 @@ impl WirelessChipSnapshot {
             charging[slot] = dev.state == opentaskbar_ui::chip_spec::WirelessChipState::Charging;
         }
         Some(Self {
-            appearance: appearance.resolved(),
+            appearance,
             count: shown.len().min(6),
             ratios,
             charging,
@@ -325,12 +348,14 @@ impl WirelessChipTransition {
             return None;
         }
         let appearance_changed = prev.appearance != next.appearance;
+        let fades_in = appearance_changed && next.appearance.is_some();
         let plugged_in = (0..next.count).any(|i| next.charging[i] && !prev.charging[i]);
-        let ratios_changed = prev.count == next.count
+        let ratios_changed = !appearance_changed
+            && prev.count == next.count
             && (0..next.count).any(|i| (prev.ratios[i] - next.ratios[i]).abs() > 0.005);
         let any_charging = (0..next.count).any(|i| next.charging[i]);
         let run_sheen = any_charging && (plugged_in || trigger_sheen);
-        if !appearance_changed && !ratios_changed && !run_sheen {
+        if !fades_in && !ratios_changed && !run_sheen {
             return None;
         }
         let start_ratios = if appearance_changed || prev.count != next.count {
@@ -342,7 +367,7 @@ impl WirelessChipTransition {
             ratios: start_ratios,
             ratio_vels: [0.0; 6],
             target_ratios: next.ratios,
-            switch_alpha: if appearance_changed { 0.0 } else { 1.0 },
+            switch_alpha: if fades_in { 0.0 } else { 1.0 },
             switch_vel: 0.0,
             sheen_elapsed: run_sheen.then_some(0.0),
         })
@@ -354,7 +379,7 @@ impl WirelessChipTransition {
         next: &WirelessChipSnapshot,
         trigger_sheen: bool,
     ) {
-        if prev.appearance != next.appearance {
+        if prev.appearance != next.appearance && next.appearance.is_some() {
             self.switch_alpha = 0.0;
             self.switch_vel = 0.0;
         }
@@ -411,18 +436,106 @@ impl WirelessChipTransition {
     }
 }
 
+/// Bounded eased step for the analog clock's second hand.
+///
+/// Advances in 6 discrete 30 ms steps driven by `WakeSource::ClockHand`, so
+/// each wall-clock second settles in ~180 ms with zero continuous timer or
+/// dock relayout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ClockHandMotion {
+    last_second: Option<u8>,
+    step: u8,
+}
+
+impl ClockHandMotion {
+    pub(crate) const STEPS: u8 = 6;
+    pub(crate) const STEP_INTERVAL: Duration = Duration::from_millis(30);
+
+    /// True when `observe` needs the caller's live motion-policy check: only
+    /// when a second is present and either a step is in flight or the second
+    /// differs from the last observed one.
+    pub(crate) fn needs_motion_check(self, second: Option<u8>) -> bool {
+        second.is_some_and(|s| self.active() || self.last_second != Some(s % 60))
+    }
+
+    /// Records the latest second shown by the clock chip. Returns `true` only
+    /// when a new eased glide started (consecutive second with `animate`).
+    pub(crate) fn observe(&mut self, second: Option<u8>, animate: bool) -> bool {
+        let Some(second) = second.map(|s| s % 60) else {
+            self.last_second = None;
+            self.step = 0;
+            return false;
+        };
+        if self.last_second == Some(second) {
+            if !animate {
+                self.finish();
+            }
+            return false;
+        }
+        let consecutive = self
+            .last_second
+            .is_some_and(|prev| (prev + 1) % 60 == second);
+        self.last_second = Some(second);
+        if animate && consecutive {
+            self.step = 1;
+            true
+        } else {
+            self.step = 0;
+            false
+        }
+    }
+
+    /// Advances to the next easing step; returns `true` while more steps remain.
+    pub(crate) fn advance(&mut self) -> bool {
+        if !self.active() {
+            return false;
+        }
+        self.step += 1;
+        if self.step >= Self::STEPS {
+            self.step = 0;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.step = 0;
+    }
+
+    pub(crate) fn active(self) -> bool {
+        self.step > 0 && self.step < Self::STEPS
+    }
+
+    pub(crate) fn step(self) -> u8 {
+        self.step
+    }
+
+    /// Trailing angular lag in degrees (`6 * (1 - step/STEPS)^3`), or `0.0` once finished.
+    pub(crate) fn lag_degrees(self) -> f32 {
+        if !self.active() {
+            return 0.0;
+        }
+        let remaining = 1.0 - f32::from(self.step) / f32::from(Self::STEPS);
+        6.0 * remaining * remaining * remaining
+    }
+}
+
 pub struct WidgetVisual {
     pub(crate) order_token: String,
     pub(crate) id: String,
     pub(crate) slide_x: f32,
     pub(crate) slide_vel_x: f32,
     pub(crate) width_dips: f32,
+    /// Part of `width_dips` that expanded details take after the chip itself.
+    pub(crate) tail_dips: f32,
     pub(crate) awake_state: Option<opentaskbar_ui::chip_spec::AwakeVisualState>,
     pub(crate) awake_anim: Option<AwakeChipTransition>,
     pub(crate) power_mode_state: Option<opentaskbar_ui::chip_spec::PowerModeVisualState>,
     pub(crate) power_mode_anim: Option<PowerModeChipAnim>,
     pub(crate) wireless_state: Option<WirelessChipSnapshot>,
     pub(crate) wireless_anim: Option<WirelessChipTransition>,
+    pub(crate) clock_hand: ClockHandMotion,
     pub(crate) bg: VisualNode,
     pub(crate) media_ambient: Option<Box<MediaAmbientVisuals>>,
     pub(crate) live_ambient: Option<Box<DockLiveAmbient>>,
@@ -434,6 +547,8 @@ pub struct WidgetVisual {
     /// The chip content runs a compositor opacity pulse (AI quota reset alert);
     /// static opacity updates leave `node` alone until it stops.
     pub(crate) pulsing: bool,
+    /// Rotating group this chip takes turns in.
+    pub(crate) rotation_group: Option<usize>,
 }
 
 impl WidgetVisual {
@@ -1195,6 +1310,8 @@ pub struct LoadedIconSurface {
     pub(crate) backdrop_halo: Option<dcomp::GlyphHalo>,
     /// Silhouette-halo surface behind the glyph (separate layer, same size).
     pub(crate) backdrop: Option<IDCompositionSurface>,
+    /// Appearance currently shown by `surface` (or settled when styling failed).
+    pub(crate) look: opentaskbar_platform::icon_style::IconLook,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1285,6 +1402,7 @@ pub struct IconLoadRequest {
     pub(crate) candidates: Vec<String>,
     pub(crate) rep_hwnd: Option<isize>,
     pub(crate) size_px: u32,
+    pub(crate) look: opentaskbar_platform::icon_style::IconLook,
 }
 
 pub struct IconLoadResult {
@@ -1607,6 +1725,8 @@ pub struct DockState {
     pub(crate) widget_visuals: Vec<WidgetVisual>,
     /// One temporary surface key shared by sequential chip repaints.
     pub(crate) widget_key_scratch: String,
+    /// Visibility rules, rotating groups and hover expansion of the widget chips.
+    pub(crate) personal: super::personalize::PersonalState,
     /// One native folder icon per `settings.stack_folders` entry (none on a light strip).
     pub(crate) stack_visuals: Vec<StackVisual>,
     /// Shared in-memory folder snapshot cache (zero synchronous `read_dir` on hover/click).
@@ -1689,6 +1809,7 @@ pub struct DockState {
     pub(crate) fallback_surfaces: HashMap<String, (u64, IDCompositionSurface)>,
     pub(crate) in_flight_icons: HashSet<String>,
     pub(crate) pending_icons: IconResultQueue,
+    pub(crate) icon_styles: crate::dock::sync::icon_styles::IconStyleSync,
     pub(crate) slot_visuals: Vec<SlotVisuals>,
     pub(crate) drag_ghost: VisualNode,
     pub(crate) drag_ghost_source: Option<(String, u64)>,
@@ -2504,6 +2625,7 @@ impl DockState {
             bin_is_full,
             widget_visuals: Vec::new(),
             widget_key_scratch: String::new(),
+            personal: super::personalize::PersonalState::default(),
             frame_scratch: FrameScratch::default(),
             width_scratch: RefCell::default(),
             hit_test: RefCell::default(),
@@ -2555,6 +2677,7 @@ impl DockState {
             fallback_surfaces: HashMap::new(),
             in_flight_icons: HashSet::new(),
             pending_icons: Arc::new(Mutex::new(Vec::new())),
+            icon_styles: crate::dock::sync::icon_styles::IconStyleSync::default(),
             slot_visuals: Vec::new(),
             drag_ghost,
             drag_ghost_source: None,
@@ -2710,6 +2833,7 @@ impl DockState {
         // snapshot (OLED inputs sampled first), so startup only builds the
         // visual tree; the first frame must not repaint the same surfaces.
         state.refresh_icon_backdrops();
+        state.sync_icon_styles();
         state.rebuild_visual_tree();
         // Startup painted the current snapshot: record it so the VSync loop
         // does not schedule a redundant final theme rebuild. A transition from

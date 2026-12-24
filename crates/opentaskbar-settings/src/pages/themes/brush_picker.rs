@@ -289,6 +289,7 @@ impl SettingsView {
             BrushPickerTarget::BorderSurface(_) => loc::t(loc::Key::BorderColorLabel),
             BrushPickerTarget::ShellButton(kind) => loc::t(shell_color_key(kind)),
             BrushPickerTarget::DynamicIslandBackground => loc::t(loc::Key::DynamicIslandBackground),
+            BrushPickerTarget::WidgetGlass => loc::t(loc::Key::WidgetGlassColor),
         };
 
         // 2D Saturation / Value field (Figma-style crisp interactive square).
@@ -1006,6 +1007,17 @@ impl SettingsView {
                         this.settings.dynamic_island_use_theme = true;
                         this.close_brush_picker(window, cx);
                         this.apply_theme_change(Some(window), cx);
+                    }),
+                ));
+            }
+            BrushPickerTarget::WidgetGlass => {
+                footer = footer.child(button(
+                    "figma-brush-reset",
+                    t,
+                    loc::t(loc::Key::Reset),
+                    ButtonVariant::Secondary,
+                    cx.listener(|this, _, window, cx| {
+                        this.reset_widget_glass_color(window, cx);
                     }),
                 ));
             }

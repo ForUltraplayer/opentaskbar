@@ -119,6 +119,14 @@ fn load_icon(req: IconLoadRequest) -> IconLoadResult {
     } else {
         file_icon().or_else(|| window_icon().map(|icon| (req.candidates.len(), icon)))
     };
+    if !req.look.is_original()
+        && let Some((_, icon)) = &icon
+    {
+        // Fills the bake cache, so the icon appears restyled at once.
+        drop(opentaskbar_platform::icon_style::bake(
+            icon, req.look, size_px,
+        ));
+    }
     IconLoadResult {
         key: req.key,
         signature: req.candidates,
@@ -181,6 +189,28 @@ impl DockState {
         glyph.set_content(surface);
     }
 
+    pub(crate) fn compute_icon_backdrop(
+        &self,
+        raw: Option<&RawIcon>,
+    ) -> (
+        opentaskbar_platform::icon_cache::GlyphTone,
+        Option<dcomp::GlyphHalo>,
+        Option<IDCompositionSurface>,
+    ) {
+        // The glyph verdict is a single pixel scan, paid once here at load;
+        // the entry caches it (and the halo surface) until the pill tone flips.
+        let tone = raw.map_or(
+            opentaskbar_platform::icon_cache::GlyphTone::None,
+            RawIcon::glyph_tone,
+        );
+        let backdrop_halo = dcomp::glyph_halo(tone, self.is_dark);
+        let backdrop = match (backdrop_halo, raw) {
+            (Some(halo), Some(raw)) => self.dcomp.create_glyph_backdrop_surface(raw, halo).ok(),
+            _ => None,
+        };
+        (tone, backdrop_halo, backdrop)
+    }
+
     pub(crate) fn insert_loaded_icon_surface(
         &mut self,
         key: String,
@@ -194,21 +224,16 @@ impl DockState {
         if upgrade_prefix_len == 0 {
             self.icon_retries.remove(&key);
         }
+        let prev_styled = self
+            .icon_surfaces
+            .get(&key)
+            .filter(|entry| !entry.look.is_original())
+            .map(|entry| (entry.surface.clone(), entry.surface_px, entry.look));
         let generation = self.next_icon_surface_gen;
         self.next_icon_surface_gen = self.next_icon_surface_gen.wrapping_add(1).max(1);
-        // The glyph verdict is a single pixel scan, paid once here at load;
-        // the entry caches it (and the halo surface) until the pill tone flips.
-        let tone = raw.as_ref().map_or(
-            opentaskbar_platform::icon_cache::GlyphTone::None,
-            RawIcon::glyph_tone,
-        );
-        let backdrop_halo = dcomp::glyph_halo(tone, self.is_dark);
-        let backdrop = match (backdrop_halo, raw.as_ref()) {
-            (Some(halo), Some(raw)) => self.dcomp.create_glyph_backdrop_surface(raw, halo).ok(),
-            _ => None,
-        };
+        let (tone, backdrop_halo, backdrop) = self.compute_icon_backdrop(raw.as_ref());
         self.icon_surfaces.insert(
-            key,
+            key.clone(),
             LoadedIconSurface {
                 surface,
                 surface_px: surface_px.max(1),
@@ -219,8 +244,10 @@ impl DockState {
                 tone,
                 backdrop_halo,
                 backdrop,
+                look: opentaskbar_platform::icon_style::IconLook::default(),
             },
         );
+        self.settle_inserted_icon(&key, prev_styled);
     }
 
     /// Rebuilds glyph halos after a pill-tone change. Only entries whose
@@ -459,11 +486,13 @@ impl DockState {
         // that are not settled yet.
         let mut requested = Vec::new();
         let mut want = |key: String, candidates, rep_hwnd, size_px| {
+            let look = self.wanted_icon_look(&key);
             requested.push(IconLoadRequest {
                 key,
                 candidates,
                 rep_hwnd,
                 size_px,
+                look,
             });
         };
         for slot in &self.slots {
@@ -716,6 +745,7 @@ impl DockState {
     }
 
     pub(crate) fn drain_loaded_icons(&mut self) {
+        let restyled = self.drain_baked_icons();
         let results: Vec<IconLoadResult> = {
             let Ok(mut queue) = self.pending_icons.lock() else {
                 return;
@@ -723,6 +753,9 @@ impl DockState {
             std::mem::take(&mut *queue)
         };
         if results.is_empty() {
+            if restyled {
+                self.update_visuals();
+            }
             return;
         }
         let wanted = self.wanted_icons();
@@ -849,6 +882,7 @@ mod tests {
             candidates: candidates.iter().map(|spec| (*spec).to_owned()).collect(),
             rep_hwnd: None,
             size_px: 96,
+            look: opentaskbar_platform::icon_style::IconLook::default(),
         })
     }
 
@@ -867,6 +901,7 @@ mod tests {
             candidates: candidates.iter().map(|spec| (*spec).to_owned()).collect(),
             rep_hwnd: None,
             size_px,
+            look: opentaskbar_platform::icon_style::IconLook::default(),
         }
     }
 

@@ -14,6 +14,7 @@ mod accent;
 mod animations;
 mod brush_picker;
 mod cards;
+mod icon_appearance;
 mod page;
 mod studio;
 

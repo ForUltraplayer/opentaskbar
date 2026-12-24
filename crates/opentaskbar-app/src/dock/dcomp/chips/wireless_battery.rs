@@ -529,7 +529,7 @@ unsafe fn draw_battery_ring(
 
 /// Draws a bounded horizontal sheen highlight clipped strictly inside `[x, x + fill_w]`.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_horizontal_charge_sheen(
+pub(super) unsafe fn draw_horizontal_charge_sheen(
     dc: &ID2D1RenderTarget,
     x: f32,
     y: f32,
@@ -1733,7 +1733,7 @@ mod tests {
     #[test]
     fn charging_sheen_is_bounded_and_settles_to_zero_idle_frames() {
         let prev = WirelessChipSnapshot {
-            appearance: WirelessBatteryAppearance::RingPercent,
+            appearance: Some(WirelessBatteryAppearance::RingPercent),
             count: 1,
             ratios: [0.68, 0.0, 0.0, 0.0, 0.0, 0.0],
             charging: [false; 6],
@@ -1762,5 +1762,71 @@ mod tests {
 
         // Steady charging poll does NOT restart sheen.
         assert!(WirelessChipTransition::begin(&next, &next, false, true).is_none());
+    }
+
+    #[test]
+    fn an_arranged_chip_moves_its_bars_but_not_its_appearance() {
+        use opentaskbar_core::settings::{ChipPart, ChipPartLayout, DockSettings};
+
+        let device = |percent, state| BluetoothChipDevice {
+            id: String::new(),
+            name: "Headset".into(),
+            kind: opentaskbar_widgets::telemetry::BluetoothDeviceKind::Headphones,
+            is_earbuds: false,
+            percent,
+            state,
+            classic_low: false,
+            coarse: false,
+        };
+        let snapshot = |appearance, parts: Option<&[ChipPart]>, percent, state| {
+            let mut settings = DockSettings::default();
+            if let Some(parts) = parts {
+                let layout = ChipPartLayout::from_parts(parts, &[]).expect("layout");
+                settings.set_chip_part_layout("bluetoothbattery", Some(layout));
+            }
+            let chip = WidgetChipSpec::Bluetooth {
+                appearance,
+                tier: WirelessBatterySizeTier::Medium,
+                devices: vec![
+                    device(80, WirelessChipState::Normal),
+                    device(percent, state),
+                    device(0, WirelessChipState::Disconnected),
+                ],
+            };
+            WirelessChipSnapshot::from_spec(&crate::widgets::personalize::personalize(
+                "bluetoothbattery",
+                chip,
+                &settings,
+                false,
+            ))
+        };
+        let bars = [ChipPart::Value, ChipPart::Graph];
+        let (ring, classic) = (
+            WirelessBatteryAppearance::RingPercent,
+            WirelessBatteryAppearance::Classic,
+        );
+        let normal = WirelessChipState::Normal;
+        let arranged = snapshot(ring, Some(&bars), 40, normal).expect("bars");
+        // The bars follow the order of the arranged chip, the lowest battery first.
+        assert_eq!((arranged.appearance, arranged.count), (None, 3));
+        assert_eq!(arranged.ratios[..3], [0.4, 0.8, 0.0]);
+
+        let begin = |prev, next| WirelessChipTransition::begin(prev, next, false, true);
+        // Another appearance changes nothing on this chip.
+        let other = snapshot(classic, Some(&bars), 40, normal).expect("bars");
+        assert!(begin(&arranged, &other).is_none());
+        // Neither does arranging the chip, which must not look like a battery change.
+        let original = snapshot(ring, None, 40, normal).expect("original");
+        assert!(begin(&original, &arranged).is_none());
+
+        let lower = snapshot(ring, Some(&bars), 30, normal).expect("bars");
+        let level = begin(&arranged, &lower).expect("level change");
+        assert_eq!(level.paint_state().ratios[0], 0.4);
+        assert_eq!(level.paint_state().switch_alpha, 1.0);
+        assert_eq!(level.paint_state().charge_sheen, None);
+        assert!(WirelessChipTransition::begin(&arranged, &lower, false, false).is_none());
+
+        // Without its bars the chip has nothing to move, so it asks for no frames.
+        assert_eq!(snapshot(ring, Some(&[ChipPart::Value]), 30, normal), None);
     }
 }

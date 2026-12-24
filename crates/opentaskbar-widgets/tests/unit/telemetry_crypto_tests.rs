@@ -71,7 +71,7 @@ fn kraken_ohlc_uses_the_last_completed_candle_and_requested_period() {
         .expect("system time should follow the Unix epoch")
         .as_secs();
     let body = ohlc_response(now, 60 * 60, 25);
-    let asset = parse_kraken_ohlc(&body, "BTC", "USD", 60, 24)
+    let (asset, candles) = parse_kraken_ohlc(&body, "BTC", "USD", 60, 24)
         .expect("valid Kraken OHLC response should parse");
 
     assert_eq!(asset.status, CryptoAssetStatus::Available);
@@ -81,13 +81,14 @@ fn kraken_ohlc_uses_the_last_completed_candle_and_requested_period() {
     assert_eq!(asset.history.len(), 24);
     assert_eq!(asset.history.first(), Some(&101.0));
     assert_eq!(asset.history.last(), Some(&124.0));
+    assert_eq!(candles.last().map(|candle| candle.close), Some(124.0));
     assert_eq!(asset.last_closed_at_unix, Some(now));
 }
 
 #[test]
 fn rolling_day_is_independent_of_the_selected_week() {
     let body = ohlc_response(1_800_000_000, 4 * 3600, 43);
-    let asset = parse_kraken_ohlc(&body, "BTC", "USD", 240, 42).expect("valid weekly history");
+    let (asset, _) = parse_kraken_ohlc(&body, "BTC", "USD", 240, 42).expect("valid weekly history");
     let day = asset.day_change_percent.expect("six four-hour intervals");
     assert!((day - (142.0 / 136.0 - 1.0) * 100.0).abs() < 0.001);
     assert_ne!(asset.day_change_percent, asset.change_percent);
@@ -117,6 +118,7 @@ fn kraken_ohlc_rejects_bad_schema_rows_prices_and_api_errors() {
     assert_eq!(
         parse_kraken_ohlc(&unknown_pair, "BTC", "USD", 1, 60)
             .expect("unknown spot pair is an unavailable state")
+            .0
             .status,
         CryptoAssetStatus::Unavailable
     );

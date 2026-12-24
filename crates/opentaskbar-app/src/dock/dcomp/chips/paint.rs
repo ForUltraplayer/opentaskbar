@@ -1073,13 +1073,15 @@ impl DcompEngine {
             time,
             date,
             weekday,
+            font,
             ..
         } = spec
         else {
             return None;
         };
+        let family = font.as_deref();
         let measure = |text: &str, size: f32, bold: bool| {
-            self.measure_cached_chip_text(text, size, bold, 38.0)
+            self.measure_cached_chip_text_for_family(text, size, bold, family, 38.0)
         };
         let steady_time = stable_clock_time(time);
         if date.is_empty() {
@@ -1253,26 +1255,42 @@ impl DcompEngine {
                 time,
                 date,
                 weekday,
+                font,
                 ..
             } => {
+                let family = font.as_deref();
+                let measure_clock = |text: &str, size: f32, bold: bool| {
+                    let fmt = self
+                        .cached_text_format_for_family(
+                            design::fonts::scaled_size(size),
+                            bold,
+                            1,
+                            family,
+                        )
+                        .ok()?;
+                    Some(self.measure_chip_text(text, &fmt, 38.0))
+                };
                 let steady_time = stable_clock_time(time);
                 if *layout == opentaskbar_core::settings::ClockDateLayout::Below && !date.is_empty()
                 {
                     let label = clock_stacked_date_label(date, weekday);
                     let fmt = self
-                        .cached_text_format(
+                        .cached_text_format_for_family(
                             design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
                             true,
                             1,
+                            family,
                         )
                         .ok()?;
                     let time_w = self.measure_chip_text(&steady_time, &fmt, 38.0);
-                    return Some((37.0 + time_w.max(measure(&label, 10.0, false)?)).max(106.0));
+                    return Some(
+                        (37.0 + time_w.max(measure_clock(&label, 10.0, false)?)).max(106.0),
+                    );
                 }
                 let date_label = island_clock_date_label(date, weekday);
                 let time_size = if date.is_empty() { 15.0 } else { 14.0 };
-                let time_w = measure(&steady_time, time_size, true)?;
-                let date_w = measure(&date_label, 12.0, false)?;
+                let time_w = measure_clock(&steady_time, time_size, true)?;
+                let date_w = measure_clock(&date_label, 12.0, false)?;
                 Some(island_clock_row_width(time_w, date_w))
             }
             WidgetChipSpec::DayProgress { mode, .. } => {
@@ -1297,7 +1315,7 @@ impl DcompEngine {
         interaction: WidgetInteraction,
         border_rgb: Option<Rgb>,
         border_width_dips: f32,
-        chrome: ChipChrome,
+        skin: impl Into<ChipSkin>,
         target: impl FnOnce(
             &DcompEngine,
             u32,
@@ -1305,6 +1323,7 @@ impl DcompEngine {
             &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
         ) -> Result<R>,
     ) -> Result<R> {
+        let ChipSkin { chrome, glass } = skin.into();
         let (default_icon, color, primary, secondary, ratio) =
             vertical_widget_summary(id, spec, is_dark);
         let has_figma_vertical_icon = matches!(&default_icon, WidgetIcon::Lucide { .. });
@@ -1312,13 +1331,22 @@ impl DcompEngine {
         let w_px = surface_px(width_dips, dpi);
         let h_px = surface_px(height_dips, dpi);
         let card_style = ChipCardStyle::resolve_vertical(chrome);
-        let primary_format = self.cached_text_format(
+        let clock_font = match spec.unstyled() {
+            WidgetChipSpec::Clock { font, .. } => font.as_deref(),
+            _ => None,
+        };
+        let primary_format = self.cached_text_format_for_family(
             design::fonts::scaled_size(vertical_primary_font_size(id)),
             true,
             0,
+            clock_font,
         )?;
-        let secondary_format =
-            self.cached_text_format(design::fonts::scaled_size(9.0), false, 0)?;
+        let secondary_format = self.cached_text_format_for_family(
+            design::fonts::scaled_size(9.0),
+            false,
+            0,
+            clock_font,
+        )?;
         let palette = design::active_palette(is_dark);
         let live = crate::widgets::LivePlatform::from_widget_id(id);
         let live_active = spec.dock_live_ambient(true).is_some();
@@ -1377,21 +1405,23 @@ impl DcompEngine {
                     border_rgb,
                     border_width_dips,
                 )?;
+                let card_bounds = rrect(
+                    1.0,
+                    1.0,
+                    width_dips - 1.0,
+                    height_dips - 1.0,
+                    (card_style.radius(height_dips) - 1.0).max(0.0),
+                );
                 if let Some((_, background)) = system_colors {
                     let fill = dc.CreateSolidColorBrush(
                         &color_rgba(background.0, background.1, background.2, 1.0),
                         None,
                     )?;
-                    dc.FillRoundedRectangle(
-                        &rrect(
-                            1.0,
-                            1.0,
-                            width_dips - 1.0,
-                            height_dips - 1.0,
-                            (card_style.radius(height_dips) - 1.0).max(0.0),
-                        ),
-                        &fill,
-                    );
+                    dc.FillRoundedRectangle(&card_bounds, &fill);
+                } else if let Some(glass) = glass
+                    && chrome != ChipChrome::Bare
+                {
+                    draw_chip_glass(dc, &card_bounds, glass, interaction)?;
                 }
             }
             let icon_size = 15.0_f32.min(width_dips * 0.5);
@@ -1489,7 +1519,7 @@ impl DcompEngine {
         interaction: WidgetInteraction,
         border_rgb: Option<Rgb>,
         border_width_dips: f32,
-        chrome: ChipChrome,
+        skin: impl Into<ChipSkin>,
         data: &ChipPaintData,
         target: impl FnOnce(
             &DcompEngine,
@@ -1498,25 +1528,29 @@ impl DcompEngine {
             &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
         ) -> Result<R>,
     ) -> Result<R> {
+        let skin = skin.into();
+        let chrome = skin.chrome;
+        // Details of an expanded chip take the inks of the chip they follow.
+        let body = spec.body();
         // Bare chrome belongs to the Island. Its text must match the opaque
         // system-colour capsule even for widgets without atmospheric artwork.
         // Media chips can ink their glyphs from the system pair even without
         // atmospheric artwork (high-contrast readability).
-        let media_hint = matches!(spec, WidgetChipSpec::Media { .. }).then(|| match data {
+        let media_hint = matches!(body, WidgetChipSpec::Media { .. }).then(|| match data {
             ChipPaintData::Media(hint) => hint.clone(),
             _ => crate::widgets::chip_media_hint(),
         });
         let uses_system_colors = chrome == ChipChrome::Bare
-            || spec.live_ambient().is_some()
+            || body.live_ambient().is_some()
             || matches!(
-                spec,
+                body,
                 WidgetChipSpec::Prayer { .. }
                     | WidgetChipSpec::Clock { .. }
                     | WidgetChipSpec::Weather { .. }
                     | WidgetChipSpec::Kick { .. }
                     | WidgetChipSpec::Twitch { .. }
             )
-            || (chrome != ChipChrome::Bare && inks_from_system_colors(spec, media_hint.as_ref()));
+            || (chrome != ChipChrome::Bare && inks_from_system_colors(body, media_hint.as_ref()));
         let system_colors = uses_system_colors.then(chip_system_colors).flatten();
         self.paint_widget_chip_surface_with_colors(
             spec,
@@ -1527,7 +1561,7 @@ impl DcompEngine {
             interaction,
             border_rgb,
             border_width_dips,
-            chrome,
+            skin,
             data,
             system_colors,
             target,
@@ -1546,7 +1580,7 @@ impl DcompEngine {
         interaction: WidgetInteraction,
         border_rgb: Option<Rgb>,
         border_width_dips: f32,
-        chrome: ChipChrome,
+        skin: impl Into<ChipSkin>,
         data: &ChipPaintData,
         system_colors: Option<(Rgb, Rgb)>,
         target: impl FnOnce(
@@ -1556,6 +1590,23 @@ impl DcompEngine {
             &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>,
         ) -> Result<R>,
     ) -> Result<R> {
+        let ChipSkin { chrome, glass } = skin.into();
+        // An expanded chip and its details share one card; the chip itself is painted at
+        // its own width, so its controls stay where they are clicked.
+        let card_width = width_dips;
+        let tail = self.chip_tail(spec, (width_dips, height_dips));
+        let active_sub = match interaction {
+            WidgetInteraction::Idle => None,
+            WidgetInteraction::Hovered(sub) | WidgetInteraction::Pressed(sub) => sub,
+        };
+        let active_tail_button = tail.as_ref().and_then(|layout| {
+            let action = opentaskbar_ui::chip_look::TailAction::from_zone(active_sub?)?;
+            spec.tail()?.action_bounds(action, layout.width)
+        });
+        let spec = spec.body();
+        let width_dips = tail
+            .as_ref()
+            .map_or(width_dips, |tail| width_dips - tail.width);
         let pal = design::active_palette_with_border(is_dark, border_rgb);
         let card_style = ChipCardStyle::resolve(chrome);
         // A frameless island chip never paints the per-widget card border.
@@ -1564,10 +1615,15 @@ impl DcompEngine {
         } else {
             border_rgb
         };
-        let w_px = surface_px(width_dips, dpi);
+        let w_px = surface_px(card_width, dpi);
         let h_px = surface_px(height_dips, dpi);
         let live_active = spec.live_ambient().is_some();
-        let sky = if live_active { None } else { spec.atmosphere() };
+        // A colour the user chose for the card replaces the sky behind it.
+        let sky = if live_active || glass.is_some() {
+            None
+        } else {
+            spec.atmosphere()
+        };
         let has_sky_chrome = matches!(
             spec,
             WidgetChipSpec::Prayer { .. }
@@ -1578,10 +1634,12 @@ impl DcompEngine {
         );
         // The media hint is needed by both the ink decision and the Media arm
         // below; the caller supplies the system pair, so it is not resolved here.
-        let media_hint = matches!(spec, WidgetChipSpec::Media { .. }).then(|| match data {
-            ChipPaintData::Media(hint) => hint.clone(),
-            _ => crate::widgets::chip_media_hint(),
-        });
+        // An arranged Media chip keeps the card of the original one.
+        let media_hint =
+            matches!(spec.unstyled(), WidgetChipSpec::Media { .. }).then(|| match data {
+                ChipPaintData::Media(hint) => hint.clone(),
+                _ => crate::widgets::chip_media_hint(),
+            });
         let forced_colors = system_colors.is_some();
         let tone = super::ChipTone::new(system_colors);
         let dark_sky = is_dark || card_style.surface.background == SurfaceBackground::TrueBlack;
@@ -1674,6 +1732,48 @@ impl DcompEngine {
             color_rgba(0x00, 0x00, 0x00, 0.05)
         };
 
+        // The details follow whatever the chip painted, also when it returned early.
+        let paint_tail = |dc: &ID2D1RenderTarget, origin: &Matrix3x2| -> Result<()> {
+            let Some(tail) = tail.as_ref() else {
+                return Ok(());
+            };
+            // SAFETY: `dc` is the live target of this draw call; the marks are painted in
+            // chip DIPs from the end of the chip on.
+            unsafe {
+                dc.SetTransform(&Matrix3x2 {
+                    M11: dpi,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: dpi,
+                    M31: origin.M31 + (width_dips * dpi).round(),
+                    M32: origin.M32,
+                });
+                if let Some(bounds) = active_tail_button {
+                    let ink = system_colors.map(|(ink, _)| ink);
+                    super::chip_marks::paint_control_highlight(dc, bounds, height_dips, &pal, ink)?;
+                }
+                self.paint_chip_tail(
+                    dc,
+                    tail,
+                    height_dips,
+                    [&fg_p, &fg_s, &track_c, &div_c],
+                    (&pal, system_colors.map(|(ink, _)| ink), is_dark),
+                )
+            }
+        };
+        let target =
+            |engine: &DcompEngine,
+             width: u32,
+             height: u32,
+             paint: &mut dyn FnMut(&ID2D1RenderTarget) -> Result<()>| {
+                target(engine, width, height, &mut |dc| {
+                    let mut origin = Matrix3x2::identity();
+                    // SAFETY: `dc` is the live target of this draw call.
+                    unsafe { dc.GetTransform(&mut origin) };
+                    paint(dc)?;
+                    paint_tail(dc, &origin)
+                })
+            };
         self.draw_chip_to(target, w_px, h_px, |dc| unsafe {
             let p_brush = dc.CreateSolidColorBrush(&fg_p, None)?;
             let s_brush = dc.CreateSolidColorBrush(&fg_s, None)?;
@@ -1682,20 +1782,16 @@ impl DcompEngine {
             let surf_sel_b = dc.CreateSolidColorBrush(&surf_sel_c, None)?;
             let _prev = set_dpi_transform(dc, dpi);
 
-            let active_sub = match interaction {
-                WidgetInteraction::Idle => None,
-                WidgetInteraction::Hovered(s) | WidgetInteraction::Pressed(s) => s,
-            };
             let cy = height_dips * 0.5;
             let card_radius = match chrome {
-                ChipChrome::FrostedPill => height_dips.min(width_dips) * 0.5,
+                ChipChrome::FrostedPill => height_dips.min(card_width) * 0.5,
                 ChipChrome::Glass => GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5),
                 _ => card_style.radius(height_dips),
             };
             let card_bounds = rrect(
                 1.0,
                 1.0,
-                width_dips - 1.0,
+                card_width - 1.0,
                 height_dips - 1.0,
                 card_radius,
             );
@@ -1703,7 +1799,7 @@ impl DcompEngine {
                 draw_chip_card(
                     &card_style,
                     dc,
-                    width_dips,
+                    card_width,
                     height_dips,
                     is_dark,
                     None,
@@ -1718,8 +1814,37 @@ impl DcompEngine {
                 {
                     let brush = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 1.0), None)?;
                     dc.FillRoundedRectangle(&card_bounds, &brush);
+                } else if let Some(glass) = glass
+                    && chrome != ChipChrome::Bare
+                    && !live_active
+                {
+                    draw_chip_glass(dc, &card_bounds, glass, interaction)?;
                 }
                 Ok(())
+            };
+            let draw_media_card = |hint: &crate::widgets::MediaChipHint| -> Result<()> {
+                if !hint.adaptive_backdrop_active || !hint.has_media || forced_colors {
+                    return draw_card(border_rgb);
+                }
+                // Adaptive ambient gradient sits in a dedicated DirectComposition visual
+                // behind this foreground surface. Paint a translucent contrast scrim
+                // clipped to the exact card radius so text/icons remain crisp at 100%
+                // intensity without redrawing the backdrop on foreground updates.
+                let r = card_style.radius(height_dips);
+                let card_rr = rrect(0.5, 0.5, card_width - 0.5, height_dips - 0.5, r);
+                let (scrim_rgb, scrim_alpha) =
+                    crate::widgets::media_ambient::adaptive_scrim_for_foreground(pal.text_primary);
+                let scrim = color_rgba(scrim_rgb.0, scrim_rgb.1, scrim_rgb.2, scrim_alpha);
+                let scrim_b = dc.CreateSolidColorBrush(&scrim, None)?;
+                dc.FillRoundedRectangle(&card_rr, &scrim_b);
+                if let Some(border) = border_rgb
+                    && border_width_dips > 0.0
+                {
+                    let rim_col = color_rgba(border.0, border.1, border.2, 0.85);
+                    let rim_b = dc.CreateSolidColorBrush(&rim_col, None)?;
+                    dc.DrawRoundedRectangle(&card_rr, &rim_b, border_width_dips, None);
+                }
+                draw_chip_overlay(dc, card_width, height_dips, is_dark, interaction)
             };
             let draw_glyph = |glyph: &str, r: D2D_RECT_F, sz: f32, col: Rgb, a: f32| {
                 let (col, alpha) = system_colors.map_or((col, a), |(ink, _)| (ink, 1.0));
@@ -1795,6 +1920,7 @@ impl DcompEngine {
                         system_ink: system_colors.map(|(ink, _)| ink),
                         is_dark,
                         card: &card_bounds,
+                        media: media_hint.as_ref().map(|hint| (hint, tone)),
                     },
                     &|text, format, bounds, brush| draw_text(text, format, bounds, brush),
                 )
@@ -2695,30 +2821,50 @@ impl DcompEngine {
                     draw_card(border_rgb)?;
                     self.draw_productivity_chip(dc, chip, width_dips, height_dips, is_dark)?;
                 }
-                WidgetChipSpec::Styled { look, data, .. } => {
-                    draw_card(border_rgb)?;
-                    let layout = opentaskbar_ui::chip_look::layout(
-                        data,
-                        *look,
-                        Some((width_dips, height_dips)),
-                        &measure_mark_text,
-                    );
-                    if let Some((left, right)) = active_sub.and_then(|zone| {
-                        opentaskbar_ui::chip_look::control_bounds(data, *look, width_dips, zone)
-                    }) {
-                        let (ink, alpha) = match system_colors {
-                            Some((ink, _)) => (ink, 0.30),
-                            None => (pal.text_primary, 0.12),
-                        };
-                        let hover =
-                            dc.CreateSolidColorBrush(&color_rgba(ink.0, ink.1, ink.2, alpha), None)?;
-                        let half = ((height_dips - 8.0) * 0.5).clamp(8.0, 15.0);
-                        dc.FillRoundedRectangle(
-                            &rrect(left, cy - half, right, cy + half, 8.0),
-                            &hover,
-                        );
+                WidgetChipSpec::Styled {
+                    base,
+                    look,
+                    data: shown,
+                } => {
+                    match media_hint.as_ref() {
+                        Some(hint) if chrome != ChipChrome::Bare => draw_media_card(hint)?,
+                        _ => draw_card(border_rgb)?,
                     }
-                    draw_marks(&layout, None)?;
+                    if let Some(bounds) = active_sub.and_then(|zone| {
+                        opentaskbar_ui::chip_look::control_bounds(shown, *look, width_dips, zone)
+                    }) {
+                        let ink = system_colors.map(|(ink, _)| ink);
+                        super::chip_marks::paint_control_highlight(
+                            dc,
+                            bounds,
+                            height_dips,
+                            &pal,
+                            ink,
+                        )?;
+                    }
+                    let moving = match shown {
+                        opentaskbar_ui::chip_look::ChipLookData::Composed(chip) => {
+                            super::chip_marks::paint_composed_motion(
+                                dc,
+                                (base, chip),
+                                data,
+                                (width_dips, height_dips),
+                                (is_dark, forced_colors),
+                                &measure_mark_text,
+                                &|marks| draw_marks(marks, None),
+                            )?
+                        }
+                        _ => false,
+                    };
+                    if !moving {
+                        let layout = opentaskbar_ui::chip_look::layout(
+                            shown,
+                            *look,
+                            Some((width_dips, height_dips)),
+                            &measure_mark_text,
+                        );
+                        draw_marks(&layout, None)?;
+                    }
                 }
                 WidgetChipSpec::WorldClock {
                     city,
@@ -2927,18 +3073,24 @@ impl DcompEngine {
                     weekday,
                     hour,
                     minute,
+                    second,
                     day,
                     month_short,
                     weekday_full,
                     year,
                     tz_label,
                     numeric_date,
+                    font,
                     ..
                 } => {
                     use opentaskbar_core::settings::{ClockAppearance, ClockDateLayout};
                     if chrome != ChipChrome::Bare
                         && appearance.resolved() != ClockAppearance::Original
                     {
+                        let second_lag_degrees = match data {
+                            ChipPaintData::ClockHand { lag_degrees } => *lag_degrees,
+                            _ => 0.0,
+                        };
                         let style_args = super::clock_styles::ClockStylePaint {
                             appearance: *appearance,
                             time,
@@ -2946,12 +3098,15 @@ impl DcompEngine {
                             weekday,
                             hour: *hour,
                             minute: *minute,
+                            second: *second,
+                            second_lag_degrees,
                             day: *day,
                             month_short,
                             weekday_full,
                             year: *year,
                             tz_label,
                             numeric_date: *numeric_date,
+                            font: font.as_deref(),
                             width_dips,
                             height_dips,
                             is_dark,
@@ -2966,6 +3121,67 @@ impl DcompEngine {
                             &style_args,
                         )?;
                     } else {
+                    let clock_family = font.as_deref();
+                    let fmt_15_b_l = if clock_family.is_some() {
+                        self.cached_text_format_for_family(
+                            design::fonts::scaled_size(15.0),
+                            true,
+                            1,
+                            clock_family,
+                        )?
+                    } else {
+                        fmt_15_b_l.clone()
+                    };
+                    let fmt_14_b_c = if clock_family.is_some() {
+                        self.cached_text_format_for_family(
+                            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+                            true,
+                            0,
+                            clock_family,
+                        )?
+                    } else {
+                        fmt_14_b_c.clone()
+                    };
+                    let fmt_14_b_l = if clock_family.is_some() {
+                        self.cached_text_format_for_family(
+                            design::fonts::scaled_role_size(design::tokens::TypeRole::ChipNumeric),
+                            true,
+                            1,
+                            clock_family,
+                        )?
+                    } else {
+                        fmt_14_b_l.clone()
+                    };
+                    let fmt_12_b_l = if clock_family.is_some() {
+                        self.cached_text_format_for_family(
+                            design::fonts::scaled_size(12.0),
+                            true,
+                            1,
+                            clock_family,
+                        )?
+                    } else {
+                        fmt_12_b_l.clone()
+                    };
+                    let fmt_10_l = if clock_family.is_some() {
+                        self.cached_text_format_for_family(
+                            design::fonts::scaled_size(10.0),
+                            false,
+                            1,
+                            clock_family,
+                        )?
+                    } else {
+                        fmt_10_l.clone()
+                    };
+                    let fmt_10_c = if clock_family.is_some() {
+                        self.cached_text_format_for_family(
+                            design::fonts::scaled_size(10.0),
+                            false,
+                            0,
+                            clock_family,
+                        )?
+                    } else {
+                        fmt_10_c.clone()
+                    };
                     let date_first = *layout == ClockDateLayout::DateFirst;
                     let show_wd = !crate::widgets::clock_weekday_is_redundant(date, weekday);
                     // Layout is measured on the time with every digit as '0', so a
@@ -2993,8 +3209,11 @@ impl DcompEngine {
                         && (date.is_empty() || *layout != ClockDateLayout::Below)
                     {
                         let date_label = island_clock_date_label(date, weekday);
-                        let fmt_date = self.cached_text_format(
-                            design::fonts::scaled_size(12.0), false, 1,
+                        let fmt_date = self.cached_text_format_for_family(
+                            design::fonts::scaled_size(12.0),
+                            false,
+                            1,
+                            clock_family,
                         )?;
                         let time_fmt = if date.is_empty() { &fmt_15_b_l } else { &fmt_14_b_l };
                         let time_w = measure_text_w(&steady_time, time_fmt);
@@ -4285,37 +4504,7 @@ impl DcompEngine {
                         .unwrap_or_else(crate::widgets::chip_media_hint);
                     let is_bare = chrome == ChipChrome::Bare;
                     if !is_bare {
-                        if hint.adaptive_backdrop_active && hint.has_media && !forced_colors {
-                            // Adaptive ambient gradient sits in a dedicated DirectComposition visual
-                            // behind this foreground surface. Paint a translucent contrast scrim
-                            // clipped to the exact card radius so text/icons remain crisp at 100%
-                            // intensity without redrawing the backdrop on foreground updates.
-                            let r = card_style.radius(height_dips);
-                            let card_rr = rrect(0.5, 0.5, width_dips - 0.5, height_dips - 0.5, r);
-                            let (scrim_rgb, scrim_alpha) =
-                                crate::widgets::media_ambient::adaptive_scrim_for_foreground(
-                                    pal.text_primary,
-                                );
-                            let scrim =
-                                color_rgba(scrim_rgb.0, scrim_rgb.1, scrim_rgb.2, scrim_alpha);
-                            let scrim_b = dc.CreateSolidColorBrush(&scrim, None)?;
-                            dc.FillRoundedRectangle(&card_rr, &scrim_b);
-                            if let Some(border) = border_rgb
-                                && border_width_dips > 0.0
-                            {
-                                let rim_col = color_rgba(border.0, border.1, border.2, 0.85);
-                                let rim_b = dc.CreateSolidColorBrush(&rim_col, None)?;
-                                dc.DrawRoundedRectangle(
-                                    &card_rr,
-                                    &rim_b,
-                                    border_width_dips,
-                                    None,
-                                );
-                            }
-                            draw_chip_overlay(dc, width_dips, height_dips, is_dark, interaction)?;
-                        } else {
-                            draw_card(border_rgb)?;
-                        }
+                        draw_media_card(&hint)?;
                     }
                     if !is_bare
                         && hint.style != opentaskbar_core::settings::MediaChipStyle::Original
@@ -4583,7 +4772,7 @@ impl DcompEngine {
                                     *progress,
                                     1.5,
                                     &tr_brush,
-                                    accent_rgb,
+                                    hint.progress_accent.map_or(accent_rgb, |accent| tone.rgb(accent)),
                                     0.94,
                                 )?;
                             }
@@ -4937,11 +5126,11 @@ impl DcompEngine {
                         }
                     }
                 }
-                WidgetChipSpec::QuickSettings { pills } => {
+                WidgetChipSpec::QuickSettings { pills, order } => {
                     draw_card(border_rgb)?;
                     // One segmented surface groups both split radio controls with the
                     // Night light and flyout buttons, matching the Quick Toggles card.
-                    let layout = crate::dock::layout::quick_settings_layout(width_dips);
+                    let layout = crate::dock::layout::quick_settings_layout(width_dips, order);
                     let scale = layout.scale;
                     let zones = layout.zones;
                     // Ink of an active split control: the accent pushed towards white
@@ -6927,6 +7116,7 @@ fn power_mode_pill_renders_all_modes_and_themes_with_distinct_gauges() {
         to_label: "Performance".into(),
         needle_ratio: 0.72,
         progress: 0.72,
+        from_available: true,
         available: true,
     };
     let mid_img = render_pill(
@@ -7724,6 +7914,375 @@ fn high_contrast_power_mode_uses_only_the_system_pair() {
     }
 }
 
+/// Expanded details come after a chip with its own controls: the chip itself is painted
+/// exactly as before, so what is clicked stays where it is drawn.
+#[test]
+fn expanded_details_follow_an_unchanged_chip() {
+    use opentaskbar_core::settings::{ChipLook, PowerModeAppearance};
+    use opentaskbar_ui::chip_look::{ChipLookData, ChipTail};
+    use opentaskbar_ui::chip_spec::PowerModeChipLevel;
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let chip = WidgetChipSpec::PowerMode {
+        mode: PowerModeChipLevel::Balanced,
+        appearance: PowerModeAppearance::ALL[0],
+        color_emphasis: false,
+        label: "Balanced".into(),
+        source_label: "Plugged in".into(),
+        available: true,
+    };
+    let expanded = WidgetChipSpec::Styled {
+        base: Box::new(chip.clone()),
+        look: ChipLook::Original,
+        data: ChipLookData::Extended(ChipTail {
+            details: vec![("Status".into(), "Plugged in".into())],
+            actions: Vec::new(),
+        }),
+    };
+    let render = |spec: &WidgetChipSpec, width: f32| {
+        render_sized_with_system_colors(
+            &engine,
+            spec,
+            width,
+            &ChipPaintData::Live,
+            true,
+            TEST_CONTRAST_PAIR,
+        )
+    };
+
+    assert_eq!(engine.chip_extension_width(&chip), 0.0);
+    let tail = engine.chip_extension_width(&expanded);
+    assert!(tail > 20.0, "{tail}");
+    let width = 140.0;
+    let (plain, wide) = (render(&chip, width), render(&expanded, width + tail));
+    assert_eq!(plain.height(), wide.height());
+    assert!(wide.width() > plain.width());
+    // The rim and the rounded ends belong to the shared card.
+    let cap = plain.height() / 2;
+    for y in 8..plain.height() - 8 {
+        for x in cap..plain.width() - cap {
+            let (before, after) = (plain.get_pixel(x, y).0, wide.get_pixel(x, y).0);
+            assert!(
+                before.iter().zip(after).all(|(a, b)| a.abs_diff(b) <= 2),
+                "{before:?} became {after:?} at {x},{y}"
+            );
+        }
+    }
+    let details = (8..wide.height() - 8)
+        .flat_map(|y| (plain.width()..wide.width() - 8).map(move |x| (x, y)))
+        .filter(|&(x, y)| wide.get_pixel(x, y).0[2] > 200)
+        .count();
+    assert!(details > 40, "the details are not readable");
+    assert_image_only_system_pair(&wide, "expanded power mode");
+
+    // Without room for both, the chip keeps its whole surface.
+    let narrow = 60.0;
+    assert!(narrow - tail < 48.0);
+    assert_eq!(render(&chip, narrow), render(&expanded, narrow));
+}
+
+/// Pixels a chip changes when its interaction does, as the first and last column.
+#[cfg(test)]
+fn changed_columns(before: &image::RgbaImage, after: &image::RgbaImage) -> Option<(u32, u32)> {
+    let changed =
+        |x: &u32| (0..before.height()).any(|y| before.get_pixel(*x, y) != after.get_pixel(*x, y));
+    Some((
+        (0..before.width()).find(changed)?,
+        (0..before.width()).rev().find(changed)?,
+    ))
+}
+
+/// The button under the pointer or the keyboard focus is highlighted where it is drawn, in
+/// the user's order and behind the chip alike.
+#[test]
+fn reordered_and_tail_buttons_are_highlighted_in_place() {
+    use opentaskbar_core::settings::{ChipLook, QuickSettingsGroup};
+    use opentaskbar_ui::chip_look::{ChipLookData, ChipTail, TailAction};
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    // The whole chip answers the pointer, so the image at rest is hovered as well.
+    let render = |spec: &WidgetChipSpec, width: f32, sub: Option<u8>| {
+        engine
+            .paint_widget_chip_surface(
+                spec,
+                width,
+                40.0,
+                2.0,
+                true,
+                WidgetInteraction::Hovered(sub),
+                None,
+                1.0,
+                ChipChrome::FrostedPill,
+                &ChipPaintData::Live,
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
+            )
+            .expect("hovered chip")
+    };
+
+    let order = [
+        QuickSettingsGroup::Panel,
+        QuickSettingsGroup::NightLight,
+        QuickSettingsGroup::Bluetooth,
+        QuickSettingsGroup::WiFi,
+    ];
+    let controls = WidgetChipSpec::QuickSettings {
+        pills: [false; 3].map(|on| (String::new(), on)),
+        order,
+    };
+    let rest = render(&controls, 216.0, None);
+    let zones = crate::dock::layout::quick_settings_layout(216.0, &order).zones;
+    for (zone, (left, right)) in zones.into_iter().enumerate() {
+        let hovered = render(&controls, 216.0, Some(zone as u8));
+        let (first, last) = changed_columns(&rest, &hovered).expect("a highlight");
+        let scale = rest.width() as f32 / 216.0;
+        assert!(
+            first as f32 >= left * scale - 1.5 && last as f32 <= right * scale + 1.5,
+            "zone {zone}: {first}..{last}"
+        );
+    }
+
+    let actions = vec![TailAction::CopyScreenshot, TailAction::OpenScreenshotFolder];
+    let expanded = WidgetChipSpec::Styled {
+        base: Box::new(WidgetChipSpec::Screenshot {
+            region_label: "Region",
+            window_label: "Window",
+            fullscreen_label: "Full screen",
+        }),
+        look: ChipLook::Original,
+        data: ChipLookData::Extended(ChipTail {
+            details: vec![(String::new(), "Screenshot_1.png".into())],
+            actions: actions.clone(),
+        }),
+    };
+    let (body, tail) = (150.0, engine.chip_extension_width(&expanded));
+    let rest = render(&expanded, body + tail, None);
+    let scale = rest.width() as f32 / (body + tail);
+    for action in actions {
+        let hovered = render(&expanded, body + tail, Some(action.zone()));
+        let (first, last) = changed_columns(&rest, &hovered).expect("a highlight");
+        let (left, right) = expanded
+            .tail()
+            .and_then(|tail_data| tail_data.action_bounds(action, tail))
+            .expect("bounds");
+        assert!(
+            first as f32 >= (body + left) * scale - 1.5
+                && last as f32 <= (body + right) * scale + 1.5,
+            "{action:?}: {first}..{last}"
+        );
+    }
+}
+
+/// `spec` with its parts in the order the user gave them.
+#[cfg(test)]
+fn arranged(
+    id: &str,
+    spec: WidgetChipSpec,
+    parts: &[opentaskbar_core::settings::ChipPart],
+) -> WidgetChipSpec {
+    let mut settings = opentaskbar_core::settings::DockSettings::default();
+    let layout = opentaskbar_core::settings::ChipPartLayout::from_parts(parts, &[]);
+    settings.set_chip_part_layout(id, Some(layout.expect("visible parts")));
+    crate::widgets::personalize::personalize(id, spec, &settings, false)
+}
+
+/// An arranged chip keeps the transitions of the original one: they start and end with the
+/// chip at rest, and only what changes fades in between.
+#[test]
+fn arranged_chips_ease_between_their_resting_states() {
+    use crate::widgets::CaffeineMood;
+    use opentaskbar_core::settings::{ChipPart, PowerModeAppearance};
+    use opentaskbar_ui::chip_spec::{
+        AwakeChipCrossfade, AwakeVisualState, PowerModeChipLevel, PowerModeChipTransition,
+    };
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let parts = [
+        ChipPart::Graph,
+        ChipPart::Value,
+        ChipPart::Icon,
+        ChipPart::Text,
+    ];
+    let power = |mode, label: &str, available| {
+        let chip = WidgetChipSpec::PowerMode {
+            mode,
+            appearance: PowerModeAppearance::GaugeLabel,
+            color_emphasis: false,
+            label: label.into(),
+            source_label: "Plugged in".into(),
+            available,
+        };
+        arranged("powermode", chip, &parts)
+    };
+    let awake = |mood, remaining: Option<&str>| {
+        let chip = WidgetChipSpec::Awake {
+            mood,
+            label: "Awake",
+            remaining: remaining.map(str::to_owned),
+            keep_display: false,
+        };
+        arranged("awake", chip, &parts)
+    };
+    let (saver, best) = (
+        PowerModeChipLevel::Efficiency,
+        PowerModeChipLevel::Performance,
+    );
+    let changes = [
+        (
+            power(saver, "Saver", true),
+            power(best, "Performance", true),
+        ),
+        (power(saver, "—", false), power(best, "Performance", true)),
+        (
+            awake(CaffeineMood::Off, None),
+            awake(CaffeineMood::ActiveTimed, Some("2h")),
+        ),
+        (
+            awake(CaffeineMood::ActiveTimed, Some("2h")),
+            awake(CaffeineMood::Off, None),
+        ),
+    ];
+    let motion = |from: &WidgetChipSpec, to: &WidgetChipSpec, progress: f32| match (
+        from.unstyled(),
+        to.unstyled(),
+    ) {
+        (
+            WidgetChipSpec::PowerMode {
+                mode,
+                label,
+                available,
+                ..
+            },
+            WidgetChipSpec::PowerMode {
+                mode: to_mode,
+                label: to_label,
+                available: to_available,
+                ..
+            },
+        ) => {
+            let (start, end) = (mode.gauge_ratio(), to_mode.gauge_ratio());
+            ChipPaintData::PowerModeTransition(PowerModeChipTransition {
+                from_label: label.clone(),
+                to_label: to_label.clone(),
+                needle_ratio: start + (end - start) * progress,
+                progress,
+                from_available: *available,
+                available: *to_available,
+            })
+        }
+        _ => ChipPaintData::AwakeTransition(AwakeChipCrossfade {
+            from: AwakeVisualState::from_spec(from.unstyled()).expect("from state"),
+            to: AwakeVisualState::from_spec(to.unstyled()).expect("to state"),
+            progress,
+        }),
+    };
+    let render = |spec: &WidgetChipSpec, width: f32, data: &ChipPaintData| {
+        render_sized_with_system_colors(&engine, spec, width, data, true, TEST_CONTRAST_PAIR)
+    };
+    let close = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        a.dimensions() == b.dimensions()
+            && a.as_raw()
+                .iter()
+                .zip(b.as_raw())
+                .filter(|(a, b)| a.abs_diff(**b) > 24)
+                .count()
+                < 40
+    };
+    for (from, to) in &changes {
+        let width = |spec: &WidgetChipSpec| engine.dock_count_chip_width(spec).expect("width");
+        let (old, new) = (width(from), width(to));
+        // The painter is given the new chip and the way it came from.
+        let start = render(to, old, &motion(from, to, 0.0));
+        let half = render(to, (old + new) * 0.5, &motion(from, to, 0.5));
+        let end = render(to, new, &motion(from, to, 1.0));
+        let live = &ChipPaintData::Live;
+        assert!(close(&start, &render(from, old, live)), "{from:?}");
+        assert!(close(&end, &render(to, new, live)), "{to:?}");
+        let context = format!("{from:?} halfway");
+        assert_image_only_system_pair(&half, &context);
+        assert!(!close(&half, &render(to, (old + new) * 0.5, live)));
+    }
+}
+
+/// The bars of an arranged battery chip follow the springs, and only a charging device
+/// shows the sheen.
+#[test]
+fn arranged_battery_bars_move_and_show_the_charging_sheen() {
+    use opentaskbar_core::settings::{ChipPart, WirelessBatteryAppearance};
+    use opentaskbar_ui::chip_spec::{
+        BluetoothChipDevice, WirelessBatterySizeTier, WirelessChipMotionState, WirelessChipState,
+    };
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let chip = |state| {
+        let device = BluetoothChipDevice {
+            id: String::new(),
+            name: "Headset".into(),
+            kind: opentaskbar_widgets::telemetry::BluetoothDeviceKind::Headphones,
+            is_earbuds: false,
+            percent: 90,
+            state,
+            classic_low: false,
+            coarse: false,
+        };
+        let chip = WidgetChipSpec::Bluetooth {
+            appearance: WirelessBatteryAppearance::RingPercent,
+            tier: WirelessBatterySizeTier::Medium,
+            devices: vec![device],
+        };
+        arranged(
+            "bluetoothbattery",
+            chip,
+            &[ChipPart::Graph, ChipPart::Value],
+        )
+    };
+    let render = |spec: &WidgetChipSpec, level: f32, charge_sheen| {
+        let motion = WirelessChipMotionState {
+            ratios: [level, 0.0, 0.0, 0.0, 0.0, 0.0],
+            switch_alpha: 1.0,
+            charge_sheen,
+        };
+        let width = engine.dock_count_chip_width(spec).expect("width");
+        engine
+            .paint_widget_chip_surface(
+                spec,
+                width,
+                40.0,
+                2.0,
+                true,
+                WidgetInteraction::Idle,
+                None,
+                1.0,
+                ChipChrome::FrostedPill,
+                &ChipPaintData::WirelessMotion(motion),
+                |engine, width, height, paint| {
+                    engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                },
+            )
+            .expect("battery render")
+    };
+    let normal = chip(WirelessChipState::Normal);
+    let charging = chip(WirelessChipState::Charging);
+    assert_ne!(render(&normal, 0.2, None), render(&normal, 0.9, None));
+    assert_eq!(render(&normal, 0.9, Some(0.5)), render(&normal, 0.9, None));
+    let sheen = render(&charging, 0.9, Some(0.5));
+    let still = render(&charging, 0.9, None);
+    assert_ne!(sheen, still);
+    // The sheen stays on the filled bar, left of the reading.
+    let changed = sheen
+        .enumerate_pixels()
+        .filter(|(x, y, pixel)| *pixel != still.get_pixel(*x, *y))
+        .map(|(x, y, _)| (x, y))
+        .collect::<Vec<_>>();
+    let (bar_end, middle) = ((12.0 + 34.0) * 2.0, still.height() / 2);
+    assert!(
+        changed
+            .iter()
+            .all(|&(x, y)| (x as f32) <= bar_end && y.abs_diff(middle) <= 5)
+    );
+}
+
 #[test]
 fn high_contrast_resource_looks_use_only_the_system_pair() {
     use opentaskbar_core::settings::{
@@ -7938,6 +8497,91 @@ fn high_contrast_media_styles_use_only_the_system_pair() {
                 TEST_CONTRAST_PAIR,
             );
             assert_image_only_system_pair(&image, &format!("media {style:?} playing={playing}"));
+        }
+    }
+}
+
+/// The cover of an arranged chip follows the system pair like the original one, and it is
+/// painted in the zone that switches the session.
+#[test]
+fn high_contrast_arranged_media_uses_only_the_system_pair() {
+    use crate::widgets::MediaChipHint;
+    use opentaskbar_core::settings::{ChipLook, ChipPart};
+    use opentaskbar_ui::chip_look::{
+        ChipLookData, ComposedChip, ComposedControls, ComposedMetric, MediaContent,
+        composed_media_zones,
+    };
+
+    let engine = DcompEngine::for_previews().expect("headless preview");
+    let (width, height) = (300.0, 40.0);
+    let parts = [
+        ChipPart::Value,
+        ChipPart::Icon,
+        ChipPart::Graph,
+        ChipPart::Text,
+    ];
+    let content = MediaContent {
+        has_media: true,
+        has_artist: true,
+        has_timeline: true,
+    };
+    let zones = composed_media_zones(&parts, content, width, height);
+    for playing in [false, true] {
+        let hint = MediaChipHint {
+            playing,
+            progress: 0.3,
+            has_media: true,
+            adaptive_bg_enabled: true,
+            ambient_accent: Some((220, 60, 140)),
+            color_intensity: 80,
+            ..MediaChipHint::default()
+        };
+        let spec = WidgetChipSpec::Styled {
+            base: Box::new(WidgetChipSpec::Media {
+                title: "Midnight City".into(),
+                artist: "M83".into(),
+                position_text: "1:12".into(),
+                duration_text: "4:03".into(),
+                progress: 0.3,
+            }),
+            look: ChipLook::Original,
+            data: ChipLookData::Composed(ComposedChip {
+                parts: parts.to_vec(),
+                icon: None,
+                metrics: vec![ComposedMetric {
+                    text: "M83".into(),
+                    value: "Midnight City".into(),
+                    share: Some(300),
+                    trend: Vec::new(),
+                }],
+                details: Vec::new(),
+                controls: ComposedControls::Transport {
+                    has_media: true,
+                    playing,
+                },
+            }),
+        };
+        let image = render_sized_with_system_colors(
+            &engine,
+            &spec,
+            width,
+            &ChipPaintData::Media(hint),
+            true,
+            TEST_CONTRAST_PAIR,
+        );
+        assert_image_only_system_pair(&image, &format!("arranged media playing={playing}"));
+
+        let scale = image.width() as f32 / width;
+        let marked = |(left, right): (f32, f32)| {
+            let columns = (left * scale) as u32..(right * scale) as u32;
+            columns
+                .flat_map(|x| (8..image.height() - 8).map(move |y| (x, y)))
+                .filter(|&(x, y)| image.get_pixel(x, y).0[2] > 200)
+                .count()
+        };
+        for zone in [zones.cover, zones.title, zones.timeline, zones.artist] {
+            let zone = zone.expect("every part has room");
+            assert!(marked(zone) > 10, "nothing is painted in {zone:?}");
         }
     }
 }
@@ -8162,12 +8806,14 @@ fn island_clock_ignores_the_dock_appearance() {
             weekday: "Thu".into(),
             hour: 14,
             minute: 32,
+            second: None,
             day: 24,
             month_short: "Dec".into(),
             weekday_full: "Thursday".into(),
             year: 2026,
             tz_label: "UTC".into(),
             numeric_date: false,
+            font: None,
         };
         let page = |appearance| {
             let spec = spec(appearance);
@@ -8217,12 +8863,14 @@ fn high_contrast_calendar_leaf_keeps_its_month_readable() {
         weekday: "Thu".into(),
         hour: 14,
         minute: 32,
+        second: None,
         day: 24,
         month_short: month.into(),
         weekday_full: "Thursday".into(),
         year: 2026,
         tz_label: "UTC".into(),
         numeric_date: false,
+        font: None,
     };
     let (white, black) = ((255, 255, 255), (0, 0, 0));
     for (dark, pair) in [(true, (white, black)), (false, (black, white))] {
@@ -8661,6 +9309,7 @@ fn chip_looks_render_for_every_widget_in_both_themes_and_high_contrast() {
             Family::QuickSettings,
             control(WidgetChipSpec::QuickSettings {
                 pills: [true, false, true].map(|on| (String::new(), on)),
+                order: opentaskbar_core::settings::QuickSettingsGroup::ALL,
             }),
         ),
         (

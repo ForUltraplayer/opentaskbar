@@ -398,6 +398,7 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1213,6 +1214,7 @@ fn wm_close_path_restores_taskbar_and_quits() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1350,6 +1352,7 @@ fn dock_hotkey_starts_keyboard_navigation_not_focus_mode_toggle() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1475,6 +1478,7 @@ fn gesture_timers_and_input_guards_are_wired_to_their_policies() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1579,6 +1583,7 @@ fn secondary_docks_use_profile_shelf_and_fullscreen_guard() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1689,6 +1694,7 @@ fn mirror_dock_registers_and_releases_its_own_appbar() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1790,6 +1796,7 @@ fn multi_window_click_activates_windows_without_picker() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -1904,6 +1911,7 @@ fn session_unlock_releases_physical_modifiers() {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -2211,6 +2219,7 @@ fn profile_widget_ids_match_canonically() {
 /// must not truncate every file that follows it in the concatenation.
 fn dock_production_sources() -> String {
     [
+        include_str!("personalize.rs"),
         include_str!("widget_overflow.rs"),
         include_str!("alt_tab_3d/cache.rs"),
         include_str!("alt_tab_3d/accessible.rs"),
@@ -2237,6 +2246,7 @@ fn dock_production_sources() -> String {
         include_str!("sync/frame.rs"),
         include_str!("sync/geometry.rs"),
         include_str!("sync/helpers.rs"),
+        include_str!("sync/icon_styles.rs"),
         include_str!("sync/icons.rs"),
         include_str!("sync/settings.rs"),
         include_str!("sync/visuals.rs"),
@@ -4670,6 +4680,39 @@ fn hidden_hit_test_has_no_edge_band_fallback() {
 }
 
 #[test]
+fn a_resized_chip_hit_tests_the_resting_pointer_again() {
+    let src = include_str!("personalize.rs");
+    let start = src.find("fn tick_chip_expand").expect("expansion tick");
+    let end = src
+        .find("fn rehit_resting_pointer")
+        .expect("next function boundary");
+    let tick = &src[start..end];
+    let resized = tick
+        .find("self.refresh_widgets_interaction()")
+        .expect("the resize");
+    let rehit = tick
+        .find("self.rehit_resting_pointer()")
+        .expect("the hit test");
+    assert!(
+        resized < rehit,
+        "the pointer is only read against the dock that was laid out again"
+    );
+    let end = start
+        + src[start..]
+            .find("fn expansion_fits")
+            .expect("next function");
+    let body = &src[start..end];
+    for guard in [
+        "tracking_mouse",
+        "keyboard_focus.is_some()",
+        "interaction_locked()",
+        "is_cursor_covered_by_other_window()",
+    ] {
+        assert!(body.contains(guard), "a resize must respect {guard}");
+    }
+}
+
+#[test]
 fn edge_reveal_hook_is_installed_and_posts_the_private_message() {
     let src = include_str!("run.rs");
     assert!(
@@ -5608,12 +5651,14 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             weekday: String::new(),
             hour: 10,
             minute: 0,
+            second: None,
             day: 22,
             month_short: "Dec".to_owned(),
             weekday_full: "Tuesday".to_owned(),
             year: 2026,
             tz_label: "UTC+0".to_owned(),
             numeric_date: false,
+            font: None,
         };
         let mut key = String::new();
         spec.write_cache_key(&mut key);
@@ -5637,12 +5682,14 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             weekday: "Tue".to_owned(),
             hour: 23,
             minute: 59,
+            second: None,
             day: 22,
             month_short: "Dec".to_owned(),
             weekday_full: "Tuesday".to_owned(),
             year: 2026,
             tz_label: "UTC+3".to_owned(),
             numeric_date: false,
+            font: None,
         };
         let after = dcomp::WidgetChipSpec::Clock {
             layout: Beside,
@@ -5653,12 +5700,14 @@ fn dock_surface_key_tracks_quarter_hours_and_visible_clock_seconds_independently
             weekday: "Wed".to_owned(),
             hour: 0,
             minute: 0,
+            second: None,
             day: 23,
             month_short: "Dec".to_owned(),
             weekday_full: "Wednesday".to_owned(),
             year: 2026,
             tz_label: "UTC+3".to_owned(),
             numeric_date: false,
+            font: None,
         };
         let mut k_before = String::new();
         let mut k_after = String::new();
@@ -6795,4 +6844,81 @@ fn a_clear_dock_paints_no_body_on_any_path() {
             }
         }
     }
+}
+
+#[test]
+fn clock_hand_motion_glides_consecutively_and_settles_within_step_budget() {
+    let mut motion = ClockHandMotion::default();
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+
+    // First paint snaps without animating.
+    assert!(!motion.observe(Some(10), true));
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+
+    // Consecutive second starts at step 1 with lag strictly below 6 degrees.
+    assert!(motion.observe(Some(11), true));
+    assert!(motion.active());
+    assert_eq!(motion.step(), 1);
+    let mut prev_lag = motion.lag_degrees();
+    assert!(prev_lag > 0.0 && prev_lag < 6.0);
+
+    // Repeated observe with the same second does not restart or alter the step.
+    assert!(!motion.observe(Some(11), true));
+    assert_eq!(motion.step(), 1);
+
+    // Strictly decreasing lag down to exact 0.0 in bounded steps.
+    let mut advances = 0u8;
+    while motion.advance() {
+        advances += 1;
+        let lag = motion.lag_degrees();
+        assert!(lag > 0.0 && lag < prev_lag);
+        prev_lag = lag;
+        assert!(advances < ClockHandMotion::STEPS);
+    }
+    // The final advance settled the motion.
+    assert_eq!(advances + 1, ClockHandMotion::STEPS - 1);
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+    // Advancing while finished is a no-op.
+    assert!(!motion.advance());
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+}
+
+#[test]
+fn clock_hand_motion_handles_wraparound_jumps_motion_off_and_reset() {
+    let mut motion = ClockHandMotion::default();
+
+    // 59 -> 0 animates forward.
+    assert!(!motion.observe(Some(59), true));
+    assert!(motion.observe(Some(0), true));
+    assert!(motion.active());
+    assert!(motion.lag_degrees() > 0.0 && motion.lag_degrees() < 6.0);
+
+    // Motion turned off while running finishes immediately on the same second.
+    assert!(!motion.observe(Some(0), false));
+    assert!(!motion.active());
+    assert_eq!(motion.lag_degrees(), 0.0);
+
+    // Consecutive second with animate == false snaps.
+    assert!(!motion.observe(Some(1), false));
+    assert!(!motion.active());
+
+    // Skipped second snaps.
+    assert!(!motion.observe(Some(3), true));
+    assert!(!motion.active());
+
+    // Backwards clock snaps.
+    assert!(!motion.observe(Some(2), true));
+    assert!(!motion.active());
+
+    // None resets everything so the next observation is treated as a first paint.
+    assert!(motion.observe(Some(3), true));
+    assert!(motion.active());
+    assert!(!motion.observe(None, true));
+    assert_eq!(motion, ClockHandMotion::default());
+    assert!(!motion.observe(Some(4), true));
+    assert!(!motion.active());
 }

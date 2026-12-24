@@ -56,6 +56,10 @@ impl DcompEngine {
         } else {
             p.pal.widget_accent
         });
+        let progress_rgb = p
+            .hint
+            .progress_accent
+            .map_or(accent_rgb, |accent| p.tone.rgb(accent));
 
         // Clipped surface washes / progress fills (static, zero animation).
         if has_media {
@@ -64,6 +68,7 @@ impl DcompEngine {
                     dc,
                     p,
                     accent_rgb,
+                    progress_rgb,
                     progress,
                     layout.bottom_strip_top,
                 )?;
@@ -73,11 +78,17 @@ impl DcompEngine {
         // Album cover (rounded square, circular ring, or idle music note).
         if has_media && style == MediaChipStyle::CoverRing {
             unsafe {
-                self.paint_cover_ring(dc, p, &layout, accent_rgb, progress)?;
+                self.paint_cover_ring(dc, p, &layout, progress_rgb, progress)?;
             }
         } else {
             unsafe {
-                self.paint_cover_box(dc, p, &layout)?;
+                let art = rect(
+                    layout.art_left,
+                    layout.art_top,
+                    layout.art_left + layout.art_size,
+                    layout.art_top + layout.art_size,
+                );
+                self.paint_cover_box(dc, p.hint, art, p.pal, p.tone, p.is_dark)?;
             }
         }
 
@@ -135,6 +146,7 @@ impl DcompEngine {
         dc: &ID2D1RenderTarget,
         p: &MediaStylePaintParams<'_>,
         accent_rgb: Rgb,
+        progress_rgb: Rgb,
         progress: f32,
         bottom_strip_top: Option<f32>,
     ) -> Result<()> {
@@ -207,7 +219,7 @@ impl DcompEngine {
                     };
                     let fill_b = dc.CreateSolidColorBrush(
                         &p.tone
-                            .rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, fill_alpha),
+                            .rgba(progress_rgb.0, progress_rgb.1, progress_rgb.2, fill_alpha),
                         None,
                     )?;
                     dc.FillRectangle(&rect(0.0, 0.0, fill_w, p.height_dips), &fill_b);
@@ -225,7 +237,8 @@ impl DcompEngine {
                 let fill_w = (p.width_dips * progress).clamp(0.0, p.width_dips);
                 if fill_w > 0.5 {
                     let fill_b = dc.CreateSolidColorBrush(
-                        &p.tone.rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.96),
+                        &p.tone
+                            .rgba(progress_rgb.0, progress_rgb.1, progress_rgb.2, 0.96),
                         None,
                     )?;
                     dc.FillRectangle(&rect(0.0, strip_top, fill_w, p.height_dips), &fill_b);
@@ -270,26 +283,27 @@ impl DcompEngine {
         }
     }
 
-    unsafe fn paint_cover_box(
+    /// Paints the album cover in `art_rect`, or a note while the item has none.
+    ///
+    /// # Safety
+    /// `dc` must be a live render target inside an active draw session.
+    pub(super) unsafe fn paint_cover_box(
         &self,
         dc: &ID2D1RenderTarget,
-        p: &MediaStylePaintParams<'_>,
-        layout: &MediaStyleLayout,
+        hint: &crate::widgets::MediaChipHint,
+        art_rect: D2D_RECT_F,
+        pal: &design::Palette,
+        tone: super::ChipTone,
+        is_dark: bool,
     ) -> Result<()> {
-        let art_rect = rect(
-            layout.art_left,
-            layout.art_top,
-            layout.art_left + layout.art_size,
-            layout.art_top + layout.art_size,
-        );
         let art_rr = D2D1_ROUNDED_RECT {
             rect: art_rect,
             radiusX: 6.0,
             radiusY: 6.0,
         };
         unsafe {
-            if p.hint.has_media
-                && let Some(bitmap) = self.decode_cover_bitmap(dc, p.hint)
+            if hint.has_media
+                && let Some(bitmap) = self.decode_cover_bitmap(dc, hint)
             {
                 let mask: windows::Win32::Graphics::Direct2D::ID2D1Geometry = self
                     .d2d_factory
@@ -315,10 +329,10 @@ impl DcompEngine {
                 );
                 drop(_layer);
                 let border_b = dc.CreateSolidColorBrush(
-                    &if p.is_dark {
-                        p.tone.rim(0xff, 0xff, 0xff, 0.14)
+                    &if is_dark {
+                        tone.rim(0xff, 0xff, 0xff, 0.14)
                     } else {
-                        p.tone.rim(0x00, 0x00, 0x00, 0.12)
+                        tone.rim(0x00, 0x00, 0x00, 0.12)
                     },
                     None,
                 )?;
@@ -326,26 +340,25 @@ impl DcompEngine {
                 return Ok(());
             }
 
-            let (g0, g1) = if p.hint.has_media && p.hint.playing {
+            let (g0, g1) = if hint.has_media && hint.playing {
                 (
-                    p.tone
-                        .rgba(p.pal.accent.0, p.pal.accent.1, p.pal.accent.2, 0.85),
-                    p.tone.rgba(
-                        p.pal.widget_blue.0,
-                        p.pal.widget_blue.1,
-                        p.pal.widget_blue.2,
+                    tone.rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.85),
+                    tone.rgba(
+                        pal.widget_blue.0,
+                        pal.widget_blue.1,
+                        pal.widget_blue.2,
                         0.90,
                     ),
                 )
-            } else if p.is_dark {
+            } else if is_dark {
                 (
-                    p.tone.rgba(0x47, 0x55, 0x69, 0.72),
-                    p.tone.rgba(0x33, 0x41, 0x55, 0.85),
+                    tone.rgba(0x47, 0x55, 0x69, 0.72),
+                    tone.rgba(0x33, 0x41, 0x55, 0.85),
                 )
             } else {
                 (
-                    p.tone.rgba(0x94, 0xa3, 0xb8, 0.55),
-                    p.tone.rgba(0x64, 0x74, 0x8b, 0.70),
+                    tone.rgba(0x94, 0xa3, 0xb8, 0.55),
+                    tone.rgba(0x64, 0x74, 0x8b, 0.70),
                 )
             };
             let grad = linear_grad_brush(
@@ -355,14 +368,14 @@ impl DcompEngine {
                 &[(0.0, g0), (1.0, g1)],
             )?;
             dc.FillRoundedRectangle(&art_rr, &grad);
-            let glyph_sz = (layout.art_size * 0.52).clamp(10.0, 14.0);
+            let glyph_sz = ((art_rect.right - art_rect.left) * 0.52).clamp(10.0, 14.0);
             draw_fluent_str_d2d(
                 self,
                 dc,
                 "\u{E8D6}",
                 art_rect,
                 glyph_sz,
-                p.tone.on_ink(if p.is_dark {
+                tone.on_ink(if is_dark {
                     (0xf8, 0xfa, 0xfc)
                 } else {
                     (0xff, 0xff, 0xff)

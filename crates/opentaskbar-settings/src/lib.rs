@@ -231,6 +231,7 @@ mod a11y;
 mod backup;
 pub mod components;
 pub(crate) mod group_editor;
+mod icon_previews;
 mod model;
 mod pages;
 mod plainui_theme;

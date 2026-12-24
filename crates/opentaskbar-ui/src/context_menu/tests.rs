@@ -279,6 +279,7 @@ fn existing_groups_are_listed_for_management_and_app_assignment() {
         false,
         false,
         std::slice::from_ref(&group),
+        None,
     );
     assert!(app_actions.iter().any(|entry| matches!(
         entry,
@@ -578,9 +579,17 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     };
     use std::collections::HashMap;
 
-    // Running & visible & unpinned with no app-specific items: group actions are nested.
-    let (top_empty, bottom_running) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, false, false, &[]);
+    // Running & visible & unpinned with no app-specific items: group and icon look actions are nested.
+    let (top_empty, bottom_running) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        false,
+        true,
+        false,
+        false,
+        &[],
+        None,
+    );
     assert!(top_empty.is_empty());
     let bottom_ids: Vec<u32> = bottom_running
         .iter()
@@ -615,6 +624,10 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     ));
     assert!(matches!(
         bottom_running.get(1),
+        Some(MenuEntry::Submenu { label, .. }) if *label == loc::t("IconStyleMenu")
+    ));
+    assert!(matches!(
+        bottom_running.get(2),
         Some(MenuEntry::Item { id, .. }) if *id == APP_MENU_NEW_WINDOW
     ));
     assert!(
@@ -623,8 +636,16 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
         )
     );
     // Minimized running app offers Restore instead of Minimize.
-    let (_, bottom_minimized) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), false, true, true, false, &[]);
+    let (_, bottom_minimized) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        false,
+        true,
+        true,
+        false,
+        &[],
+        None,
+    );
     assert!(
         bottom_minimized
             .iter()
@@ -635,9 +656,9 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             .iter()
             .any(|entry| matches!(entry, MenuEntry::Item { id, .. } if *id == APP_MENU_MINIMIZE))
     );
-    // A group slot offers edit, rename and ungroup instead of Create group.
+    // A group slot offers edit, rename and ungroup instead of Create group, and omits Icon look.
     let (_, bottom_group) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true, &[]);
+        build_app_context_menu_sections(Vec::new(), Vec::new(), true, true, false, true, &[], None);
     let groups = bottom_group
         .iter()
         .find_map(|entry| match entry {
@@ -703,20 +724,28 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
     ));
     // Pin label dynamically reflects pinned state, and Terminate stays destructive.
     assert!(matches!(
-        &bottom_running[3],
+        &bottom_running[4],
         MenuEntry::Item { label, .. } if *label == loc::t(loc::Key::PinApplication)
     ));
     assert!(matches!(
-        &bottom_running[6],
+        &bottom_running[7],
         MenuEntry::Item {
             destructive: true,
             ..
         }
     ));
 
-    // Not running & pinned: bottom has exact 4 items (no Minimize / Close / Terminate) and shows Unpin.
-    let (_, bottom_stopped) =
-        build_app_context_menu_sections(Vec::new(), Vec::new(), true, false, false, false, &[]);
+    // Not running & pinned: bottom has AppGroups, IconStyleMenu, and 3 items (no Minimize / Close / Terminate) and shows Unpin.
+    let (_, bottom_stopped) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        true,
+        false,
+        false,
+        false,
+        &[],
+        None,
+    );
     let stopped_ids: Vec<u32> = bottom_stopped
         .iter()
         .filter_map(|entry| match entry {
@@ -736,7 +765,7 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             )
     )));
     assert!(matches!(
-        &bottom_stopped[3],
+        &bottom_stopped[4],
         MenuEntry::Item { label, .. } if *label == loc::t(loc::Key::Unpin)
     ));
 
@@ -765,7 +794,8 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
             )],
         ),
     ];
-    let (top, _) = build_app_context_menu_sections(jump, native, true, true, false, false, &[]);
+    let (top, _) =
+        build_app_context_menu_sections(jump, native, true, true, false, false, &[], None);
     assert_eq!(top.len(), 4);
     assert!(matches!(&top[0], MenuEntry::Item { label, .. } if label == "Store"));
     assert!(matches!(&top[1], MenuEntry::Submenu { label, .. } if label == "Recently Played"));
@@ -774,4 +804,111 @@ fn app_context_menu_sections_keep_fixed_bottom_order_and_omit_empty_top() {
         matches!(&top[3], MenuEntry::Submenu { label, items, .. } if label == "Tools" && items.len() == 1)
     );
     assert_eq!(commands.get(&APP_NATIVE_MENU_ID_BASE), Some(&42));
+}
+
+#[test]
+fn app_icon_style_submenu_maps_ids_marks_active_and_omits_groups() {
+    use super::{
+        APP_MENU_ICON_STYLE_BASE, APP_MENU_ICON_STYLE_GLOBAL, AppContextAction,
+        build_app_context_menu_sections, map_icon_style_action,
+    };
+    use opentaskbar_core::settings::IconStyle;
+
+    assert_eq!(
+        map_icon_style_action(APP_MENU_ICON_STYLE_GLOBAL),
+        Some(AppContextAction::SetIconStyle(None))
+    );
+    for (idx, style) in IconStyle::ALL.iter().copied().enumerate() {
+        assert_eq!(
+            map_icon_style_action(APP_MENU_ICON_STYLE_BASE + idx as u32),
+            Some(AppContextAction::SetIconStyle(Some(style)))
+        );
+    }
+    assert_eq!(map_icon_style_action(APP_MENU_ICON_STYLE_GLOBAL - 1), None);
+    assert_eq!(
+        map_icon_style_action(APP_MENU_ICON_STYLE_BASE + IconStyle::ALL.len() as u32),
+        None
+    );
+
+    // None marks the global entry with "✓ " and leaves every style unchecked.
+    let (_, bottom_global) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        true,
+        false,
+        false,
+        false,
+        &[],
+        None,
+    );
+    let style_items = match &bottom_global[1] {
+        MenuEntry::Submenu { label, items, .. } if *label == loc::t("IconStyleMenu") => items,
+        other => panic!("expected IconStyleMenu submenu at index 1, got {other:?}"),
+    };
+    assert_eq!(style_items.len(), IconStyle::ALL.len() + 2);
+    assert!(matches!(
+        &style_items[0],
+        MenuEntry::Item { id, label, .. }
+            if *id == APP_MENU_ICON_STYLE_GLOBAL
+                && *label == format!("✓ {}", loc::t("AppIconStyleUseGlobal"))
+    ));
+    assert!(matches!(&style_items[1], MenuEntry::Separator));
+    for (idx, style) in IconStyle::ALL.iter().copied().enumerate() {
+        assert!(matches!(
+            &style_items[2 + idx],
+            MenuEntry::Item { id, label, .. }
+                if *id == APP_MENU_ICON_STYLE_BASE + idx as u32
+                    && *label == loc::t(style.label_key())
+        ));
+    }
+
+    // Some(Neon) marks only Neon and leaves global unchecked.
+    let (_, bottom_neon) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        true,
+        false,
+        false,
+        false,
+        &[],
+        Some(IconStyle::Neon),
+    );
+    let neon_items = match &bottom_neon[1] {
+        MenuEntry::Submenu { items, .. } => items,
+        other => panic!("expected IconStyleMenu submenu, got {other:?}"),
+    };
+    assert!(matches!(
+        &neon_items[0],
+        MenuEntry::Item { label, .. } if *label == loc::t("AppIconStyleUseGlobal")
+    ));
+    let checked_count = neon_items
+        .iter()
+        .filter(|entry| matches!(entry, MenuEntry::Item { label, .. } if label.starts_with("✓ ")))
+        .count();
+    assert_eq!(checked_count, 1);
+    let neon_pos = IconStyle::ALL
+        .iter()
+        .position(|s| *s == IconStyle::Neon)
+        .expect("Neon in IconStyle::ALL");
+    assert!(matches!(
+        &neon_items[2 + neon_pos],
+        MenuEntry::Item { label, .. }
+            if *label == format!("✓ {}", loc::t(IconStyle::Neon.label_key()))
+    ));
+
+    // Group tiles never get the IconStyleMenu submenu.
+    let (_, bottom_group) = build_app_context_menu_sections(
+        Vec::new(),
+        Vec::new(),
+        true,
+        false,
+        false,
+        true,
+        &[],
+        Some(IconStyle::Neon),
+    );
+    assert!(!bottom_group.iter().any(|entry| matches!(
+        entry,
+        MenuEntry::Submenu { label, .. } if *label == loc::t("IconStyleMenu")
+    )));
 }

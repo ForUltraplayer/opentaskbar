@@ -909,8 +909,19 @@ impl SettingsView {
         self.open_brush_picker(BrushPickerTarget::ThemeToken, cx);
     }
 
+    /// Returns the widget id currently open in the widget editor modal, if any.
+    pub(crate) fn glass_editor_widget(&self) -> Option<&str> {
+        match self.widget_panel.as_ref().map(|panel| &panel.editor) {
+            Some(WidgetEditor::Widget(id)) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
     /// Opens the shared Figma-style Color & Gradient Brush Picker modal.
     pub(crate) fn open_brush_picker(&mut self, target: BrushPickerTarget, cx: &mut Context<Self>) {
+        if target == BrushPickerTarget::WidgetGlass && self.glass_editor_widget().is_none() {
+            return;
+        }
         self.open_dropdown = None;
         self.brush_picker_target = target;
         match target {
@@ -952,6 +963,29 @@ impl SettingsView {
                     .unwrap_or_else(|| {
                         let rgb = opentaskbar_design::active_palette(self.is_dark()).dock_pill;
                         opentaskbar_design::tokens::Rgba::from_rgb(rgb.0, rgb.1, rgb.2)
+                    });
+                self.load_brush_token(Some(&opentaskbar_design::tokens::TokenValue::Solid(parsed)));
+            }
+            BrushPickerTarget::WidgetGlass => {
+                let Some(widget_id) = self.glass_editor_widget() else {
+                    return;
+                };
+                let parsed = self
+                    .settings
+                    .widget_personal(widget_id)
+                    .and_then(|personal| personal.glass.as_ref())
+                    .and_then(|glass| {
+                        let (r, g, b) = glass.rgb()?;
+                        let alpha =
+                            crate::widget_cards::personalize::glass_opacity_to_alpha(glass.opacity);
+                        Some(opentaskbar_design::tokens::Rgba::new(r, g, b, alpha))
+                    })
+                    .unwrap_or_else(|| {
+                        let accent = opentaskbar_design::active_palette(self.is_dark()).accent;
+                        let alpha = crate::widget_cards::personalize::glass_opacity_to_alpha(
+                            opentaskbar_core::settings::DEFAULT_GLASS_OPACITY,
+                        );
+                        opentaskbar_design::tokens::Rgba::new(accent.0, accent.1, accent.2, alpha)
                     });
                 self.load_brush_token(Some(&opentaskbar_design::tokens::TokenValue::Solid(parsed)));
             }
@@ -1014,6 +1048,19 @@ impl SettingsView {
                 self.close_brush_picker(window, cx);
                 self.apply_theme_change(Some(window), cx);
             }
+            BrushPickerTarget::WidgetGlass => {
+                let color = self.brush_active_color();
+                let hex = format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b);
+                let opacity = crate::widget_cards::personalize::glass_alpha_to_opacity(color.a);
+                let widget_id = self.glass_editor_widget().map(str::to_owned);
+                self.close_brush_picker(window, cx);
+                if let Some(widget_id) = widget_id
+                    && let Some(glass) = opentaskbar_core::settings::WidgetGlass::new(&hex, opacity)
+                {
+                    self.settings.set_widget_glass(&widget_id, Some(glass));
+                    self.auto_save(cx);
+                }
+            }
             BrushPickerTarget::ThemeToken => {
                 let name = self.token_name.trim().to_owned();
                 if !name.is_empty() {
@@ -1048,6 +1095,16 @@ impl SettingsView {
         *shell_color_slot(&mut self.settings, kind) = None;
         self.close_brush_picker(window, cx);
         self.auto_save(cx);
+    }
+
+    /// Removes the per-widget glass override for the widget currently open in the editor.
+    pub(crate) fn reset_widget_glass_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let widget_id = self.glass_editor_widget().map(str::to_owned);
+        self.close_brush_picker(window, cx);
+        if let Some(widget_id) = widget_id {
+            self.settings.set_widget_glass(&widget_id, None);
+            self.auto_save(cx);
+        }
     }
 
     pub(crate) fn reset_border_picker_color(

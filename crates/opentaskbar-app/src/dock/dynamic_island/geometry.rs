@@ -2866,7 +2866,11 @@ pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Op
                 Some(2)
             }
         }
-        "quicksettings" => Some(crate::dock::layout::quick_settings_zone(rel_x, width)),
+        "quicksettings" => Some(crate::dock::layout::quick_settings_zone(
+            rel_x,
+            width,
+            &opentaskbar_core::settings::QuickSettingsGroup::ALL,
+        )),
         "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
             rel_x, width,
         )),
@@ -2879,7 +2883,7 @@ pub fn chip_sub_zone(widget_id: &str, rel_x: f32, width: f32, chip_h: f32) -> Op
 pub fn chip_is_time_sensitive(spec: &WidgetChipSpec, settings: &DockSettings) -> bool {
     match spec {
         WidgetChipSpec::Timed { running, .. } => *running,
-        WidgetChipSpec::Clock { .. } => settings.clock_show_seconds,
+        WidgetChipSpec::Clock { second, .. } => settings.clock_show_seconds || second.is_some(),
         WidgetChipSpec::IslandProductivity(ProductivityChip::Awake { mood, countdown }) => {
             mood.is_active() && countdown.contains(':')
         }

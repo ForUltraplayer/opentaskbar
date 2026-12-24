@@ -9,6 +9,7 @@ use crate::dock::drag_input;
 use crate::dock::widget_transfer::{self, WidgetTransferSource, WidgetTransferSurface};
 use crate::dock::*;
 use crate::touch::{FLICK_MIN_VELOCITY, TouchEvent, TouchGesture};
+use opentaskbar_ui::chip_look::TailAction;
 use windows_sys::Win32::Foundation::POINT;
 
 const DOCK_SCROLL_WIDGET_WHEEL_GUARD: Duration = Duration::from_millis(450);
@@ -523,32 +524,33 @@ impl DockState {
                     self.hovered_widget.as_deref() == Some(widget.id.as_str())
                 })
             });
-        let fit = self.widget_fit_scale();
         let over_widget_sub = (!layout::is_vertical(effective_edge(&self.settings)))
             .then_some(over_widget_hit)
             .flatten()
             .and_then(|(index, rc)| {
                 let id = self.widget_visuals.get(index)?.id.as_str();
-                let rel_x = (mx - rc.0) / fit;
-                let w = ((rc.2 - rc.0) / fit).max(1.0);
+                let ((rel_x, _), (width, h)) = self.chip_point(rc, mx, my);
+                let width = width.max(1.0);
+                let Some(w) = self.chip_body_at(index, width, rel_x) else {
+                    return self
+                        .tail_action_at(index, width, rel_x)
+                        .map(TailAction::zone);
+                };
                 match id {
                     "media" => {
-                        let h = ((rc.3 - rc.1) / fit).max(1.0);
                         let has_media = !self.widget_runtime.media_snapshot().title.is_empty();
-                        opentaskbar_ui::media_style::media_hit_button(
-                            self.settings.media_chip_style(),
-                            w,
-                            h,
-                            has_media,
-                            rel_x,
-                        )
-                        .map(|(sub, _)| sub)
+                        widgets::media_button_at(&self.settings, w, h.max(1.0), has_media, rel_x)
+                            .map(|(sub, _)| sub)
                     }
                     // Wi-Fi and Bluetooth (each with a picker chevron), Night light and the
                     // Control Center chevron (`5`).
-                    "quicksettings" => Some(layout::quick_settings_zone(rel_x, w)),
+                    "quicksettings" => Some(layout::quick_settings_zone(
+                        rel_x,
+                        w,
+                        &self.settings.quick_settings_order(),
+                    )),
                     "screenshot" => Some(opentaskbar_ui::chip_look::capture_zone(
-                        self.settings.chip_look(id),
+                        widgets::capture_look(&self.settings),
                         rel_x,
                         w,
                     )),
@@ -559,6 +561,11 @@ impl DockState {
                     _ => None,
                 }
             });
+        let over_control = over_widget_hit.is_some_and(|(index, rc)| {
+            let (point, size) = self.chip_point(rc, mx, my);
+            self.on_chip_control(index, point, size)
+        });
+        let control_crossed = self.personal.set_over_control(over_control);
         if over_tray != self.hovered_tray
             || over_tray_pin != self.hovered_tray_pin
             || over_bin != self.hovered_bin
@@ -589,6 +596,9 @@ impl DockState {
             }
             self.ensure_animation();
             self.update_visuals();
+        }
+        if control_crossed {
+            self.sync_chip_expand();
         }
         self.sync_widget_hover(mx, my);
         if over_tray || over_tray_pin.is_some() || over_bin || over_widget_index.is_some() {
@@ -962,9 +972,7 @@ impl DockState {
                 return;
             };
             let (main_start, main_end) = axis.main_span(rc);
-            if wid == "media"
-                && self.begin_media_scrub(axis.phys_rect(self.live_pill_main_span(), rc), mx, my)
-            {
+            if wid == "media" && self.begin_media_scrub(widget_index, rc, mx, my) {
                 return;
             }
             self.pressed_widget = Some(wid.clone());
@@ -1454,25 +1462,26 @@ impl DockState {
                 }
                 return;
             }
-            if let Some((_, rc)) = wrects.iter().find(|(index, rc)| {
+            if let Some((index, rc)) = wrects.iter().find(|(index, rc)| {
                 self.widget_visuals
                     .get(*index)
                     .is_some_and(|widget| widget.id == wid.as_str())
                     && self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my)
             }) {
-                let fit = self.widget_fit_scale();
-                let rel_x = (mx - rc.0) / fit;
-                let width = ((rc.2 - rc.0) / fit).max(1.0);
-                let height = ((rc.3 - rc.1) / fit).max(1.0);
+                let ((rel_x, rel_y), (full_width, height)) = self.chip_point(*rc, mx, my);
+                let (full_width, height) = (full_width.max(1.0), height.max(1.0));
+                let width = self.chip_body_dips(*index, full_width);
+                let on_details = self.chip_body_at(*index, full_width, rel_x).is_none();
                 let vertical = layout::is_vertical(effective_edge(&self.settings));
                 // N6: the Media chip's album art cycles between SMTC sessions.
                 if wid == "media"
                     && !vertical
-                    && opentaskbar_ui::media_style::media_art_hit(
-                        self.settings.media_chip_style(),
+                    && !on_details
+                    && widgets::media_art_at(
+                        &self.settings,
+                        &self.widget_runtime.media_snapshot(),
                         width,
                         height,
-                        !self.widget_runtime.media_snapshot().title.is_empty(),
                         rel_x,
                     )
                 {
@@ -1489,13 +1498,19 @@ impl DockState {
                     self.hide_tooltip_for_flyout();
                     self.flyout_focus_return = 0;
                 }
-                let outcome = if wid == "awake" {
+                let tail_action = self.tail_action_at(*index, full_width, rel_x);
+                let outcome = if let Some(action) = tail_action {
+                    self.press_tail_action(&wid, action)
+                } else if wid == "screenshot" && on_details {
+                    // The name of the last capture is not a button.
+                    widgets::DirectClickOutcome::Handled
+                } else if wid == "awake" {
                     if vertical {
                         widgets::DirectClickOutcome::OpenFlyout
                     } else {
                         self.widget_runtime.handle_awake_click(
                             rel_x,
-                            (my - rc.1) / fit,
+                            rel_y,
                             width,
                             height,
                             &self.settings,
@@ -1505,13 +1520,24 @@ impl DockState {
                     if vertical {
                         self.widget_runtime
                             .handle_vertical_media_click(rel_x, width)
+                    } else if on_details {
+                        // Like the title: no button, no flyout.
+                        widgets::DirectClickOutcome::Handled
                     } else {
                         self.widget_runtime
                             .handle_media_click(rel_x, width, height, &self.settings)
                     }
                 } else {
                     let rel_x = if wid == "screenshot" && !vertical {
-                        layout::screenshot_click_x(self.settings.chip_look(&wid), rel_x, width)
+                        layout::screenshot_click_x(
+                            widgets::capture_look(&self.settings),
+                            rel_x,
+                            width,
+                        )
+                    } else if wid == "quicksettings" && !vertical {
+                        let order = self.settings.quick_settings_order();
+                        let zone = layout::quick_settings_zone(rel_x, width, &order);
+                        layout::quick_settings_click_x(zone, width)
                     } else {
                         layout::widget_direct_click_x(wid.as_str(), rel_x, vertical)
                     };
@@ -1865,41 +1891,39 @@ impl DockState {
             .and_then(|(index, _)| self.widget_visuals.get(index).map(|wv| wv.id.clone()))
     }
 
-    /// Starts a seek drag when a press lands on the Media chip's timeline row of a seekable item.
-    fn begin_media_scrub(&mut self, rc: (f32, f32, f32, f32), mx: f32, my: f32) -> bool {
-        if !opentaskbar_ui::media_style::media_supports_timeline_scrub(
-            self.settings.media_chip_style(),
-        ) {
+    /// Pointer position on the chip in logical `rect` and the chip's size, in chip DIPs.
+    fn chip_point(&self, rect: DipRect, mx: f32, my: f32) -> ((f32, f32), (f32, f32)) {
+        layout::chip_point_for(
+            layout::axis_for_edge(effective_edge(&self.settings)),
+            opentaskbar_ui::direction::direction(),
+            self.live_pill_main_span(),
+            rect,
+            self.widget_fit_scale(),
+            (mx, my),
+        )
+    }
+
+    /// Starts a seek drag when a press lands on the Media chip's timeline of a seekable item.
+    fn begin_media_scrub(&mut self, index: usize, rect: DipRect, mx: f32, my: f32) -> bool {
+        if layout::is_vertical(effective_edge(&self.settings)) {
             return false;
         }
-        let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        if axis == layout::DockAxis::Vertical {
-            return false;
-        }
-        let fit = self.widget_fit_scale();
-        let (width, height) = ((rc.2 - rc.0) / fit, (rc.3 - rc.1) / fit);
-        let snap = self.widget_runtime.media_snapshot();
-        let duration = snap.effective_duration_secs_f64().round().max(0.0) as u64;
-        let elapsed = (snap.position_secs).min(duration);
-        let Some(bar) = widgets::media_chip_seek_bar(
-            width,
-            height,
-            &widgets::media_ext::format_clock(elapsed),
-            &widgets::media_ext::format_clock(duration),
-            (mx - rc.0) / fit,
-            (my - rc.1) / fit,
+        let (point, (width, height)) = self.chip_point(rect, mx, my);
+        let Some(bar) = widgets::media_seek_bar_at(
+            &self.settings,
+            &self.widget_runtime.media_snapshot(),
+            (self.chip_body_dips(index, width), height),
+            point,
         ) else {
             return false;
         };
+        let fit = self.widget_fit_scale();
         let scrub = MediaScrubState {
-            chip_main_start: axis.main_coordinate(rc.0, rc.1),
+            chip_main_start: mx - point.0 * fit,
             fit,
             bar,
         };
-        if !self
-            .widget_runtime
-            .begin_media_drag(scrub.ratio_at(axis.main_coordinate(mx, my)))
-        {
+        if !self.widget_runtime.begin_media_drag(scrub.ratio_at(mx)) {
             return false;
         }
         self.media_scrub = Some(scrub);
@@ -2125,6 +2149,9 @@ impl DockState {
                     return;
                 }
                 _ => {}
+            }
+            if hit_widget.is_some_and(|id| self.rotate_group_by_wheel(&id, delta)) {
+                return;
             }
         }
         if scrollable {

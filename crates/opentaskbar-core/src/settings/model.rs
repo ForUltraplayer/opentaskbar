@@ -2407,6 +2407,13 @@ pub struct DockSettings {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub chip_looks: BTreeMap<String, ChipLook>,
+    /// Opt-in chip layouts, visibility rules, widget glass and rotating groups.
+    #[serde(
+        rename = "WidgetPersonalization",
+        default,
+        skip_serializing_if = "WidgetPersonalization::is_empty"
+    )]
+    pub personalization: WidgetPersonalization,
     #[serde(default = "default_true")]
     pub show_start_button: bool,
     pub show_search_button: bool,
@@ -2509,6 +2516,12 @@ pub struct DockSettings {
     /// Optional per-icon bubble container (default `None` = bare icon cells).
     #[serde(default)]
     pub icon_container_style: IconContainerStyle,
+    /// Global look applied to dock app icons (default `Original`).
+    #[serde(default)]
+    pub icon_style: IconStyle,
+    /// Per-app icon look overrides, keyed by launch spec (case-insensitive).
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub app_icon_styles: Vec<AppIconStyle>,
     /// Icon bubble fill opacity (`0.0..=1.0`, default `0.35`).
     #[serde(default = "default_icon_container_opacity")]
     pub icon_container_opacity: f64,
@@ -2695,6 +2708,7 @@ impl Default for DockSettings {
             opencode_compact: false,
             ai_widget_styles: BTreeMap::new(),
             chip_looks: BTreeMap::new(),
+            personalization: WidgetPersonalization::default(),
             show_start_button: true,
             show_search_button: true,
             show_task_view_button: true,
@@ -2749,6 +2763,8 @@ impl Default for DockSettings {
             dock_corner_style: DockCornerStyle::Theme,
             island_gap_dips: default_island_gap_dips(),
             icon_container_style: IconContainerStyle::None,
+            icon_style: IconStyle::Original,
+            app_icon_styles: Vec::new(),
             icon_container_opacity: default_icon_container_opacity(),
             active_indicator_style: ActiveIndicatorStyle::Dot,
             glass_rim_style: GlassRimStyle::Sheen,

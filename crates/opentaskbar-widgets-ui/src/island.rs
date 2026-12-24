@@ -588,6 +588,10 @@ impl WidgetRuntime {
                 None,
             ));
         }
+        // The card shows four rows; enabled extras replace the last ones.
+        let extra = crate::insights::ai::detail_rows(self, ai.id, settings);
+        rows.truncate(4_usize.saturating_sub(extra.len()).max(1));
+        rows.extend(extra);
         rows.truncate(4);
 
         IslandDetailSpec {

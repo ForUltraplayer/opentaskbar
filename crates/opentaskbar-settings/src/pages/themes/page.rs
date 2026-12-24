@@ -1253,6 +1253,8 @@ impl SettingsView {
                     .into_any_element(),
             );
 
+            out.push(self.render_icon_appearance(t, is_dark, cx));
+
             // Shell button icon colors
             out.push(setting_section(
                 loc::t(loc::Key::SectionShellButtonColors),

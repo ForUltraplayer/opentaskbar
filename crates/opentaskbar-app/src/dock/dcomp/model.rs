@@ -13,6 +13,83 @@ pub use opentaskbar_ui::chip_spec::{
     WidgetChipSpec, WidgetIcon, WidgetInteraction, ai_dual_percent_dips, email_count_label,
 };
 
+/// The user's own fill for one widget card, drawn over the card and under its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChipGlass {
+    pub(crate) rgb: Rgb,
+    /// `1..=100`.
+    pub(crate) opacity: u8,
+}
+
+impl ChipGlass {
+    /// Text on the glass must keep the contrast of normal-size text.
+    const MIN_INK_CONTRAST: f64 = 4.5;
+
+    pub(crate) fn from_settings(glass: &opentaskbar_core::settings::WidgetGlass) -> Option<Self> {
+        let rgb = glass.rgb()?;
+        (glass.opacity > 0).then(|| Self {
+            rgb,
+            opacity: glass.opacity.min(100),
+        })
+    }
+
+    /// Whether the chip is drawn for a dark surface. The dock's own choice stays unless its
+    /// ink would be hard to read on this fill and the other ink reads better.
+    pub(crate) fn is_dark(self, dock_is_dark: bool) -> bool {
+        use opentaskbar_design::tokens::Rgba;
+
+        let shade = |dark: bool| if dark { 24 } else { 250 };
+        let ink = |dark: bool| {
+            let (r, g, b) = opentaskbar_design::active_palette(dark).text_primary;
+            Rgba::from_rgb(r, g, b)
+        };
+        let backdrop = shade(dock_is_dark);
+        let (r, g, b) = self.rgb;
+        let surface = Rgba::new(r, g, b, (f32::from(self.opacity) * 2.55).round() as u8)
+            .composite_over(Rgba::from_rgb(backdrop, backdrop, backdrop));
+        let current = surface.contrast_ratio(ink(dock_is_dark));
+        if current >= Self::MIN_INK_CONTRAST
+            || surface.contrast_ratio(ink(!dock_is_dark)) <= current
+        {
+            dock_is_dark
+        } else {
+            !dock_is_dark
+        }
+    }
+
+    /// Fill alpha; hover and press stay visible on a tinted card.
+    pub(crate) fn alpha(self, interaction: WidgetInteraction) -> f32 {
+        let raise = match interaction {
+            WidgetInteraction::Idle => 0.0,
+            WidgetInteraction::Hovered(_) => 0.08,
+            WidgetInteraction::Pressed(_) => 0.14,
+        };
+        let alpha = f32::from(self.opacity) / 100.0;
+        // An almost opaque card answers by letting more of the dock through instead.
+        if alpha + raise > 1.0 {
+            alpha - raise
+        } else {
+            alpha + raise
+        }
+    }
+}
+
+/// Chrome of a chip card plus the user's fill, if the widget has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChipSkin {
+    pub(crate) chrome: ChipChrome,
+    pub(crate) glass: Option<ChipGlass>,
+}
+
+impl From<ChipChrome> for ChipSkin {
+    fn from(chrome: ChipChrome) -> Self {
+        Self {
+            chrome,
+            glass: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IslandButton {
     Prev,

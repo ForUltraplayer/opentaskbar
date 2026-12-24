@@ -101,6 +101,8 @@ impl DockState {
             self.invalidate_layout();
         }
         let had_widgets = !self.renders_no_widgets();
+        self.personal
+            .settings_changed(self.settings.personalization.groups != next.personalization.groups);
         self.icon_animations = next.icon_animations.sanitized();
         self.settings = next;
         self.overflow_runtime_settings = None;
@@ -598,8 +600,11 @@ impl DockState {
                 widgets::registry::canonical_widget_id(self.widget_visuals[index].id.as_str())
                     == "awake";
             if !chip_geometry_changed
-                && self.animates_awake_chip(&self.widget_visuals[index].id)
-                && self.awake_motion_enabled()
+                && is_awake
+                && self.eases_own_width(
+                    index,
+                    &self.dock_spec(self.widget_visuals[index].id.as_str()),
+                )
             {
                 let (animating, _) = self.sync_awake_transition(index, width_dips);
                 awake_animating |= animating;
@@ -610,15 +615,14 @@ impl DockState {
             }
             let widget_geometry_changed = self.widget_visuals[index].width_dips != width_dips
                 || self.widget_visuals[index].awake_anim.is_some();
+            let tail_dips = self.expanded_tail_dips(self.widget_visuals[index].id.as_str());
             self.widget_visuals[index].width_dips = width_dips;
+            self.widget_visuals[index].tail_dips = tail_dips;
             self.widget_visuals[index].awake_anim = None;
-            if is_awake {
-                let id = self.widget_visuals[index].id.as_str();
-                let spec = self
-                    .widget_runtime
-                    .chip_spec(id, &self.settings, self.is_dark);
+            if self.animates_awake_chip(&self.widget_visuals[index].id) {
+                let spec = self.dock_spec(self.widget_visuals[index].id.as_str());
                 self.widget_visuals[index].awake_state =
-                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(&spec);
+                    opentaskbar_ui::chip_spec::AwakeVisualState::from_spec(spec.unstyled());
             }
             if chip_geometry_changed || widget_geometry_changed {
                 self.paint_dock_widget_chip(index);

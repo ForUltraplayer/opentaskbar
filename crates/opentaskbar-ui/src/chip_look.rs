@@ -3,19 +3,27 @@
 //! [`ChipLookData`] is what the chip knows at the moment it is drawn. A share that the
 //! widget cannot report stays `None` and draws an empty track, never a made-up value.
 
-use opentaskbar_core::settings::ChipLook as Look;
+use opentaskbar_core::settings::{ChipLook as Look, QuickSettingsOrder};
 
 use crate::chip_marks::{
     ChipLayout, ChipMark, DAY_COLUMNS, LEAN_GRAPHIC, LEAN_SQUEEZE_MIN, MarkAlign, MarkInk,
     MarkTone, Pen, SQUEEZE_MIN, fit,
 };
-use crate::chip_spec::{IslandDevIcon, WidgetIcon, quick_settings_layout};
+use crate::chip_spec::{
+    IslandDevIcon, WidgetIcon, quick_settings_drawn_zones, quick_settings_layout,
+};
 
+mod composed;
 mod developer;
 mod personal;
 mod services;
 mod social;
 
+pub use composed::{
+    ChipTail, ComposedChip, ComposedControls, ComposedMediaZones, ComposedMetric, ComposedTween,
+    MAX_COMPOSED_DETAILS, MAX_COMPOSED_METRICS, MediaContent, TailAction, composed_media_zones,
+    composed_transport_at, composed_transport_zones, composed_tween,
+};
 pub use personal::{ItemKind, ItemState};
 
 const CONTENT_LEFT: f32 = 12.0;
@@ -109,10 +117,28 @@ pub fn capture_zone(look: Look, x: f32, width: f32) -> u8 {
 /// Horizontal bounds of an inline control, for its hover highlight.
 #[must_use]
 pub fn control_bounds(data: &ChipLookData, look: Look, width: f32, zone: u8) -> Option<(f32, f32)> {
+    if let ChipLookData::Extended(tail) = data {
+        return TailAction::from_zone(zone).and_then(|action| tail.action_bounds(action, width));
+    }
     let zone = usize::from(zone);
     match data {
-        ChipLookData::Controls { .. } => quick_settings_layout(width).zones.get(zone).copied(),
+        ChipLookData::Controls { order, .. } => {
+            quick_settings_layout(width, order).zones.get(zone).copied()
+        }
         ChipLookData::Capture(_) => capture_zones(look, width)
+            .get(zone)
+            .map(|&(left, right)| (left.max(4.0), right.min(width - 4.0))),
+        ChipLookData::Composed(ComposedChip {
+            controls: ComposedControls::Transport { has_media, .. },
+            ..
+        }) => composed_transport_zones(width, *has_media)
+            .get(zone)
+            .copied()
+            .flatten(),
+        ChipLookData::Composed(ComposedChip {
+            controls: ComposedControls::Capture,
+            ..
+        }) => capture_zones(Look::Original, width)
             .get(zone)
             .map(|&(left, right)| (left.max(4.0), right.min(width - 4.0))),
         _ => None,
@@ -285,6 +311,8 @@ pub enum ChipLookData {
     Controls {
         on: [bool; 3],
         labels: [String; 3],
+        /// Button groups from left to right.
+        order: QuickSettingsOrder,
     },
     Layout {
         code: String,
@@ -474,6 +502,10 @@ pub enum ChipLookData {
         placeholder: String,
         status: String,
     },
+    /// User-composed chip with custom part order, visibility and optional hover details.
+    Composed(ComposedChip),
+    /// Details and buttons placed after the widget's own, unchanged chip (`base`).
+    Extended(ChipTail),
 }
 
 /// How much of a look is drawn on a narrowing chip.
@@ -493,21 +525,72 @@ pub fn layout(
     available: Option<(f32, f32)>,
     measure: &dyn Fn(&str, f32, bool) -> f32,
 ) -> ChipLayout {
-    if let ChipLookData::Controls { .. } | ChipLookData::Capture(_) = data {
+    let (mut chip, switch) = layout_beside_switch(data, look, available, measure);
+    let height = available.map_or(40.0, |(_, height)| height);
+    if switch && let Some(bounds) = awake_switch_bounds(chip.width, height) {
+        push_switch(&mut chip, bounds);
+    }
+    chip
+}
+
+/// [`layout`] without the inline Keep Awake switch, and whether the chip has one.
+fn layout_beside_switch(
+    data: &ChipLookData,
+    look: Look,
+    available: Option<(f32, f32)>,
+    measure: &dyn Fn(&str, f32, bool) -> f32,
+) -> (ChipLayout, bool) {
+    if let ChipLookData::Extended(tail) = data {
+        if tail.is_empty() {
+            let empty = ChipLayout {
+                width: 0.0,
+                scale: 1.0,
+                mirrored: false,
+                marks: Vec::new(),
+            };
+            return (empty, false);
+        }
+        let mut chip = fit(0.0, available, &[((), 1.0)], measure, |pen, ()| {
+            pen.draw_tail(tail);
+        });
+        chip.mirrored = false;
+        return (chip, false);
+    }
+    if let ChipLookData::Controls { .. }
+    | ChipLookData::Capture(_)
+    | ChipLookData::Composed(ComposedChip {
+        controls: ComposedControls::Capture | ComposedControls::Transport { .. },
+        ..
+    }) = data
+    {
         // Inline controls sit in their click zones, which follow the chip's own width.
         let mut chip = fit(0.0, available, &[((), 1.0)], measure, |pen, ()| {
             let width = available.map(|(width, _)| width);
-            pen.x = match data {
-                ChipLookData::Controls { on, labels } => {
-                    pen.draw_controls(*on, labels, look, width.unwrap_or(CONTROLS_WIDTH))
+            let drawn = match data {
+                ChipLookData::Controls { on, labels, order } => {
+                    let width = width.unwrap_or(CONTROLS_WIDTH);
+                    pen.draw_controls(*on, labels, order, look, width)
                 }
                 ChipLookData::Capture(names) => pen.draw_capture(names, look, width),
+                ChipLookData::Composed(chip) => match chip.controls {
+                    ComposedControls::Transport { has_media, playing } => {
+                        pen.draw_composed_media(chip, (has_media, playing), available)
+                    }
+                    _ => pen.draw_composed_capture(chip, width),
+                },
                 _ => return,
+            };
+            // A width between two DIPs must not count as too wide: squeezing or centring the
+            // marks would move them off their zones.
+            pen.x = if width.is_some() {
+                drawn.floor()
+            } else {
+                drawn
             };
             pen.trailing = 0.0;
         });
         chip.mirrored = false;
-        return chip;
+        return (chip, false);
     }
     let details = [
         (Detail::Full, SQUEEZE_MIN),
@@ -515,7 +598,15 @@ pub fn layout(
         (Detail::Tiny, 1.0),
     ];
     let switch = matches!(data, ChipLookData::Awake { active: false, .. })
-        && available.map_or(look != Look::Icon, |(width, _)| width >= 56.0);
+        && available.map_or(look != Look::Icon, |(width, _)| width >= 56.0)
+        || matches!(
+            data,
+            ChipLookData::Composed(ComposedChip {
+                controls: ComposedControls::Switch { off: true },
+                ..
+            })
+        ) && available.is_none_or(|(width, _)| width >= 56.0);
+    let reserve = if switch { SWITCH_RESERVE } else { 0.0 };
     let mut chip = fit(CONTENT_LEFT, available, &details, measure, |pen, detail| {
         pen.x = if detail == Detail::Tiny {
             7.0
@@ -525,18 +616,32 @@ pub fn layout(
         if detail == Detail::Lean {
             pen.graphic *= LEAN_GRAPHIC;
         }
-        pen.reserve = if switch { SWITCH_RESERVE } else { 0.0 };
+        pen.reserve = reserve;
         pen.trailing = pen.x.max(pen.reserve);
         pen.draw_look(data, look, detail);
     });
-    if matches!(data, ChipLookData::Awake { .. }) {
+    if matches!(
+        data,
+        ChipLookData::Awake { .. }
+            | ChipLookData::Composed(ComposedChip {
+                controls: ComposedControls::Switch { .. },
+                ..
+            })
+    ) {
         chip.mirrored = false;
     }
-    let height = available.map_or(40.0, |(_, height)| height);
-    if switch && let Some(bounds) = awake_switch_bounds(chip.width, height) {
-        push_switch(&mut chip, bounds);
+    if available.is_none()
+        && matches!(
+            data,
+            ChipLookData::Composed(ComposedChip {
+                controls: ComposedControls::Switch { off: true },
+                ..
+            })
+        )
+    {
+        chip.width = chip.width.max(56.0);
     }
-    chip
+    (chip, switch)
 }
 
 /// Inline Keep Awake switch in its OFF position, exactly over its click target.
@@ -669,7 +774,10 @@ impl Pen<'_> {
             | ChipLookData::Waiting { .. } => self.draw_developer(data, look, detail),
             ChipLookData::Items { .. } => self.draw_items(data, look, detail),
             ChipLookData::Custom { .. } => self.draw_custom(data, look, detail),
-            ChipLookData::Controls { .. } | ChipLookData::Capture(_) => {}
+            ChipLookData::Composed(chip) => self.draw_composed(chip, detail),
+            ChipLookData::Controls { .. }
+            | ChipLookData::Capture(_)
+            | ChipLookData::Extended(_) => {}
         }
     }
 
@@ -1133,28 +1241,33 @@ impl Pen<'_> {
         &mut self,
         on: [bool; 3],
         labels: &[String; 3],
+        order: &QuickSettingsOrder,
         look: Look,
         width: f32,
     ) -> f32 {
-        let layout = quick_settings_layout(width);
+        let layout = quick_settings_layout(width, order);
         let (zones, scale) = (layout.zones, layout.scale);
+        let drawn = quick_settings_drawn_zones(order).map(usize::from);
         let accent = MarkInk::Tone(MarkTone::Accent);
         let muted = MarkInk::Tone(MarkTone::Muted);
         // Wi-Fi and Bluetooth reach over their picker arrow.
         let groups = [(zones[0].0, zones[1].1), (zones[2].0, zones[3].1), zones[4]];
         if look == Look::Joined {
             self.marks.push(ChipMark::Pill {
-                left: zones[0].0 - 4.0 * scale,
-                right: zones[5].1 + 4.0 * scale,
+                left: zones[drawn[0]].0 - 4.0 * scale,
+                right: zones[drawn[5]].1 + 4.0 * scale,
                 height: self.graphic.min(26.0),
                 ratio: None,
                 ink: muted,
             });
-            for (before, after) in [(1, 2), (3, 4), (4, 5)] {
-                self.marks.push(ChipMark::Divider {
-                    x: (zones[before].1 + zones[after].0) * 0.5,
-                    height: self.graphic * 0.5,
-                });
+            for pair in drawn.windows(2) {
+                // A picker arrow belongs to the radio before it.
+                if !matches!(pair[1], 1 | 3) {
+                    self.marks.push(ChipMark::Divider {
+                        x: (zones[pair[0]].1 + zones[pair[1]].0) * 0.5,
+                        height: self.graphic * 0.5,
+                    });
+                }
             }
         }
         if look == Look::Joined {
@@ -1957,7 +2070,7 @@ fn whole_seconds(time: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opentaskbar_core::settings::ChipLookFamily as Family;
+    use opentaskbar_core::settings::{ChipLookFamily as Family, QuickSettingsGroup};
 
     pub(super) fn measure(text: &str, size: f32, _bold: bool) -> f32 {
         text.chars().count() as f32 * size * 0.56
@@ -2120,6 +2233,7 @@ mod tests {
         ChipLookData::Controls {
             on,
             labels: ["Wi-Fi", "BT", "Night"].map(Into::into),
+            order: QuickSettingsGroup::ALL,
         }
     }
 
@@ -2346,7 +2460,10 @@ mod tests {
                     let chip = layout(&controls(on), look, Some((width, 40.0)), &measure);
                     assert!(!chip.mirrored);
                     for (zone, (left, right)) in
-                        quick_settings_layout(width).zones.into_iter().enumerate()
+                        quick_settings_layout(width, &QuickSettingsGroup::ALL)
+                            .zones
+                            .into_iter()
+                            .enumerate()
                     {
                         let marked = chip.marks.iter().any(|mark| {
                             let (l, r) = mark.span();
@@ -2357,6 +2474,62 @@ mod tests {
                         assert!(marked, "{look:?} {width}: zone {zone} is empty");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn reordered_quick_settings_look_the_same_group_by_group() {
+        use QuickSettingsGroup::{Bluetooth, NightLight, Panel, WiFi};
+        let order = [Panel, Bluetooth, NightLight, WiFi];
+        let reorder = |data: ChipLookData| match data {
+            ChipLookData::Controls { on, labels, .. } => {
+                ChipLookData::Controls { on, labels, order }
+            }
+            other => other,
+        };
+        let on = [true, false, true];
+        for &look in &Family::QuickSettings.looks()[1..] {
+            for width in [216.0, 120.0] {
+                let size = Some((width, 40.0));
+                let usual = layout(&controls(on), look, size, &measure);
+                let moved = layout(&reorder(controls(on)), look, size, &measure);
+                assert_eq!(moved.marks.len(), usual.marks.len(), "{look:?} {width}");
+                // Every glyph and label moves along with its button.
+                let from = quick_settings_layout(width, &QuickSettingsGroup::ALL).zones;
+                let to = quick_settings_layout(width, &order).zones;
+                for (zone, (from, to)) in from.into_iter().zip(to).enumerate() {
+                    let inside = |chip: &ChipLayout, (left, right): (f32, f32)| {
+                        let mut found: Vec<String> = chip
+                            .marks
+                            .iter()
+                            .filter(|mark| {
+                                matches!(mark, ChipMark::Glyph { .. } | ChipMark::Text { .. })
+                            })
+                            .filter(|mark| {
+                                let (l, r) = mark.span();
+                                (left..=right).contains(&((l + r) * 0.5))
+                            })
+                            .map(|mark| match mark {
+                                ChipMark::Glyph { glyph, .. } => glyph.to_string(),
+                                ChipMark::Text { text, .. } => text.clone(),
+                                _ => String::new(),
+                            })
+                            .collect();
+                        found.sort();
+                        found
+                    };
+                    assert_eq!(
+                        inside(&usual, from),
+                        inside(&moved, to),
+                        "{look:?} zone {zone}"
+                    );
+                }
+                assert_eq!(
+                    control_bounds(&reorder(controls(on)), look, width, 5),
+                    Some(to[5]),
+                    "the highlight follows the button"
+                );
             }
         }
     }

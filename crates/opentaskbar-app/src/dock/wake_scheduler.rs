@@ -29,6 +29,11 @@ pub(crate) enum WakeSource {
     WindowClose,
     ClockSecond,
     Poll,
+    ClockHand,
+    /// The next turn of a rotating widget group.
+    WidgetRotation,
+    /// A chip expands under a resting pointer or collapses after it.
+    WidgetExpand,
 }
 
 impl WakeSource {
@@ -38,24 +43,29 @@ impl WakeSource {
             Self::WindowClose => 1 << 1,
             Self::ClockSecond => 1 << 2,
             Self::Poll => 1 << 3,
+            Self::ClockHand => 1 << 4,
+            Self::WidgetRotation => 1 << 5,
+            Self::WidgetExpand => 1 << 6,
         }
     }
 
     /// How early this source may run to share a wake with an earlier one.
     /// The clock must stay exact: it paints the wall-clock second.
-    const fn slack(self) -> Duration {
+    pub(super) const fn slack(self) -> Duration {
         match self {
-            Self::Widgets => Duration::from_millis(250),
+            Self::Widgets | Self::WidgetRotation => Duration::from_millis(250),
             Self::WindowClose | Self::Poll => Duration::from_millis(50),
-            Self::ClockSecond => Duration::ZERO,
+            Self::ClockSecond | Self::ClockHand | Self::WidgetExpand => Duration::ZERO,
         }
     }
 
     /// How late the OS may run this deadline to batch it with other timers.
     const fn tolerance(self) -> Tolerance {
         match self {
-            Self::Widgets | Self::Poll => Tolerance::Background,
-            Self::WindowClose | Self::ClockSecond => Tolerance::Exact,
+            Self::Widgets | Self::Poll | Self::WidgetRotation => Tolerance::Background,
+            Self::WindowClose | Self::ClockSecond | Self::ClockHand | Self::WidgetExpand => {
+                Tolerance::Exact
+            }
         }
     }
 }
@@ -118,7 +128,7 @@ pub(crate) struct ArmPlan {
 }
 
 /// Deadline list for one window: at most one entry per source, ascending by
-/// deadline. Tiny (4 entries today), so a sorted `Vec` beats a heap.
+/// deadline. Tiny (7 entries at most), so a sorted `Vec` beats a heap.
 #[derive(Default)]
 pub(crate) struct WakeScheduler {
     entries: Vec<Wake>,
@@ -486,6 +496,33 @@ mod tests {
     }
 
     #[test]
+    fn every_source_has_its_own_bit_and_an_expansion_never_runs_early() {
+        let sources = [
+            WakeSource::Widgets,
+            WakeSource::WindowClose,
+            WakeSource::ClockSecond,
+            WakeSource::Poll,
+            WakeSource::WidgetRotation,
+            WakeSource::WidgetExpand,
+        ];
+        let bits = sources
+            .iter()
+            .fold(0_u8, |bits, source| bits | source.bit());
+        assert_eq!(bits.count_ones() as usize, sources.len());
+
+        let now = Instant::now();
+        let mut wakes = WakeScheduler::default();
+        wakes.set_at(WakeSource::Widgets, now);
+        wakes.set_at(WakeSource::WidgetRotation, now + Duration::from_millis(200));
+        wakes.set_at(WakeSource::WidgetExpand, now + Duration::from_millis(100));
+        // A turn joins the widget refresh, a pointer delay does not.
+        let batch = wakes.take_due(now);
+        assert!(batch.contains(WakeSource::WidgetRotation));
+        assert!(!batch.contains(WakeSource::WidgetExpand));
+        assert!(wakes.contains(WakeSource::WidgetExpand));
+    }
+
+    #[test]
     fn set_at_replaces_and_cancel_removes() {
         let now = Instant::now();
         let mut wakes = WakeScheduler::default();
@@ -558,6 +595,43 @@ mod tests {
             false
         }));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn clock_hand_runs_only_at_its_own_deadline_and_cancels_cleanly() {
+        let now = Instant::now();
+        let mut wakes = WakeScheduler::default();
+        wakes.set_at(WakeSource::Widgets, now);
+        wakes.set_at(WakeSource::ClockHand, now + Duration::from_millis(30));
+        wakes.set_at(WakeSource::ClockSecond, now + Duration::from_millis(1000));
+
+        // Zero slack: ClockHand stays queued when Widgets fires earlier.
+        let batch = wakes.take_due(now);
+        assert!(batch.contains(WakeSource::Widgets));
+        assert!(!batch.contains(WakeSource::ClockHand));
+        assert!(!batch.contains(WakeSource::ClockSecond));
+        assert!(wakes.contains(WakeSource::ClockHand));
+        assert!(wakes.contains(WakeSource::ClockSecond));
+
+        // Exact tolerance when ClockHand is the next deadline.
+        let plan = wakes.arm_plan(now, WakeBatch::all()).unwrap();
+        assert_eq!(plan.delay_ms, 30);
+        assert_eq!(plan.tolerance_ms, 0);
+
+        // At its own deadline ClockHand is taken while ClockSecond stays queued.
+        let due_at = now + Duration::from_millis(30);
+        let batch = wakes.take_due(due_at);
+        assert!(batch.contains(WakeSource::ClockHand));
+        assert!(!batch.contains(WakeSource::ClockSecond));
+        assert!(wakes.contains(WakeSource::ClockSecond));
+
+        // Cancelling ClockHand leaves other sources untouched.
+        wakes.set_at(WakeSource::Widgets, due_at + Duration::from_millis(200));
+        wakes.set_at(WakeSource::ClockHand, due_at + Duration::from_millis(30));
+        wakes.cancel(WakeSource::ClockHand);
+        assert!(!wakes.contains(WakeSource::ClockHand));
+        assert!(wakes.contains(WakeSource::Widgets));
+        assert!(wakes.contains(WakeSource::ClockSecond));
     }
 
     #[test]

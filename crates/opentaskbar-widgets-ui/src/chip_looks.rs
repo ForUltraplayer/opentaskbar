@@ -108,8 +108,9 @@ pub fn control_look_data(base: &WidgetChipSpec) -> Option<ChipLookData> {
             },
             battery: false,
         },
-        WidgetChipSpec::QuickSettings { pills } => ChipLookData::Controls {
+        WidgetChipSpec::QuickSettings { pills, order } => ChipLookData::Controls {
             on: pills.each_ref().map(|(_, on)| *on),
+            order: *order,
             labels: [
                 text(loc::Key::WiFi),
                 "BT".to_owned(),
