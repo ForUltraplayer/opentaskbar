@@ -1868,9 +1868,18 @@ fn activate_background_app(
                     .as_ref()
                     .is_none_or(|handle| !handle.is_closed())
         };
+        if !gesture_is_current() {
+            return;
+        }
         // Explorer can lack a clickable native icon while the Windows taskbar
-        // is hidden. A visible window can still satisfy the user's activation.
-        if gesture_is_current() && !multiple_icons && activate_visible_window() {
+        // is hidden. Try visible windows first, then any hidden frame window
+        // owned by the tray process, without spawning a second instance.
+        if !multiple_icons && activate_visible_window() {
+            return;
+        }
+        if let Some((window, pid)) = hidden_window
+            && try_window_activation(owner, window, pid, &app.exe_path, generation)
+        {
             return;
         }
         if gesture_is_current() {
@@ -3055,6 +3064,12 @@ fn build_tray_flyout_rows(
 
 /// The row's current artwork: the live notification icon when one matches,
 /// then the registry snapshot, then the executable's icon.
+fn has_visible_pixels(image: &opentaskbar_platform::icon_cache::RawIcon) -> bool {
+    image.width > 0
+        && image.height > 0
+        && image.pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8)
+}
+
 fn row_icon(
     row: &TrayFlyoutRow,
     live_icons: &[LiveTrayIcon],
@@ -3064,7 +3079,13 @@ fn row_icon(
         .as_ref()
         .and_then(|app| matching_live_tray_icon(app, live_icons))
         .and_then(|icon| icon.image.as_ref())
-        .or_else(|| row.app.as_ref().and_then(|app| app.registry_icon.as_ref()))
+        .filter(|image| has_visible_pixels(image))
+        .or_else(|| {
+            row.app
+                .as_ref()
+                .and_then(|app| app.registry_icon.as_ref())
+                .filter(|image| has_visible_pixels(image))
+        })
         .map(|image| FlyoutIcon {
             width: image.width,
             height: image.height,
