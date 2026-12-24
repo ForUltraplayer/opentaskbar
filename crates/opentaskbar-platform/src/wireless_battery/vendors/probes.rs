@@ -513,39 +513,33 @@ pub fn probe_corsair(
                         else {
                             continue;
                         };
-                        let charging = if !budget.expired(cancel) {
-                            let status_req =
-                                build_bragi_headset_request(route, BRAGI_PROPERTY_STATUS, out_len);
-                            let mut status_resp = vec![0u8; in_len];
-                            let status_timeout = budget.remaining_ms().min(450);
-                            if status_timeout >= 40 {
-                                session
-                                    .transact_bounded(
-                                        &status_req,
-                                        &mut status_resp,
-                                        status_timeout,
-                                        6,
-                                        |pkt| {
-                                            is_bragi_headset_charge_reply(pkt, route, &level_prefix)
-                                        },
-                                        cancel,
+                        let status_timeout = budget.remaining_ms().min(450);
+                        let status_req =
+                            build_bragi_headset_request(route, BRAGI_PROPERTY_STATUS, out_len);
+                        let mut status_resp = vec![0u8; in_len];
+                        let charging = !budget.expired(cancel)
+                            && status_timeout >= 40
+                            && session
+                                .transact_bounded(
+                                    &status_req,
+                                    &mut status_resp,
+                                    status_timeout,
+                                    6,
+                                    |pkt| {
+                                        is_bragi_headset_charge_reply(pkt, route, &level_prefix)
+                                    },
+                                    cancel,
+                                )
+                                .and_then(|len| {
+                                    parse_bragi_headset_value(
+                                        &status_resp[..len],
+                                        route,
+                                        value_32bit,
                                     )
-                                    .and_then(|len| {
-                                        parse_bragi_headset_value(
-                                            &status_resp[..len],
-                                            route,
-                                            value_32bit,
-                                        )
-                                    })
-                                    .and_then(|(raw, _)| u16::try_from(raw).ok())
-                                    .and_then(bragi_charging_state)
-                                    .unwrap_or(false)
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
+                                })
+                                .and_then(|(raw, _)| u16::try_from(raw).ok())
+                                .and_then(bragi_charging_state)
+                                .unwrap_or(false);
                         seen_ids.insert(hid_id);
                         // On a wireless receiver, raw 0 without charging means the headset is off.
                         if !wired && raw_level == 0 && !charging {

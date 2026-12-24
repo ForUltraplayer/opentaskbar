@@ -2974,7 +2974,7 @@ pub fn run_worker() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     let mut line = String::new();
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
