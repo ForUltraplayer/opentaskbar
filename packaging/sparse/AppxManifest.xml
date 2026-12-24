@@ -20,7 +20,7 @@
   <Identity
     Name="Alicanztrk.OpenTaskbar.Sparse"
     Publisher="CN=REPLACE-WITH-SPARSE-SIGNING-CERTIFICATE-SUBJECT"
-    Version="0.3.6.0"
+    Version="0.3.7.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
