@@ -1,5 +1,6 @@
-//! Release version gate: tag <-> Cargo workspace version <-> MSIX identity.
-//! Formerly `scripts/check-release-version.ps1`.
+//! Release version gate: tag <-> Cargo workspace version -> generated MSIX identity.
+//! The MSIX source manifest's Version is a packaging placeholder; store.rs injects
+//! the version derived from the release tag when staging the package.
 
 use std::fs;
 
@@ -100,7 +101,8 @@ pub fn run(tag_override: Option<&str>) -> Result<String, Vec<String>> {
     };
     let cargo_version =
         cargo_workspace_version(&cargo_text).unwrap_or_else(|| "<missing>".to_owned());
-    let msix_version = msix_identity_version(&msix_text).unwrap_or_else(|| "<missing>".to_owned());
+    let msix_source_version =
+        msix_identity_version(&msix_text).unwrap_or_else(|| "<missing>".to_owned());
 
     let expected_cargo = format!("{base}-{channel}");
     let expected_msix = format!("{base}.0");
@@ -120,16 +122,14 @@ pub fn run(tag_override: Option<&str>) -> Result<String, Vec<String>> {
             Err(error) => failures.push(error),
         }
     }
-    if msix_version != expected_msix {
-        failures.push(format!(
-            "Rust MSIX identity version {msix_version} != {expected_msix}"
-        ));
+    if msix_source_version == "<missing>" {
+        failures.push("Rust MSIX source manifest has no valid Identity Version attribute.".to_owned());
     }
     if !failures.is_empty() {
         return Err(failures);
     }
     Ok(format!(
-        "Version gate OK: tag={tag} channel={channel} cargo={cargo_version} rust-msix={msix_version}"
+        "Version gate OK: tag={tag} channel={channel} cargo={cargo_version} rust-msix={expected_msix} (generated during packaging; source={msix_source_version})"
     ))
 }
 

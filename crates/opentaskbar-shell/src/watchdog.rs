@@ -391,7 +391,7 @@ const DEDICATED_DANGEROUS_RIGHTS: u32 = ANCESTRY_DANGEROUS_RIGHTS
 // The variant set is build-dependent (`Dedicated` is portable-only,
 // `Package` is Store-only), so one is always unused in a given build.
 #[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum DaclScope {
     /// Shared OS ancestry: users may be allowed to create siblings by design,
     /// but must never be able to delete, rename or re-permission this entry.
@@ -445,12 +445,43 @@ fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
         ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     };
 
-    let guard = open_directory_guard(path)?;
-    let metadata = guard.metadata().ok()?;
-    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    let Some(guard) = open_directory_guard(path) else {
+        log::warn(format!(
+            "Watchdog trust check failed: could not open directory handle for {}.",
+            path.display()
+        ));
+        return None;
+    };
+    let metadata = match guard.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            log::warn(format!(
+                "Watchdog trust check failed: could not read metadata for {}: {}.",
+                path.display(),
+                error
+            ));
+            return None;
+        }
+    };
+    if !metadata.is_dir() {
+        log::warn(format!(
+            "Watchdog trust check failed: {} is not a directory.",
+            path.display()
+        ));
+        return None;
+    }
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        log::warn(format!(
+            "Watchdog trust check failed: {} is a reparse point.",
+            path.display()
+        ));
         return None;
     }
     if !final_path_matches(&guard, path) {
+        log::warn(format!(
+            "Watchdog trust check failed: final path does not match requested directory {}.",
+            path.display()
+        ));
         return None;
     }
     let mut owner: PSID = std::ptr::null_mut();
@@ -471,10 +502,30 @@ fn verify_trusted_directory(path: &Path, scope: DaclScope) -> Option<fs::File> {
         )
     };
     if status != 0 {
+        log::warn(format!(
+            "Watchdog trust check failed: GetSecurityInfo returned status {} for {}.",
+            status,
+            path.display()
+        ));
         return None;
     }
     let owner_ok = sid_is_admin_principal(owner, scope.allows_trusted_installer());
-    let trusted = owner_ok && dacl_is_restrictive(dacl, scope);
+    let dacl_ok = dacl_is_restrictive(dacl, scope);
+    if !owner_ok {
+        log::warn(format!(
+            "Watchdog trust check failed: directory owner is not an accepted administrator, SYSTEM, or TrustedInstaller principal for {} (scope: {:?}).",
+            path.display(),
+            scope
+        ));
+    }
+    if !dacl_ok {
+        log::warn(format!(
+            "Watchdog trust check failed: DACL grants a dangerous right or could not be safely evaluated for {} (scope: {:?}).",
+            path.display(),
+            scope
+        ));
+    }
+    let trusted = owner_ok && dacl_ok;
     // SAFETY: `descriptor` came from GetSecurityInfo and is freed exactly once.
     unsafe {
         let _ = LocalFree(descriptor);
@@ -508,7 +559,15 @@ fn verify_ancestor_chain(path: &Path, leaf_scope: DaclScope) -> Option<Vec<fs::F
         } else {
             DaclScope::Ancestry
         };
-        guards.push(verify_trusted_directory(&current, scope)?);
+        let Some(guard) = verify_trusted_directory(&current, scope) else {
+            log::warn(format!(
+                "Watchdog trusted-ancestry verification stopped at {} (scope: {:?}); descendant directories were not checked.",
+                current.display(),
+                scope
+            ));
+            return None;
+        };
+        guards.push(guard);
     }
     Some(guards)
 }
@@ -664,8 +723,14 @@ fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
             continue;
         }
         match ace_type {
-            ACCESS_ALLOWED_ACE_TYPE => {}
-            ACCESS_ALLOWED_OBJECT_ACE_TYPE => {
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => {
+                // Conditional allow ACEs use the same mask/SID layout as a
+                // regular allow ACE. WindowsApps intentionally has a
+                // conditional BUILTIN\Users read/execute ACE
+                // (Exists WIN://SYSAPPID); it is harmless for this check and
+                // must not make every Store package fail trust verification.
+            }
+            ACCESS_ALLOWED_OBJECT_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE => {
                 if ace.len() < ACE_SID_OFFSET {
                     return false;
                 }
@@ -682,10 +747,8 @@ fn dacl_is_restrictive(dacl: *const ACL, scope: DaclScope) -> bool {
                 }
                 continue;
             }
-            ACCESS_ALLOWED_CALLBACK_ACE_TYPE
-            | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE
-            | ACCESS_ALLOWED_COMPOUND_ACE_TYPE => {
-                // Allow-like ACE types we cannot fully evaluate: fail closed.
+            ACCESS_ALLOWED_COMPOUND_ACE_TYPE => {
+                // Allow-like ACE type we cannot fully evaluate: fail closed.
                 return false;
             }
             // Deny/audit/alarm, label/resource-attribute/policy ACEs only:

@@ -12,6 +12,7 @@
 #![cfg(windows)]
 
 use std::collections::HashMap;
+#[cfg(not(feature = "store"))]
 use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::{
@@ -595,6 +596,7 @@ impl LiveTrayStore {
 
     /// Copies the identity of every tracked icon so liveness validation can
     /// run without holding the store lock.
+    #[cfg(not(feature = "store"))]
     pub(crate) fn validation_candidates(&self) -> Vec<TrayValidationCandidate> {
         self.icons
             .iter()
@@ -610,6 +612,7 @@ impl LiveTrayStore {
     /// Drops entries that failed an out-of-lock validation. An entry whose
     /// identity changed since the check (a recycled handle re-registered with
     /// a new owner) is kept and validated again on the next round.
+    #[cfg(not(feature = "store"))]
     pub(crate) fn prune_failed(&mut self, failed: &[TrayValidationCandidate]) {
         for candidate in failed {
             if self
@@ -786,6 +789,7 @@ fn is_live_window_valid(hwnd_raw: usize, pid: u32, exe_path: &str) -> bool {
 /// probes can run without the store lock. Liveness is a function of exactly
 /// these fields, so a concurrent tooltip/state update must not keep a dead
 /// registration alive.
+#[cfg(not(feature = "store"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrayValidationCandidate {
     key: LiveTrayKey,
@@ -794,6 +798,7 @@ pub(crate) struct TrayValidationCandidate {
     exe_path: String,
 }
 
+#[cfg(not(feature = "store"))]
 impl TrayValidationCandidate {
     /// Runs the Win32 liveness checks; never call it with the store locked.
     pub(crate) fn is_valid(&self) -> bool {
@@ -810,6 +815,7 @@ impl TrayValidationCandidate {
 /// and returns the visible icons. The lock is only held to copy the
 /// validation identities and to drop entries that are still unchanged and
 /// failed, so the Win32 probes never block registrations or other readers.
+#[cfg(not(feature = "store"))]
 pub(crate) fn validated_visible_icons(
     store: &Mutex<LiveTrayStore>,
     is_valid: impl Fn(&TrayValidationCandidate) -> bool,
