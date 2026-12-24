@@ -354,7 +354,8 @@ const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
 ];
 const PARITY_BASELINE_PENDING: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/src/dock/run.rs", 2),
-    ("crates/opentaskbar-platform/src/live_tray.rs", 4),
+    // Six Store-only exclusions cover unpackaged tray liveness validation helpers.
+    ("crates/opentaskbar-platform/src/live_tray.rs", 10),
     ("crates/opentaskbar-platform/src/live_tray/spy.rs", 0),
     ("crates/opentaskbar-platform/src/taskbar_overlay.rs", 3),
     ("crates/opentaskbar-platform/src/core_audio.rs", 0),

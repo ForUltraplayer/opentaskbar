@@ -102,7 +102,7 @@ OpenTaskbar 不收集任何关于你的信息。便携版默认会检查更新�
 <details>
 <summary><strong>技术细节（面向开发者）</strong></summary>
 
-版本 **v0.3.7-stable**（稳定通道；开发版使用 `vX.Y.Z-<8 位 Git HEAD SHA>`）。仓库根目录是一个 Cargo 工作区；请在该目录运行以下所有命令。
+版本 **v0.3.8-stable**（稳定通道；开发版使用 `vX.Y.Z-<8 位 Git HEAD SHA>`）。仓库根目录是一个 Cargo 工作区；请在该目录运行以下所有命令。
 
 ### 构建与检查
 

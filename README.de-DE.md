@@ -102,7 +102,7 @@ OpenTaskbar sammelt nichts über Sie. Der portable Build prüft standardmäßig 
 <details>
 <summary><strong>Technische Details (für Entwickler)</strong></summary>
 
-Version **v0.3.7-stable** (stabiler Kanal; Entwicklungsversionen verwenden `vX.Y.Z-<8-stelliges Git-HEAD-SHA>`). Die Repository-Wurzel ist ein Cargo-Workspace; führen Sie alle folgenden Befehle von dort aus.
+Version **v0.3.8-stable** (stabiler Kanal; Entwicklungsversionen verwenden `vX.Y.Z-<8-stelliges Git-HEAD-SHA>`). Die Repository-Wurzel ist ein Cargo-Workspace; führen Sie alle folgenden Befehle von dort aus.
 
 ### Bauen und prüfen
 

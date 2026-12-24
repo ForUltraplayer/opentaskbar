@@ -104,7 +104,7 @@ OpenTaskbar doesn't collect anything about you. The portable build checks for up
 <details>
 <summary><strong>Technical details (for developers)</strong></summary>
 
-Version **v0.3.7-stable** (stable channel; development releases use `vX.Y.Z-<8-character Git HEAD SHA>`). The repository root is a Cargo workspace; run all commands below from there.
+Version **v0.3.8-stable** (stable channel; development releases use `vX.Y.Z-<8-character Git HEAD SHA>`). The repository root is a Cargo workspace; run all commands below from there.
 
 ### Build and check it
 

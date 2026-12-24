@@ -102,7 +102,7 @@ OpenTaskbar no recopila nada sobre ti. La versión portable busca actualizacione
 <details>
 <summary><strong>Detalles técnicos (para desarrolladores)</strong></summary>
 
-Versión **v0.3.7-stable** (canal estable; las versiones de desarrollo usan `vX.Y.Z-<SHA de Git HEAD de 8 caracteres>`). La raíz del repositorio es un workspace de Cargo; ejecuta todos los comandos siguientes desde allí.
+Versión **v0.3.8-stable** (canal estable; las versiones de desarrollo usan `vX.Y.Z-<SHA de Git HEAD de 8 caracteres>`). La raíz del repositorio es un workspace de Cargo; ejecuta todos los comandos siguientes desde allí.
 
 ### Compilar y comprobar
 

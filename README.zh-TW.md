@@ -101,7 +101,7 @@ OpenTaskbar 不會蒐集任何個人資訊。免安裝版預設會檢查更新�
 <details>
 <summary><strong>技術資訊（開發者）</strong></summary>
 
-版本為 **v0.3.7-stable**（穩定通道；開發版使用 <code>vX.Y.Z-&lt;8 字元 Git HEAD SHA&gt;</code> 標籤）。儲存庫根目錄是 Cargo 工作區，以下指令都請在根目錄執行。
+版本為 **v0.3.8-stable**（穩定通道；開發版使用 <code>vX.Y.Z-&lt;8 字元 Git HEAD SHA&gt;</code> 標籤）。儲存庫根目錄是 Cargo 工作區，以下指令都請在根目錄執行。
 
 ### 建置與檢查
 
