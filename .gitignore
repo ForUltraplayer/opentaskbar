@@ -1,3 +1,4 @@
 # Ignore audit temporary files and reports
 *.reports/**
+artifacts/
 TODO.md
