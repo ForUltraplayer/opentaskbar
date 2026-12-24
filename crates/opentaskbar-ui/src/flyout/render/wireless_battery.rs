@@ -1457,13 +1457,11 @@ fn paint_detail_view(
     let active_badge = active_part
         .and_then(|p| p.state_badge_full.as_deref())
         .or(dev.state_badge_full.as_deref());
-    let active_ring_sub = active_part.map_or_else(
-        || {
-            if dev.coarse {
-                panel.chart_labels.ring_sub_coarse.as_str()
-            } else {
-                panel.chart_labels.ring_sub_battery.as_str()
-            }
+    let active_ring_sub = active_part.map_or(
+        if dev.coarse {
+            panel.chart_labels.ring_sub_coarse.as_str()
+        } else {
+            panel.chart_labels.ring_sub_battery.as_str()
         },
         |p| p.label.as_str(),
     );

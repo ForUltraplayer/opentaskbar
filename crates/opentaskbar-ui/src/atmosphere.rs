@@ -1031,6 +1031,22 @@ pub fn builtin_palette(source: [u32; 3], dark: bool) -> AmbientPalette {
     }
 }
 
+/// Visual mood shared by the dock chip, Dynamic Island and flyout atmosphere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CaffeineMood {
+    /// Sleeping normally: resting porcelain cup, no steam.
+    Off,
+    /// A timed session is brewing.
+    ActiveTimed,
+    /// An indefinite session is running.
+    ActiveIndefinite,
+}
+
+impl CaffeineMood {
+    pub fn is_active(self) -> bool {
+        self != Self::Off
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1181,22 +1197,5 @@ mod tests {
             BrightnessMood::from_levels([90].into_iter(), true),
             BrightnessMood::NightWarm
         );
-    }
-}
-
-/// Visual mood shared by the dock chip, Dynamic Island and flyout atmosphere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CaffeineMood {
-    /// Sleeping normally: resting porcelain cup, no steam.
-    Off,
-    /// A timed session is brewing.
-    ActiveTimed,
-    /// An indefinite session is running.
-    ActiveIndefinite,
-}
-
-impl CaffeineMood {
-    pub fn is_active(self) -> bool {
-        self != Self::Off
     }
 }

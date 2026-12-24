@@ -1334,7 +1334,7 @@ pub fn sample_drives() -> Vec<DriveSpace> {
             let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
             let ok =
                 unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) };
-            (ok != 0 && total > 0).then(|| DriveSpace {
+            (ok != 0 && total > 0).then_some(DriveSpace {
                 letter,
                 free_gb: avail as f64 / 1_073_741_824.0,
                 total_gb: total as f64 / 1_073_741_824.0,
