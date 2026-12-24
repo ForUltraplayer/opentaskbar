@@ -102,7 +102,7 @@ OpenTaskbar nie zbiera o Tobie żadnych informacji. Wersja przenośna domyślnie
 <details>
 <summary><strong>Szczegóły techniczne (dla programistów)</strong></summary>
 
-Wersja **v0.3.6-stable** (kanał stabilny; wydania deweloperskie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>`). Korzeń repozytorium jest workspace'em Cargo; wszystkie poniższe polecenia uruchamiaj z niego.
+Wersja **v0.3.7-stable** (kanał stabilny; wydania deweloperskie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>`). Korzeń repozytorium jest workspace'em Cargo; wszystkie poniższe polecenia uruchamiaj z niego.
 
 ### Budowanie i sprawdzanie
 

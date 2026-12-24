@@ -102,7 +102,7 @@ OpenTaskbar non raccoglie nulla su di te. La build portatile controlla gli aggio
 <details>
 <summary><strong>Dettagli tecnici (per sviluppatori)</strong></summary>
 
-Versione **v0.3.6-stable** (canale stabile; le release di sviluppo usano `vX.Y.Z-<SHA Git HEAD di 8 caratteri>`). La radice del repository è un workspace Cargo; esegui tutti i comandi seguenti da lì.
+Versione **v0.3.7-stable** (canale stabile; le release di sviluppo usano `vX.Y.Z-<SHA Git HEAD di 8 caratteri>`). La radice del repository è un workspace Cargo; esegui tutti i comandi seguenti da lì.
 
 ### Compilare e verificare
 

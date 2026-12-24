@@ -102,7 +102,7 @@ OpenTaskbar verzamelt niets over jou. De draagbare build controleert standaard o
 <details>
 <summary><strong>Technische details (voor ontwikkelaars)</strong></summary>
 
-Versie **v0.3.6-stable** (stabiel kanaal; ontwikkelreleases gebruiken `vX.Y.Z-<8-tekens Git HEAD SHA>`). De repositoryroot is een Cargo-workspace; voer alle onderstaande commando's daarvandaan uit.
+Versie **v0.3.7-stable** (stabiel kanaal; ontwikkelreleases gebruiken `vX.Y.Z-<8-tekens Git HEAD SHA>`). De repositoryroot is een Cargo-workspace; voer alle onderstaande commando's daarvandaan uit.
 
 ### Bouwen en controleren
 

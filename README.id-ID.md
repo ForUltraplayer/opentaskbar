@@ -104,7 +104,7 @@ OpenTaskbar tidak mengumpulkan apa pun tentang Anda. Build portabel memeriksa pe
 <details>
 <summary><strong>Detail teknis (untuk pengembang)</strong></summary>
 
-Versi **v0.3.6-stable** (saluran stabil; rilis pengembangan menggunakan `vX.Y.Z-<8-character Git HEAD SHA>`). Akar repositori adalah workspace Cargo; jalankan semua perintah di bawah dari sana.
+Versi **v0.3.7-stable** (saluran stabil; rilis pengembangan menggunakan `vX.Y.Z-<8-character Git HEAD SHA>`). Akar repositori adalah workspace Cargo; jalankan semua perintah di bawah dari sana.
 
 ### Membangun dan memeriksanya
 

@@ -104,7 +104,7 @@ OpenTaskbar ne prikuplja ništa o vama. Prenosiva verzija podrazumevano proverav
 <details>
 <summary><strong>Tehnički detalji (za programere)</strong></summary>
 
-Verzija **v0.3.6-stable** (stabilni kanal; razvojna izdanja koriste `vX.Y.Z-<8-character Git HEAD SHA>`). Koren repozitorijuma je Cargo radni prostor; pokrenite sve komande ispod iz njega.
+Verzija **v0.3.7-stable** (stabilni kanal; razvojna izdanja koriste `vX.Y.Z-<8-character Git HEAD SHA>`). Koren repozitorijuma je Cargo radni prostor; pokrenite sve komande ispod iz njega.
 
 ### Izgradite i proverite
 

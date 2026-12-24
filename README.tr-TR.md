@@ -102,7 +102,7 @@ OpenTaskbar sizin hakkınızda hiçbir şey toplamaz. Taşınabilir sürüm vars
 <details>
 <summary><strong>Teknik ayrıntılar (geliştiriciler için)</strong></summary>
 
-Sürüm **v0.3.6-stable** (kararlı kanal; geliştirme sürümleri `vX.Y.Z-<8 karakterlik Git HEAD SHA>` kullanır). Depo kökü bir Cargo workspace’idir; aşağıdaki tüm komutları oradan çalıştırın.
+Sürüm **v0.3.7-stable** (kararlı kanal; geliştirme sürümleri `vX.Y.Z-<8 karakterlik Git HEAD SHA>` kullanır). Depo kökü bir Cargo workspace’idir; aşağıdaki tüm komutları oradan çalıştırın.
 
 ### Derleyin ve denetleyin
 

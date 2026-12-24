@@ -104,7 +104,7 @@ OpenTaskbar samlar inte in något om dig. Den portabla versionen söker efter up
 <details>
 <summary><strong>Tekniska detaljer (för utvecklare)</strong></summary>
 
-Version **v0.3.6-stable** (stabil kanal; utvecklingsversioner använder `vX.Y.Z-<8-character Git HEAD SHA>`). Förrådets rot är en Cargo-arbetsyta; kör alla kommandon nedan därifrån.
+Version **v0.3.7-stable** (stabil kanal; utvecklingsversioner använder `vX.Y.Z-<8-character Git HEAD SHA>`). Förrådets rot är en Cargo-arbetsyta; kör alla kommandon nedan därifrån.
 
 ### Bygg och kontrollera
 

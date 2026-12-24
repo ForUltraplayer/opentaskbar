@@ -102,7 +102,7 @@ OpenTaskbar ne collecte rien sur vous. Le build portable vérifie les mises à j
 <details>
 <summary><strong>Détails techniques (pour les développeurs)</strong></summary>
 
-Version **v0.3.6-stable** (canal stable ; les versions de développement utilisent `vX.Y.Z-<SHA Git HEAD de 8 caractères>`). La racine du dépôt est un workspace Cargo ; exécutez toutes les commandes ci-dessous depuis là.
+Version **v0.3.7-stable** (canal stable ; les versions de développement utilisent `vX.Y.Z-<SHA Git HEAD de 8 caractères>`). La racine du dépôt est un workspace Cargo ; exécutez toutes les commandes ci-dessous depuis là.
 
 ### Compiler et vérifier
 
