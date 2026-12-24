@@ -3087,8 +3087,9 @@ impl WidgetRuntime {
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::Slider { id: 2, ratio } => {
-                                set_audio_volume((ratio * 100.0).round() as u32);
-                                (self.audio_vol, self.audio_muted) = get_audio_state();
+                                let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                set_audio_volume(pct);
+                                self.audio_vol = pct;
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::SliderEnd { id: 2 } => {
