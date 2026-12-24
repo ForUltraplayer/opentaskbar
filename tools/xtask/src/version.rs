@@ -123,7 +123,8 @@ pub fn run(tag_override: Option<&str>) -> Result<String, Vec<String>> {
         }
     }
     if msix_source_version == "<missing>" {
-        failures.push("Rust MSIX source manifest has no valid Identity Version attribute.".to_owned());
+        failures
+            .push("Rust MSIX source manifest has no valid Identity Version attribute.".to_owned());
     }
     if !failures.is_empty() {
         return Err(failures);
