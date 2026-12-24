@@ -809,10 +809,9 @@ unsafe extern "system" fn keyboard(code: i32, msg: WPARAM, data: LPARAM) -> LRES
                         if foreground == claim.hwnd {
                             RELEASED_GESTURE.set(Some(release));
                             false
-                        } else if previous_is_foreground(claim, foreground) {
-                            relay_alt_release(event, release)
                         } else {
-                            false
+                            previous_is_foreground(claim, foreground)
+                                && relay_alt_release(event, release)
                         }
                     } else {
                         false

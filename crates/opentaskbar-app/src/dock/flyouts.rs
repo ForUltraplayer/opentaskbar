@@ -1921,10 +1921,9 @@ impl DockState {
                 .get(index)
                 .and_then(|path| self.folder_snapshots.get(path))
                 .and_then(|snap| snap.total_count);
-            let tooltip = cached_count.map_or_else(
-                || Cow::Borrowed(label),
-                |count| Cow::Owned(format!("{label} ({count})")),
-            );
+            let tooltip = cached_count.map_or(Cow::Borrowed(label), |count| {
+                Cow::Owned(format!("{label} ({count})"))
+            });
             let (l, r) = axis.main_span(pin_rc);
             Some((tooltip, (l + r) * 0.5, pill_top - 8.0))
         } else if let Some(index) = self.hovered_stack

@@ -1367,13 +1367,11 @@ impl DcompEngine {
         let dpi = r.dpi.max(0.5);
         let w_px = surface_px(r.width_dips, dpi);
         let h_px = surface_px(r.height_dips, dpi);
-        let ink = r.system_colors.map_or_else(
-            || {
-                if r.is_dark {
-                    (0xff_u8, 0xff_u8, 0xff_u8)
-                } else {
-                    (0x18_u8, 0x18_u8, 0x1b_u8)
-                }
+        let ink = r.system_colors.map_or(
+            if r.is_dark {
+                (0xff_u8, 0xff_u8, 0xff_u8)
+            } else {
+                (0x18_u8, 0x18_u8, 0x1b_u8)
             },
             |(text, _)| text,
         );
@@ -1943,13 +1941,11 @@ impl DcompEngine {
         let panel_h = (pb - pt).max(1.0);
         let w_px = surface_px(panel_w, dpi);
         let h_px = surface_px(panel_h, dpi);
-        let ink = r.system_colors.map_or_else(
-            || {
-                if r.is_dark {
-                    (0xff, 0xff, 0xff)
-                } else {
-                    (0, 0, 0)
-                }
+        let ink = r.system_colors.map_or(
+            if r.is_dark {
+                (0xff, 0xff, 0xff)
+            } else {
+                (0, 0, 0)
             },
             |(text, _)| text,
         );

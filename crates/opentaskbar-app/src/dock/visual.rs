@@ -1555,14 +1555,13 @@ impl DockState {
                     || wv.awake_anim.is_some()
                     || wv.awake_state.is_some()
                         && wv.awake_state != AwakeVisualState::from_spec(spec.unstyled()))
-        } else if self.animates_power_mode_chip(&wv.id) {
-            self.power_mode_motion_enabled()
+        } else {
+            self.animates_power_mode_chip(&wv.id)
+                && self.power_mode_motion_enabled()
                 && (always
                     || wv.power_mode_anim.is_some()
                     || wv.power_mode_state.is_some()
                         && wv.power_mode_state != PowerModeVisualState::from_spec(spec.unstyled()))
-        } else {
-            false
         }
     }
 
@@ -2927,11 +2926,8 @@ pub(crate) fn sample_oled_state(settings: &DockSettings) -> (bool, bool) {
     } else {
         false
     };
-    let night_light = if settings.oled_auto_on_night_light {
-        oled_night_light_trigger(true, widgets::telemetry::read_night_light())
-    } else {
-        false
-    };
+    let night_light = settings.oled_auto_on_night_light
+        && oled_night_light_trigger(true, widgets::telemetry::read_night_light());
     (low_battery, night_light)
 }
 
