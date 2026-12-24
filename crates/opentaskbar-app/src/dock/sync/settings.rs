@@ -463,6 +463,7 @@ impl DockState {
         crate::ui::flyout::set_motion_prefs(self.animations_effective(), updated_fps);
         self.is_dark = appearance.is_dark;
         self.system_colors = appearance.system_colors;
+        self.system_transparency = appearance.transparency;
         if let Some(ref mut island) = self.dynamic_island {
             island.apply(&self.settings, &self.all_monitors, self.is_dark);
         }

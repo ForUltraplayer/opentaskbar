@@ -1,3 +1,5 @@
+mod frosted_tests;
+
 use super::{
     BorderStyle, MENU_LABEL_SHORTCUT_GAP_DIPS, MENU_MAX_H_DIPS, MENU_MAX_W_DIPS, MENU_W_DIPS,
     MenuAnchor, MenuCloseAction, MenuEdge, MenuEntry, MenuIcon, MenuKeyAction, MenuWheelTarget,

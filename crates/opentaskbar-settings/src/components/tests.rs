@@ -1130,3 +1130,71 @@ fn style_card_check_stays_visible_in_every_theme() {
         assert_eq!(style_check_colors(false, theme), (theme.border, None));
     }
 }
+
+/// Text on every level of the glass Settings window, over the backdrop that is hardest
+/// to read on, with and without the live blur.
+#[test]
+fn settings_glass_text_stays_readable_on_every_level() {
+    use super::UiTheme;
+    use opentaskbar_core::settings::SurfaceBackground;
+    use opentaskbar_design::spatial_glass::{FrostedSurface, SpatialGlassConfig};
+    use opentaskbar_design::tokens::Rgba;
+
+    let unpack = |color: u32| {
+        let [r, g, b, a] = color.to_be_bytes();
+        Rgba::new(r, g, b, a)
+    };
+    let _guard = opentaskbar_design::theme::theme_test_guard();
+    let mut weak = Vec::new();
+    for dark in [true, false] {
+        let theme = UiTheme::for_settings_background(dark, SurfaceBackground::Glass, 0.9)
+            .with_frosted_levels(dark);
+        for (live, remote) in [(true, false), (true, true), (false, false)] {
+            let config = SpatialGlassConfig::default_glass(dark, 0.9).with_frosted_body(
+                FrostedSurface::Window,
+                0.9,
+                live,
+            );
+            let (r, g, b) = config.frosted.unwrap().hardest_body(dark);
+            let bare = if dark { 255 } else { 0 };
+            let alpha = (config.frosted_opacity(remote) * 255.0).round() as u8;
+            let body = Rgba::new(r, g, b, alpha).composite_over(Rgba::from_rgb(bare, bare, bare));
+            let over = |level: u32, base: Rgba| unpack(level).composite_over(base);
+            let sidebar = over(theme.sidebar_bg, body);
+            let card = over(theme.surface, body);
+            let control = over(theme.surface_muted, card);
+            let hovered = over(theme.surface_hover, card);
+            for (name, base) in [
+                ("page", body),
+                ("sidebar", sidebar),
+                ("selected nav", over(theme.surface_muted, sidebar)),
+                ("card", card),
+                ("control", control),
+                ("hover", hovered),
+                ("popover", over(theme.popover_bg, card)),
+            ] {
+                for ink in [theme.text_primary, theme.text_secondary] {
+                    let ratio = over(ink, base).contrast_ratio(base);
+                    if ratio < 4.5 {
+                        weak.push(format!(
+                            "{name} dark={dark} live={live} remote={remote}: {ratio:.2}"
+                        ));
+                    }
+                }
+            }
+            for (name, a, b) in [
+                ("sidebar/page", sidebar, body),
+                ("card/page", card, body),
+                ("control/card", control, card),
+            ] {
+                let step = a.r.abs_diff(b.r).max(a.g.abs_diff(b.g));
+                if step < 5 {
+                    weak.push(format!(
+                        "{name} dark={dark} live={live} remote={remote}: step {step}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(weak.is_empty(), "{weak:#?}");
+}

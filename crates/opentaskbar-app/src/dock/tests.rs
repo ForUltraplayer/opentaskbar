@@ -6660,3 +6660,130 @@ fn deferred_reload_requests_coalesce_into_one_message() {
     assert!(!layout::take_deferred_reload(&mut pending));
     assert!(layout::claim_deferred_reload(&mut pending));
 }
+
+#[test]
+fn clear_glass_material_applies_to_the_dock_only_and_respects_accessibility() {
+    use super::state::SystemAppearance;
+    use opentaskbar_core::settings::{DockGlassMaterial, SurfaceBackground};
+
+    let normal = SystemAppearance {
+        is_dark: true,
+        system_colors: None,
+        transparency: true,
+    };
+    let original = DockSettings {
+        dock_glass_material: DockGlassMaterial::Original,
+        ..Default::default()
+    };
+    let config = |settings: &DockSettings, background, appearance| {
+        super::visual::glass_config(settings, background, appearance)
+    };
+    let base = config(&original, SurfaceBackground::Glass, normal);
+    assert!(base.enabled && base.optics.is_none());
+    for material in [
+        DockGlassMaterial::ThinClear,
+        DockGlassMaterial::LensEdge,
+        DockGlassMaterial::LightFrost,
+    ] {
+        let mut settings = original.clone();
+        settings.dock_glass_material = material;
+        assert!(
+            config(&settings, SurfaceBackground::Glass, normal)
+                .optics
+                .is_some()
+        );
+        // Without the live backdrop the look stays clear but samples nothing.
+        let opaque_system = SystemAppearance {
+            transparency: false,
+            ..normal
+        };
+        let still = config(&settings, SurfaceBackground::Glass, opaque_system);
+        assert!(still.enabled);
+        assert!(!still.optics.expect("clear look").refracts());
+        assert_eq!((still.tint_alpha, still.blur_sigma), (0.0, 0.0));
+        assert_ne!(opaque_system, normal, "the switch must trigger a rebuild");
+        // High contrast and other backgrounds keep the original.
+        for transparency in [true, false] {
+            let contrast = SystemAppearance {
+                system_colors: Some(((255, 255, 255), (0, 0, 0))),
+                transparency,
+                ..normal
+            };
+            assert_eq!(config(&settings, SurfaceBackground::Glass, contrast), base);
+        }
+        // Full opacity has nothing to fill; only zero hides the glass.
+        settings.dock_opacity = 1.0;
+        assert!(
+            config(&settings, SurfaceBackground::Glass, normal)
+                .optics
+                .is_some()
+        );
+        settings.dock_opacity = 0.0;
+        assert!(!config(&settings, SurfaceBackground::Glass, normal).enabled);
+        for background in [SurfaceBackground::Solid, SurfaceBackground::TrueBlack] {
+            assert!(!config(&settings, background, normal).enabled);
+        }
+        // Menus, flyouts and the island build their glass from the shared settings.
+        assert!(
+            crate::design::spatial_glass::SpatialGlassConfig::from_settings(
+                &settings,
+                SurfaceBackground::Glass,
+                0.3,
+                true,
+                false,
+            )
+            .optics
+            .is_none()
+        );
+    }
+}
+
+/// A clear dock must never paint a pill body, whatever the theme, the opacity
+/// slider, the transparency switch or a failed glass host.
+#[test]
+fn a_clear_dock_paints_no_body_on_any_path() {
+    use super::state::SystemAppearance;
+    use opentaskbar_core::settings::{DockGlassMaterial, SurfaceBackground};
+
+    let materials =
+        crate::design::theme::ThemeManager::materials(crate::design::theme::SurfaceKind::Dock);
+    for is_dark in [true, false] {
+        for transparency in [true, false] {
+            for dock_opacity in [0.1, 0.9, 1.0] {
+                let settings = DockSettings {
+                    dock_opacity,
+                    dock_glass_material: DockGlassMaterial::ThinClear,
+                    ..Default::default()
+                };
+                let paint = |system_colors, host| {
+                    let appearance = SystemAppearance {
+                        is_dark,
+                        system_colors,
+                        transparency,
+                    };
+                    let glass = super::visual::glass_config(
+                        &settings,
+                        SurfaceBackground::Glass,
+                        appearance,
+                    );
+                    super::visual::DockRenderSnapshot::resolve(
+                        &settings,
+                        is_dark,
+                        48.0,
+                        &materials,
+                        SurfaceBackground::Glass,
+                    )
+                    .paint(&settings, host, glass.optics.is_some())
+                };
+                let hosted = paint(None, true);
+                assert_eq!((hosted.bg_alpha, hosted.bd_alpha), (0.0, 0.0));
+                let bare = paint(None, false);
+                assert_eq!(bare.bg_alpha, 0.0, "a missing host must not fill the pill");
+                assert_eq!((bare.user_bd, bare.bd_alpha), ((255, 255, 255), 0.5));
+                // High contrast keeps its readable body when the host is missing.
+                let contrast = paint(Some(((255, 255, 255), (0, 0, 0))), false);
+                assert!(contrast.bg_alpha > 0.0);
+            }
+        }
+    }
+}

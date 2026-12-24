@@ -2333,3 +2333,66 @@ fn retired_widget_settings_keys_load_cleanly_and_are_stripped() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dock_glass_material_defaults_for_old_files_and_survives_a_round_trip() {
+    use opentaskbar_core::settings::DockGlassMaterial;
+
+    let (dir, path) = temp_settings("dock-glass-material");
+    let mut value = serde_json::to_value(DockSettings::default()).unwrap();
+    assert_eq!(value["DockGlassMaterial"], "Original");
+    value.as_object_mut().unwrap().remove("DockGlassMaterial");
+    fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    assert_eq!(
+        load_from(&path).dock_glass_material,
+        DockGlassMaterial::Original
+    );
+    for (name, material) in [
+        ("Original", DockGlassMaterial::Original),
+        ("ThinClear", DockGlassMaterial::ThinClear),
+        ("LensEdge", DockGlassMaterial::LensEdge),
+        ("LightFrost", DockGlassMaterial::LightFrost),
+        ("FromTheFuture", DockGlassMaterial::Unknown),
+    ] {
+        value["DockGlassMaterial"] = serde_json::json!(name);
+        fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(loaded.dock_glass_material, material);
+        assert!(loaded.validate().is_empty(), "{:?}", loaded.validate());
+        assert_eq!(
+            serde_json::from_value::<DockSettings>(serde_json::to_value(&loaded).unwrap())
+                .unwrap()
+                .dock_glass_material,
+            material
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clear_glass_is_used_only_after_choosing_it_for_a_glass_dock() {
+    use opentaskbar_core::settings::{DockGlassMaterial, SurfaceBackground};
+
+    let uses = |dock_glass_material, dock_background| {
+        DockSettings {
+            dock_glass_material,
+            dock_background,
+            ..DockSettings::default()
+        }
+        .uses_clear_glass()
+    };
+    assert!(!DockSettings::default().uses_clear_glass());
+    for material in [DockGlassMaterial::Original, DockGlassMaterial::Unknown] {
+        assert!(!uses(material, SurfaceBackground::Glass));
+    }
+    for material in [
+        DockGlassMaterial::ThinClear,
+        DockGlassMaterial::LensEdge,
+        DockGlassMaterial::LightFrost,
+    ] {
+        assert!(uses(material, SurfaceBackground::Glass));
+        // The choice is hidden for other backgrounds, so it must not act there.
+        assert!(!uses(material, SurfaceBackground::Solid));
+        assert!(!uses(material, SurfaceBackground::TrueBlack));
+    }
+}

@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use opentaskbar_design::brush::{BrushSpec, GradientSpec, Hsv, MAX_GRADIENT_STOPS};
 use opentaskbar_design::fonts;
 use opentaskbar_design::spatial_glass::{
-    SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
+    FrostedSurface, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
 };
 use opentaskbar_design::theme::{
     SurfaceKind, ThemeManager, apply_token_overrides, sync_from_settings, theme_surface_tint,
@@ -242,6 +242,38 @@ fn settings_window_options(
     )
 }
 
+/// Glass of the Settings window.
+///
+/// The original look keeps the shared glass. A clear dock gives the window one frosted
+/// body for every page: the controls stay sharp because only the desktop behind the
+/// window is blurred. An active theme pack keeps its own tinted glass, and high contrast
+/// turns the frosted glass off.
+pub(crate) fn settings_glass_config(settings: &DockSettings, is_dark: bool) -> SpatialGlassConfig {
+    let mut config = SpatialGlassConfig::from_settings(
+        settings,
+        settings.settings_background,
+        settings.settings_opacity,
+        is_dark,
+        false,
+    );
+    let clear = settings.uses_clear_glass();
+    if clear && opentaskbar_platform::win32_helpers::forced_colors_enabled() {
+        config.enabled = false;
+        return config;
+    }
+    if !clear || opentaskbar_design::theme::has_active_theme_customization() {
+        // The theme tints the glass, but its edge stays neutral: an accent rim
+        // draws a coloured line around the whole window.
+        let (tint_rgb, _) = theme_surface_tint("SettingsBackground", "AccentBrush");
+        return config.with_theme_tint(tint_rgb, None);
+    }
+    config.with_frosted_body(
+        FrostedSurface::Window,
+        settings.settings_opacity,
+        opentaskbar_design::windows_palette::live_backdrop_available(),
+    )
+}
+
 /// GPUI clears opaque swapchains to white, which shows through translucent canvases.
 fn needs_transparent_surface(
     glass_enabled: bool,
@@ -329,14 +361,7 @@ pub fn run_settings_window(
             opentaskbar_design::windows_palette::system_is_dark()
         }
     };
-    let initial_glass = SpatialGlassConfig::from_settings(
-        &loaded,
-        loaded.settings_background,
-        loaded.settings_opacity,
-        initial_is_dark,
-        false,
-    )
-    .enabled;
+    let initial_glass = settings_glass_config(&loaded, initial_is_dark).enabled;
     let initial_transparent = needs_transparent_surface(
         initial_glass,
         loaded.settings_background,

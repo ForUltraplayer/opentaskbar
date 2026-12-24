@@ -189,22 +189,17 @@ impl SettingsView {
                 opentaskbar_design::windows_palette::system_is_dark()
             }
         };
-        let initial_theme = UiTheme::for_settings_background(
+        let glass_cfg = crate::settings_glass_config(&settings, is_dark);
+        let mut initial_theme = UiTheme::for_settings_background(
             is_dark,
             settings.settings_background,
             settings.settings_opacity,
         )
         .with_focus_visible(false);
+        if glass_cfg.frosted.is_some() {
+            initial_theme = initial_theme.with_frosted_levels(is_dark);
+        }
         crate::plainui_theme::sync_global_theme(&initial_theme, is_dark);
-        let (tint_rgb, rim_rgb) = theme_surface_tint("SettingsBackground", "AccentBrush");
-        let glass_cfg = SpatialGlassConfig::from_settings(
-            &settings,
-            settings.settings_background,
-            settings.settings_opacity,
-            is_dark,
-            false,
-        )
-        .with_theme_tint(tint_rgb, rim_rgb);
         let transparent = crate::needs_transparent_surface(
             glass_cfg.enabled,
             settings.settings_background,
@@ -616,7 +611,16 @@ impl SettingsView {
                                 opentaskbar_design::theme::windows_palette_differs(
                                     &opentaskbar_design::windows_palette::read_for(dark),
                                 );
-                            if polarity_changed || palette_changed {
+                            // Transparency effects and high contrast change the glass
+                            // without touching the palette.
+                            let glass = crate::settings_glass_config(&view.settings, dark);
+                            let glass_changed = view
+                                .last_glass_sync
+                                .is_some_and(|(config, ..)| config != glass)
+                                || view
+                                    .last_glass_hwnd_state
+                                    .is_some_and(|(_, enabled, _)| enabled != glass.enabled);
+                            if polarity_changed || palette_changed || glass_changed {
                                 sync_from_settings(&view.settings);
                                 cx.notify();
                             }

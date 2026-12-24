@@ -150,6 +150,11 @@ pub fn create_pane_window(
         set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
         let mut host = SpatialGlassHost::attach(hwnd as usize, false, border.glass_config);
         if let Some(ref mut g) = host {
+            g.set_opacity(
+                border
+                    .glass_config
+                    .frosted_opacity(opentaskbar_platform::win32_helpers::is_remote_session()),
+            );
             g.sync_rect(
                 0.0,
                 0.0,
@@ -180,7 +185,11 @@ pub fn create_pane_window(
             set_dwm_u32(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(is_dark));
             set_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
             set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-            let acrylic = set_dwm_u32(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW);
+            // A frosted menu without its glass host needs an opaque body when the
+            // system draws no material behind it.
+            let acrylic = (border.glass_config.frosted.is_none()
+                || opentaskbar_design::windows_palette::live_backdrop_available())
+                && set_dwm_u32(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW);
             (
                 acrylic,
                 create_menu_d2d(hwnd, menu_w as u32, viewport_h as u32, dpi, fmts),

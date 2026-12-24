@@ -10,6 +10,11 @@ gated against it by `cargo xtask gate version`.
 
 - `Win + D` can now minimize and restore only one monitor at a time: keep the native Windows Show Desktop (default), target the monitor under the cursor, or target the active window's monitor. Each monitor keeps its own restore session, already-minimized windows are never touched, and the native behavior stays the default.
 
+### Clear glass
+
+- Themes > Dock offers three colourless looks for a glass Dock: Thin Clear, Lens Edge and Light Frost. Original stays the default, and existing settings keep their look.
+- With one of these looks selected, glass menus, their submenus and the glass Settings window use a readable frosted body. High contrast keeps the system colours, and the live backdrop is dropped when transparency effects are off or energy saver is on.
+
 ### Windows taskbar recovery
 
 - Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.

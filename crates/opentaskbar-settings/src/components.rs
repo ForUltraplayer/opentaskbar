@@ -334,6 +334,41 @@ impl UiTheme {
         theme
     }
 
+    /// Levels of the frosted Settings window that follows a clear dock. One blurred body
+    /// carries the window; each level above it is a thin neutral veil. Only for a glass
+    /// config with a frosted body, which excludes theme packs and high contrast.
+    #[must_use]
+    pub(crate) fn with_frosted_levels(mut self, is_dark: bool) -> Self {
+        let t = &mut self;
+        t.canvas_bg = 0x0000_0000;
+        if is_dark {
+            // Darker rail and title bar, lighter cards and controls.
+            t.sidebar_bg = 0x0000_0038;
+            t.surface = 0xffff_ff10;
+            t.surface_muted = 0xffff_ff18;
+            t.surface_hover = 0xffff_ff1e;
+            t.popover_bg = 0x1e1e_20f7;
+            t.border = 0xffff_ff33;
+            t.separator = 0xffff_ff1f;
+            t.text_primary = 0xffff_ffff;
+            t.text_secondary = 0xe8ea_eeff;
+            t.switch_off = 0xffff_ff40;
+        } else {
+            let p = opentaskbar_design::active_palette(false);
+            t.sidebar_bg = gpui_rgba(p.sidebar, 0x99);
+            t.surface = gpui_rgba(p.surface, 0xa8);
+            // Controls sit on light cards, so their veil darkens instead.
+            t.surface_muted = 0x0000_0010;
+            t.surface_hover = 0x0000_001a;
+            t.popover_bg = gpui_rgba(p.surface, 0xf7);
+            t.text_secondary = gpui_rgba(
+                opentaskbar_design::spatial_glass::FrostedBody::secondary_ink(false),
+                0xff,
+            );
+        }
+        self
+    }
+
     /// Projects the Windows forced-colours text/background pair onto every
     /// semantic role. Only called while High Contrast is active.
     pub(crate) fn apply_forced_colors(&mut self, foreground: u32, background: u32) {

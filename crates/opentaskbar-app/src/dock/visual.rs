@@ -3,6 +3,7 @@
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::dock::autohide::hide_slide_needs_frames;
+use crate::dock::state::live_backdrop_available;
 use crate::dock::*;
 use opentaskbar_core::settings::{
     ActiveIndicatorStyle, DockCornerStyle, DockShellStyle, GlassRimStyle, IconContainerStyle,
@@ -2376,6 +2377,9 @@ pub(crate) struct DockSurfacePaint {
     pub(crate) pill_bg: design::Rgb,
 }
 
+/// Outline of a clear dock when the system cannot run the glass host at all.
+const CLEAR_FALLBACK_EDGE: (u8, u8, u8, f32) = (0xff, 0xff, 0xff, 0.5);
+
 impl DockRenderSnapshot {
     /// Resolves the snapshot from the same inputs on every path.
     ///
@@ -2514,16 +2518,19 @@ impl DockRenderSnapshot {
     /// Shared by the initial setup and the live rebuild so background opacity,
     /// border weight, custom border colour and the OLED black pill cannot drift
     /// between the two paths. `glass_host_active` decides whether the Clear
-    /// Crystal host owns the rim instead of the DComp border.
+    /// Crystal host owns the rim instead of the DComp border. A `clear` look never
+    /// fills the pill: without the host it is an empty body with a light outline.
     pub(crate) fn paint(
         &self,
         settings: &DockSettings,
         glass_host_active: bool,
+        clear: bool,
     ) -> DockSurfacePaint {
         let true_black = self.dock_background == SurfaceBackground::TrueBlack;
         // Opacity is general: Solid/TrueBlack draw the pill at the surface
         // opacity instead of forcing it opaque (only `None` is frameless).
         let bg_alpha = match self.dock_background {
+            _ if clear => 0.0_f32,
             SurfaceBackground::None => 0.0_f32,
             SurfaceBackground::Solid => settings.dock_opacity.clamp(0.0, 1.0) as f32,
             SurfaceBackground::Glass | SurfaceBackground::Unknown if glass_host_active => 0.0_f32,
@@ -2543,12 +2550,22 @@ impl DockRenderSnapshot {
             0.0
         } else if self.custom_border_rgb.is_some() {
             0.65
+        } else if clear && !glass_host_active {
+            CLEAR_FALLBACK_EDGE.3
         } else {
             self.bd_rgba.3
         };
-        let user_bd =
-            self.custom_border_rgb
-                .unwrap_or((self.bd_rgba.0, self.bd_rgba.1, self.bd_rgba.2));
+        let user_bd = self
+            .custom_border_rgb
+            .unwrap_or(if clear && !glass_host_active {
+                (
+                    CLEAR_FALLBACK_EDGE.0,
+                    CLEAR_FALLBACK_EDGE.1,
+                    CLEAR_FALLBACK_EDGE.2,
+                )
+            } else {
+                (self.bd_rgba.0, self.bd_rgba.1, self.bd_rgba.2)
+            });
         let pill_bg = if true_black {
             (0_u8, 0_u8, 0_u8)
         } else {
@@ -2616,16 +2633,28 @@ impl ThemeSyncMode {
 /// The constructor and the live rebuild share it so the theme tint is applied
 /// exactly once with the same OLED-aware background: a `TrueBlack` dock keeps
 /// the plain material (no tint), every other background gets the theme/preset
-/// tint.
+/// tint. This is the only place that applies the dock's glass material, so
+/// menus, flyouts and the island keep the shared look.
 pub(crate) fn glass_config(
     settings: &DockSettings,
     dock_background: SurfaceBackground,
-    is_dark: bool,
+    appearance: super::state::SystemAppearance,
 ) -> design::spatial_glass::SpatialGlassConfig {
+    let is_dark = appearance.is_dark;
+    // High contrast keeps the denser original glass: the clear looks would leave the
+    // dock without a readable body.
+    let clear = appearance.system_colors.is_none()
+        && design::spatial_glass::ClearOptics::for_material(settings.dock_glass_material).is_some();
+    // A clear look has no body, so full opacity must not turn it into a solid fill.
+    let opacity = if clear {
+        settings.dock_opacity.min(0.99)
+    } else {
+        settings.dock_opacity
+    };
     let mut config = design::spatial_glass::SpatialGlassConfig::from_settings(
         settings,
         dock_background,
-        settings.dock_opacity,
+        opacity,
         is_dark,
         false,
     );
@@ -2641,6 +2670,12 @@ pub(crate) fn glass_config(
             tint.or(frosty.then_some(icy_tint)),
             rim.or(frosty.then_some((230, 246, 255))),
         );
+    }
+    if clear {
+        config = config.with_dock_material(settings.dock_glass_material);
+        if !appearance.transparency {
+            config = config.without_live_backdrop();
+        }
     }
     config
 }
@@ -2741,6 +2776,13 @@ impl DockState {
             self.rebuild_theme_surfaces();
             self.update_visuals();
         }
+        // Energy saver suspends the live backdrop without a settings notification.
+        if self.settings.uses_clear_glass()
+            && live_backdrop_available() != self.applied_appearance().transparency
+        {
+            // SAFETY: the dock HWND belongs to this thread; the handler re-checks.
+            unsafe { PostMessageW(self.hwnd as HWND, WM_APP_SYSTEM_THEME_CHANGED, 0, 0) };
+        }
         let burn = burn_in_shift_px(&self.settings, self.burn_in_epoch.elapsed().as_secs() / 60);
         if burn != self.burn_in_applied {
             self.burn_in_applied = burn;
@@ -2835,7 +2877,7 @@ impl DockState {
         );
         let accent = snapshot.accent;
 
-        let glass_cfg = glass_config(&self.settings, dock_background, is_dark);
+        let glass_cfg = glass_config(&self.settings, dock_background, self.applied_appearance());
         if glass_cfg.enabled {
             if let Some(ref mut glass) = self.spatial_glass {
                 glass.apply_config(glass_cfg);
@@ -2856,7 +2898,11 @@ impl DockState {
 
         // One paint policy for the pill, shared with the initial setup: no
         // second copy of the background/border alpha rules can drift here.
-        let paint = snapshot.paint(&self.settings, glass_host_active);
+        let paint = snapshot.paint(
+            &self.settings,
+            glass_host_active,
+            glass_cfg.optics.is_some(),
+        );
         let true_black = paint.true_black;
         let bg_alpha = paint.bg_alpha;
         let bd_alpha = paint.bd_alpha;
@@ -2866,7 +2912,8 @@ impl DockState {
         let pill_border = (user_bd.0, user_bd.1, user_bd.2, bd_alpha);
         let pill_flat = true_black
             || snapshot.effective_background == SurfaceBackground::Solid
-            || self.settings.glass_rim_style == GlassRimStyle::None;
+            || self.settings.glass_rim_style == GlassRimStyle::None
+            || glass_cfg.optics.is_some();
         let pill_radius_px = radius * dpi;
         let pill_h_px = pill_h * dpi;
         let pill_bw = self.settings.dock_border_thickness.clamp(0.0, 8.0) as f32;

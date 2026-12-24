@@ -34,6 +34,7 @@ gpui = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Foundation",
+  "Graphics",
   "Graphics_DirectX",
   "Graphics_Effects",
   "System",
@@ -56,6 +57,7 @@ windows = { workspace = true, features = [
   "Win32_System_WinRT_Composition",
   "Win32_System_WinRT_Graphics_Direct2D",
 ] }
+windows-collections.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
 windows-sys = { workspace = true, features = [
@@ -64,6 +66,7 @@ windows-sys = { workspace = true, features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_System_LibraryLoader",
+  "Win32_System_Power",
   "Win32_System_Registry",
   "Win32_UI_Controls",
   "Win32_UI_WindowsAndMessaging",

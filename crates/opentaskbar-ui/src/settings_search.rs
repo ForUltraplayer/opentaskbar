@@ -1464,6 +1464,11 @@ pub fn catalog(
         "SectionTheme",
         &[
             (
+                "GlassMaterialLabel",
+                "",
+                "dock glass material clear lens refraction frost cam berrak mercek buzlu",
+            ),
+            (
                 "GlassBlurLabel",
                 "",
                 "glass blur bulaniklik clear crystal frost",

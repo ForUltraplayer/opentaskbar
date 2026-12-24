@@ -875,6 +875,9 @@ pub(crate) struct SystemAppearance {
     pub(crate) is_dark: bool,
     /// High contrast text/background pair.
     pub(crate) system_colors: Option<(design::Rgb, design::Rgb)>,
+    /// Whether the system hands out the live backdrop: the transparency effects switch
+    /// is on and energy saver, which suspends those effects, is off.
+    pub(crate) transparency: bool,
 }
 
 impl SystemAppearance {
@@ -882,9 +885,12 @@ impl SystemAppearance {
         Self {
             is_dark: resolve_is_dark(theme),
             system_colors: crate::platform::win32::forced_window_colors(),
+            transparency: live_backdrop_available(),
         }
     }
 }
+
+pub(crate) use crate::design::windows_palette::live_backdrop_available;
 
 pub fn resolve_is_dark(theme: AppTheme) -> bool {
     match theme {
@@ -1474,6 +1480,8 @@ pub struct DockState {
     pub(crate) is_dark: bool,
     /// High contrast pair the current surfaces were painted in.
     pub(crate) system_colors: Option<(design::Rgb, design::Rgb)>,
+    /// Transparency effects switch the current surfaces were painted for.
+    pub(crate) system_transparency: bool,
     pub(crate) reload_msg: u32,
     pub(crate) settings: DockSettings,
     /// The on-disk snapshot `settings` was loaded from or last written as. Dock writes
@@ -1963,10 +1971,12 @@ impl DockState {
         // The theme snapshot (pack, Windows accent, editor overrides) is synced
         // once at process startup (`lib.rs`) and again on every settings reload
         // before a rebuild; the first surface here reads that live snapshot.
+        let appearance = SystemAppearance::read(settings.theme);
         let SystemAppearance {
             is_dark,
             system_colors,
-        } = SystemAppearance::read(settings.theme);
+            transparency: system_transparency,
+        } = appearance;
         set_win_key_reveal_gate(&settings);
         sync_replace_volume_osd(&settings);
         let dcomp = DcompEngine::new(hwnd)?;
@@ -2002,7 +2012,7 @@ impl DockState {
             snapshot.dot_act_rgba,
         );
 
-        let glass_cfg = super::visual::glass_config(&settings, dock_background, is_dark);
+        let glass_cfg = super::visual::glass_config(&settings, dock_background, appearance);
         let spatial_glass =
             if glass_cfg.enabled && settings.dock_shell_style != DockShellStyle::Bare {
                 design::spatial_glass::SpatialGlassHost::attach(hwnd, false, glass_cfg)
@@ -2014,7 +2024,7 @@ impl DockState {
             .is_some_and(design::spatial_glass::SpatialGlassHost::is_enabled);
         // One paint policy for the pill, shared with the live rebuild: no
         // second copy of the background/border alpha rules can drift here.
-        let paint = snapshot.paint(&settings, glass_host_active);
+        let paint = snapshot.paint(&settings, glass_host_active, glass_cfg.optics.is_some());
         let true_black = paint.true_black;
         let bg_alpha = paint.bg_alpha;
         let bd_alpha = paint.bd_alpha;
@@ -2031,7 +2041,8 @@ impl DockState {
                 settings.dock_border_thickness.clamp(0.0, 8.0) as f32,
                 true_black
                     || snapshot.effective_background == SurfaceBackground::Solid
-                    || settings.glass_rim_style == GlassRimStyle::None,
+                    || settings.glass_rim_style == GlassRimStyle::None
+                    || glass_cfg.optics.is_some(),
             )
         };
         let pill = create_pill()?;
@@ -2413,6 +2424,7 @@ impl DockState {
             dpi,
             is_dark,
             system_colors,
+            system_transparency,
             reload_msg,
             settings,
             settings_baseline,
@@ -2724,6 +2736,7 @@ impl DockState {
         SystemAppearance {
             is_dark: self.is_dark,
             system_colors: self.system_colors,
+            transparency: self.system_transparency,
         }
     }
 

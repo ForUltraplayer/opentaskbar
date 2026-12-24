@@ -63,6 +63,7 @@ windows = "0.62"
 # `#[implement]` expansions name `windows_core::` paths, so crates that
 # implement COM interfaces need windows-core as a direct dependency.
 windows-core = "0.62"
+windows-collections = "0.3"
 windows-numerics = "0.3"
 windows-sys = "0.61"
 unicode-bidi = "0.3.18"

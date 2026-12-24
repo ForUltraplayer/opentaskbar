@@ -833,17 +833,7 @@ impl SettingsView {
     /// underneath GPUI's premultiplied DComp swapchain strictly when `settings_background == Glass`.
     pub(crate) fn sync_settings_glass(&mut self, window: &Window) -> bool {
         let is_dark = self.resolve_is_dark();
-        // The theme tints the glass, but its edge stays neutral: an accent rim
-        // draws a coloured line around the whole window.
-        let (tint_rgb, _) = theme_surface_tint("SettingsBackground", "AccentBrush");
-        let glass_cfg = SpatialGlassConfig::from_settings(
-            &self.settings,
-            self.settings.settings_background,
-            self.settings.settings_opacity,
-            is_dark,
-            false,
-        )
-        .with_theme_tint(tint_rgb, None);
+        let glass_cfg = crate::settings_glass_config(&self.settings, is_dark);
         let transparent = crate::needs_transparent_surface(
             glass_cfg.enabled,
             self.settings.settings_background,
@@ -881,7 +871,10 @@ impl SettingsView {
                     // Remote Desktop can return a flat HostBackdropBrush even with effects
                     // enabled. Fade only the glass visual so the desktop shows through
                     // without reducing the contrast of the GPUI controls above it.
-                    if window_chrome::is_remote_session() {
+                    let remote = window_chrome::is_remote_session();
+                    if glass_cfg.frosted.is_some() {
+                        g.set_opacity(glass_cfg.frosted_opacity(remote));
+                    } else if remote {
                         g.set_opacity(opentaskbar_design::theme::clamp_opacity(
                             self.settings.settings_opacity,
                         ) as f32);

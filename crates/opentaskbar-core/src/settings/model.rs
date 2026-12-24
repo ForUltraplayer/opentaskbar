@@ -166,6 +166,21 @@ pub enum GlassRimStyle {
     Unknown,
 }
 
+/// Glass look of the dock surface. `Original` follows the shared glass sliders;
+/// the clear looks refract the desktop at the rim and add no tint. Glass menus and
+/// the glass Settings window follow a clear dock with a colourless frosted body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DockGlassMaterial {
+    #[default]
+    Original,
+    ThinClear,
+    LensEdge,
+    LightFrost,
+    /// Unrecognised value written by another build; behaves as the default.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DockContentAlignment {
     Left,
@@ -2503,6 +2518,9 @@ pub struct DockSettings {
     /// Optical rim treatment of the glass surface (default `Sheen`).
     #[serde(default)]
     pub glass_rim_style: GlassRimStyle,
+    /// Glass look of the dock only (default `Original`).
+    #[serde(default)]
+    pub dock_glass_material: DockGlassMaterial,
     /// Fine film-grain intensity mixed into the glass fill (`0.0..=1.0`, default `0.0`).
     #[serde(default)]
     pub glass_noise: f64,
@@ -2734,6 +2752,7 @@ impl Default for DockSettings {
             icon_container_opacity: default_icon_container_opacity(),
             active_indicator_style: ActiveIndicatorStyle::Dot,
             glass_rim_style: GlassRimStyle::Sheen,
+            dock_glass_material: DockGlassMaterial::Original,
             glass_noise: 0.0,
             glass_readability: default_glass_readability(),
             active_shell_preset: None,
@@ -2780,6 +2799,20 @@ impl DockSettings {
             Some(TemperatureUnit::Celsius) => TemperatureUnit::Celsius,
             Some(TemperatureUnit::Unknown) | None => self.weather_unit,
         }
+    }
+
+    /// Whether the user chose one of the clear glass looks for a glass dock. Glass menus
+    /// and the glass Settings window follow this choice; everything else keeps the
+    /// original glass.
+    #[must_use]
+    pub fn uses_clear_glass(&self) -> bool {
+        self.dock_background == SurfaceBackground::Glass
+            && matches!(
+                self.dock_glass_material,
+                DockGlassMaterial::ThinClear
+                    | DockGlassMaterial::LensEdge
+                    | DockGlassMaterial::LightFrost
+            )
     }
 
     /// Returns a normalized uppercase drive letter (`'A'..='Z'`) when a single drive

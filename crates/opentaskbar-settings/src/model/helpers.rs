@@ -492,6 +492,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "GlassEdgeGlowLabel" => "SettingDescGlassEdgeGlow",
         "GlassReadabilityLabel" => "SettingDescGlassReadability",
         "GlassPointerLightLabel" => "SettingDescGlassPointerLight",
+        "GlassMaterialLabel" => "SettingDescGlassMaterial",
         "SurfaceDock" => "SettingDescSurfaceDock",
         "SurfaceMenu" => "SettingDescSurfaceMenu",
         "SurfaceWidget" => "SettingDescSurfaceWidget",
