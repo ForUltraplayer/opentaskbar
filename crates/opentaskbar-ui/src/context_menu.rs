@@ -336,17 +336,6 @@ fn widget_menu_entries(
         MenuIcon::Trash,
         loc::t(loc::Key::RemoveWidget),
     ));
-    if !in_island {
-        // Widget menus keep only the dock-wide Quit action; the dock
-        // workspace items (Profiles, Focus mode, Quick settings, Restore,
-        // ...) belong to the dock's own context menu.
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::destructive(
-            MENU_EXIT,
-            MenuIcon::Power,
-            loc::t(loc::Key::Exit),
-        ));
-    }
     entries
 }
 

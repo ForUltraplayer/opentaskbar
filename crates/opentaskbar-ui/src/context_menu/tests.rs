@@ -456,8 +456,7 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
     );
 
     // Dock-only items (Profiles/Focus/Quick settings/Task Manager/Show
-    // desktop/Restore...) must not leak into the widget menu; only the
-    // dock-wide Quit action stays.
+    // desktop/Restore/Quit...) must not leak into the widget menu.
     let ids: Vec<u32> = entries
         .iter()
         .filter_map(|e| match e {
@@ -474,6 +473,7 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
         MENU_TASKMGR,
         MENU_SHOW_DESKTOP,
         MENU_SETTINGS,
+        MENU_EXIT,
     ] {
         assert!(
             !ids.contains(&dock_only),
@@ -484,7 +484,6 @@ fn widget_context_menu_exposes_open_settings_above_remove() {
         !ids.contains(&MENU_RESTORE),
         "widget menu must not contain dock-only Restore"
     );
-    assert!(ids.contains(&MENU_EXIT), "widget menu keeps Quit");
     assert!(!ids.contains(&super::MENU_ISLAND_TOGGLE_DETAILS));
     assert!(!ids.contains(&super::MENU_ISLAND_TOGGLE_PIN));
 }
