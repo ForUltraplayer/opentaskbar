@@ -525,9 +525,7 @@ pub fn probe_corsair(
                                     &mut status_resp,
                                     status_timeout,
                                     6,
-                                    |pkt| {
-                                        is_bragi_headset_charge_reply(pkt, route, &level_prefix)
-                                    },
+                                    |pkt| is_bragi_headset_charge_reply(pkt, route, &level_prefix),
                                     cancel,
                                 )
                                 .and_then(|len| {
