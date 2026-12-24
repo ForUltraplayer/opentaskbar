@@ -95,9 +95,101 @@ fn queue_tray_validation(request: TrayValidationRequest) -> bool {
     started.is_ok()
 }
 
+/// One icon on its way through the loaders, with the dock that asked for it.
+struct IconLoadJob {
+    hwnd: usize,
+    request: IconLoadRequest,
+    finished: IconResultQueue,
+}
+
+impl IconLoadJob {
+    /// Loads the icon and hands the outcome to the dock, also when nothing came of it: an
+    /// unanswered icon would stay in flight and never be asked for again.
+    fn run(self, resolve: impl Fn(&IconLoadRequest) -> Option<(usize, RawIcon)>) {
+        let result = load_icon(self.request, resolve);
+        if let Ok(mut finished) = self.finished.lock() {
+            finished.push(result);
+        }
+        // SAFETY: posting a wake-up message carries no pointers.
+        unsafe {
+            PostMessageW(self.hwnd as HWND, WM_APP_ICONS, 0, 0);
+        }
+    }
+}
+
+/// Icons of every dock. The loader count bounds the threads and extraction processes that a
+/// burst of requests can start, and leaves one free while another waits for a slow icon.
+static ICON_LOADS: IdleExitQueue<IconLoadJob> = IdleExitQueue::with_workers(2);
+/// Icons on network drives, which can block for many seconds, never hold up the local ones.
+static REMOTE_ICON_LOADS: IdleExitQueue<IconLoadJob> = IdleExitQueue::new();
+
+/// Serves queued loads until none are left.
+fn run_icon_loader(
+    queue: &IdleExitQueue<IconLoadJob>,
+    resolve: impl Fn(&IconLoadRequest) -> Option<(usize, RawIcon)>,
+) {
+    while let Some(job) = queue.next_or_retire() {
+        // A rebuilt dock has a new window and asks for its icons itself.
+        // SAFETY: `IsWindow` only inspects the handle value.
+        if unsafe { IsWindow(job.hwnd as HWND) } != 0 {
+            job.run(&resolve);
+        }
+    }
+}
+
+fn queue_icon_load(job: IconLoadJob) {
+    let remote = job
+        .request
+        .candidates
+        .iter()
+        .any(|spec| icon_cache::is_remote_spec(spec));
+    let queue = if remote {
+        &REMOTE_ICON_LOADS
+    } else {
+        &ICON_LOADS
+    };
+    if !queue.push(job) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("dock-icons".to_owned())
+        .spawn(move || run_icon_loader(queue, resolve_icon));
+    if started.is_err() {
+        for job in queue.abort_start() {
+            job.run(|_| None);
+        }
+    }
+}
+
 /// Resolves one request away from the dock thread. A miss stays a miss: the dock keeps the icon
-/// it has, or its letter tile, and asks again, instead of settling on a blank document.
-fn load_icon(req: IconLoadRequest) -> IconLoadResult {
+/// it has, or its letter tile, and asks again, instead of settling on a blank document. A panic
+/// over damaged artwork counts as a miss of this one icon.
+fn load_icon(
+    req: IconLoadRequest,
+    resolve: impl Fn(&IconLoadRequest) -> Option<(usize, RawIcon)>,
+) -> IconLoadResult {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let icon = catch_unwind(AssertUnwindSafe(|| resolve(&req)))
+        .ok()
+        .flatten();
+    if !req.look.is_original()
+        && let Some((_, icon)) = &icon
+    {
+        // Fills the bake cache, so the icon appears restyled at once.
+        drop(catch_unwind(AssertUnwindSafe(|| {
+            opentaskbar_platform::icon_style::bake(icon, req.look, req.size_px)
+        })));
+    }
+    IconLoadResult {
+        key: req.key,
+        signature: req.candidates,
+        requested_px: req.size_px,
+        icon,
+    }
+}
+
+/// The best icon available for `req` and the rank of the candidate it came from.
+fn resolve_icon(req: &IconLoadRequest) -> Option<(usize, RawIcon)> {
     let size_px = req.size_px;
     let window_icon = || {
         let exe = req
@@ -110,7 +202,7 @@ fn load_icon(req: IconLoadRequest) -> IconLoadResult {
             .and_then(|hwnd| icon_cache::extract_hwnd_icon_bgra(hwnd, exe, size_px))
     };
     let file_icon = || icon_cache::resolve_ranked(&req.candidates, size_px);
-    let icon = if req.key.starts_with("hwnd:") {
+    if req.key.starts_with("hwnd:") {
         let icon = window_icon().or_else(|| file_icon().map(|(_, icon)| icon));
         if let Some(icon) = &icon {
             icon_cache::insert_memory_cache_sized(&req.key, size_px, icon);
@@ -118,20 +210,6 @@ fn load_icon(req: IconLoadRequest) -> IconLoadResult {
         icon.map(|icon| (0, icon))
     } else {
         file_icon().or_else(|| window_icon().map(|icon| (req.candidates.len(), icon)))
-    };
-    if !req.look.is_original()
-        && let Some((_, icon)) = &icon
-    {
-        // Fills the bake cache, so the icon appears restyled at once.
-        drop(opentaskbar_platform::icon_style::bake(
-            icon, req.look, size_px,
-        ));
-    }
-    IconLoadResult {
-        key: req.key,
-        signature: req.candidates,
-        requested_px: size_px,
-        icon,
     }
 }
 
@@ -596,7 +674,6 @@ impl DockState {
     pub(crate) fn request_missing_icons(&mut self) {
         self.sync_tray_update_subscription();
         let now = Instant::now();
-        let mut missing: Vec<IconLoadRequest> = Vec::new();
         for mut req in self.wanted_icons() {
             if self.in_flight_icons.contains(&req.key) {
                 continue;
@@ -672,42 +749,19 @@ impl DockState {
             }
             self.show_interim_icon(&req);
             self.in_flight_icons.insert(req.key.clone());
-            missing.push(req);
-        }
-        if missing.is_empty() {
-            return;
-        }
-        let rollback_keys: Vec<String> = missing.iter().map(|req| req.key.clone()).collect();
-        let pending = self.pending_icons.clone();
-        let hwnd_val = self.hwnd;
-        let spawned = std::thread::Builder::new()
-            .name("dock-icons".to_owned())
-            .spawn(move || {
-                for req in missing {
-                    // A rebuilt dock has a new window and asks for its icons itself.
-                    // SAFETY: `IsWindow` only inspects the handle value.
-                    if unsafe { IsWindow(hwnd_val as HWND) } == 0 {
-                        break;
-                    }
-                    // Published one by one, so a slow icon holds up only itself.
-                    let result = load_icon(req);
-                    if let Ok(mut queue) = pending.lock() {
-                        queue.push(result);
-                    }
-                    unsafe {
-                        let _ = PostMessageW(hwnd_val as HWND, WM_APP_ICONS, 0, 0);
-                    }
-                }
+            queue_icon_load(IconLoadJob {
+                hwnd: self.hwnd,
+                request: req,
+                finished: Arc::clone(&self.pending_icons),
             });
-        if spawned.is_err() {
-            for key in rollback_keys {
-                self.in_flight_icons.remove(&key);
-            }
         }
     }
 
     fn icon_attempt_due(&self, req: &IconLoadRequest, now: Instant) -> bool {
-        IconRetryState::should_attempt(self.icon_retries.get(&req.key), &req.candidates, now)
+        let failed = self.icon_retries.get(&req.key);
+        IconRetryState::should_attempt(failed, &req.candidates, now)
+            || (!self.icon_surfaces.contains_key(&req.key)
+                && failed.is_some_and(|failed| failed.blank_retry_due(now)))
     }
 
     /// Bridges a load with the same icon at another size when memory still has it, so a
@@ -877,13 +931,50 @@ mod tests {
     use super::*;
 
     fn load(key: &str, candidates: &[&str]) -> IconLoadResult {
-        load_icon(IconLoadRequest {
-            key: key.to_owned(),
-            candidates: candidates.iter().map(|spec| (*spec).to_owned()).collect(),
-            rep_hwnd: None,
-            size_px: 96,
-            look: opentaskbar_platform::icon_style::IconLook::default(),
-        })
+        load_icon(wanted(key, candidates, 96), resolve_icon)
+    }
+
+    /// A window of this thread that takes the loaders' wake-up messages.
+    struct ReplyWindow(HWND);
+
+    impl ReplyWindow {
+        fn new() -> Self {
+            // SAFETY: creates a message-only window of a system class, destroyed on drop.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    windows_sys::w!("STATIC"),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    windows_sys::Win32::UI::WindowsAndMessaging::HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            Self(hwnd)
+        }
+    }
+
+    impl Drop for ReplyWindow {
+        fn drop(&mut self) {
+            // SAFETY: owns the window created in `new` on this thread.
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    fn finished_keys(finished: &IconResultQueue) -> Vec<String> {
+        finished
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|result| result.key.clone())
+            .collect()
     }
 
     fn art(edge: u32, bgr: [u8; 3]) -> RawIcon {
@@ -902,6 +993,131 @@ mod tests {
             rep_hwnd: None,
             size_px,
             look: opentaskbar_platform::icon_style::IconLook::default(),
+        }
+    }
+
+    #[test]
+    fn a_slow_icon_does_not_hold_up_the_others_and_loaders_stay_bounded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static QUEUE: IdleExitQueue<IconLoadJob> = IdleExitQueue::with_workers(2);
+        let window = ReplyWindow::new();
+        let finished = IconResultQueue::default();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let (active, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let mut loaders = Vec::new();
+        let sizes = [80, 112, 160, 224];
+        for index in 0..40 {
+            let (key, size) = if index == 0 {
+                ("slow".to_owned(), 96)
+            } else {
+                (format!("app{index}"), sizes[index % sizes.len()])
+            };
+            let job = IconLoadJob {
+                hwnd: window.0 as usize,
+                request: wanted(&key, &[&key], size),
+                finished: Arc::clone(&finished),
+            };
+            if QUEUE.push(job) {
+                let (gate, active, peak) =
+                    (Arc::clone(&gate), Arc::clone(&active), Arc::clone(&peak));
+                loaders.push(std::thread::spawn(move || {
+                    run_icon_loader(&QUEUE, |req| {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(now, Ordering::SeqCst);
+                        if req.key == "slow" {
+                            let (open, opened) = &*gate;
+                            drop(opened.wait_while(open.lock().unwrap(), |open| !*open));
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Some((0, art(req.size_px, [1, 2, 3])))
+                    });
+                }));
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while finished_keys(&finished).len() < 39 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let before = finished_keys(&finished);
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        for loader in loaders {
+            loader.join().unwrap();
+        }
+        assert_eq!(before.len(), 39, "the other icons must not wait");
+        assert!(!before.contains(&"slow".to_owned()));
+        assert_eq!(finished_keys(&finished).len(), 40);
+        assert!(peak.load(Ordering::SeqCst) <= 2);
+    }
+
+    #[test]
+    fn a_panic_over_one_icon_answers_it_and_the_rest_still_load() {
+        let queue = IdleExitQueue::new();
+        let window = ReplyWindow::new();
+        let finished = IconResultQueue::default();
+        for key in ["damaged", "next", "last"] {
+            queue.push(IconLoadJob {
+                hwnd: window.0 as usize,
+                request: wanted(key, &[key], 96),
+                finished: Arc::clone(&finished),
+            });
+        }
+        run_icon_loader(&queue, |req| {
+            assert_ne!(req.key, "damaged", "simulated decoder panic");
+            Some((0, art(96, [1, 2, 3])))
+        });
+        let results = std::mem::take(&mut *finished.lock().unwrap());
+        let loaded: Vec<_> = results
+            .iter()
+            .map(|result| (result.key.as_str(), result.icon.is_some()))
+            .collect();
+        assert_eq!(
+            loaded,
+            [("damaged", false), ("next", true), ("last", true)],
+            "an unanswered icon would stay in flight for good"
+        );
+    }
+
+    #[test]
+    fn every_request_of_many_bursts_is_answered_across_display_scales() {
+        static QUEUE: IdleExitQueue<IconLoadJob> = IdleExitQueue::with_workers(2);
+        const BURSTS: usize = 200;
+        let window = ReplyWindow::new();
+        let finished = IconResultQueue::default();
+        // The sizes one icon takes while its dock moves between displays.
+        let sizes = [64, 80, 96, 112, 160, 224];
+        for burst in 0..BURSTS {
+            let mut loaders = Vec::new();
+            for index in 0..12 {
+                let key = format!("app{index}");
+                let job = IconLoadJob {
+                    hwnd: window.0 as usize,
+                    request: wanted(&key, &[&key], sizes[(burst + index) % sizes.len()]),
+                    finished: Arc::clone(&finished),
+                };
+                if QUEUE.push(job) {
+                    loaders.push(std::thread::spawn(move || {
+                        run_icon_loader(&QUEUE, |req| {
+                            match (burst + req.size_px as usize / 16) % 7 {
+                                0 => std::panic::resume_unwind(Box::new("damaged artwork")),
+                                1 => None,
+                                _ => Some((0, art(req.size_px, [1, 2, 3]))),
+                            }
+                        });
+                    }));
+                }
+            }
+            for loader in loaders {
+                loader.join().expect("a loader survives damaged artwork");
+            }
+            let results = std::mem::take(&mut *finished.lock().unwrap());
+            assert_eq!(results.len(), 12, "burst {burst}");
+            for icon in results.iter().filter_map(|result| {
+                let (_, icon) = result.icon.as_ref()?;
+                Some((result.requested_px, icon.width))
+            }) {
+                assert_eq!(icon.0, icon.1);
+            }
         }
     }
 

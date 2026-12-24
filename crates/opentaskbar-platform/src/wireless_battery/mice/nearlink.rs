@@ -50,8 +50,9 @@ fn parse(p: Profile, b: &[u8], cmd: u8, id: u8) -> Option<Power> {
         A0 if b.len() >= 23 && b.starts_with(&[0xa1, 2]) && b[20..22] == [2, 0x25] && b[22] > 0 => {
             level(b[22], false)
         }
+        // Bytes 7 and 8 name the mouse. A sleeping one leaves the block empty, which is not 0%.
         Press if b.len() >= 14 && b.starts_with(&[6, 5]) && matches!(b[2], 0x24 | 0x26) => {
-            level(b[13], false)
+            level(b[13], false).filter(|r| r.0 > 0 || b[7..9] != [0; 2])
         }
         Ahub if cmd == AHUB_AWAKE && b.len() >= 5 && b.starts_with(&[0x0a, cmd, 3, 0]) => {
             Some((b[4], false))
@@ -102,7 +103,7 @@ mod tests {
             (Ultimate, vec![5, 1, 0, 0x1a, 0, 0, 0, 0, 50, 0], 8),
             (
                 Press,
-                vec![6, 5, 0x26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 55],
+                vec![6, 5, 0x26, 0, 0, 0, 0, 0x34, 0x6d, 0, 0, 0, 0, 55],
                 13,
             ),
             (
@@ -138,6 +139,10 @@ mod tests {
         // The other receiver of this family answers with a shorter frame.
         let short = [6, 5, 0x24, 0, 0, 1, 0, 0x2e, 0x6d, 0x0f, 0x10, 1, 1, 0x5a];
         assert_eq!(parse(Press, &short, 7, 6), Some((90, false)));
+        let ajazz_6425 = [6, 5, 0x24, 0, 0, 1, 0, 0x25, 0x6d, 0x12, 0x10, 1, 1, 0x64];
+        assert_eq!(parse(Press, &ajazz_6425, 7, 6), Some((100, false)));
+        let asleep = [6, 5, 0x24, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse(Press, &asleep, 7, 6), None);
         assert_eq!(
             request(NK, Transport::Rx, 7)[..8],
             [8, 0x7d, 0x72, 2, 0, 1, 7, 1]

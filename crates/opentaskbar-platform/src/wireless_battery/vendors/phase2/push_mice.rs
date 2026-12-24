@@ -19,7 +19,7 @@ use crate::wireless_battery::vendors::phase2::remaining_budget_ms;
 use crate::wireless_battery::vendors::*;
 
 const XENTA_VID: u16 = 0x1D57;
-const XENTA_PIDS: &[u16] = &[0xFA2A, 0xFA60, 0xFA65];
+const XENTA_PIDS: &[u16] = &[0xFA2A, 0xFA60, 0xFA61, 0xFA65];
 const RAPOO_PIDS: &[u16] = &[0x1414, 0x1417, 0x4614, 0x4617];
 const RAPOO_LEGACY_PIDS: &[u16] = &[
     0x1205, 0x1211, 0x1215, 0x1233, 0x1235, 0x1244, 0x185A, 0x1870, 0x4415, 0x4433,
@@ -90,6 +90,8 @@ fn rapoo_level(state: u8, level: u8) -> Option<(u8, bool)> {
 
 /// Models seen with levels across the percentage range. Others may count in tenths.
 const XENTA_PERCENT_MODELS: &[u8] = &[0x24, 0x50, 0x55, 0x73, 0xE5];
+/// Counts in tenths: its vendor software multiplies the level by ten, and a full mouse sends 10.
+const XENTA_TENTHS_MODEL: u8 = 0x10;
 /// Reported to push a constant 100% whatever the real level is.
 const XENTA_CONSTANT_MODEL: u8 = 0x0E;
 
@@ -97,9 +99,12 @@ pub fn parse_xenta(raw: &[u8]) -> Option<(u8, bool)> {
     let &[0x03, model, 0x40 | 0x41, state @ 1..=3, level @ 1..=100] = raw else {
         return None;
     };
-    if model == XENTA_CONSTANT_MODEL || level <= 10 && !XENTA_PERCENT_MODELS.contains(&model) {
-        return None;
-    }
+    let level = match (model, level) {
+        (XENTA_CONSTANT_MODEL, _) => return None,
+        (XENTA_TENTHS_MODEL, 1..=10) => level * 10,
+        (_, 1..=10) if !XENTA_PERCENT_MODELS.contains(&model) => return None,
+        _ => level,
+    };
     Some((level, state == 3))
 }
 
@@ -298,15 +303,15 @@ mod tests {
                 Some(PushProtocol::RapooLegacy)
             );
         }
-        for pid in [
-            0x203E, 0x2112, 0x2120, 0x2125, 0x3006, 0xFA55, 0xFA61, 0xFA93,
-        ] {
+        for pid in [0x203E, 0x2112, 0x2120, 0x2125, 0x3006, 0xFA55, 0xFA93] {
             assert_eq!(match_push_mouse(&device(0x1D57, pid, 0x000A, 0, 5)), None);
         }
-        assert_eq!(
-            match_push_mouse(&device(0x1D57, 0xFA2A, 0x000A, 0, 5)),
-            Some(PushProtocol::Xenta)
-        );
+        for pid in [0xFA2A, 0xFA61] {
+            assert_eq!(
+                match_push_mouse(&device(0x1D57, pid, 0x000A, 0, 5)),
+                Some(PushProtocol::Xenta)
+            );
+        }
         let mut xenta = device(0x1D57, 0xFA60, 0x000A, 0, 5);
         assert_eq!(match_push_mouse(&xenta), Some(PushProtocol::Xenta));
         xenta.product = "Wireless Keyboard".into();
@@ -380,11 +385,22 @@ mod tests {
             parse_xenta(&[0x03, 0x2A, 0x40, 0x03, 0x5C]),
             Some((92, true))
         );
+        // Discharging, charging and full on a model that counts in tenths.
+        for (state, level, expected) in [
+            (1, 0x08, (80, false)),
+            (3, 0x0A, (100, true)),
+            (2, 0x0A, (100, false)),
+        ] {
+            assert_eq!(
+                parse_xenta(&[0x03, 0x10, 0x40, state, level]),
+                Some(expected)
+            );
+        }
         for bad in [
             // Not a battery event, unknown state, tenths or percent, constant model, short.
             &[0x03, 0xE5, 0x01, 0x00, 0x00][..],
             &[0x03, 0x00, 0x40, 0xF1, 0x0A],
-            &[0x03, 0x10, 0x40, 0x01, 0x08],
+            &[0x03, 0x2A, 0x40, 0x01, 0x08],
             &[0x03, 0x0E, 0x40, 0x01, 0x64],
             &[0x03, 0x55, 0x40, 0x01],
             &[0x03, 0x55, 0x40, 0x01, 0x65],

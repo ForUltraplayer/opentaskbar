@@ -347,6 +347,9 @@ const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).
 const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
+/// An icon that still has nothing to show after its retries is asked for at this pace:
+/// a drive or share may come up long after sign-in, without a lock or sleep in between.
+const ICON_BLANK_RETRY_INTERVAL: Duration = Duration::from_mins(10);
 const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
 const GROUP_FLYOUT_EDIT_ACTION_ID: u32 = 99;
 const GROUP_FLYOUT_TITLE_ID: u32 = 98;

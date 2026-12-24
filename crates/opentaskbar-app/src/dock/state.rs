@@ -1380,6 +1380,11 @@ impl IconRetryState {
         state.attempts <= ICON_RETRY_MAX_ATTEMPTS && now >= state.next_retry
     }
 
+    /// Whether an icon that ran out of retries and still shows nothing gets another try.
+    pub(crate) fn blank_retry_due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.next_retry) >= ICON_BLANK_RETRY_INTERVAL
+    }
+
     pub(crate) fn record_failure(
         existing: Option<&Self>,
         signature: Vec<String>,

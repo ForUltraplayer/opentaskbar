@@ -3034,6 +3034,16 @@ fn icon_retry_backoff_caps_attempts_and_resets_when_candidates_improve() {
         t4 + Duration::from_secs(3600)
     ));
 
+    // Only a slot without any icon keeps asking, and then rarely.
+    assert!(!r5.blank_retry_due(r5.next_retry + ICON_BLANK_RETRY_INTERVAL / 2));
+    assert!(r5.blank_retry_due(r5.next_retry + ICON_BLANK_RETRY_INTERVAL));
+    let r6 = IconRetryState::record_failure(
+        Some(&r5),
+        initial_sig.clone(),
+        r5.next_retry + ICON_BLANK_RETRY_INTERVAL,
+    );
+    assert!(!r6.blank_retry_due(r6.next_retry + ICON_BLANK_RETRY_INTERVAL / 2));
+
     // As soon as the slot's candidates improve, retry eligibility resets immediately.
     let improved_sig =
         vec![r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()];

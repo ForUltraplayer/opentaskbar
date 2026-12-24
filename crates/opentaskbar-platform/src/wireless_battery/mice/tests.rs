@@ -257,6 +257,7 @@ fn split_receivers_match_only_their_feature_collection() {
         (0x25A7_FA7C, SplitPct),
         (0x25A7_FA07, SplitTen),
         (0x25A7_FA7E, SplitTen),
+        (0x260D_1026, SplitTen),
         (0x14A5_C009, SplitPct),
     ] {
         let mut d = split_device(id);
@@ -334,6 +335,8 @@ fn receiver_captures_keep_their_level() {
 #[test]
 fn nearlink_receivers_match_only_their_own_collection() {
     for (id, expected, page, usage) in [
+        (0x7768_6425, Press, 0xffb2, 1),
+        (0x7768_6426, Press, 0xffb2, 1),
         (0x7768_642E, Press, 0xffb2, 1),
         (0x363C_ED00, Ahub, 0xffa0, 2),
     ] {
@@ -345,15 +348,28 @@ fn nearlink_receivers_match_only_their_own_collection() {
         assert!(profile(&d).is_none() && reserved(&d));
     }
 }
+#[test]
+fn darmoshark_4k_receiver_matches_only_its_feature_collection() {
+    let mut d = split_device(0x2023_F006);
+    (d.usage_page, d.usage, d.feature_len) = (0xffff, 0, 65);
+    assert_eq!(profile(&d), Some(A5));
+    let captured = [0, 0xa1, 0, 2, 2, 0, 0x83, 0, 0x64, 0];
+    assert_eq!(feature00::parse(A5, &captured), Some((100, false)));
+    d.feature_len = 17;
+    assert!(profile(&d).is_none() && reserved(&d));
+    // The same maker's firmware update devices.
+    for id in [0x2023_F005, 0x2023_F007] {
+        assert!(entry(&split_device(id)).is_none());
+    }
+}
 /// IDs known only from a descriptor, their vendor family or an incomplete capture. No request may
 /// be sent to them, whatever collection they expose, until their own protocol is documented.
-/// Thirteen of them are split receivers whose level scale is unknown as well.
+/// Many of them are split receivers whose level scale is unknown as well.
 const HELD: &[u32] = &[
     0x047D_80D6,
     0x12D1_10D8,
     0x2022_2865,
     0x2022_2869,
-    0x2023_F006,
     0x2023_F024,
     0x25A7_FA09,
     0x25A7_FA0A,
@@ -363,7 +379,6 @@ const HELD: &[u32] = &[
     0x25A7_FA55,
     0x25A7_FA99,
     0x25AA_400F,
-    0x260D_1026,
     0x260D_1062,
     0x260D_1079,
     0x260D_1112,
@@ -388,14 +403,12 @@ const HELD: &[u32] = &[
     0x379A_3906,
     0x379A_3907,
     0x379A_3930,
-    0x7768_6425,
-    0x7768_6426,
     0x7768_642D,
     0x7768_6D26,
 ];
 #[test]
 fn ids_without_protocol_evidence_are_never_queried() {
-    assert_eq!(HELD.len(), 43);
+    assert_eq!(HELD.len(), 39);
     for &id in HELD {
         let mut d = split_device(id);
         assert!(entry(&d).is_none() && !reserved(&d), "{id:08X}");

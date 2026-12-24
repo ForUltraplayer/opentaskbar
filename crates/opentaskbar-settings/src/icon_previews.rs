@@ -320,6 +320,16 @@ struct LoadedApps {
     card_sources: Vec<PreviewSource>,
 }
 
+impl Default for LoadedApps {
+    fn default() -> Self {
+        Self {
+            apps: Vec::new(),
+            available_sources: HashSet::new(),
+            card_sources: vec![PreviewSource::Sample],
+        }
+    }
+}
+
 #[derive(Default)]
 struct WorkerState {
     queue: VecDeque<WorkItem>,
@@ -350,6 +360,58 @@ impl Drop for PanicGuard {
     }
 }
 
+fn preview_image(raw: RawIcon, look: IconLook) -> Option<Arc<RenderImage>> {
+    let baked = if look.is_original() {
+        raw
+    } else {
+        icon_style::bake(&raw, look, ICON_PX).unwrap_or(raw)
+    };
+    raw_icon_to_render_image(&baked)
+}
+
+/// Runs one work item. A panic over damaged artwork costs only that item; the page would
+/// otherwise wait forever for it and for everything queued behind it.
+fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
+}
+
+/// Resolves the app list with its source icons, or `None` once the page is closed.
+fn load_apps(
+    input: AppListInput,
+    cancelled: &AtomicBool,
+) -> Option<(LoadedApps, HashMap<String, RawIcon>)> {
+    let _com = opentaskbar_platform::com::ComApartment::sta();
+    let snapshot = input.into_settings();
+    let apps = build_app_list(pins::load_pins(), &snapshot, pins::pin_from_path);
+    let mut resolved_sources = HashMap::with_capacity(apps.len());
+    let mut available_sources = HashSet::with_capacity(apps.len());
+    let mut card_sources = Vec::with_capacity(CARD_PREVIEW_MAX_APPS);
+
+    for app in &apps {
+        if cancelled.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(raw) =
+            guarded(|| icon_cache::resolve_first_valid(&app.icon_candidates, ICON_PX)).flatten()
+        {
+            if card_sources.len() < CARD_PREVIEW_MAX_APPS {
+                card_sources.push(PreviewSource::App(app.spec.clone()));
+            }
+            available_sources.insert(app.spec.clone());
+            resolved_sources.insert(app.spec.clone(), raw);
+        }
+    }
+    if card_sources.is_empty() {
+        card_sources.push(PreviewSource::Sample);
+    }
+    let loaded = LoadedApps {
+        apps,
+        available_sources,
+        card_sources,
+    };
+    Some((loaded, resolved_sources))
+}
+
 fn run_worker_loop(shared: Arc<WorkerShared>) {
     let _guard = PanicGuard(Arc::clone(&shared));
     loop {
@@ -370,38 +432,14 @@ fn run_worker_loop(shared: Arc<WorkerShared>) {
 
         match next {
             WorkItem::LoadApps(input) => {
-                let _com = opentaskbar_platform::com::ComApartment::sta();
-                let snapshot = input.into_settings();
-                let apps = build_app_list(pins::load_pins(), &snapshot, pins::pin_from_path);
-                let mut resolved_sources = HashMap::with_capacity(apps.len());
-                let mut available_sources = HashSet::with_capacity(apps.len());
-                let mut card_sources = Vec::with_capacity(CARD_PREVIEW_MAX_APPS);
-
-                for app in &apps {
-                    if shared.cancelled.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if let Some(raw) =
-                        icon_cache::resolve_first_valid(&app.icon_candidates, ICON_PX)
-                    {
-                        if card_sources.len() < CARD_PREVIEW_MAX_APPS {
-                            card_sources.push(PreviewSource::App(app.spec.clone()));
-                        }
-                        available_sources.insert(app.spec.clone());
-                        resolved_sources.insert(app.spec.clone(), raw);
-                    }
-                }
-                if card_sources.is_empty() {
-                    card_sources.push(PreviewSource::Sample);
-                }
-
+                let Some((loaded, sources)) = guarded(|| load_apps(input, &shared.cancelled))
+                    .unwrap_or_else(|| Some(Default::default()))
+                else {
+                    return;
+                };
                 if let Ok(mut state) = shared.state.lock() {
-                    state.sources = resolved_sources;
-                    state.loaded = Some(LoadedApps {
-                        apps,
-                        available_sources,
-                        card_sources,
-                    });
+                    state.sources = sources;
+                    state.loaded = Some(loaded);
                 }
             }
             WorkItem::Bake(key) => {
@@ -417,14 +455,8 @@ fn run_worker_loop(shared: Arc<WorkerShared>) {
                     },
                     Err(_) => break,
                 };
-                let image = source.and_then(|raw| {
-                    let baked = if key.look.is_original() {
-                        raw
-                    } else {
-                        icon_style::bake(&raw, key.look, ICON_PX).unwrap_or(raw)
-                    };
-                    raw_icon_to_render_image(&baked)
-                });
+                let image =
+                    guarded(|| source.and_then(|raw| preview_image(raw, key.look))).flatten();
                 if let Ok(mut state) = shared.state.lock() {
                     state.completed.push((key, image));
                 }
@@ -629,6 +661,60 @@ impl Drop for IconPreviews {
             state.sample_source = None;
             state.completed.clear();
             state.loaded = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bake_request(source: PreviewSource, style: IconStyle) -> WorkItem {
+        WorkItem::Bake(PreviewKey {
+            source,
+            look: IconLook::new(style, true),
+        })
+    }
+
+    #[test]
+    fn a_panic_costs_only_its_own_work_item() {
+        assert_eq!(guarded(|| 7), Some(7));
+        assert_eq!(
+            guarded(|| assert_eq!(1, 2, "simulated decoder panic")),
+            None
+        );
+    }
+
+    #[test]
+    fn every_requested_preview_is_answered_and_the_worker_retires() {
+        let shared = Arc::new(WorkerShared::default());
+        {
+            let mut state = shared.state.lock().unwrap();
+            // Claims 64 px but holds a single pixel, like a damaged source.
+            let damaged = RawIcon {
+                width: ICON_PX,
+                height: ICON_PX,
+                pixels: Arc::from([1u8, 2, 3, 255]),
+            };
+            state.sources.insert("damaged".to_owned(), damaged);
+            for source in [
+                PreviewSource::App("damaged".to_owned()),
+                PreviewSource::App("unknown".to_owned()),
+                PreviewSource::Sample,
+            ] {
+                for style in IconStyle::ALL {
+                    state.queue.push_back(bake_request(source.clone(), style));
+                }
+            }
+            state.running = true;
+        }
+        run_worker_loop(Arc::clone(&shared));
+
+        let state = shared.state.lock().unwrap();
+        assert!(!state.running && state.queue.is_empty());
+        assert_eq!(state.completed.len(), 3 * IconStyle::ALL.len());
+        for (key, image) in &state.completed {
+            assert_eq!(image.is_some(), key.source == PreviewSource::Sample);
         }
     }
 }

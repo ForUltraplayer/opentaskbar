@@ -602,7 +602,7 @@ fn mrt_asset_selection_prefers_unplated_targetsize_then_scale() {
 }
 
 #[test]
-fn oticon09_invalidates_legacy_magics_and_rejects_zero_alpha_payloads() {
+fn cache_entries_without_a_checksum_or_visible_pixels_are_rejected() {
     let valid = RawIcon {
         width: 2,
         height: 2,
@@ -611,12 +611,12 @@ fn oticon09_invalidates_legacy_magics_and_rejects_zero_alpha_payloads() {
         ]),
     };
     let encoded = encode_cache_bytes(&valid, 42).expect("encode valid");
-    assert_eq!(&encoded[..8], b"OTICON10");
+    assert_eq!(&encoded[..8], b"OTICON11");
     let decoded = decode_cache_bytes(encoded.clone(), 42, Some(2)).expect("decode valid");
     assert_eq!((decoded.width, decoded.height), (2, 2));
 
-    // Reject legacy entries so icons are extracted using the new alpha bounds.
-    for old_magic in [b"OTICON08", b"OTICON07", b"OTICON06"] {
+    // Legacy entries lack the checksum, so their icons are extracted again.
+    for old_magic in [b"OTICON10", b"OTICON09", b"OTICON08"] {
         let mut legacy = encoded.clone();
         legacy[..8].copy_from_slice(old_magic);
         assert!(decode_cache_bytes(legacy, 42, Some(2)).is_none());
@@ -632,6 +632,116 @@ fn oticon09_invalidates_legacy_magics_and_rejects_zero_alpha_payloads() {
     let mut corrupt_blank = encoded;
     corrupt_blank[CACHE_HEADER_LEN..].fill(0);
     assert!(decode_cache_bytes(corrupt_blank, 42, Some(2)).is_none());
+}
+
+#[test]
+fn a_partly_lost_cache_payload_is_a_miss_at_every_icon_size() {
+    // A power loss can keep the length of a file but drop its last clusters.
+    for size in [64u32, 80, 96, 112, 160, 224, 256] {
+        let pixels: Vec<u8> = (0..size * size)
+            .flat_map(|i| [i as u8, (i >> 8) as u8, 90, 255])
+            .collect();
+        let icon = RawIcon {
+            width: size,
+            height: size,
+            pixels: Arc::from(pixels),
+        };
+        let encoded = encode_cache_bytes(&icon, 7).expect("encode");
+        assert_eq!(
+            decode_cache_bytes(encoded.clone(), 7, Some(size)).as_ref(),
+            Some(&icon)
+        );
+
+        let mut zeroed_tail = encoded.clone();
+        let half = CACHE_HEADER_LEN + icon.pixels.len() / 2;
+        zeroed_tail[half..].fill(0);
+        assert!(decode_cache_bytes(zeroed_tail, 7, Some(size)).is_none());
+
+        let mut one_pixel = encoded.clone();
+        let last = one_pixel.len() - 2;
+        one_pixel[last] ^= 1;
+        assert!(decode_cache_bytes(one_pixel, 7, Some(size)).is_none());
+
+        let mut truncated = encoded;
+        truncated.pop();
+        assert!(decode_cache_bytes(truncated, 7, Some(size)).is_none());
+    }
+}
+
+#[test]
+fn an_app_updated_during_the_extraction_does_not_keep_its_old_icon() {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-icon-update-race-{}-{:x}",
+        std::process::id(),
+        hash_key(&format!("{:?}", std::time::SystemTime::now()))
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("app.exe");
+    fs::write(&exe, b"old version").unwrap();
+    let spec = exe.to_string_lossy().into_owned();
+    let icon = test_square(16);
+
+    let before = fingerprint(&spec).expect("source state");
+    fs::write(&exe, b"new version, new icon").unwrap();
+    write_cached_sized(&spec, 16, before, &icon);
+    assert!(
+        read_cached_sized(&spec, 16).is_none(),
+        "the old icon must not be stored for the new version"
+    );
+
+    let current = fingerprint(&spec).expect("source state");
+    write_cached_sized(&spec, 16, current, &icon);
+    assert_eq!(read_cached_sized(&spec, 16), Some(icon));
+    let _ = fs::remove_file(cache_path_for_size(&spec, 16));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_row_icon_is_asked_for_again_after_a_while() {
+    let start = Instant::now();
+    let missing = ProcessIconSlot::Missing(start);
+    assert_eq!(missing.icon_bytes(), 0);
+    assert_eq!(missing.icon(), None);
+    assert!(
+        !missing.retry_due(start) && !missing.retry_due(start + PROCESS_ICON_MISS_TTL / 2),
+        "a failure is not repeated on every refresh"
+    );
+    assert!(missing.retry_due(start + PROCESS_ICON_MISS_TTL));
+
+    let icon = test_square(32);
+    let found = ProcessIconSlot::Found(icon.clone());
+    assert_eq!(found.icon_bytes(), icon.pixels.len());
+    assert!(!found.retry_due(start + Duration::from_hours(24)));
+    assert_eq!(found.icon(), Some(icon));
+}
+
+#[test]
+fn a_blank_row_icon_recovers_once_its_executable_is_readable() {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-row-icon-{}-{:x}",
+        std::process::id(),
+        hash_key(&format!("{:?}", std::time::SystemTime::now()))
+    ));
+    let exe = dir.join("app.exe");
+    let path = exe.to_string_lossy().into_owned();
+    assert!(extract_process_icon_cached(&path).is_none());
+
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy(format!(r"{system}\explorer.exe"), &exe).unwrap();
+    let key = path.to_ascii_lowercase();
+    let expired = Instant::now()
+        .checked_sub(PROCESS_ICON_MISS_TTL)
+        .expect("uptime above a minute");
+    PROCESS_ICON_CACHE
+        .lock()
+        .unwrap()
+        .insert(key, ProcessIconSlot::Missing(expired));
+    assert!(
+        extract_process_icon_cached(&path).is_some(),
+        "an expired failure must not hide the icon"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -664,6 +774,14 @@ fn memory_cache_stores_and_retrieves_entries() {
         .expect("case-insensitive memory cache hit");
     assert_eq!((w, h), (4, 4));
     assert_eq!(px.len(), 64);
+}
+
+fn test_square(edge: u32) -> RawIcon {
+    RawIcon {
+        width: edge,
+        height: edge,
+        pixels: Arc::from(vec![255u8; (edge * edge * 4) as usize]),
+    }
 }
 
 fn test_icon(bytes: usize) -> RawIcon {
@@ -740,8 +858,9 @@ fn concurrent_disk_cache_writes_publish_one_intact_entry() {
             let spec = spec.clone();
             let icon = icon.clone();
             std::thread::spawn(move || {
+                let fp = fingerprint(&spec).unwrap();
                 for _ in 0..25 {
-                    write_cached_sized(&spec, 16, &icon);
+                    write_cached_sized(&spec, 16, fp, &icon);
                 }
             })
         })
@@ -836,12 +955,16 @@ fn disk_cache_write_of_one_icon_does_not_block_another() {
     let held = first_lock.lock().unwrap();
     let blocked_icon = icon.clone();
     let blocked_spec = first_spec.clone();
-    let blocked = std::thread::spawn(move || write_cached_sized(&blocked_spec, 16, &blocked_icon));
+    let blocked = std::thread::spawn(move || {
+        let fp = fingerprint(&blocked_spec).unwrap();
+        write_cached_sized(&blocked_spec, 16, fp, &blocked_icon);
+    });
     let (done_tx, done_rx) = mpsc::channel();
     let other_icon = icon;
     let other_spec = second_spec.clone();
     let other = std::thread::spawn(move || {
-        write_cached_sized(&other_spec, 16, &other_icon);
+        let fp = fingerprint(&other_spec).unwrap();
+        write_cached_sized(&other_spec, 16, fp, &other_icon);
         let _ = done_tx.send(());
     });
 
@@ -955,8 +1078,18 @@ fn dummy_worker_child() -> Option<Worker> {
     Worker::from_child(child)
 }
 
+/// The idle pool is shared by the whole process; tests that use it take turns.
+static WORKER_POOL_TESTS: Mutex<()> = Mutex::new(());
+
+fn use_worker_pool() -> std::sync::MutexGuard<'static, ()> {
+    WORKER_POOL_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn worker_leases_are_recycled_and_the_idle_pool_is_bounded() {
+    let _pool = use_worker_pool();
     let pool = || {
         WORKER_POOL
             .lock()
@@ -1129,12 +1262,24 @@ fn hwnd_icon_uses_the_largest_source_and_never_upscales() {
 
 /// A worker that needs `start_ms` to come up and then answers every request with a miss.
 fn slow_starting_worker(start_ms: u32) -> Option<Worker> {
-    let script = format!(
+    scripted_worker(&format!(
         "Start-Sleep -Milliseconds {start_ms}; $o=[Console]::OpenStandardOutput(); \
          while($null -ne [Console]::In.ReadLine()){{$o.WriteByte(0);$o.Flush()}}"
-    );
+    ))
+}
+
+/// A worker that answers every request with an opaque white 2x2 icon.
+fn answering_worker() -> Option<Worker> {
+    scripted_worker(
+        "$o=[Console]::OpenStandardOutput(); \
+         [byte[]]$f=@(1,2,0,0,0,2,0,0,0,16,0,0,0)+@(255)*16; \
+         while($null -ne [Console]::In.ReadLine()){$o.Write($f,0,$f.Length);$o.Flush()}",
+    )
+}
+
+fn scripted_worker(script: &str) -> Option<Worker> {
     Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1145,7 +1290,41 @@ fn slow_starting_worker(start_ms: u32) -> Option<Worker> {
 }
 
 #[test]
+fn an_icon_still_loads_when_every_idle_worker_has_died() {
+    let _pool = use_worker_pool();
+    let idle: Vec<Worker> = (0..WORKER_POOL_CAPACITY)
+        .filter_map(|_| dummy_worker_child())
+        .map(|mut worker| {
+            worker.started = true;
+            let _ = worker.child.kill();
+            let _ = worker.child.wait();
+            worker
+        })
+        .collect();
+    if idle.len() < WORKER_POOL_CAPACITY || answering_worker().is_none() {
+        return; // process creation is environment-dependent; nothing to assert
+    }
+    let pool = || {
+        WORKER_POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    pool().idle = idle;
+
+    let mut lease = WorkerLease::new();
+    let icon = fetch_from_worker(&mut lease, r"C:\app.exe", 2, answering_worker);
+    assert_eq!(
+        icon.map(|icon| (icon.width, icon.height)),
+        Some((2, 2)),
+        "the retry must run on a new process, not on another dead one"
+    );
+    drop(lease);
+    pool().idle.clear();
+}
+
+#[test]
 fn a_slow_worker_start_is_not_mistaken_for_a_stalled_icon() {
+    let _pool = use_worker_pool();
     let Some(worker) = slow_starting_worker(1700) else {
         return;
     };
@@ -1321,5 +1500,157 @@ fn a_transparent_glyph_keeps_shape_and_clean_edges_at_every_dock_size() {
         assert!(right - left >= size - 1, "{size}px: fills the width");
         assert!(top.abs_diff(size - bottom) <= 1, "{size}px: centred");
         assert_eq!(icon.pixels[3], 0, "{size}px: corner stays clear");
+    }
+}
+
+/// GDI objects, window objects, kernel handles and private bytes of this process.
+fn resources() -> [i64; 4] {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount,
+    };
+    let mut memory = PROCESS_MEMORY_COUNTERS_EX {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    let mut handles = 0;
+    // SAFETY: read-only counters of the current process, written to live locals.
+    unsafe {
+        let process = GetCurrentProcess();
+        assert_ne!(
+            GetProcessMemoryInfo(process, (&raw mut memory).cast(), memory.cb),
+            0
+        );
+        assert_ne!(GetProcessHandleCount(process, &raw mut handles), 0);
+        [
+            i64::from(GetGuiResources(process, GR_GDIOBJECTS)),
+            i64::from(GetGuiResources(process, GR_USEROBJECTS)),
+            i64::from(handles),
+            memory.PrivateUsage as i64,
+        ]
+    }
+}
+
+/// Repeats what days of use do to the icons of a few programs: cold and warm loads at every
+/// scaling step, damaged cache files, program updates, tray artwork, row icons, extraction
+/// processes and display queries. Touches only copies in a temporary folder.
+#[test]
+#[ignore = "one minute resource measurement; run alone with --ignored --nocapture"]
+fn a_minute_of_icon_use_leaks_no_handles_or_memory() {
+    use opentaskbar_core::settings::IconStyle;
+    use std::time::Instant;
+    const WARM_UP: Duration = Duration::from_secs(12);
+    const TOTAL: Duration = Duration::from_secs(60);
+    const SIZES: [u32; 9] = [64, 80, 96, 112, 128, 160, 192, 224, 256];
+
+    let _pool = use_worker_pool();
+    // SAFETY: the extraction worker runs in the same apartment type.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let dir = std::env::temp_dir().join(format!("opentaskbar-icon-soak-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+    let sources: Vec<Vec<u8>> = ["notepad.exe", "regedit.exe", "explorer.exe"]
+        .iter()
+        .filter_map(|name| fs::read(system.join(name)).ok())
+        .collect();
+    assert!(sources.len() > 1, "system programs to copy");
+    let specs: Vec<String> = (0..sources.len())
+        .map(|i| {
+            dir.join(format!("app{i}.exe"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let install = |app: usize, version: usize| {
+        fs::write(&specs[app], &sources[(app + version) % sources.len()]).unwrap();
+    };
+    (0..specs.len()).for_each(|app| install(app, 0));
+
+    let start = Instant::now();
+    let (mut baseline, mut last_report) = (None, start);
+    let (mut rounds, mut loads, mut healed, mut updates) = (0usize, 0u64, 0u64, 0u64);
+    while start.elapsed() < TOTAL {
+        for (app, spec) in specs.iter().enumerate() {
+            let size = SIZES[(rounds + app) % SIZES.len()];
+            let state = fingerprint(spec).expect("source state");
+            let icon = read_cached_sized(spec, size).unwrap_or_else(|| {
+                let icon = extract_best_sized(spec, size).expect("the program has an icon");
+                write_cached_sized(spec, size, state, &icon);
+                icon
+            });
+            assert_eq!((icon.width, icon.height), (size, size));
+            assert_eq!(read_cached_sized(spec, size).as_ref(), Some(&icon));
+            insert_memory_cache_sized(spec, size, &icon);
+            assert!(lookup_memory_cached(spec, size).is_some());
+            let look = crate::icon_style::IconLook::new(IconStyle::Monochrome, rounds % 2 == 0);
+            assert!(crate::icon_style::bake(&icon, look, size).is_some());
+            loads += 1;
+            if (rounds + app) % 5 == 0 {
+                let path = cache_path_for_size(spec, size);
+                let mut bytes = fs::read(&path).unwrap();
+                let at = CACHE_HEADER_LEN + rounds % (bytes.len() - CACHE_HEADER_LEN);
+                bytes[at] ^= 0x55;
+                fs::write(&path, bytes).unwrap();
+                assert!(read_cached_sized(spec, size).is_none());
+                healed += 1;
+            }
+            assert!(extract_process_icon_cached(spec).is_some());
+        }
+        let hicon = solid_hicon(16 + 8 * (rounds % 5) as i32);
+        assert!(tray_hicon_to_bgra(hicon).is_some());
+        // SAFETY: created above and not used afterwards.
+        unsafe { DestroyIcon(hicon) };
+        assert!(extract_recycle_bin_icon(rounds % 2 == 0).is_some());
+        let displays = crate::monitors::enumerate_monitors();
+        assert!(displays.iter().any(|display| display.is_primary));
+        let _ = crate::monitors::monitor_for_point_px(-5_000, rounds as i32);
+        if rounds % 40 == 0 {
+            install(rounds / 40 % specs.len(), 1 + rounds / 40);
+            release_process_icon_cache();
+            let mut lease = WorkerLease::new();
+            lease.worker = dummy_worker_child();
+            drop(lease);
+            updates += 1;
+        }
+        rounds += 1;
+        if baseline.is_none() && start.elapsed() >= WARM_UP {
+            baseline = Some(resources());
+        }
+        if last_report.elapsed() >= Duration::from_secs(8) {
+            last_report = Instant::now();
+            println!("{:>3}s {:?}", start.elapsed().as_secs(), resources());
+        }
+    }
+    let (before, after) = (baseline.expect("warm baseline"), resources());
+    println!(
+        "{:.0}s rounds={rounds} loads={loads} healed={healed} updates={updates}\n\
+         [gdi, user, handles, private bytes] {before:?} -> {after:?}",
+        start.elapsed().as_secs_f64()
+    );
+    WORKER_POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .idle
+        .clear();
+    for spec in &specs {
+        for size in SIZES {
+            let _ = fs::remove_file(cache_path_for_size(spec, size));
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    for (what, (limit, grown)) in ["GDI objects", "window objects", "handles", "private bytes"]
+        .iter()
+        .zip(
+            [8, 8, 40, 12 * 1024 * 1024].iter().zip(
+                before
+                    .iter()
+                    .zip(after)
+                    .map(|(before, after)| after - before),
+            ),
+        )
+    {
+        assert!(grown <= *limit, "{what} grew by {grown}");
     }
 }

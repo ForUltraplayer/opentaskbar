@@ -208,9 +208,29 @@ thread_local! {
     static EXPLORER_HOOKS: RefCell<Vec<HANDLE>> = const { RefCell::new(Vec::new()) };
     static EXPLORER_HOOK_PID: Cell<u32> = const { Cell::new(0) };
     static EXPLORER_TRAY_HWND: Cell<usize> = const { Cell::new(0) };
+    /// Window and process of the Explorer taskbar that holds the icons the store and the
+    /// callback cache describe.
+    static OBSERVED_TRAY: Cell<Option<(usize, u32)>> = const { Cell::new(None) };
     static REASSERT_BUDGET: RefCell<ReassertBudget> = RefCell::new(ReassertBudget::default());
     static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
     static RETRY_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether `TaskbarCreated` announced another taskbar than the one observed so far.
+///
+/// Explorer also broadcasts it when the DPI of the primary display changes. Its taskbar
+/// then still holds every icon and rejects the repeated `NIM_ADD` of the apps, so icons
+/// forgotten at that point would not come back until their app modifies them.
+#[must_use]
+pub(super) fn taskbar_was_replaced(
+    observed: Option<(usize, u32)>,
+    current: Option<(usize, u32)>,
+) -> bool {
+    current.is_none() || observed != current
+}
+
+fn current_tray() -> Option<(usize, u32)> {
+    native_tray::find().map(|tray| (tray.hwnd, tray.pid))
 }
 
 fn uninstall_explorer_hooks() {
@@ -715,15 +735,18 @@ unsafe extern "system" fn spy_wnd_proc(
     }
 
     if taskbar_created != 0 && msg == taskbar_created {
-        // Explorer restarted when `wParam == 0` (not our own startup broadcast).
+        // Sent by Explorer when `wParam == 0` (not our own startup broadcast).
         if wparam == 0 {
-            TASKBAR_GENERATION.fetch_add(1, Ordering::AcqRel);
-            cache::clear();
-            store()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            notify_updates();
+            let current = current_tray();
+            if taskbar_was_replaced(OBSERVED_TRAY.replace(current), current) {
+                TASKBAR_GENERATION.fetch_add(1, Ordering::AcqRel);
+                cache::clear();
+                store()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+                notify_updates();
+            }
             mirror_explorer_rect(hwnd);
             schedule_startup_check(hwnd, Instant::now());
             // A restarted Explorer has a new PID; follow it.
@@ -939,6 +962,7 @@ fn run_spy_thread() {
     unsafe {
         ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, std::ptr::null_mut());
     }
+    OBSERVED_TRAY.set(current_tray());
     mirror_explorer_rect(hwnd);
     install_explorer_hooks();
 
