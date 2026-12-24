@@ -1149,7 +1149,7 @@ impl WidgetRuntime {
             is_live: channel.is_live,
         };
         let primary = if channels.len() == 1 {
-            cache.primary_channel().map(&to_row)
+            cache.primary_channel().map(to_row)
         } else {
             None
         };
