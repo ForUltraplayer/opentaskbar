@@ -353,14 +353,7 @@ impl DockState {
                     .icon_retries
                     .get(icon_key.as_ref())
                     .is_some_and(|retry| {
-                        let expected_sig = match self.icon_surfaces.get(icon_key.as_ref()) {
-                            Some(loaded) if loaded.upgrade_prefix_len > 0 => {
-                                &slot.icon_candidates
-                                    [..loaded.upgrade_prefix_len.min(slot.icon_candidates.len())]
-                            }
-                            _ => slot.icon_candidates.as_slice(),
-                        };
-                        retry.signature != expected_sig
+                        !retry.applies_to(&slot.icon_candidates, &slot.icon_source)
                     });
                 if should_clear && self.icon_retries.remove(icon_key.as_ref()).is_some() {
                     self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);

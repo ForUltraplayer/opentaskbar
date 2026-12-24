@@ -24,6 +24,8 @@ gated against it by `cargo xtask gate version`.
 
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.
 - Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
+- Keep a loaded icon while a better source is still resolving, publish each icon as soon as it is ready and stop reloading failed icons on every poll.
+- Pick sharper window and file icons before falling back to a scaled one.
 
 ### Multi-monitor behavior
 

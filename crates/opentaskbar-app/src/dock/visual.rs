@@ -351,6 +351,8 @@ impl DockState {
             // SAFETY: arming this dock's own one-shot timer on its UI thread.
             unsafe { SetTimer(self.hwnd as HWND, TIMER_GRAPHICS_RECOVERY, 1, None) };
         }
+        // Drives and shares may be back after a lock or sleep; missing icons start over.
+        self.icon_retries.clear();
         self.sync_slots(false);
         self.sync_window_close_timer();
         self.sync_clock_second_timer();

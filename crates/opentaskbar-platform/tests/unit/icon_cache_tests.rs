@@ -1104,16 +1104,16 @@ fn hwnd_icon_uses_the_largest_source_and_never_upscales() {
             ICON_SMALL2 as WPARAM,
             small_icon as LPARAM,
         );
-        let icon = extract_hwnd_icon_bgra(hwnd as isize, 64).expect("class icon extracted");
+        let icon = extract_hwnd_icon_bgra(hwnd as isize, None, 64).expect("class icon extracted");
         assert_eq!((icon.width, icon.height), (32, 32));
 
         // A window that publishes ICON_BIG later is preferred over the class icon.
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, big_icon as LPARAM);
-        let icon = extract_hwnd_icon_bgra(hwnd as isize, 64).expect("big icon extracted");
+        let icon = extract_hwnd_icon_bgra(hwnd as isize, None, 64).expect("big icon extracted");
         assert_eq!((icon.width, icon.height), (48, 48));
 
         // Larger sources are still downscaled to the requested size.
-        let icon = extract_hwnd_icon_bgra(hwnd as isize, 32).expect("downscaled icon");
+        let icon = extract_hwnd_icon_bgra(hwnd as isize, None, 32).expect("downscaled icon");
         assert_eq!((icon.width, icon.height), (32, 32));
 
         assert_ne!(DestroyWindow(hwnd), 0);
@@ -1124,5 +1124,202 @@ fn hwnd_icon_uses_the_largest_source_and_never_upscales() {
         DestroyIcon(class_icon);
         DestroyIcon(small_icon);
         DestroyIcon(big_icon);
+    }
+}
+
+/// A worker that needs `start_ms` to come up and then answers every request with a miss.
+fn slow_starting_worker(start_ms: u32) -> Option<Worker> {
+    let script = format!(
+        "Start-Sleep -Milliseconds {start_ms}; $o=[Console]::OpenStandardOutput(); \
+         while($null -ne [Console]::In.ReadLine()){{$o.WriteByte(0);$o.Flush()}}"
+    );
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()
+        .and_then(Worker::from_child)
+}
+
+#[test]
+fn a_slow_worker_start_is_not_mistaken_for_a_stalled_icon() {
+    let Some(worker) = slow_starting_worker(1700) else {
+        return;
+    };
+    let mut lease = WorkerLease {
+        worker: Some(worker),
+    };
+    assert!(fetch_from_worker_sized(&mut lease, r"C:\missing.exe", 64).is_none());
+    assert!(
+        lease.worker.is_some(),
+        "the starting worker must be kept, not killed and started again"
+    );
+}
+
+#[test]
+fn sources_off_this_computer_are_left_to_the_worker_thread() {
+    for remote in [
+        r"\\server\share\app.exe",
+        r"\\?\UNC\server\share\app.exe,1",
+        r"\\server\share\app.ico,-3",
+    ] {
+        assert!(is_remote_spec(remote), "{remote}");
+    }
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    for local in [
+        format!(r"{system}\explorer.exe"),
+        format!(r"\\?\{system}\explorer.exe,0"),
+        r"shell:AppsFolder\App_123!App".to_owned(),
+        "guid:1234".to_owned(),
+    ] {
+        assert!(!is_remote_spec(&local), "{local}");
+    }
+    // What a worker already loaded is still shown at once.
+    let share = r"\\icon-test\share\app.exe";
+    assert!(read_cached_raw_local(share, 64).is_none());
+    insert_memory_cache(share, 64, &solid(64));
+    assert!(read_cached_raw_local(share, 64).is_some());
+}
+
+fn solid(edge: u32) -> RawIcon {
+    RawIcon {
+        width: edge,
+        height: edge,
+        pixels: [40u8, 90, 200, 255].repeat((edge * edge) as usize).into(),
+    }
+}
+
+#[test]
+fn a_known_icon_bridges_a_size_change_with_the_best_fit() {
+    let spec = r"C:\icon-test-bridge\app.exe";
+    assert!(cached_at_any_size(spec, 96).is_none());
+    for edge in [64, 128, 256] {
+        insert_memory_cache(spec, edge, &solid(edge));
+    }
+    let fit = |size| cached_at_any_size(&spec.to_uppercase(), size).map(|icon| icon.width);
+    assert_eq!(fit(96), Some(128), "scale down rather than up");
+    assert_eq!(fit(64), Some(64));
+    assert_eq!(fit(192), Some(256));
+}
+
+/// Mean step between neighbouring pixels: falls when an icon is enlarged from a small frame.
+fn detail(icon: &RawIcon) -> f64 {
+    let (w, h) = (icon.width as usize, icon.height as usize);
+    let at = |x: usize, y: usize, c: usize| f64::from(icon.pixels[(y * w + x) * 4 + c]);
+    let mut sum = 0.0;
+    for y in 0..h {
+        for x in 1..w {
+            for c in 0..4 {
+                sum += (at(x, y, c) - at(x - 1, y, c)).powi(2);
+            }
+        }
+    }
+    (sum / (w * h) as f64).sqrt()
+}
+
+#[test]
+fn a_window_showing_its_programs_icon_gets_the_sharp_frame_and_others_keep_theirs() {
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let paths: Vec<String> = ["regedit.exe", r"System32\mmc.exe", r"System32\cmd.exe"]
+        .iter()
+        .map(|name| format!(r"{system}\{name}"))
+        .collect();
+    let mut sharper = 0;
+    for (index, path) in paths.iter().enumerate() {
+        // What a window reports for WM_GETICON at 100% scaling.
+        let Some(shown) = private_icon_frame(path, 0, 32) else {
+            continue;
+        };
+        let mut pixels = shown.pixels.to_vec();
+        for at in (20..32).flat_map(|y| (20..32).map(move |x| (y * 32 + x) * 4)) {
+            pixels[at..at + 4].copy_from_slice(&[30, 30, 230, 255]);
+        }
+        let badged = RawIcon {
+            pixels: pixels.into(),
+            ..shown.clone()
+        };
+        let other = &paths[(index + 1) % paths.len()];
+        for size in [64, 96, 128, 256] {
+            let blurred = normalize_to_square(shown.clone(), size).unwrap();
+            let window = window_artwork(shown.clone(), Some(path), size).unwrap();
+            assert_eq!(Some(&window), extract_private_icon(path, size).as_ref());
+            println!(
+                "MEASURE {path} {size}px detail before={:.1} after={:.1}",
+                detail(&blurred),
+                detail(&window)
+            );
+            sharper += usize::from(detail(&window) > detail(&blurred));
+
+            assert_eq!(
+                window_artwork(badged.clone(), Some(path), size),
+                normalize_to_square_with_upscale(badged.clone(), size, false),
+                "a badge must survive"
+            );
+            for exe in [None, Some(other.as_str()), Some(r"C:\missing.exe")] {
+                assert_eq!(
+                    window_artwork(shown.clone(), exe, size),
+                    normalize_to_square_with_upscale(shown.clone(), size, false)
+                );
+            }
+        }
+    }
+    assert!(sharper >= 9, "only {sharper} of 12 sizes got sharper");
+}
+
+/// Every dock size from 100% to 400% keeps shape, clean edges and transparency.
+#[test]
+fn a_transparent_glyph_keeps_shape_and_clean_edges_at_every_dock_size() {
+    // White 2:1 pill with soft edges on transparent black, 200 x 100 inside 256 x 256.
+    let edge = 256usize;
+    let mut pixels = vec![0u8; edge * edge * 4];
+    for y in 0..edge {
+        for x in 0..edge {
+            let (dx, dy) = (
+                (x as f64 + 0.5 - 128.0) / 100.0,
+                (y as f64 + 0.5 - 128.0) / 50.0,
+            );
+            let alpha = ((1.0 - dx.hypot(dy)) * 40.0).clamp(0.0, 1.0) * 255.0;
+            if alpha >= 1.0 {
+                pixels[(y * edge + x) * 4..][..4].copy_from_slice(&[
+                    255,
+                    255,
+                    255,
+                    alpha.round() as u8,
+                ]);
+            }
+        }
+    }
+    let source = RawIcon {
+        width: 256,
+        height: 256,
+        pixels: pixels.into(),
+    };
+    for size in [16u32, 32, 64, 96, 128, 192, 256] {
+        let icon = normalize_to_square(source.clone(), size).unwrap();
+        assert_eq!((icon.width, icon.height), (size, size));
+        let (mut left, mut right, mut top, mut bottom) = (size, 0, size, 0);
+        for (index, pixel) in icon.pixels.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] == 0 {
+                assert_eq!(pixel, &[0, 0, 0, 0], "{size}px: colour under transparency");
+                continue;
+            }
+            let (x, y) = (index as u32 % size, index as u32 / size);
+            (left, right) = (left.min(x), right.max(x + 1));
+            (top, bottom) = (top.min(y), bottom.max(y + 1));
+            if pixel[3] > 24 {
+                assert!(
+                    pixel[..3].iter().all(|&c| c >= 245),
+                    "{size}px: dark fringe {pixel:?}"
+                );
+            }
+        }
+        let ratio = f64::from(right - left) / f64::from(bottom - top);
+        assert!((ratio - 2.0).abs() < 0.3, "{size}px: aspect {ratio:.2}");
+        assert!(right - left >= size - 1, "{size}px: fills the width");
+        assert!(top.abs_diff(size - bottom) <= 1, "{size}px: centred");
+        assert_eq!(icon.pixels[3], 0, "{size}px: corner stays clear");
     }
 }

@@ -95,6 +95,79 @@ fn queue_tray_validation(request: TrayValidationRequest) -> bool {
     started.is_ok()
 }
 
+/// Resolves one request away from the dock thread. A miss stays a miss: the dock keeps the icon
+/// it has, or its letter tile, and asks again, instead of settling on a blank document.
+fn load_icon(req: IconLoadRequest) -> IconLoadResult {
+    let size_px = req.size_px;
+    let window_icon = || {
+        let exe = req
+            .candidates
+            .iter()
+            .map(String::as_str)
+            .rfind(|spec| spec.to_ascii_lowercase().ends_with(".exe"));
+        req.rep_hwnd
+            .filter(|&hwnd| hwnd != 0)
+            .and_then(|hwnd| icon_cache::extract_hwnd_icon_bgra(hwnd, exe, size_px))
+    };
+    let file_icon = || icon_cache::resolve_ranked(&req.candidates, size_px);
+    let icon = if req.key.starts_with("hwnd:") {
+        let icon = window_icon().or_else(|| file_icon().map(|(_, icon)| icon));
+        if let Some(icon) = &icon {
+            icon_cache::insert_memory_cache_sized(&req.key, size_px, icon);
+        }
+        icon.map(|icon| (0, icon))
+    } else {
+        file_icon().or_else(|| window_icon().map(|icon| (req.candidates.len(), icon)))
+    };
+    IconLoadResult {
+        key: req.key,
+        signature: req.candidates,
+        requested_px: size_px,
+        icon,
+    }
+}
+
+/// Candidates to load for an icon, or its bare source when the list is empty.
+fn icon_candidates_or_source(candidates: &[String], source: &str) -> Vec<String> {
+    if !candidates.is_empty() {
+        candidates.to_vec()
+    } else if !source.trim().is_empty() && !is_frame_host_exe(source) {
+        vec![source.to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum IconResultUse {
+    /// The icon left the dock, or changed its identity or size, while this was loading.
+    Stale,
+    /// Nothing better than what is on screen; try again later.
+    Failed,
+    Show,
+}
+
+/// What a finished load is good for now. `loaded_rank` is the candidate rank of the surface on
+/// screen, if any (0 = first choice).
+fn icon_result_use(
+    wanted: &[IconLoadRequest],
+    loaded_rank: Option<usize>,
+    item: &IconLoadResult,
+) -> IconResultUse {
+    let current = wanted.iter().any(|req| {
+        req.key == item.key
+            && req.candidates.starts_with(&item.signature)
+            && (req.size_px == item.requested_px || loaded_rank.is_none())
+    });
+    if !current {
+        return IconResultUse::Stale;
+    }
+    match &item.icon {
+        Some((rank, _)) if loaded_rank.is_none_or(|loaded| loaded >= *rank) => IconResultUse::Show,
+        _ => IconResultUse::Failed,
+    }
+}
+
 impl DockState {
     /// Binds a glyph surface and its optional silhouette halo onto the two
     /// child visuals of an icon group (halo first in z-order at creation).
@@ -379,13 +452,20 @@ impl DockState {
         loaded_px == Some(size_px) && (upgrade_prefix_len == 0 || hwnd_keyed)
     }
 
-    pub(crate) fn request_missing_icons(&mut self) {
-        self.sync_tray_update_subscription();
-        let now = Instant::now();
+    /// Every icon in the dock without a final surface at the current size.
+    fn wanted_icons(&self) -> Vec<IconLoadRequest> {
         let target_px = self.dock_icon_target_px();
         // Left empty on the steady path: tuples are only materialized for keys
         // that are not settled yet.
-        let mut requested: Vec<(String, Vec<String>, Option<isize>, u32)> = Vec::new();
+        let mut requested = Vec::new();
+        let mut want = |key: String, candidates, rep_hwnd, size_px| {
+            requested.push(IconLoadRequest {
+                key,
+                candidates,
+                rep_hwnd,
+                size_px,
+            });
+        };
         for slot in &self.slots {
             let Some(key) = slot_icon_key(slot) else {
                 continue;
@@ -398,16 +478,12 @@ impl DockState {
                 key.starts_with("hwnd:") && slot.rep_hwnd.is_some(),
                 target_px,
             ) {
-                let candidates = if !slot.icon_candidates.is_empty() {
-                    slot.icon_candidates.clone()
-                } else if !slot.icon_source.trim().is_empty()
-                    && !is_frame_host_exe(&slot.icon_source)
-                {
-                    vec![slot.icon_source.clone()]
-                } else {
-                    Vec::new()
-                };
-                requested.push((key.to_owned(), candidates, slot.rep_hwnd, target_px));
+                want(
+                    key.to_owned(),
+                    icon_candidates_or_source(&slot.icon_candidates, &slot.icon_source),
+                    slot.rep_hwnd,
+                    target_px,
+                );
             }
             if slot.group_members.len() <= 1 {
                 continue;
@@ -434,16 +510,12 @@ impl DockState {
                 ) {
                     continue;
                 }
-                let member_candidates = if !member.icon_candidates.is_empty() {
-                    member.icon_candidates.clone()
-                } else if !member.icon_source.trim().is_empty()
-                    && !is_frame_host_exe(&member.icon_source)
-                {
-                    vec![member.icon_source.clone()]
-                } else {
-                    Vec::new()
-                };
-                requested.push((member_key, member_candidates, member.rep_hwnd, target_px));
+                want(
+                    member_key,
+                    icon_candidates_or_source(&member.icon_candidates, &member.icon_source),
+                    member.rep_hwnd,
+                    target_px,
+                );
             }
         }
         for pin in self
@@ -470,7 +542,7 @@ impl DockState {
                     candidates.push(pin.clone());
                 }
                 if !candidates.is_empty() {
-                    requested.push((pin.clone(), candidates, None, icon_cache::ICON_PX));
+                    want(pin.clone(), candidates, None, icon_cache::ICON_PX);
                 }
             }
         }
@@ -487,152 +559,91 @@ impl DockState {
             ) {
                 continue;
             }
-            requested.push((sv.path.clone(), vec![sv.path.clone()], None, target_px));
+            want(sv.path.clone(), vec![sv.path.clone()], None, target_px);
         }
+        requested
+    }
 
+    pub(crate) fn request_missing_icons(&mut self) {
+        self.sync_tray_update_subscription();
+        let now = Instant::now();
         let mut missing: Vec<IconLoadRequest> = Vec::new();
-        for (key, candidates, rep_hwnd, size_px) in requested {
-            // Window-keyed icons must be obtained from their own HWND first.
-            // A cached executable icon might otherwise hide a Chrome profile badge.
-            if key.starts_with("hwnd:") && rep_hwnd.is_some() {
-                let needs_load = self
-                    .icon_surfaces
-                    .get(&key)
-                    .is_none_or(|loaded| loaded.requested_px != size_px);
-                if needs_load
-                    && IconRetryState::should_attempt(self.icon_retries.get(&key), &candidates, now)
-                    && self.in_flight_icons.insert(key.clone())
-                {
-                    missing.push(IconLoadRequest {
-                        key,
-                        candidates,
-                        rep_hwnd,
-                        size_px,
-                    });
-                }
+        for mut req in self.wanted_icons() {
+            if self.in_flight_icons.contains(&req.key) {
                 continue;
             }
-            if let Some(loaded) = self.icon_surfaces.get(&key)
-                && loaded.requested_px == size_px
+            if let Some(loaded) = self
+                .icon_surfaces
+                .get(&req.key)
+                .filter(|loaded| loaded.requested_px == req.size_px)
             {
-                let prefix_len = loaded.upgrade_prefix_len.min(candidates.len());
-                if prefix_len == 0 {
+                // Only candidates that rank above the surface on screen are still open.
+                req.candidates.truncate(loaded.upgrade_prefix_len);
+                req.rep_hwnd = None;
+                if req.candidates.is_empty() {
                     continue;
                 }
-                let upgrade_candidates = candidates[..prefix_len].to_vec();
-                match probe_cached_icon_candidates(&upgrade_candidates, |cand| {
-                    icon_cache::read_cached_raw_sized(cand, size_px).and_then(|raw| {
+            }
+            // Checked before the cache probe: an icon that ran out of attempts must not
+            // cost disk reads on every poll.
+            if !self.icon_attempt_due(&req, now) {
+                continue;
+            }
+            // Window-keyed icons must be obtained from their own HWND first.
+            // A cached executable icon might otherwise hide a Chrome profile badge.
+            if !req.key.starts_with("hwnd:") {
+                match probe_cached_icon_candidates(&req.candidates, |cand| {
+                    icon_cache::read_cached_raw_local(cand, req.size_px).and_then(|raw| {
                         self.dcomp
                             .create_app_icon_surface(&raw)
                             .ok()
                             .map(|surface| (surface, raw))
                     })
                 }) {
-                    IconCacheProbe::PrimaryHit((surf, raw)) => {
-                        let surf_px = raw.width.max(1);
-                        self.insert_loaded_icon_surface(key, surf, surf_px, size_px, Some(raw), 0);
+                    IconCacheProbe::PrimaryHit((surface, raw)) => {
+                        let surface_px = raw.width;
+                        self.insert_loaded_icon_surface(
+                            req.key,
+                            surface,
+                            surface_px,
+                            req.size_px,
+                            Some(raw),
+                            0,
+                        );
                         continue;
                     }
                     IconCacheProbe::FallbackHit {
                         surface: (surface, raw),
                         upgrade_prefix_len,
                     } => {
-                        let surf_px = raw.width.max(1);
-                        self.insert_loaded_icon_surface(
-                            key.clone(),
-                            surface,
-                            surf_px,
-                            size_px,
-                            Some(raw),
-                            upgrade_prefix_len,
-                        );
-                        let higher = upgrade_candidates[..upgrade_prefix_len].to_vec();
-                        if IconRetryState::should_attempt(self.icon_retries.get(&key), &higher, now)
-                            && self.in_flight_icons.insert(key.clone())
+                        // The first choice at another size still beats a lesser candidate.
+                        if self
+                            .icon_surfaces
+                            .get(&req.key)
+                            .is_none_or(|loaded| loaded.upgrade_prefix_len >= upgrade_prefix_len)
                         {
-                            missing.push(IconLoadRequest {
-                                key,
-                                candidates: higher,
-                                rep_hwnd: None,
-                                size_px,
-                            });
+                            let surface_px = raw.width;
+                            self.insert_loaded_icon_surface(
+                                req.key.clone(),
+                                surface,
+                                surface_px,
+                                req.size_px,
+                                Some(raw),
+                                upgrade_prefix_len,
+                            );
                         }
-                        continue;
-                    }
-                    IconCacheProbe::Miss => {
-                        if IconRetryState::should_attempt(
-                            self.icon_retries.get(&key),
-                            &upgrade_candidates,
-                            now,
-                        ) && self.in_flight_icons.insert(key.clone())
-                        {
-                            missing.push(IconLoadRequest {
-                                key,
-                                candidates: upgrade_candidates,
-                                rep_hwnd: None,
-                                size_px,
-                            });
+                        req.candidates.truncate(upgrade_prefix_len);
+                        req.rep_hwnd = None;
+                        if !self.icon_attempt_due(&req, now) {
+                            continue;
                         }
-                        continue;
                     }
+                    IconCacheProbe::Miss => {}
                 }
             }
-            // Fast synchronous hit from memory/disk cache before spawning a worker.
-            match probe_cached_icon_candidates(&candidates, |cand| {
-                icon_cache::read_cached_raw_sized(cand, size_px).and_then(|raw| {
-                    self.dcomp
-                        .create_app_icon_surface(&raw)
-                        .ok()
-                        .map(|surface| (surface, raw))
-                })
-            }) {
-                IconCacheProbe::PrimaryHit((surf, raw)) => {
-                    let surf_px = raw.width.max(1);
-                    self.insert_loaded_icon_surface(key, surf, surf_px, size_px, Some(raw), 0);
-                    continue;
-                }
-                IconCacheProbe::FallbackHit {
-                    surface: (surface, raw),
-                    upgrade_prefix_len,
-                } => {
-                    let surf_px = raw.width.max(1);
-                    self.insert_loaded_icon_surface(
-                        key.clone(),
-                        surface,
-                        surf_px,
-                        size_px,
-                        Some(raw),
-                        upgrade_prefix_len,
-                    );
-                    let upgrade_candidates = candidates[..upgrade_prefix_len].to_vec();
-                    if IconRetryState::should_attempt(
-                        self.icon_retries.get(&key),
-                        &upgrade_candidates,
-                        now,
-                    ) && self.in_flight_icons.insert(key.clone())
-                    {
-                        missing.push(IconLoadRequest {
-                            key,
-                            candidates: upgrade_candidates,
-                            rep_hwnd: None,
-                            size_px,
-                        });
-                    }
-                    continue;
-                }
-                IconCacheProbe::Miss => {}
-            }
-            if !IconRetryState::should_attempt(self.icon_retries.get(&key), &candidates, now) {
-                continue;
-            }
-            if self.in_flight_icons.insert(key.clone()) {
-                missing.push(IconLoadRequest {
-                    key,
-                    candidates,
-                    rep_hwnd,
-                    size_px,
-                });
-            }
+            self.show_interim_icon(&req);
+            self.in_flight_icons.insert(req.key.clone());
+            missing.push(req);
         }
         if missing.is_empty() {
             return;
@@ -643,55 +654,20 @@ impl DockState {
         let spawned = std::thread::Builder::new()
             .name("dock-icons".to_owned())
             .spawn(move || {
-                let mut results = Vec::with_capacity(missing.len());
                 for req in missing {
-                    let size_px = req.size_px;
-                    let window_icon = || {
-                        req.rep_hwnd
-                            .filter(|&hwnd| hwnd != 0)
-                            .and_then(|hwnd| icon_cache::extract_hwnd_icon_bgra(hwnd, size_px))
-                    };
-                    let candidate_icon =
-                        || icon_cache::resolve_first_valid(&req.candidates, size_px);
-                    let resolved = if req.key.starts_with("hwnd:") {
-                        window_icon().or_else(candidate_icon)
-                    } else {
-                        candidate_icon().or_else(window_icon)
+                    // A rebuilt dock has a new window and asks for its icons itself.
+                    // SAFETY: `IsWindow` only inspects the handle value.
+                    if unsafe { IsWindow(hwnd_val as HWND) } == 0 {
+                        break;
                     }
-                    .or_else(|| {
-                        req.candidates.iter().find_map(|c| {
-                            if c.starts_with("guid:") {
-                                return None;
-                            }
-                            let path = Path::new(c);
-                            // Prefer a real icon from an executable target over the
-                            // generic shell "unknown file" (globe) icon.
-                            if path
-                                .extension()
-                                .and_then(|ext| ext.to_str())
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                                && let Some(icon) = icon_cache::resolve_first_valid(
-                                    std::slice::from_ref(c),
-                                    size_px,
-                                )
-                            {
-                                return Some(icon);
-                            }
-                            icon_cache::instant_generic_icon_for_path(path, false)
-                        })
-                    });
-                    results.push(IconLoadResult {
-                        key: req.key,
-                        signature: req.candidates,
-                        requested_px: size_px,
-                        icon: resolved,
-                    });
-                }
-                if let Ok(mut queue) = pending.lock() {
-                    queue.push(results);
-                }
-                unsafe {
-                    let _ = PostMessageW(hwnd_val as HWND, WM_APP_ICONS, 0, 0);
+                    // Published one by one, so a slow icon holds up only itself.
+                    let result = load_icon(req);
+                    if let Ok(mut queue) = pending.lock() {
+                        queue.push(result);
+                    }
+                    unsafe {
+                        let _ = PostMessageW(hwnd_val as HWND, WM_APP_ICONS, 0, 0);
+                    }
                 }
             });
         if spawned.is_err() {
@@ -701,42 +677,97 @@ impl DockState {
         }
     }
 
+    fn icon_attempt_due(&self, req: &IconLoadRequest, now: Instant) -> bool {
+        IconRetryState::should_attempt(self.icon_retries.get(&req.key), &req.candidates, now)
+    }
+
+    /// Bridges a load with the same icon at another size when memory still has it, so a
+    /// display or DPI change does not fall back to letter tiles.
+    fn show_interim_icon(&mut self, req: &IconLoadRequest) {
+        if self.icon_surfaces.contains_key(&req.key) {
+            return;
+        }
+        let known = std::iter::once((0, &req.key))
+            .chain(req.candidates.iter().enumerate())
+            .find_map(|(rank, spec)| {
+                icon_cache::cached_at_any_size(spec, req.size_px).map(|raw| (rank, raw))
+            });
+        if let Some((rank, raw)) = known
+            && let Ok(surface) = self.dcomp.create_app_icon_surface(&raw)
+        {
+            // No requested size: the entry stays unsettled until the real load arrives.
+            let surface_px = raw.width;
+            self.insert_loaded_icon_surface(
+                req.key.clone(),
+                surface,
+                surface_px,
+                0,
+                Some(raw),
+                rank,
+            );
+        }
+    }
+
+    fn record_icon_failure(&mut self, key: String, signature: Vec<String>) {
+        let next =
+            IconRetryState::record_failure(self.icon_retries.get(&key), signature, Instant::now());
+        self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);
+        self.icon_retries.insert(key, next);
+    }
+
     pub(crate) fn drain_loaded_icons(&mut self) {
-        let batches: Vec<Vec<IconLoadResult>> = {
+        let results: Vec<IconLoadResult> = {
             let Ok(mut queue) = self.pending_icons.lock() else {
                 return;
             };
             std::mem::take(&mut *queue)
         };
-        if batches.is_empty() {
+        if results.is_empty() {
             return;
         }
-        let now = Instant::now();
-        for batch in batches {
-            for item in batch {
-                self.in_flight_icons.remove(&item.key);
-                if let Some(raw) = item.icon
-                    && let Ok(surface) = self.dcomp.create_app_icon_surface(&raw)
-                {
-                    let surf_px = raw.width.max(1);
-                    self.insert_loaded_icon_surface(
-                        item.key,
-                        surface,
-                        surf_px,
-                        item.requested_px,
-                        Some(raw),
-                        0,
-                    );
-                } else {
-                    let next = IconRetryState::record_failure(
-                        self.icon_retries.get(&item.key),
-                        item.signature,
-                        now,
-                    );
-                    self.icon_cache_epoch = self.icon_cache_epoch.wrapping_add(1);
-                    self.icon_retries.insert(item.key, next);
+        let wanted = self.wanted_icons();
+        let mut stale = false;
+        for item in results {
+            self.in_flight_icons.remove(&item.key);
+            let loaded_rank = self
+                .icon_surfaces
+                .get(&item.key)
+                .map(|loaded| loaded.upgrade_prefix_len);
+            match icon_result_use(&wanted, loaded_rank, &item) {
+                IconResultUse::Stale => {
+                    stale = true;
+                    continue;
                 }
+                IconResultUse::Failed => {
+                    self.record_icon_failure(item.key, item.signature);
+                    continue;
+                }
+                IconResultUse::Show => {}
             }
+            if let Some((rank, raw)) = item.icon
+                && let Ok(surface) = self.dcomp.create_app_icon_surface(&raw)
+            {
+                let surface_px = raw.width;
+                self.insert_loaded_icon_surface(
+                    item.key.clone(),
+                    surface,
+                    surface_px,
+                    item.requested_px,
+                    Some(raw),
+                    rank,
+                );
+                if rank > 0 {
+                    // A better candidate missed its turn; it gets the usual bounded retries.
+                    let mut open = item.signature;
+                    open.truncate(rank);
+                    self.record_icon_failure(item.key, open);
+                }
+            } else {
+                self.record_icon_failure(item.key, item.signature);
+            }
+        }
+        if stale {
+            self.request_missing_icons();
         }
         self.update_visuals();
     }
@@ -811,6 +842,109 @@ impl DockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load(key: &str, candidates: &[&str]) -> IconLoadResult {
+        load_icon(IconLoadRequest {
+            key: key.to_owned(),
+            candidates: candidates.iter().map(|spec| (*spec).to_owned()).collect(),
+            rep_hwnd: None,
+            size_px: 96,
+        })
+    }
+
+    fn art(edge: u32, bgr: [u8; 3]) -> RawIcon {
+        let pixel = [bgr[0], bgr[1], bgr[2], 255];
+        RawIcon {
+            width: edge,
+            height: edge,
+            pixels: pixel.repeat((edge * edge) as usize).into(),
+        }
+    }
+
+    fn wanted(key: &str, candidates: &[&str], size_px: u32) -> IconLoadRequest {
+        IconLoadRequest {
+            key: key.to_owned(),
+            candidates: candidates.iter().map(|spec| (*spec).to_owned()).collect(),
+            rep_hwnd: None,
+            size_px,
+        }
+    }
+
+    #[test]
+    fn a_failed_load_never_answers_with_a_blank_document() {
+        for spec in [
+            r"shell:AppsFolder\Missing.App_0000000000000!App",
+            r"C:\icon-test-missing\app.exe",
+            r"C:\icon-test-missing\app.lnk",
+            r"C:\icon-test-missing\Downloads",
+        ] {
+            let result = load(spec, &[spec]);
+            assert!(
+                result.icon.is_none(),
+                "{spec} must stay a failure that is retried"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lesser_candidate_is_reported_as_such() {
+        let missing = r"shell:AppsFolder\Missing.App_0000000000000!App";
+        let exe = r"C:\icon-test-rank\app.exe";
+        icon_cache::insert_memory_cache_sized(exe, 96, &art(96, [10, 20, 200]));
+        let result = load(missing, &[missing, exe]);
+        assert_eq!(result.icon.map(|(rank, _)| rank), Some(1));
+        assert_eq!(load(exe, &[exe]).icon.map(|(rank, _)| rank), Some(0));
+    }
+
+    #[test]
+    fn late_results_never_replace_a_newer_or_better_icon() {
+        let result = |rank: Option<usize>, signature: &[&str], px| IconLoadResult {
+            key: "app".to_owned(),
+            signature: signature.iter().map(|spec| (*spec).to_owned()).collect(),
+            requested_px: px,
+            icon: rank.map(|rank| (rank, art(8, [1, 2, 3]))),
+        };
+        let now = [wanted("app", &["app", "exe"], 96)];
+        let judge = |loaded, item| icon_result_use(&now, loaded, &item);
+        assert_eq!(
+            judge(None, result(Some(0), &["app", "exe"], 96)),
+            IconResultUse::Show
+        );
+        assert_eq!(
+            judge(None, result(Some(1), &["app", "exe"], 96)),
+            IconResultUse::Show
+        );
+        assert_eq!(
+            judge(Some(1), result(Some(0), &["app"], 96)),
+            IconResultUse::Show
+        );
+        // A failed or lesser load keeps the right icon on screen.
+        assert_eq!(
+            judge(Some(1), result(None, &["app"], 96)),
+            IconResultUse::Failed
+        );
+        assert_eq!(
+            judge(Some(0), result(Some(1), &["app", "exe"], 96)),
+            IconResultUse::Failed
+        );
+        // Another size only bridges an empty slot; another identity never lands.
+        assert_eq!(
+            judge(Some(0), result(Some(0), &["app", "exe"], 64)),
+            IconResultUse::Stale
+        );
+        assert_eq!(
+            judge(None, result(Some(0), &["app", "exe"], 64)),
+            IconResultUse::Show
+        );
+        assert_eq!(
+            judge(None, result(Some(0), &["app", "old"], 96)),
+            IconResultUse::Stale
+        );
+        assert_eq!(
+            icon_result_use(&[], None, &result(Some(0), &["app"], 96)),
+            IconResultUse::Stale
+        );
+    }
 
     #[test]
     fn tray_validation_runs_on_generation_change_or_backoff_but_not_steady_state() {

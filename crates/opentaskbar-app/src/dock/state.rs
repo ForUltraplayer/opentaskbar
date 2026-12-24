@@ -1233,6 +1233,16 @@ pub fn icon_retry_backoff(attempts: u8) -> Duration {
 }
 
 impl IconRetryState {
+    /// Whether the failure still belongs to an icon with these sources. Failures cover all
+    /// candidates or the leading ones that were still open.
+    pub(crate) fn applies_to(&self, candidates: &[String], source: &str) -> bool {
+        if candidates.is_empty() {
+            self.signature.iter().all(|spec| spec == source)
+        } else {
+            candidates.starts_with(&self.signature)
+        }
+    }
+
     pub(crate) fn should_attempt(
         existing: Option<&Self>,
         signature: &[String],
@@ -1275,10 +1285,11 @@ pub struct IconLoadResult {
     pub(crate) key: String,
     pub(crate) signature: Vec<String>,
     pub(crate) requested_px: u32,
-    pub(crate) icon: Option<RawIcon>,
+    /// The icon and the rank of the candidate that supplied it.
+    pub(crate) icon: Option<(usize, RawIcon)>,
 }
 
-pub type IconBatchQueue = Arc<Mutex<Vec<Vec<IconLoadResult>>>>;
+pub type IconResultQueue = Arc<Mutex<Vec<IconLoadResult>>>;
 pub type FolderSnapshotQueue = Arc<Mutex<Vec<FolderSnapshotResult>>>;
 pub type DipRect = (f32, f32, f32, f32);
 
@@ -1669,7 +1680,7 @@ pub struct DockState {
     pub(crate) icon_retries: HashMap<String, IconRetryState>,
     pub(crate) fallback_surfaces: HashMap<String, (u64, IDCompositionSurface)>,
     pub(crate) in_flight_icons: HashSet<String>,
-    pub(crate) pending_icons: IconBatchQueue,
+    pub(crate) pending_icons: IconResultQueue,
     pub(crate) slot_visuals: Vec<SlotVisuals>,
     pub(crate) drag_ghost: VisualNode,
     pub(crate) drag_ghost_source: Option<(String, u64)>,

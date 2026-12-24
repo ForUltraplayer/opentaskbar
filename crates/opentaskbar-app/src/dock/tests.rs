@@ -3024,6 +3024,20 @@ fn icon_retry_backoff_caps_attempts_and_resets_when_candidates_improve() {
 }
 
 #[test]
+fn icon_failures_survive_polls_until_the_identity_changes() {
+    let list = |specs: &[&str]| specs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let failed = |specs: &[&str]| IconRetryState::record_failure(None, list(specs), Instant::now());
+    // An icon without candidates loads from its bare source; that failure used to be
+    // forgotten on every poll, which restarted the load without end.
+    assert!(failed(&["app.exe"]).applies_to(&[], "app.exe"));
+    assert!(!failed(&["old.exe"]).applies_to(&[], "app.exe"));
+    let candidates = list(&["shell", "app.exe"]);
+    assert!(failed(&["shell"]).applies_to(&candidates, "shell"));
+    assert!(failed(&["shell", "app.exe"]).applies_to(&candidates, "shell"));
+    assert!(!failed(&["app.exe"]).applies_to(&candidates, "shell"));
+}
+
+#[test]
 fn stack_row_ids_stay_stable_when_async_refresh_inserts_new_items() {
     let mut ids = StackRowIds::new();
     let a_id = ids.id_for(r"C:\Downloads\alpha.pdf");
