@@ -1098,7 +1098,7 @@ impl WidgetRuntime {
             viewers: channel.viewers,
             is_live: channel.is_live,
         };
-        let primary = twitch_single_channel(&channels, &cache).map(&to_row);
+        let primary = twitch_single_channel(&channels, &cache).map(to_row);
         stream_flyout_with_logins(
             cache.channels.is_empty(),
             cache.error,
