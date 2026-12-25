@@ -492,6 +492,24 @@ fn day_text((_, month, day): LocalDate) -> String {
     telemetry::format_month_day(loc::language(), month, day, false)
 }
 
+/// The clock header shows today with its weekday. The notes heading follows
+/// the selected date, even when it belongs to a different lunar month.
+pub(super) fn calendar_day_text(
+    locale: loc::LocaleId,
+    (year, month, day): LocalDate,
+    weekday: Option<&str>,
+) -> String {
+    let mut text = telemetry::format_month_day(locale.tag(), month, day, false);
+    if let Some(weekday) = weekday {
+        text.push(' ');
+        text.push_str(weekday);
+    }
+    match opentaskbar_core::l10n_format::chinese_lunar_date(locale, year, month, day) {
+        Some(lunar) => format!("{text} · {lunar}"),
+        None => text,
+    }
+}
+
 fn moment_text(at: LocalMoment, use_24_hour: bool) -> String {
     format!(
         "{} {}",
@@ -708,7 +726,11 @@ impl ReminderPanel {
             FlyoutBlock::Spacer(6.0),
             FlyoutBlock::StatRow {
                 label: std::borrow::Cow::Owned(loc::t(
-                    loc::Key::CalendarNotesHeading.arg(&day_text(day)),
+                    loc::Key::CalendarNotesHeading.arg(&calendar_day_text(
+                        loc::current_locale(),
+                        day,
+                        None,
+                    )),
                 )),
                 value: String::new(),
             },

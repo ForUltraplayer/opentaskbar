@@ -4,6 +4,26 @@ use std::time::UNIX_EPOCH;
 const DAY: LocalDate = (2026, 12, 16);
 const NOTHING: [DueReminder; 0] = [];
 
+#[test]
+fn calendar_headings_follow_their_own_dates_and_locale() {
+    let zh = loc::resolve_locale("zh-CN").unwrap();
+    assert_eq!(
+        calendar_day_text(zh, (2025, 7, 23), Some("星期三")),
+        "7月23日 星期三 · 六月廿九"
+    );
+    assert_eq!(
+        calendar_day_text(zh, (2025, 7, 25), None),
+        "7月25日 · 闰六月初一"
+    );
+    let en = loc::resolve_locale("en-US").unwrap();
+    let date = telemetry::format_month_day(en.tag(), 7, 23, false);
+    assert_eq!(calendar_day_text(en, (2025, 7, 23), None), date);
+    assert_eq!(
+        calendar_day_text(en, (2025, 7, 23), Some("Wednesday")),
+        format!("{date} Wednesday")
+    );
+}
+
 fn at(date: LocalDate, hour: u32, minute: u32) -> LocalMoment {
     LocalMoment {
         date,

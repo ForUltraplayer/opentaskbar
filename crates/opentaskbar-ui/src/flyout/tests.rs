@@ -757,25 +757,82 @@ fn live_update_event_rebuilds_the_widget_spec() {
     }
 }
 
+fn calendar(year: i32, month: u32, selected: Option<(i32, u32, u32)>) -> FlyoutBlock {
+    FlyoutBlock::CalendarGrid {
+        year,
+        month,
+        today: (2026, 11, 27),
+        selected,
+        view: super::CalendarView::Days,
+        prev_year_id: 1,
+        prev_month_id: 2,
+        title_id: 3,
+        next_month_id: 4,
+        next_year_id: 5,
+        day_id_base: 100,
+        marked_cells: 0,
+        note_cells: 0,
+        ics_cells: 0,
+    }
+}
+
 #[test]
-fn live_tick_keeps_the_navigated_calendar_month() {
-    let calendar =
-        |year: i32, month: u32, selected: Option<(i32, u32, u32)>| FlyoutBlock::CalendarGrid {
+fn both_calendar_lines_hit_the_same_date_at_fractional_and_high_dpi() {
+    for (year, month) in [(2025, 7), (2026, 3), (2027, 2)] {
+        let spec = FlyoutSpec {
+            atmosphere: None,
+            title: "".into(),
+            subtitle: None,
+            width_dips: 360.0,
+            blocks: vec![
+                FlyoutBlock::ClockHero {
+                    time_text: String::new(),
+                    date_text: String::new(),
+                    today_id: 6,
+                    today_label: String::new(),
+                },
+                calendar(year, month, None),
+            ],
+        };
+        let grid = super::telemetry::CalendarGridInfo::new(
             year,
             month,
-            today: (2026, 11, 27),
-            selected,
-            view: super::CalendarView::Days,
-            prev_year_id: 1,
-            prev_month_id: 2,
-            title_id: 3,
-            next_month_id: 4,
-            next_year_id: 5,
-            day_id_base: 100,
-            marked_cells: 0,
-            note_cells: 0,
-            ics_cells: 0,
-        };
+            super::telemetry::first_day_of_week(),
+        );
+        for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+            let s = |n: f32| (n * dpi).round() as i32;
+            let width = s(spec.width_dips);
+            let (top, height, targets) = layout_flyout(&spec, width, dpi);
+            let pad = s(super::flyout_pad_dips(&spec));
+            let column = (width - 2 * pad) / 7;
+            let grid_y = top + s(62.0) + s(16.0) + s(34.0) + s(16.0) + s(32.0);
+            for day in 1..=grid.days_in_month {
+                let cell = grid.leading_blanks + day - 1;
+                let x = pad + (cell % 7) as i32 * column + column / 2;
+                let y = grid_y + (cell / 7) as i32 * s(40.0);
+                for centre in [10.5, 26.5] {
+                    let hit = super::resolve_hit_target(
+                        &targets,
+                        None,
+                        top,
+                        height,
+                        0,
+                        0,
+                        (x, y + s(centre)),
+                    );
+                    assert_eq!(
+                        hit.map(|h| h.id),
+                        Some(100 + cell),
+                        "{year}-{month}-{day} at {dpi}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn live_tick_keeps_the_navigated_calendar_month() {
     let current = FlyoutSpec {
         atmosphere: None,
         title: std::borrow::Cow::Borrowed(""),

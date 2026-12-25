@@ -532,6 +532,7 @@ pub(crate) fn paint_team_b_calendar_grid(
             let circle_r = circle_d * 0.5;
             let sel_bg = ctx.accent_color(ctx.blue, 1.0);
             let sel_ink = ctx.on_fill_fg(ctx.blue);
+            let locale = loc::current_locale();
 
             for cell in 0..(rows * 7) {
                 let ((cy, cm, cd), in_month) = grid.cell_date(year, month, cell);
@@ -547,8 +548,28 @@ pub(crate) fn paint_team_b_calendar_grid(
 
                 let cx = (ctx.pad + col * cell_w) as f32 + cell_w as f32 * 0.5;
                 let cy_px = (*y + row * cell_h) as f32 + ctx.sf(18.0);
+                let lunar = opentaskbar_core::l10n_format::chinese_lunar_date(locale, cy, cm, cd);
+                let (left, right) = (cx - circle_r, cx + circle_r);
+                let (top, bottom) = (cy_px - circle_r, cy_px + circle_r);
 
-                if is_sel {
+                // A two-line tile uses the same 36 DIP hit target as a one-line
+                // date. Keep its lower corners wide enough for a leap-month name.
+                if lunar.is_some() {
+                    if is_sel || is_hov {
+                        let fill = if is_sel { sel_bg } else { ctx.btn_hover_bg };
+                        d2d.fill_rrect(left, top, right, bottom, ctx.card_r, fill);
+                    } else if is_today_unsel {
+                        d2d.stroke_rrect(
+                            left,
+                            top,
+                            right,
+                            bottom,
+                            ctx.card_r,
+                            ctx.accent_color(ctx.blue, 0.55),
+                            ctx.sf(1.2),
+                        );
+                    }
+                } else if is_sel {
                     d2d.fill_circle(cx, cy_px, circle_r, sel_bg);
                 } else if is_hov {
                     d2d.fill_circle(cx, cy_px, circle_r, ctx.btn_hover_bg);
@@ -569,14 +590,32 @@ pub(crate) fn paint_team_b_calendar_grid(
                     DWRITE_FONT_WEIGHT_NORMAL
                 };
                 let ds = cd.to_string();
+                let date_bottom = if let Some(lunar) = lunar {
+                    let label = lunar.grid_label();
+                    d2d.draw_text(
+                        label,
+                        d2d_rect(left, cy_px, right, bottom - ctx.sf(1.0)),
+                        ctx.sf(if label.chars().count() > 2 {
+                            10.0
+                        } else {
+                            11.0
+                        }),
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        TextAlign::Center,
+                        if is_sel || ctx.is_dark {
+                            fg
+                        } else {
+                            ctx.sub_fg
+                        },
+                        false,
+                    );
+                    cy_px + ctx.sf(3.0)
+                } else {
+                    bottom
+                };
                 d2d.draw_text(
                     &ds,
-                    d2d_rect(
-                        cx - circle_r,
-                        cy_px - circle_r,
-                        cx + circle_r,
-                        cy_px + circle_r,
-                    ),
+                    d2d_rect(left, top, right, date_bottom),
                     ctx.sf(13.5),
                     weight,
                     TextAlign::Center,
@@ -587,8 +626,12 @@ pub(crate) fn paint_team_b_calendar_grid(
                 let marked = (note_cells | marked_cells | ics_cells) & (1u64 << cell) != 0;
                 if marked {
                     let dot_r = ctx.sf(2.0);
-                    let dot_y = cy_px + circle_r - ctx.sf(4.0);
-                    d2d.fill_circle(cx, dot_y, dot_r, fg);
+                    let (dot_x, dot_y) = if lunar.is_some() {
+                        (right - ctx.sf(5.0), top + ctx.sf(6.0))
+                    } else {
+                        (cx, bottom - ctx.sf(4.0))
+                    };
+                    d2d.fill_circle(dot_x, dot_y, dot_r, fg);
                 }
             }
             *y += rows * cell_h - ctx.s(4.0) + ctx.s(10.0);

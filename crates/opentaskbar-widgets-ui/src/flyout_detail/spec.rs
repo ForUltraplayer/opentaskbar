@@ -1286,10 +1286,7 @@ impl WidgetRuntime {
             (next_rem, next_note)
         });
         let wd_name = telemetry::weekday_name(telemetry::weekday_of(today.0, today.1, today.2));
-        let date_text = format!(
-            "{} {wd_name}",
-            telemetry::format_month_day(loc::language(), today.1, today.2, false)
-        );
+        let date_text = reminders::calendar_day_text(loc::current_locale(), today, Some(&wd_name));
         let mut blocks = vec![
             FlyoutBlock::ClockHero {
                 time_text: time_hm,
