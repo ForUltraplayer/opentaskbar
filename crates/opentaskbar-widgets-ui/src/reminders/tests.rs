@@ -344,7 +344,10 @@ fn panel_refuses_a_time_that_already_passed_today() {
 
 #[test]
 fn panel_ids_do_not_overlap_the_calendar() {
-    for calendar_id in [1, 2, 3, 4, 5, 10, 11].into_iter().chain(100..=141) {
+    for calendar_id in [1, 2, 3, 4, 5, 6, 10, 11]
+        .into_iter()
+        .chain(100..100 + opentaskbar_ui::flyout::CalendarWeeks::CELLS)
+    {
         assert!(!owns(calendar_id), "{calendar_id}");
     }
     assert!(owns(CREATE_NOTE_ID) && owns(CREATE_ID) && owns(DELETE_ID) && owns(ROW_BASE));

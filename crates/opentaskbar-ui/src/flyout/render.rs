@@ -81,6 +81,7 @@ pub struct FlyoutState<'a> {
     /// height and the current vertical offset (only that area scrolls).
     pub(crate) process_bounds: Option<ProcessTableBounds>,
     pub(crate) process_scroll_y: i32,
+    pub(crate) calendar_scroll: calendar::CalendarScroll,
     /// Smooth-scroll interpolation state for flyout vertical scroll, process
     /// table scroll and horizontal image strip scroll (0-CPU when settled).
     pub(crate) scroll_target_y: f32,

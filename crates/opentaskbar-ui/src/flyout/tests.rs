@@ -336,6 +336,7 @@ fn flyout_class_has_no_rectangular_drop_shadow() {
     let code = concat!(
         include_str!("input.rs"),
         include_str!("accessible.rs"),
+        include_str!("calendar.rs"),
         include_str!("gallery.rs"),
         include_str!("layout.rs"),
         include_str!("model.rs"),
@@ -761,6 +762,7 @@ fn calendar(year: i32, month: u32, selected: Option<(i32, u32, u32)>) -> FlyoutB
     FlyoutBlock::CalendarGrid {
         year,
         month,
+        weeks: super::CalendarWeeks::for_month(year, month, super::telemetry::first_day_of_week()),
         today: (2026, 11, 27),
         selected,
         view: super::CalendarView::Days,
@@ -806,6 +808,47 @@ fn both_calendar_lines_hit_the_same_date_at_fractional_and_high_dpi() {
             let pad = s(super::flyout_pad_dips(&spec));
             let column = (width - 2 * pad) / 7;
             let grid_y = top + s(62.0) + s(16.0) + s(34.0) + s(16.0) + s(32.0);
+            let days = super::calendar::DayGrid::for_clock(&spec, top, width, dpi).unwrap();
+            assert_eq!(days.bounds.top, grid_y);
+            assert!(days.contains(pad, grid_y)); // Gaps are still part of the scroll region.
+            assert!(!days.contains(pad, grid_y - 1));
+            assert!(!days.contains(pad, days.bounds.bottom));
+            assert_eq!(
+                targets
+                    .iter()
+                    .filter(|t| (100..142).contains(&t.id))
+                    .count(),
+                42
+            );
+            for cell in 0..42 {
+                let target = days.target(cell, 0).unwrap();
+                let hit = super::resolve_hit_target(
+                    &targets,
+                    None,
+                    top,
+                    height,
+                    0,
+                    0,
+                    (target.rect.left, target.rect.top),
+                );
+                assert_eq!(hit.map(|h| h.id), Some(100 + cell));
+            }
+            for offset in [1, days.row_h / 2, days.row_h - 1] {
+                for cell in 0..super::CalendarWeeks::CELLS {
+                    if let Some(target) = days.target(cell, offset) {
+                        for y in [target.rect.top, target.rect.bottom - 1] {
+                            let hit = days.hit(target.rect.left, y, offset);
+                            assert_eq!(hit.map(|h| h.id), Some(100 + cell));
+                        }
+                    }
+                }
+                let x = pad + column / 2;
+                assert_eq!(
+                    days.hit(x, days.bounds.bottom - offset, offset).unwrap().id,
+                    142
+                );
+                assert!(days.hit(x, days.bounds.bottom, offset).is_none());
+            }
             for day in 1..=grid.days_in_month {
                 let cell = grid.leading_blanks + day - 1;
                 let x = pad + (cell % 7) as i32 * column + column / 2;
@@ -832,14 +875,179 @@ fn both_calendar_lines_hit_the_same_date_at_fractional_and_high_dpi() {
 }
 
 #[test]
+fn calendar_weeks_are_contiguous_for_all_week_starts_and_stop_at_both_limits() {
+    use super::CalendarWeeks;
+    for first in 0..7 {
+        let start = CalendarWeeks::for_month(1970, 1, first);
+        let end = CalendarWeeks::for_month(2100, 12, first);
+        assert_eq!(start.shifted(i32::MIN), start);
+        assert_eq!(end.shifted(i32::MAX), end);
+        let mut cursor = start;
+        let mut seen = 0;
+        loop {
+            assert_eq!(cursor.first_weekday(), first);
+            for cell in 0..7 {
+                if let Some((y, m, d)) = cursor.date(cell) {
+                    assert_eq!(
+                        opentaskbar_core::days_from_civil(y.into(), m.into(), d.into()),
+                        seen
+                    );
+                    seen += 1;
+                }
+            }
+            if cursor == end {
+                break;
+            }
+            let next = cursor.shifted(1);
+            assert_ne!(next, cursor);
+            assert_eq!(next.shifted(-1), cursor);
+            assert_eq!(cursor.date(42), next.date(35));
+            cursor = next;
+        }
+        for cell in 7..42 {
+            if let Some((y, m, d)) = end.date(cell) {
+                assert_eq!(
+                    opentaskbar_core::days_from_civil(y.into(), m.into(), d.into()),
+                    seen
+                );
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 47_847);
+        assert_eq!(end.date(42), None);
+        for y in [1970, 2024, 2026, 2027, 2100] {
+            for m in 1..=12 {
+                assert_eq!(CalendarWeeks::for_month(y, m, first).month(), (y, m));
+            }
+        }
+    }
+}
+
+#[test]
+fn calendar_wheel_handles_small_deltas_reversals_bursts_and_disabled_motion() {
+    use super::calendar::{CalendarScroll, DayGrid};
+    let start = super::CalendarWeeks::for_month(2026, 12, 1);
+    let mut grid = DayGrid::new(start, 100, 0, 0, 420, 1.25);
+    assert_eq!(start.shifted(1).nearest(24, grid.row_h).month(), (2026, 12));
+    assert_eq!(start.shifted(1).nearest(25, grid.row_h).month(), (2027, 1));
+    let mut scroll = CalendarScroll::default();
+    for _ in 0..3 {
+        scroll.wheel(grid.weeks, -30);
+        assert!(!scroll.moving());
+    }
+    scroll.wheel(grid.weeks, -30);
+    assert!(scroll.moving());
+    grid.weeks = scroll.step(grid, Some(0.016));
+    assert!(scroll.offset() > 0 && scroll.offset() < grid.row_h);
+    scroll.wheel(grid.weeks, -360);
+    grid.weeks = scroll.step(grid, Some(0.032));
+    scroll.wheel(grid.weeks, 240);
+    for _ in 0..80 {
+        if !scroll.moving() {
+            break;
+        }
+        grid.weeks = scroll.step(grid, Some(0.016));
+        assert!((0..grid.row_h).contains(&scroll.offset()));
+    }
+    assert!(!scroll.moving());
+    assert_eq!(scroll.offset(), 0);
+    assert_eq!(grid.weeks, start.shifted(2));
+    assert_eq!(grid.weeks.month(), (2027, 1));
+    assert_eq!(grid.weeks.date(17), Some((2026, 12, 31)));
+    assert_eq!(grid.weeks.date(18), Some((2027, 1, 1)));
+    scroll.wheel(grid.weeks, 240);
+    assert_eq!(scroll.step(grid, None), start);
+    assert!(!scroll.moving());
+    grid.weeks = start.shifted(i32::MIN);
+    scroll.wheel(grid.weeks, 120);
+    assert!(!scroll.moving());
+    scroll.wheel(grid.weeks, -120);
+    assert_eq!(scroll.step(grid, None), grid.weeks.shifted(1));
+}
+
+#[test]
+fn calendar_moving_rows_track_the_same_day_in_both_directions() {
+    use super::calendar::{CalendarScroll, DayGrid};
+    let start = super::CalendarWeeks::for_month(2026, 12, 1);
+    for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
+        for direction in [-1, 1] {
+            let mut grid = DayGrid::new(start, 100, 20, 150, (320.0 * dpi) as i32, dpi);
+            let mut scroll = CalendarScroll::default();
+            scroll.wheel(start, -120 * direction);
+            let mut last = 0;
+            for _ in 0..60 {
+                grid.weeks = scroll.step(grid, Some(0.016));
+                let offset = scroll.offset();
+                assert!((0..grid.row_h).contains(&offset));
+                // The same day starts at the beginning of the third week.
+                let cell = if grid.weeks == start {
+                    14
+                } else {
+                    14 - direction * 7
+                };
+                let hit = grid.target(cell as u32, offset).unwrap();
+                let moved = grid.bounds.top + 2 * grid.row_h - hit.rect.top;
+                assert!(moved * direction >= last * direction);
+                assert!((moved - last).abs() <= grid.row_h / 2);
+                assert_eq!(grid.weeks.date(hit.id - 100), start.date(14));
+                last = moved;
+                if !scroll.moving() {
+                    break;
+                }
+            }
+            assert_eq!(last, grid.row_h * direction);
+            assert_eq!(grid.weeks, start.shifted(direction));
+            assert_eq!(scroll.offset(), 0);
+        }
+    }
+}
+
+#[test]
+fn calendar_touch_pan_tracks_the_finger_then_snaps_and_clamps() {
+    use super::calendar::{CalendarScroll, DayGrid};
+    let start = super::CalendarWeeks::for_month(2026, 12, 1);
+    let mut grid = DayGrid::new(start, 100, 20, 150, 420, 1.25);
+    let mut scroll = CalendarScroll::default();
+    scroll.touch_y = Some(160.0);
+    grid.weeks = scroll.pan(grid, -64.0);
+    assert_eq!(grid.weeks, start.shifted(1));
+    assert_eq!(scroll.offset(), 30);
+    assert!(!scroll.moving());
+    scroll.touch_y = None;
+    assert!(scroll.moving());
+    grid.weeks = scroll.step(grid, None);
+    assert_eq!(grid.weeks, start.shifted(2));
+    grid.weeks = scroll.pan(grid, 76.0);
+    assert_eq!(scroll.offset(), 5);
+    assert_eq!(scroll.step(grid, None), start);
+    for direction in [-1, 1] {
+        grid.weeks = start.shifted(direction * 10_000);
+        assert_eq!(scroll.pan(grid, -45.0 * direction as f32), grid.weeks);
+        assert_eq!(scroll.offset(), 0);
+    }
+}
+
+#[test]
 fn live_tick_keeps_the_navigated_calendar_month() {
-    let current = FlyoutSpec {
+    let mut current = FlyoutSpec {
         atmosphere: None,
         title: std::borrow::Cow::Borrowed(""),
         subtitle: None,
         width_dips: 316.0,
         blocks: vec![calendar(2025, 3, Some((2025, 3, 14)))],
     };
+    let scrolled = super::CalendarWeeks::for_month(2025, 3, 1).shifted(1);
+    if let FlyoutBlock::CalendarGrid {
+        weeks,
+        note_cells,
+        marked_cells,
+        ..
+    } = &mut current.blocks[0]
+    {
+        *weeks = scrolled;
+        *note_cells = 1 << 42;
+        *marked_cells = 1 << 2;
+    }
     let mut next = FlyoutSpec {
         atmosphere: None,
         title: std::borrow::Cow::Borrowed(""),
@@ -851,6 +1059,9 @@ fn live_tick_keeps_the_navigated_calendar_month() {
     let FlyoutBlock::CalendarGrid {
         year,
         month,
+        weeks,
+        note_cells,
+        marked_cells,
         selected,
         ..
     } = &next.blocks[0]
@@ -858,6 +1069,8 @@ fn live_tick_keeps_the_navigated_calendar_month() {
         panic!("calendar block missing");
     };
     assert_eq!((*year, *month, *selected), (2025, 3, Some((2025, 3, 14))));
+    assert_eq!(*weeks, scrolled);
+    assert_eq!((*note_cells, *marked_cells), (1 << 42, 1 << 2));
 }
 
 #[test]

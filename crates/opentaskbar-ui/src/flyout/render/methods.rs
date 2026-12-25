@@ -321,6 +321,7 @@ pub fn show_flyout_impl<'a>(
         strip_scroll_x: 0,
         process_bounds,
         process_scroll_y: 0,
+        calendar_scroll: calendar::CalendarScroll::default(),
         scroll_target_y: 0.0,
         scroll_pos_y: 0.0,
         process_scroll_target_y: 0.0,

@@ -1,4 +1,5 @@
 #![allow(clippy::map_unwrap_or)]
+use super::calendar::CalendarPage;
 use crate::*;
 use opentaskbar_core::i18n::StrTranslationExt as _;
 use opentaskbar_ui::atmosphere::{DayArcPhase, SkyTime, SurfaceAtmosphere};
@@ -1215,18 +1216,37 @@ impl WidgetRuntime {
         settings: &DockSettings,
         is_dark: bool,
     ) -> FlyoutSpec {
+        self.clock_page_spec(
+            CalendarPage::new(shown, selected, view),
+            panel,
+            settings,
+            is_dark,
+        )
+    }
+
+    pub(super) fn clock_page_spec(
+        &mut self,
+        page: CalendarPage,
+        panel: &mut reminders::ReminderPanel,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
         let book = self.reminders.book();
-        let panel_blocks = (view == flyout::CalendarView::Days)
-            .then(|| selected.map(|day| panel.blocks(day, book, settings, is_dark)))
+        let panel_blocks = (page.view == flyout::CalendarView::Days)
+            .then(|| {
+                page.selected
+                    .map(|day| panel.blocks(day, book, settings, is_dark))
+            })
             .flatten();
-        Self::build_calendar_spec(
-            shown.0,
-            shown.1,
-            selected,
-            view,
+        let now = telemetry::local_clock_info();
+        Self::calendar_at(
+            page,
             book,
             panel_blocks,
-            settings,
+            (now.year, now.month, now.day),
+            now.hour,
+            now.minute,
+            now.time_hm,
         )
     }
 
@@ -1269,22 +1289,47 @@ impl WidgetRuntime {
         minute: u32,
         time_hm: String,
     ) -> FlyoutSpec {
-        let first_day = telemetry::first_day_of_week();
+        Self::calendar_at(
+            CalendarPage::new((shown_y, shown_m), selected, view),
+            book,
+            panel,
+            today,
+            hour,
+            minute,
+            time_hm,
+        )
+    }
+
+    pub(super) fn calendar_at(
+        page: CalendarPage,
+        book: &reminders::ReminderBook,
+        panel: Option<Vec<FlyoutBlock>>,
+        today: reminders::LocalDate,
+        hour: u32,
+        minute: u32,
+        time_hm: String,
+    ) -> FlyoutSpec {
+        let CalendarPage {
+            weeks,
+            selected,
+            view,
+        } = page;
+        let (shown_y, shown_m) = weeks.month();
         let ics_cells = 0;
-        let (marked_cells, note_cells) = (0..42).fold((0u64, 0u64), |(rem, note), cell| {
-            let date = Self::calendar_cell_date(shown_y, shown_m, cell, first_day);
-            let next_rem = if book.has_reminder_on(date) {
-                rem | (1 << cell)
-            } else {
-                rem
-            };
-            let next_note = if book.has_note_on(date) {
-                note | (1 << cell)
-            } else {
-                note
-            };
-            (next_rem, next_note)
-        });
+        let (mut marked_cells, mut note_cells) = (0_u64, 0_u64);
+        if view == flyout::CalendarView::Days {
+            for cell in 0..flyout::CalendarWeeks::CELLS {
+                let Some(date) = weeks.date(cell) else {
+                    continue;
+                };
+                if book.has_reminder_on(date) {
+                    marked_cells |= 1 << cell;
+                }
+                if book.has_note_on(date) {
+                    note_cells |= 1 << cell;
+                }
+            }
+        }
         let wd_name = telemetry::weekday_name(telemetry::weekday_of(today.0, today.1, today.2));
         let date_text = reminders::calendar_day_text(loc::current_locale(), today, Some(&wd_name));
         let mut blocks = vec![
@@ -1297,6 +1342,7 @@ impl WidgetRuntime {
             FlyoutBlock::CalendarGrid {
                 year: shown_y,
                 month: shown_m,
+                weeks,
                 today,
                 selected,
                 view,
@@ -1305,7 +1351,7 @@ impl WidgetRuntime {
                 title_id: 3,
                 next_month_id: 4,
                 next_year_id: 5,
-                day_id_base: 100,
+                day_id_base: super::calendar::FIRST_CELL,
                 marked_cells,
                 note_cells,
                 ics_cells,

@@ -3,6 +3,7 @@ use crate::*;
 
 // Modularized facade: implementation lives in the sibling `mod` files below.
 mod actions;
+mod calendar;
 mod helpers;
 mod spec;
 pub(crate) use spec::{gallery, gallery_spec};

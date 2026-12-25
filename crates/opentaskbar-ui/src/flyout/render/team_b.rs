@@ -426,6 +426,8 @@ pub(crate) fn paint_team_b_calendar_grid(
     y: &mut i32,
     year: i32,
     month: u32,
+    weeks: CalendarWeeks,
+    offset_px: i32,
     today: (i32, u32, u32),
     selected: Option<(i32, u32, u32)>,
     view: CalendarView,
@@ -474,6 +476,12 @@ pub(crate) fn paint_team_b_calendar_grid(
         );
     }
 
+    // Switch the header and muted dates together at the midpoint in either direction.
+    let (year, month) = if view == CalendarView::Days && offset_px != 0 {
+        weeks.nearest(offset_px, ctx.s(calendar::ROW_DIP)).month()
+    } else {
+        (year, month)
+    };
     let decade_start = (year / 10) * 10;
     let nav_title = match view {
         CalendarView::Days => telemetry::format_month_year(loc::language(), year, month),
@@ -505,12 +513,17 @@ pub(crate) fn paint_team_b_calendar_grid(
 
     match view {
         CalendarView::Days => {
-            let first = telemetry::first_day_of_week();
-            let order = calendar_weekday_order(first);
-            let grid = telemetry::CalendarGridInfo::new(year, month, first);
-            let rows = calendar_days_rows(year, month);
-            let cell_w = ctx.content_w / 7;
+            let order = calendar_weekday_order(weeks.first_weekday());
             let wd_h = ctx.s(32.0);
+            let grid = calendar::DayGrid::new(
+                weeks,
+                day_id_base,
+                ctx.pad,
+                *y + wd_h,
+                ctx.content_w,
+                ctx.dpi,
+            );
+            let cell_w = grid.cell_w;
             for (col, dow) in order.iter().enumerate() {
                 let l = (ctx.pad + col as i32 * cell_w) as f32;
                 let r = l + cell_w as f32;
@@ -527,18 +540,39 @@ pub(crate) fn paint_team_b_calendar_grid(
             }
             *y += wd_h;
 
-            let cell_h = ctx.s(40.0);
+            let cell_h = grid.row_h;
             let circle_d = ctx.sf(36.0).min(cell_w as f32 - ctx.sf(2.0));
             let circle_r = circle_d * 0.5;
             let sel_bg = ctx.accent_color(ctx.blue, 1.0);
             let sel_ink = ctx.on_fill_fg(ctx.blue);
             let locale = loc::current_locale();
 
-            for cell in 0..(rows * 7) {
-                let ((cy, cm, cd), in_month) = grid.cell_date(year, month, cell);
-                if !in_month {
+            if offset_px != 0 {
+                let clip = d2d_rect(
+                    left as f32,
+                    *y as f32,
+                    right as f32,
+                    grid.bounds.bottom as f32,
+                );
+                // SAFETY: only the day rows move. The matching pop below leaves
+                // the weekdays and notes outside this nested clip.
+                unsafe {
+                    d2d.target().PushAxisAlignedClip(
+                        &clip,
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
+                };
+            }
+            let cells = if offset_px == 0 {
+                calendar::DAYS
+            } else {
+                CalendarWeeks::CELLS
+            };
+            for cell in 0..cells as i32 {
+                let Some((cy, cm, cd)) = weeks.date(cell as u32) else {
                     continue;
-                }
+                };
+                let in_month = (cy, cm) == (year, month);
                 let row = cell / 7;
                 let col = cell % 7;
                 let id = day_id_base + cell as u32;
@@ -547,7 +581,7 @@ pub(crate) fn paint_team_b_calendar_grid(
                 let is_hov = ctx.is_hot(id);
 
                 let cx = (ctx.pad + col * cell_w) as f32 + cell_w as f32 * 0.5;
-                let cy_px = (*y + row * cell_h) as f32 + ctx.sf(18.0);
+                let cy_px = (*y + row * cell_h - offset_px) as f32 + ctx.sf(18.0);
                 let lunar = opentaskbar_core::l10n_format::chinese_lunar_date(locale, cy, cm, cd);
                 let (left, right) = (cx - circle_r, cx + circle_r);
                 let (top, bottom) = (cy_px - circle_r, cy_px + circle_r);
@@ -583,7 +617,17 @@ pub(crate) fn paint_team_b_calendar_grid(
                     );
                 }
 
-                let fg = if is_sel { sel_ink } else { ctx.text_fg };
+                let muted = !in_month && !is_sel && !is_today_unsel && !is_hov;
+                let fg = if is_sel {
+                    sel_ink
+                } else if muted && ctx.system_ink.is_none() {
+                    D2D1_COLOR_F {
+                        a: if ctx.is_dark { 0.71 } else { 0.64 },
+                        ..ctx.text_fg
+                    }
+                } else {
+                    ctx.text_fg
+                };
                 let weight = if is_sel || is_today_unsel {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
                 } else {
@@ -602,7 +646,7 @@ pub(crate) fn paint_team_b_calendar_grid(
                         }),
                         DWRITE_FONT_WEIGHT_NORMAL,
                         TextAlign::Center,
-                        if is_sel || ctx.is_dark {
+                        if is_sel || ctx.is_dark || muted {
                             fg
                         } else {
                             ctx.sub_fg
@@ -634,7 +678,11 @@ pub(crate) fn paint_team_b_calendar_grid(
                     d2d.fill_circle(dot_x, dot_y, dot_r, fg);
                 }
             }
-            *y += rows * cell_h - ctx.s(4.0) + ctx.s(10.0);
+            if offset_px != 0 {
+                // SAFETY: balances the clip enclosing the moving day rows.
+                unsafe { d2d.target().PopAxisAlignedClip() };
+            }
+            *y = grid.bounds.bottom - ctx.s(4.0) + ctx.s(10.0);
         }
         CalendarView::Months | CalendarView::Years => {
             let total_h = ctx.s(32.0) + 5 * ctx.s(40.0) - ctx.s(4.0);
