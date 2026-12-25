@@ -4,6 +4,7 @@
     clippy::duration_suboptimal_units,
     clippy::redundant_closure_for_method_calls
 )]
+use super::calendar::{CalendarPage, FIRST_CELL, LAST_CELL};
 use super::spec::AnalyticsFlyoutView;
 use crate::*;
 use opentaskbar_platform::quick_network;
@@ -2794,127 +2795,24 @@ impl WidgetRuntime {
                     LiveOutcome::Update(panel.spec(self.sticky_notes.book(), is_dark))
                 });
             }
-            // Interactive Calendar flyout with Days/Months/Years drill-up + day notes & reminders
+            // Vertical navigation and the note selection are independent.
             "clock" => {
                 telemetry::holidays::poll(settings.calendar, true, || false);
                 let info = telemetry::local_clock_info();
-                let (mut shown_y, mut shown_m) = (info.year, info.month);
-                let mut selected: Option<(i32, u32, u32)> = Some((info.year, info.month, info.day));
-                let mut view = flyout::CalendarView::Days;
+                let mut page = CalendarPage::today((info.year, info.month, info.day));
                 let mut panel = reminders::ReminderPanel::default();
-                let init = self.calendar_spec(
-                    (shown_y, shown_m),
-                    selected,
-                    view,
-                    &mut panel,
-                    settings,
-                    is_dark,
-                );
+                let init = self.clock_page_spec(page, &mut panel, settings, is_dark);
                 show_live!("clock", init, |ev| {
                     match ev {
-                        LiveEvent::Click(6) => {
-                            let now = telemetry::local_clock_info();
-                            shown_y = now.year;
-                            shown_m = now.month;
-                            selected = Some((now.year, now.month, now.day));
-                            view = flyout::CalendarView::Days;
-                            panel.reset();
+                        LiveEvent::CalendarScroll(weeks) => page.weeks = weeks,
+                        LiveEvent::Click(btn @ (1..=6 | FIRST_CELL..=LAST_CELL)) => {
+                            let info = telemetry::local_clock_info();
+                            if page.click(btn, (info.year, info.month, info.day)) {
+                                panel.reset();
+                            }
                         }
-                        LiveEvent::Click(btn @ (1..=5 | 100..=141)) => match btn {
-                            1 => {
-                                let step = match view {
-                                    flyout::CalendarView::Days => 1,
-                                    flyout::CalendarView::Months => 10,
-                                    flyout::CalendarView::Years => 100,
-                                };
-                                shown_y = (shown_y - step).max(1970);
-                            }
-                            2 => match view {
-                                flyout::CalendarView::Days => {
-                                    if shown_m == 1 {
-                                        shown_m = 12;
-                                        shown_y = (shown_y - 1).max(1970);
-                                    } else {
-                                        shown_m -= 1;
-                                    }
-                                }
-                                flyout::CalendarView::Months => {
-                                    shown_y = (shown_y - 1).max(1970);
-                                }
-                                flyout::CalendarView::Years => {
-                                    shown_y = (shown_y - 10).max(1970);
-                                }
-                            },
-                            3 => match view {
-                                flyout::CalendarView::Days => {
-                                    view = flyout::CalendarView::Months;
-                                }
-                                flyout::CalendarView::Months => {
-                                    view = flyout::CalendarView::Years;
-                                }
-                                flyout::CalendarView::Years => {
-                                    let now = telemetry::local_clock_info();
-                                    shown_y = now.year;
-                                    shown_m = now.month;
-                                    selected = Some((now.year, now.month, now.day));
-                                    view = flyout::CalendarView::Days;
-                                    panel.reset();
-                                }
-                            },
-                            4 => match view {
-                                flyout::CalendarView::Days => {
-                                    if shown_m == 12 {
-                                        shown_m = 1;
-                                        shown_y = (shown_y + 1).min(2100);
-                                    } else {
-                                        shown_m += 1;
-                                    }
-                                }
-                                flyout::CalendarView::Months => {
-                                    shown_y = (shown_y + 1).min(2100);
-                                }
-                                flyout::CalendarView::Years => {
-                                    shown_y = (shown_y + 10).min(2100);
-                                }
-                            },
-                            5 => {
-                                let step = match view {
-                                    flyout::CalendarView::Days => 1,
-                                    flyout::CalendarView::Months => 10,
-                                    flyout::CalendarView::Years => 100,
-                                };
-                                shown_y = (shown_y + step).min(2100);
-                            }
-                            cell_id => {
-                                let idx = (cell_id - 100) as i32;
-                                match view {
-                                    flyout::CalendarView::Days => {
-                                        let picked = Self::calendar_cell_date(
-                                            shown_y,
-                                            shown_m,
-                                            idx,
-                                            telemetry::first_day_of_week(),
-                                        );
-                                        selected = Some(picked);
-                                        shown_y = picked.0;
-                                        shown_m = picked.1;
-                                        panel.reset();
-                                    }
-                                    flyout::CalendarView::Months if (0..12).contains(&idx) => {
-                                        shown_m = (idx + 1) as u32;
-                                        view = flyout::CalendarView::Days;
-                                    }
-                                    flyout::CalendarView::Years if (0..12).contains(&idx) => {
-                                        let decade_start = (shown_y / 10) * 10;
-                                        shown_y = (decade_start - 1 + idx).clamp(1970, 2100);
-                                        view = flyout::CalendarView::Months;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        },
                         LiveEvent::Click(id) if reminders::owns(id) => {
-                            if let Some(day) = selected {
+                            if let Some(day) = page.selected {
                                 let (now, _) = reminders::LocalMoment::now();
                                 panel.click(id, day, &mut self.reminders, now);
                             }
@@ -2927,7 +2825,7 @@ impl WidgetRuntime {
                             id: reminders::QUICK_NOTE_INPUT_ID,
                             text,
                         } => {
-                            if let Some(day) = selected {
+                            if let Some(day) = page.selected {
                                 panel.submit_quick_note(day, &text, &mut self.reminders);
                             }
                         }
@@ -2941,14 +2839,7 @@ impl WidgetRuntime {
                             refresh_chip(&self.chip_spec("clock", settings, is_dark));
                         }
                     }
-                    LiveOutcome::Update(self.calendar_spec(
-                        (shown_y, shown_m),
-                        selected,
-                        view,
-                        &mut panel,
-                        settings,
-                        is_dark,
-                    ))
+                    LiveOutcome::Update(self.clock_page_spec(page, &mut panel, settings, is_dark))
                 });
             }
             // Multi-monitor Brightness flyout (Monitorian-style per-monitor sliders + Unison toggle)

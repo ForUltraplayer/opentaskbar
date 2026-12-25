@@ -1246,6 +1246,10 @@ pub(crate) fn panel_height_px(spec: &FlyoutSpec, full: i32, dpi: f32) -> i32 {
 }
 
 fn max_panel_height(spec: &FlyoutSpec) -> f32 {
+    if matches!(spec.blocks.first(), Some(FlyoutBlock::ClockHero { .. })) {
+        // The sixth week must not clip the quick-note editor on a roomy desktop.
+        return MAX_FLYOUT_H_DIPS + calendar::ROW_DIP;
+    }
     if let Some(FlyoutBlock::WirelessBatteryPanel(panel)) = spec.blocks.first() {
         return match panel.view {
             // 15 pad + 38 pinned header + 318 scrollable grid viewport + 15 bottom pad.
@@ -1557,12 +1561,10 @@ pub(crate) fn metric_tile_columns(tile_count: usize, dpi: f32, content_w: i32) -
     }
 }
 
-/// Exact visible week row count (4..=6) for a calendar month in `CalendarView::Days`.
+/// The panel height stays fixed when moving between four-, five- and six-week months.
 #[must_use]
-pub fn calendar_days_rows(year: i32, month: u32) -> i32 {
-    let first = telemetry::first_day_of_week();
-    let grid = telemetry::CalendarGridInfo::new(year, month, first);
-    ((grid.leading_blanks + grid.days_in_month).div_ceil(7) as i32).clamp(4, 6)
+pub fn calendar_days_rows(_year: i32, _month: u32) -> i32 {
+    calendar::ROWS
 }
 
 /// Height of [`FlyoutBlock::CalendarGrid`], matching layout and paint.
@@ -1573,7 +1575,7 @@ pub fn calendar_grid_height_px(year: i32, month: u32, view: CalendarView, dpi: f
         CalendarView::Days => calendar_days_rows(year, month),
         CalendarView::Months | CalendarView::Years => 5,
     };
-    s(34.0) + s(16.0) + s(32.0) + rows * s(40.0) - s(4.0) + s(10.0)
+    calendar::DayGrid::header_h(dpi) + rows * s(calendar::ROW_DIP) - s(4.0) + s(10.0)
 }
 
 /// Height of [`FlyoutBlock::HeaderBar`].
@@ -2589,8 +2591,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += s(52.0);
             }
             FlyoutBlock::CalendarGrid {
-                year,
-                month,
+                weeks,
                 view,
                 prev_month_id,
                 title_id,
@@ -2612,29 +2613,11 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 y += nav_h + s(16.0);
                 match view {
                     CalendarView::Days => {
-                        let grid = telemetry::CalendarGridInfo::new(
-                            *year,
-                            *month,
-                            telemetry::first_day_of_week(),
-                        );
-                        let rows = calendar_days_rows(*year, *month);
-                        // Weekday labels row
                         y += s(32.0);
-                        let cell_w = content_w / 7;
-                        let cell_h = s(40.0);
-                        for cell in 0..(rows * 7) {
-                            let (_, in_month) = grid.cell_date(*year, *month, cell);
-                            if !in_month {
-                                continue;
-                            }
-                            let cx = pad + (cell % 7) * cell_w;
-                            let cy = y + (cell / 7) * cell_h;
-                            targets.push(HitTarget::click(
-                                day_id_base + cell as u32,
-                                rect_i32(cx + s(2.0), cy, cx + cell_w - s(2.0), cy + s(36.0)),
-                            ));
-                        }
-                        y += rows * cell_h - s(4.0) + s(10.0);
+                        let grid =
+                            calendar::DayGrid::new(*weeks, *day_id_base, pad, y, content_w, dpi);
+                        targets.extend((0..calendar::DAYS).filter_map(|cell| grid.target(cell, 0)));
+                        y = grid.bounds.bottom - s(4.0) + s(10.0);
                     }
                     CalendarView::Months | CalendarView::Years => {
                         let total_h = s(32.0) + 5 * s(40.0) - s(4.0);

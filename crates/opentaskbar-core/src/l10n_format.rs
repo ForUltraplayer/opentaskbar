@@ -6,6 +6,9 @@
 
 use crate::i18n;
 
+mod chinese_lunar;
+pub use chinese_lunar::{ChineseLunarDate, chinese_lunar_date};
+
 /// CLDR cardinal plural category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PluralCategory {

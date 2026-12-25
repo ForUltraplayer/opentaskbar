@@ -105,6 +105,7 @@ pub fn dismiss_active_flyout() {
 }
 
 mod accessible;
+mod calendar;
 mod gallery;
 mod input;
 mod layout;
@@ -115,6 +116,7 @@ mod screen_time_anim;
 mod spec;
 mod wireless_battery_anim;
 
+pub use self::calendar::CalendarWeeks;
 pub use self::gallery::*;
 pub use self::input::*;
 pub use self::layout::*;

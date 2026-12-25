@@ -86,6 +86,7 @@ impl FlyoutState<'_> {
         let strip_content_w_px = self.strip_content_w_px;
         let process_bounds = self.process_bounds;
         let process_scroll_y = self.process_scroll_y;
+        let calendar_offset = self.calendar_scroll.offset();
         let spatial_glass = &mut self.spatial_glass;
         let icon_bitmaps = &mut self.icon_bitmaps;
         let screen_time_anim = self.screen_time_anim.as_deref();
@@ -871,6 +872,7 @@ impl FlyoutState<'_> {
                     FlyoutBlock::CalendarGrid {
                         year,
                         month,
+                        weeks,
                         today,
                         selected,
                         view,
@@ -890,6 +892,8 @@ impl FlyoutState<'_> {
                             &mut y,
                             *year,
                             *month,
+                            *weeks,
+                            calendar_offset,
                             *today,
                             *selected,
                             *view,
@@ -906,6 +910,7 @@ impl FlyoutState<'_> {
                     FlyoutBlock::CalendarGrid {
                         year,
                         month,
+                        weeks,
                         today,
                         selected,
                         view,
@@ -1034,7 +1039,7 @@ impl FlyoutState<'_> {
                             CalendarView::Days => {
                                 // Weekday headers follow the user's culture (`FirstDayOfWeek`).
                                 let cell_w = content_w / 7;
-                                let first_day = telemetry::first_day_of_week();
+                                let first_day = weeks.first_weekday();
                                 let cal_dir = crate::direction::direction();
                                 let order = calendar_weekday_order(first_day);
                                 for (i, &dow_idx) in order.iter().enumerate() {
@@ -1056,8 +1061,6 @@ impl FlyoutState<'_> {
                                 }
                                 y += s(20.0);
 
-                                let grid =
-                                    telemetry::CalendarGridInfo::new(*year, *month, first_day);
                                 let cell_h = s(32.0);
                                 let cell_r = sf(8.0);
 
@@ -1066,8 +1069,10 @@ impl FlyoutState<'_> {
                                     let col =
                                         crate::direction::grid_col(cal_dir, (cell % 7) as usize, 7)
                                             as i32;
-                                    let ((cy, cm, cd), in_month) =
-                                        grid.cell_date(*year, *month, cell);
+                                    let Some((cy, cm, cd)) = weeks.date(cell as u32) else {
+                                        continue;
+                                    };
+                                    let in_month = (cy, cm) == (*year, *month);
                                     let is_today = (cy, cm, cd) == *today;
                                     let is_sel = selected.is_some_and(|sel| sel == (cy, cm, cd))
                                         && !is_today;
@@ -7920,6 +7925,7 @@ pub fn render_flyout_spec_offscreen(
         strip_scroll_x: 0,
         process_bounds,
         process_scroll_y: 0,
+        calendar_scroll: calendar::CalendarScroll::default(),
         scroll_target_y: 0.0,
         scroll_pos_y: 0.0,
         process_scroll_target_y: 0.0,
@@ -8307,6 +8313,7 @@ pub(crate) fn offscreen_state(
         strip_scroll_x: 0,
         process_bounds: process_table_bounds(spec, width_px, safe_dpi),
         process_scroll_y: 0,
+        calendar_scroll: calendar::CalendarScroll::default(),
         scroll_target_y: 0.0,
         scroll_pos_y: 0.0,
         process_scroll_target_y: 0.0,

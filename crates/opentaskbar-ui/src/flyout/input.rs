@@ -94,7 +94,7 @@ fn scroll_wheel_base(scroll_anim: bool, current_px: i32, target_px: f32) -> i32 
 }
 
 #[must_use]
-fn step_smooth_scroll(pos: &mut f32, target: f32, dt_secs: f32) -> (i32, bool) {
+pub(super) fn step_smooth_scroll(pos: &mut f32, target: f32, dt_secs: f32) -> (i32, bool) {
     let diff = target - *pos;
     if diff.abs() < 0.5 {
         *pos = target;
@@ -1040,6 +1040,62 @@ impl FlyoutState<'_> {
         self.arm_scroll_animation();
     }
 
+    fn day_grid(&self) -> Option<calendar::DayGrid> {
+        calendar::DayGrid::for_clock(&self.spec, self.content_top_px, self.width_px, self.dpi)
+    }
+
+    fn calendar_grid_at(&self, x: i32, y: i32) -> Option<calendar::DayGrid> {
+        if y < self.content_top_px || y >= self.content_top_px + self.viewport_h_px {
+            return None;
+        }
+        self.day_grid()
+            .filter(|grid| grid.contains(x, y + self.scroll_at(y)))
+    }
+
+    fn scroll_calendar(&mut self, x: i32, y: i32, delta: i32) -> bool {
+        if self.closing || self.on_live.is_none() {
+            return false;
+        }
+        let Some(grid) = self.calendar_grid_at(x, y) else {
+            return false;
+        };
+        self.calendar_scroll.wheel(grid.weeks, delta);
+        self.settle_calendar();
+        true
+    }
+
+    fn settle_calendar(&mut self) {
+        if self.calendar_scroll.moving() {
+            self.hovered_id = None;
+            self.keyboard_index = None;
+            if decorative_motion_enabled() {
+                self.arm_scroll_animation();
+            } else if self.step_calendar_scroll(None) {
+                // SAFETY: invalidate the live flyout on its owner thread.
+                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            }
+        }
+    }
+
+    fn step_calendar_scroll(&mut self, dt: Option<f32>) -> bool {
+        if !self.calendar_scroll.moving() {
+            return false;
+        }
+        let Some(grid) = self.day_grid().filter(|_| !self.closing) else {
+            self.calendar_scroll = calendar::CalendarScroll::default();
+            return false;
+        };
+        let before = self.calendar_scroll.offset();
+        let next = self.calendar_scroll.step(grid, dt);
+        if next != grid.weeks {
+            self.dispatch_live(LiveEvent::CalendarScroll(next));
+        }
+        if let Some((x, y)) = self.hover_pt {
+            self.hovered_id = self.hit_at(x as i32, y as i32).map(|target| target.id);
+        }
+        before != self.calendar_scroll.offset() || next != grid.weeks
+    }
+
     fn arm_scroll_animation(&mut self) {
         let now = Instant::now();
         if !self.scroll_anim {
@@ -1056,6 +1112,7 @@ impl FlyoutState<'_> {
                 self.process_scroll_pos_y = self.process_scroll_target_y;
                 self.strip_scroll_x = self.strip_scroll_target_x.round() as i32;
                 self.strip_scroll_pos_x = self.strip_scroll_target_x;
+                self.step_calendar_scroll(None);
                 self.scroll_anim = false;
                 unsafe {
                     InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -1079,13 +1136,14 @@ impl FlyoutState<'_> {
         );
         let (next_sx, moving_sx) =
             step_smooth_scroll(&mut self.strip_scroll_pos_x, self.strip_scroll_target_x, dt);
-        let changed = next_y != self.scroll_y
+        let changed = self.step_calendar_scroll(Some(dt))
+            || next_y != self.scroll_y
             || next_py != self.process_scroll_y
             || next_sx != self.strip_scroll_x;
         self.scroll_y = next_y;
         self.process_scroll_y = next_py;
         self.strip_scroll_x = next_sx;
-        self.scroll_anim = moving_y || moving_py || moving_sx;
+        self.scroll_anim = moving_y || moving_py || moving_sx || self.calendar_scroll.moving();
         if changed {
             unsafe {
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
@@ -1333,6 +1391,21 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn dispatch_live(&mut self, event: LiveEvent) -> bool {
+        if matches!(event, LiveEvent::Click(1..=6))
+            && let Some(grid) = self.day_grid()
+        {
+            // Today, month arrows and drill-up supersede any pending wheel input.
+            let offset = self.calendar_scroll.offset();
+            self.calendar_scroll = calendar::CalendarScroll::default();
+            if offset != 0 {
+                let nearest = grid.weeks.nearest(offset, grid.row_h);
+                if nearest.month() != grid.weeks.month() && !matches!(event, LiveEvent::Click(6)) {
+                    self.dispatch_live(LiveEvent::CalendarScroll(nearest));
+                }
+                // SAFETY: Today can return an identical spec while a row is still sliding.
+                unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
+            }
+        }
         let is_tick = matches!(event, LiveEvent::Update);
         let is_closing = matches!(event, LiveEvent::Closing);
         let outcome = if let Some(cb) = self.on_live.as_deref_mut() {
@@ -1867,6 +1940,11 @@ impl FlyoutState<'_> {
     }
 
     pub(crate) fn hit_at(&self, x: i32, y: i32) -> Option<HitTarget> {
+        if self.calendar_scroll.offset() != 0
+            && let Some(grid) = self.calendar_grid_at(x, y)
+        {
+            return grid.hit(x, y + self.scroll_at(y), self.calendar_scroll.offset());
+        }
         if let Some(anim) = &self.power_mode_anim
             && y >= self.content_top_px
             && y < self.content_top_px + self.viewport_h_px
@@ -2318,6 +2396,44 @@ impl FlyoutState<'_> {
         let DecodedTouch { event, at, .. } = decoded;
         let gesture = self.touch.feed(event, at);
         let dpi = self.dpi;
+        if let TouchEvent::Down { x, y, .. } = event
+            && self.touch.contact_count() == 1
+            && self.on_live.is_some()
+            && self
+                .calendar_grid_at((x * dpi) as i32, (y * dpi) as i32)
+                .is_some()
+        {
+            // Defer the click until a tap is recognized. A swipe must not submit a note.
+            self.calendar_scroll.touch_y = Some(y);
+            return;
+        }
+        if let Some(previous) = self.calendar_scroll.touch_y {
+            match gesture {
+                Some(TouchGesture::DragBegan { y, .. } | TouchGesture::DragMoved { y, .. }) => {
+                    self.calendar_scroll.touch_y = Some(y);
+                    self.pan_calendar(y - previous);
+                }
+                Some(TouchGesture::PanMoved { dy, .. }) => self.pan_calendar(dy),
+                _ if matches!(event, TouchEvent::Up { .. }) => {
+                    self.calendar_scroll.touch_y = None;
+                    match gesture {
+                        Some(TouchGesture::Tap { x, y }) => {
+                            self.handle_lbutton_down((x * dpi) as i32, (y * dpi) as i32);
+                            self.handle_lbutton_up((x * dpi) as i32, (y * dpi) as i32);
+                        }
+                        Some(
+                            TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y },
+                        ) => {
+                            self.handle_rbutton_up((x * dpi) as i32, (y * dpi) as i32);
+                        }
+                        _ => {}
+                    }
+                    self.settle_calendar();
+                }
+                _ => {}
+            }
+            return;
+        }
         match event {
             TouchEvent::Down { x, y, .. } => {
                 if self.touch.contact_count() == 1 {
@@ -2345,6 +2461,19 @@ impl FlyoutState<'_> {
                 }
                 _ => {}
             },
+        }
+    }
+
+    fn pan_calendar(&mut self, dy: f32) {
+        if let Some(grid) = self.day_grid() {
+            self.hovered_id = None;
+            self.keyboard_index = None;
+            let next = self.calendar_scroll.pan(grid, dy);
+            if next != grid.weeks {
+                self.dispatch_live(LiveEvent::CalendarScroll(next));
+            }
+            // SAFETY: touch input is handled on this flyout's UI thread.
+            unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
         }
     }
 
@@ -2640,6 +2769,9 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                     step,
                     delta,
                 });
+                return 0;
+            }
+            if state.scroll_calendar(pt.x, pt.y, i32::from(delta)) {
                 return 0;
             }
             if state

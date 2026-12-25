@@ -4,6 +4,26 @@ use std::time::UNIX_EPOCH;
 const DAY: LocalDate = (2026, 12, 16);
 const NOTHING: [DueReminder; 0] = [];
 
+#[test]
+fn calendar_headings_follow_their_own_dates_and_locale() {
+    let zh = loc::resolve_locale("zh-CN").unwrap();
+    assert_eq!(
+        calendar_day_text(zh, (2025, 7, 23), Some("星期三")),
+        "7月23日 星期三 · 六月廿九"
+    );
+    assert_eq!(
+        calendar_day_text(zh, (2025, 7, 25), None),
+        "7月25日 · 闰六月初一"
+    );
+    let en = loc::resolve_locale("en-US").unwrap();
+    let date = telemetry::format_month_day(en.tag(), 7, 23, false);
+    assert_eq!(calendar_day_text(en, (2025, 7, 23), None), date);
+    assert_eq!(
+        calendar_day_text(en, (2025, 7, 23), Some("Wednesday")),
+        format!("{date} Wednesday")
+    );
+}
+
 fn at(date: LocalDate, hour: u32, minute: u32) -> LocalMoment {
     LocalMoment {
         date,
@@ -324,7 +344,10 @@ fn panel_refuses_a_time_that_already_passed_today() {
 
 #[test]
 fn panel_ids_do_not_overlap_the_calendar() {
-    for calendar_id in [1, 2, 3, 4, 5, 10, 11].into_iter().chain(100..=141) {
+    for calendar_id in [1, 2, 3, 4, 5, 6, 10, 11]
+        .into_iter()
+        .chain(100..100 + opentaskbar_ui::flyout::CalendarWeeks::CELLS)
+    {
         assert!(!owns(calendar_id), "{calendar_id}");
     }
     assert!(owns(CREATE_NOTE_ID) && owns(CREATE_ID) && owns(DELETE_ID) && owns(ROW_BASE));

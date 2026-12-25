@@ -102,34 +102,49 @@ pub fn calendar_weekday_order(first_day_of_week: u32) -> [u32; 7] {
     std::array::from_fn(|i| (first + i as u32) % 7)
 }
 
-/// A tick rebuilds a calendar flyout from "now"; keep the month/year/selection
-/// the user navigated to (only click-driven updates may change them).
+/// A clock tick may rebuild from today. Never apply dots for a different
+/// range to the weeks the user is actually looking at.
 pub fn preserve_calendar_navigation(current: &FlyoutSpec, next: &mut FlyoutSpec) {
-    let Some((year, month, selected, view)) = current.blocks.iter().find_map(|block| match block {
-        FlyoutBlock::CalendarGrid {
-            year,
-            month,
-            selected,
-            view,
-            ..
-        } => Some((*year, *month, *selected, *view)),
-        _ => None,
-    }) else {
+    let Some(FlyoutBlock::CalendarGrid {
+        year,
+        month,
+        weeks,
+        selected,
+        view,
+        marked_cells,
+        note_cells,
+        ics_cells,
+        ..
+    }) = current
+        .blocks
+        .iter()
+        .find(|block| matches!(block, FlyoutBlock::CalendarGrid { .. }))
+    else {
         return;
     };
     for block in &mut next.blocks {
         if let FlyoutBlock::CalendarGrid {
             year: next_year,
             month: next_month,
+            weeks: next_weeks,
             selected: next_selected,
             view: next_view,
+            marked_cells: next_marked,
+            note_cells: next_notes,
+            ics_cells: next_ics,
             ..
         } = block
         {
-            *next_year = year;
-            *next_month = month;
-            *next_selected = selected;
-            *next_view = view;
+            if next_weeks != weeks {
+                *next_weeks = *weeks;
+                *next_marked = *marked_cells;
+                *next_notes = *note_cells;
+                *next_ics = *ics_cells;
+            }
+            *next_year = *year;
+            *next_month = *month;
+            *next_selected = *selected;
+            *next_view = *view;
             return;
         }
     }
