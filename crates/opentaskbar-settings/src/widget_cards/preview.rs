@@ -492,37 +492,44 @@ impl WidgetPreviews {
 
     /// Builds the chip one card shows, without rendering it.
     fn build_chip(&self, runtime: &widgets::WidgetRuntime, key: &PreviewKey) -> PreviewChip {
+        // A saved part layout composes the live chip from scratch. Applying it to
+        // the picker would replace every candidate with the same composition.
+        let preset = |id: &str| {
+            let mut settings = self.expanded.clone();
+            settings.set_chip_part_layout(id, None);
+            settings
+        };
         let mut settings_override = None;
         let (id, settings): (&str, &DockSettings) = match key {
             PreviewKey::Widget(id, _) => (id.as_str(), &self.expanded),
             PreviewKey::Override(id, ResourcePreviewOverride::Stats(appearance)) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset(id);
                 s.stats_appearance = *appearance;
                 (*id, &*settings_override.insert(s))
             }
             PreviewKey::Override(id, ResourcePreviewOverride::Storage(appearance)) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset(id);
                 s.storage_appearance = *appearance;
                 (*id, &*settings_override.insert(s))
             }
             PreviewKey::Override(id, ResourcePreviewOverride::Weather(appearance)) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset(id);
                 s.weather_appearance = *appearance;
                 (*id, &*settings_override.insert(s))
             }
             PreviewKey::NetSpeedAppearance(choice) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset("netspeed");
                 s.net_speed_appearance = *choice;
                 ("netspeed", &*settings_override.insert(s))
             }
             PreviewKey::OpenCodeAppearance(choice) => {
                 // Bars reads remaining quota, the other looks read usage.
-                let mut s = self.expanded.clone();
+                let mut s = preset("aiusage_opencode");
                 s.opencode_appearance = *choice;
                 ("aiusage_opencode", &*settings_override.insert(s))
             }
             PreviewKey::AiAppearance(id, appearance) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset(id);
                 // Cards stay legible in two columns without the reset tail.
                 s.set_ai_widget_style(
                     id,
@@ -534,21 +541,24 @@ impl WidgetPreviews {
                 (*id, &*settings_override.insert(s))
             }
             PreviewKey::ChipLook(id, look) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset(id);
                 s.set_chip_look(id, *look);
                 (id.as_str(), &*settings_override.insert(s))
             }
             PreviewKey::ClockAppearance(choice) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset("clock");
                 s.clock_appearance = *choice;
                 ("clock", &*settings_override.insert(s))
             }
             PreviewKey::PowerModeAppearance(choice) => {
-                let mut s = self.expanded.clone();
+                let mut s = preset("powermode");
                 s.power_mode_appearance = *choice;
                 ("powermode", &*settings_override.insert(s))
             }
-            PreviewKey::WirelessBatteryAppearance(_) => ("bluetoothbattery", &self.expanded),
+            PreviewKey::WirelessBatteryAppearance(_) => (
+                "bluetoothbattery",
+                &*settings_override.insert(preset("bluetoothbattery")),
+            ),
         };
         let profile = opentaskbar_ui::layout::size_profile(settings);
         let (mut spec, data) = preview_spec(runtime, id, settings, self.dark);
@@ -3223,6 +3233,51 @@ mod tests {
         };
         assert_eq!(share(430), (430, true));
         assert_eq!(share(20), (620, false));
+    }
+
+    #[test]
+    fn appearance_cards_ignore_part_layout_but_live_preview_keeps_it() {
+        use opentaskbar_core::settings::{
+            ChipPartLayout, ClockAppearance, NetSpeedAppearance, PowerModeAppearance,
+        };
+        use opentaskbar_ui::chip_look::ChipLookData;
+        let mut settings = DockSettings::default();
+        for id in ["clock", "powermode", "netspeed"] {
+            settings.set_chip_part_layout(id, Some(ChipPartLayout::default()));
+        }
+        let runtime = preview_runtime(&settings);
+        let cache = WidgetPreviews::new(&settings, false, 0, 1.0, Arc::default());
+        let build = |key| cache.build_chip(&runtime, &key).spec;
+        for choice in ClockAppearance::ALL {
+            assert!(
+                matches!(build(PreviewKey::ClockAppearance(choice)),WidgetChipSpec::Clock{appearance,..} if appearance==choice)
+            );
+        }
+        for choice in NetSpeedAppearance::ALL {
+            assert!(
+                matches!(build(PreviewKey::NetSpeedAppearance(choice)),WidgetChipSpec::NetSpeed{appearance,..} if appearance==choice)
+            );
+        }
+        for choice in PowerModeAppearance::ALL {
+            assert!(!matches!(
+                build(PreviewKey::PowerModeAppearance(choice)),
+                WidgetChipSpec::Styled {
+                    data: ChipLookData::Composed(_),
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            build(widget_preview_key("clock", &settings)),
+            WidgetChipSpec::Styled {
+                data: ChipLookData::Composed(_),
+                ..
+            }
+        ));
+        assert_eq!(
+            cache.expanded.widget_personal("clock"),
+            settings.widget_personal("clock")
+        );
     }
 
     #[test]

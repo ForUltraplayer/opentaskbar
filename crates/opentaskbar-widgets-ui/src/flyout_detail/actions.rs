@@ -2796,6 +2796,7 @@ impl WidgetRuntime {
             }
             // Interactive Calendar flyout with Days/Months/Years drill-up + day notes & reminders
             "clock" => {
+                telemetry::holidays::poll(settings.calendar, true, || false);
                 let info = telemetry::local_clock_info();
                 let (mut shown_y, mut shown_m) = (info.year, info.month);
                 let mut selected: Option<(i32, u32, u32)> = Some((info.year, info.month, info.day));

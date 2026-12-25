@@ -1263,13 +1263,21 @@ impl WidgetRuntime {
         view: flyout::CalendarView,
         book: &reminders::ReminderBook,
         panel: Option<Vec<FlyoutBlock>>,
-        _settings: &DockSettings,
+        settings: &DockSettings,
         today: (i32, u32, u32),
         hour: u32,
         minute: u32,
         time_hm: String,
     ) -> FlyoutSpec {
         let first_day = telemetry::first_day_of_week();
+        let calendar = super::calendar::Calendar::new(settings.calendar);
+        let labels = if view == flyout::CalendarView::Days {
+            (1..=telemetry::days_in_month(shown_y, shown_m))
+                .map(|d| calendar.day((shown_y, shown_m, d)).label())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ics_cells = 0;
         let (marked_cells, note_cells) = (0..42).fold((0u64, 0u64), |(rem, note), cell| {
             let date = Self::calendar_cell_date(shown_y, shown_m, cell, first_day);
@@ -1286,10 +1294,14 @@ impl WidgetRuntime {
             (next_rem, next_note)
         });
         let wd_name = telemetry::weekday_name(telemetry::weekday_of(today.0, today.1, today.2));
-        let date_text = format!(
+        let mut date_text = format!(
             "{} {wd_name}",
             telemetry::format_month_day(loc::language(), today.1, today.2, false)
         );
+        if let Some(title) = calendar.day(today).heading() {
+            date_text.push_str(" · ");
+            date_text.push_str(title);
+        }
         let mut blocks = vec![
             FlyoutBlock::ClockHero {
                 time_text: time_hm,
@@ -1312,10 +1324,20 @@ impl WidgetRuntime {
                 marked_cells,
                 note_cells,
                 ics_cells,
+                labels,
             },
         ];
         if let Some(panel) = panel {
             blocks.push(FlyoutBlock::Separator);
+            if let Some(day) = selected {
+                let detail = calendar.day(day).detail();
+                if !detail.is_empty() {
+                    blocks.push(FlyoutBlock::StatRow {
+                        label: Cow::Owned(detail),
+                        value: String::new(),
+                    });
+                }
+            }
             blocks.extend(panel);
         }
         FlyoutSpec {

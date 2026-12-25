@@ -1715,6 +1715,9 @@ impl WidgetRuntime {
         let remote_fetch_paused = self.remote_fetch_paused;
         let allow_decorative_fetch =
             || Self::decorative_fetch_allowed(allow_remote_fetch(), remote_fetch_paused);
+        if self.poll_snapshot_shared && settings.is_widget_enabled("clock") {
+            telemetry::holidays::poll(settings.calendar, false, allow_decorative_fetch);
+        }
         // Single cached read of the expensive chip inputs. Every renderer below (including the
         // 144 Hz animation path) reads this snapshot instead of touching the disk / locale APIs.
         if due.contains(PollSource::Sensors) {

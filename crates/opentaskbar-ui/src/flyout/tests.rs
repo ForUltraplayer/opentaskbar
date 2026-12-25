@@ -775,6 +775,7 @@ fn live_tick_keeps_the_navigated_calendar_month() {
             marked_cells: 0,
             note_cells: 0,
             ics_cells: 0,
+            labels: Vec::new(),
         };
     let current = FlyoutSpec {
         atmosphere: None,

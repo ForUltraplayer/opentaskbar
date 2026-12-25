@@ -2137,6 +2137,7 @@ pub struct DockSettings {
     pub theme_pack: String,
     pub clock_24_hour: bool,
     pub clock_show_seconds: bool,
+    pub calendar: CalendarSettings,
     pub date_style: ClockDateStyle,
     pub date_format: ClockDateFormat,
     pub clock_date_layout: ClockDateLayout,
@@ -2556,6 +2557,45 @@ pub struct DockSettings {
     pub extra: Map<String, Value>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HolidayRegion {
+    Japan,
+    SouthKorea,
+    Singapore,
+    UnitedStates,
+    France,
+    Germany,
+    MainlandChina,
+    HongKong,
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct CalendarSettings {
+    pub region: HolidayRegion,
+    pub festivals: bool,
+    pub lunar: bool,
+    pub terms: bool,
+    pub schedule: bool,
+    pub auto_update: bool,
+}
+
+impl Default for CalendarSettings {
+    fn default() -> Self {
+        Self {
+            region: HolidayRegion::System,
+            festivals: true,
+            lunar: true,
+            terms: true,
+            schedule: true,
+            auto_update: true,
+        }
+    }
+}
+
 impl Default for DockSettings {
     fn default() -> Self {
         Self {
@@ -2604,6 +2644,7 @@ impl Default for DockSettings {
             theme_pack: String::new(),
             clock_24_hour: true,
             clock_show_seconds: false,
+            calendar: CalendarSettings::default(),
             date_style: ClockDateStyle::DayAndShortDate,
             date_format: ClockDateFormat::System,
             clock_date_layout: ClockDateLayout::Beside,
