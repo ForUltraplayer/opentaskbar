@@ -276,13 +276,15 @@ impl DockState {
         if let Some(glass) = &mut self.spatial_glass {
             #[cfg(nui_counters)]
             let material_started = std::time::Instant::now();
-            glass.sync_rects(
+            if let Err(error) = glass.sync_rects(
                 apps_rect,
                 tray_rect,
                 dpi,
                 (hide_x_px, hide_y_px),
                 glass_animating,
-            );
+            ) {
+                self.dcomp.note_failure(&error);
+            }
             #[cfg(nui_counters)]
             crate::dock::dcomp::counters::record_material_update(material_started.elapsed());
             // The hover light only moves composition properties (offset +

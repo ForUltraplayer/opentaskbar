@@ -1,10 +1,8 @@
-//! Geometry and light of the clear dock glass looks. Pure math: the composition
-//! objects built from it live in `imp::refraction`.
+//! Optical profile and light of the clear dock materials. The curved rim is
+//! rasterized into the same bounded surface as the other dock highlights.
 
 use opentaskbar_core::settings::DockGlassMaterial;
 
-/// Upper bound for the refraction steps of one surface; keeps the visual count flat.
-const MAX_RINGS: usize = 12;
 /// Refractive index of the rim.
 const GLASS_INDEX: f32 = 1.5;
 
@@ -13,7 +11,7 @@ const GLASS_INDEX: f32 = 1.5;
 pub struct ClearOptics {
     /// Width of the curved rim; everything further inside is flat glass.
     pub bezel: f32,
-    /// Glass thickness; sets how far the rim bends the backdrop.
+    /// Glass thickness used for the highlight along the curved edge.
     pub depth: f32,
     /// Strength of the directional rim light (`0.0..=1.0`).
     pub light: f32,
@@ -24,9 +22,15 @@ pub struct ClearOptics {
 }
 
 impl ClearOptics {
-    /// Whether the rim bends the backdrop and so needs to sample it.
+    /// Whether to include the curved part of the optical profile.
     pub fn refracts(&self) -> bool {
         self.depth > 0.0
+    }
+
+    /// Only a frosted centre needs a live brush. Clear glass is transparent.
+    #[cfg(any(windows, test))]
+    pub(super) fn frost_sigma(self) -> Option<f32> {
+        (self.blur_sigma.is_finite() && self.blur_sigma > 0.0).then_some(self.blur_sigma)
     }
 
     /// `None` for the original glass, which does not use this model.
@@ -64,75 +68,20 @@ pub(super) fn edge_shift(t: f32, bezel: f32, depth: f32) -> f32 {
     depth * (0.35 + 0.65 * profile) * (incoming - refracted).tan()
 }
 
-/// One refraction step: the band from `inset` to `end` samples the backdrop
-/// `shift` pixels closer to the middle. Whole device pixels keep its edges crisp.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct LensRing {
-    pub(super) inset: f32,
-    pub(super) end: f32,
-    pub(super) shift: f32,
-}
-
-impl LensRing {
-    /// Backdrop pixels sampled per output pixel on an axis whose edge is
-    /// `half` pixels away from the scale centre.
-    pub(super) fn sample_scale(&self, half: f32) -> f32 {
-        let distance = half - (self.inset + self.end) * 0.5;
-        if distance <= 0.0 {
-            return 1.0;
-        }
-        (1.0 - self.shift / distance).max(0.1)
-    }
-}
-
-/// Splits the curved rim into bands of nearly constant shift, outermost first.
-pub(super) fn lens_rings(optics: ClearOptics, radius_px: f32, dpi: f32) -> Vec<LensRing> {
-    // The rim can only curve as far as the corner radius reaches.
-    let bezel = (optics.bezel * dpi).min(radius_px);
-    if !bezel.is_finite() || bezel < 2.0 {
+/// Bake the lens highlight once per physical row of the bezel. The profile
+/// depends on thickness and scale, never on the desktop or the bar length.
+pub(super) fn rim_profile(optics: ClearOptics, radius_px: f32, dpi: f32) -> Vec<f32> {
+    let width = (optics.bezel * dpi).min(radius_px);
+    if !optics.refracts() || !width.is_finite() || width < 1.0 {
         return Vec::new();
     }
-    let depth = optics.depth * dpi;
-    let shifts: Vec<f32> = (0..bezel.ceil() as usize)
+    let bezel = width / dpi;
+    (0..width.ceil() as usize)
         .map(|row| {
-            let inset = row as f32 + 0.5;
-            // A shift past the corner centre would fold the image over.
-            edge_shift(inset / bezel, bezel, depth).min(0.85 * (radius_px - inset).max(0.0))
+            let t = (row as f32 + 0.5) / width;
+            (edge_shift(t, bezel, optics.depth) / bezel).clamp(0.0, 1.0)
         })
-        .take_while(|shift| *shift >= 0.25)
-        .collect();
-    let mut step = dpi.max(1.0);
-    loop {
-        let rings = split_rings(&shifts, step);
-        if rings.len() <= MAX_RINGS {
-            return rings;
-        }
-        step *= 1.2;
-    }
-}
-
-fn split_rings(shifts: &[f32], step: f32) -> Vec<LensRing> {
-    let mut rings = Vec::new();
-    let mut start = 0;
-    while start < shifts.len() {
-        let (mut low, mut high) = (shifts[start], shifts[start]);
-        let mut end = start + 1;
-        while end < shifts.len() {
-            let (next_low, next_high) = (low.min(shifts[end]), high.max(shifts[end]));
-            if next_high - next_low > step {
-                break;
-            }
-            (low, high) = (next_low, next_high);
-            end += 1;
-        }
-        rings.push(LensRing {
-            inset: start as f32,
-            end: end as f32,
-            shift: shifts[start..end].iter().sum::<f32>() / (end - start) as f32,
-        });
-        start = end;
-    }
-    rings
+        .collect()
 }
 
 /// Premultiplied BGRA rim light: a thin highlight that follows a light from the
@@ -148,9 +97,11 @@ pub(super) fn rim_light_bgra(
     let (w, h) = (width as usize, height as usize);
     let mut pixels = vec![0_u8; w * h * 4];
     let light = optics.light * strength;
-    if light <= 0.0 || dpi <= 0.0 {
+    if light <= 0.0 || !dpi.is_finite() || dpi <= 0.0 {
         return pixels;
     }
+    let radius_px = radius_px.clamp(0.0, width.min(height) as f32 * 0.5);
+    let profile = rim_profile(optics, radius_px, dpi);
     let (half_w, half_h) = (w as f32 / dpi * 0.5, h as f32 / dpi * 0.5);
     let radius = radius_px / dpi;
     let bezel = optics.bezel.min(radius).max(1.0);
@@ -183,8 +134,10 @@ pub(super) fn rim_light_bgra(
             (0.4 + 0.6 * gauss((u - 0.6) / 0.42), (-face).powf(1.6) * 0.7)
         };
         let line = gauss((inset - 0.55) / line_width);
+        let bend = profile.get((inset * dpi) as usize).copied().unwrap_or(0.0);
         let lit = (light
             * (line * (0.14 + direction * run)
+                + 0.12 * bend * (1.0 - line) * direction * run
                 + (-inset / (bezel * 0.22)).exp() * 0.13 * face.max(0.0) * run))
             .clamp(0.0, 0.96);
         let contact = if face < 0.0 { 0.95 } else { 0.5 };

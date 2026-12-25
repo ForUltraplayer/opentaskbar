@@ -167,7 +167,7 @@ pub enum GlassRimStyle {
 }
 
 /// Glass look of the dock surface. `Original` follows the shared glass sliders;
-/// the clear looks refract the desktop at the rim and add no tint. Glass menus and
+/// the clear looks draw a curved rim and add no tint. Glass menus and
 /// the glass Settings window follow a clear dock with a colourless frosted body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DockGlassMaterial {

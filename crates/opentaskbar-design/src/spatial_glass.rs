@@ -85,7 +85,6 @@ struct EffectGraphKey {
     tint_has_rgb: bool,
     body_weights: (u32, u32),
     clear: bool,
-    refracts: bool,
     /// Layer weight, plain opacity and live state of a frosted body.
     frosted: Option<(u32, u32, bool)>,
 }
@@ -101,7 +100,6 @@ fn effect_graph_key(config: SpatialGlassConfig, transparency_enabled: bool) -> E
         tint_has_rgb: config.tint_rgb.is_some(),
         body_weights: (c2.to_bits(), c3.to_bits()),
         clear: config.optics.is_some(),
-        refracts: config.optics.is_some_and(|optics| optics.refracts()),
         frosted: config
             .frosted
             .map(|body| (body.scrim.to_bits(), body.plain.to_bits(), body.live)),
@@ -292,7 +290,7 @@ pub struct SpatialGlassConfig {
     pub noise: f32,
     /// Strength of the backdrop brightness limit (`0.0` = off); see `readability_curve`.
     pub readability: f32,
-    /// Clear refracting look (`None` = the original tinted glass).
+    /// Clear dock material with a surface-sized rim (`None` = original tinted glass).
     pub optics: Option<ClearOptics>,
     /// Colourless frosted body of menus and Settings (`None` = the original tinted glass).
     pub frosted: Option<FrostedBody>,
@@ -439,8 +437,8 @@ impl SpatialGlassConfig {
 
     /// Keeps a clear look colourless when the system does not hand out the live backdrop.
     ///
-    /// The backdrop brush is then solid black, so nothing may sample it: no refraction and
-    /// no frost. The empty body and the rim light remain. Other glass is untouched.
+    /// Without transparency the backdrop brush can be solid black. Drop the frost
+    /// and keep the rim light on the transparent body. Other glass is untouched.
     #[must_use]
     pub fn without_live_backdrop(mut self) -> Self {
         if let Some(optics) = &mut self.optics {
@@ -453,9 +451,8 @@ impl SpatialGlassConfig {
 
     /// True when the dual GPU drop shadows should be rendered under the glass body.
     /// Top-flush surfaces (Dynamic Island) disable shadows so no dark halo bleeds into
-    /// transparent bottom corner cutouts. Clear looks have no body to hide them and
-    /// draw their own outer-only shadow instead. Frosted bodies fill their window, so
-    /// the shadow would be clipped away and only cost a GPU pass.
+    /// transparent bottom corner cutouts. Clear looks have no opaque body to mask
+    /// the shadow. Frosted bodies fill their window, so the shadow would be clipped.
     pub const fn shadows_visible(&self) -> bool {
         self.enabled && !self.top_flush && self.optics.is_none() && self.frosted.is_none()
     }
@@ -463,8 +460,6 @@ impl SpatialGlassConfig {
 
 #[cfg(windows)]
 mod imp {
-    mod refraction;
-
     use std::cell::{Cell, RefCell};
     use std::mem::size_of;
     use std::sync::{Mutex, OnceLock};
@@ -524,7 +519,6 @@ mod imp {
     use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result as WinResult, implement};
     use windows_numerics::{Vector2, Vector3};
 
-    use self::refraction::{Placement, RefractionLayer};
     use super::{
         FrostedBody, GlassRect, GlassRimStyle, SpatialGlassConfig, glass_body_weights,
         readability_curve,
@@ -671,52 +665,6 @@ mod imp {
     #[cfg(test)]
     pub(super) fn ensure_dispatcher_queue_for_test() -> bool {
         ensure_dispatcher_queue().is_ok()
-    }
-
-    /// Builds the refraction layer on a windowless compositor and returns the band
-    /// counts for the first size, a longer bar and a transposed bar.
-    #[cfg(test)]
-    pub(super) fn build_refraction_for_test(optics: super::ClearOptics) -> WinResult<[usize; 3]> {
-        ensure_dispatcher_queue()?;
-        let compositor = Compositor::new()?;
-        let _compositor_guard = guard_close!(compositor);
-        let backdrop = compositor.CreateHostBackdropBrush()?;
-        let factory = refraction::lens_factory(&compositor, optics.blur_sigma)?;
-        if optics.blur_sigma > 0.0 {
-            refraction::frost_factory(&compositor, optics.blur_sigma)?.CreateBrush()?;
-        }
-        let root = compositor.CreateContainerVisual()?;
-        let body = compositor.CreateSpriteVisual()?;
-        root.Children()?.InsertAtTop(&body)?;
-        let shadow = compositor.CreateDropShadow()?;
-        let mut layer = RefractionLayer::new(&compositor, &body, [&shadow, &shadow])?;
-        let mut counts = [0; 3];
-        for (count, (w_px, h_px)) in
-            counts
-                .iter_mut()
-                .zip([(692.0, 56.0), (900.0, 56.0), (56.0, 692.0)])
-        {
-            let place = Placement::new(GlassRect {
-                x_px: 20.0,
-                y_px: 20.0,
-                w_px,
-                h_px,
-                radius_px: 24.0,
-            })
-            .expect("valid rect");
-            layer.sync(
-                &compositor,
-                Some((&factory, &backdrop)),
-                optics,
-                (place, None),
-                1.0,
-            )?;
-            *count = layer.band_count();
-        }
-        assert_eq!(root.Children()?.Count()?, 2);
-        drop(layer);
-        assert_eq!(root.Children()?.Count()?, 1, "the layer must detach itself");
-        Ok(counts)
     }
 
     #[cfg(test)]
@@ -1185,8 +1133,40 @@ mod imp {
             })
         }};
     }
-    // Makes the macro reachable for the child module.
+    // The windowless compositor test above also uses this guard.
+    #[cfg(test)]
     use guard_close;
+
+    /// A missing effect can use clear glass. Device and allocation failures
+    /// must reach the host's recovery path without marking the brush clean.
+    pub(super) fn optional_frost<T>(factory: WinResult<T>) -> WinResult<Option<T>> {
+        use windows::Win32::Foundation::{
+            D2DERR_EFFECT_IS_NOT_REGISTERED, D2DERR_UNSUPPORTED_OPERATION, E_INVALIDARG,
+            E_NOINTERFACE, E_NOTIMPL,
+        };
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_UNSUPPORTED;
+
+        match factory {
+            Ok(value) => Ok(Some(value)),
+            Err(error)
+                if matches!(
+                    error.code(),
+                    D2DERR_EFFECT_IS_NOT_REGISTERED
+                        | D2DERR_UNSUPPORTED_OPERATION
+                        | DXGI_ERROR_UNSUPPORTED
+                        | E_INVALIDARG
+                        | E_NOINTERFACE
+                        | E_NOTIMPL
+                ) =>
+            {
+                opentaskbar_core::log::warn(format!(
+                    "glass frost is unavailable; keeping the clear glass: {error}"
+                ));
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
 
     /// Generation tracking for one host: the shared device generation it was
     /// built from and the generation whose refresh was already attempted.
@@ -1263,8 +1243,6 @@ mod imp {
         point_light: PointLight,
         effect_brush: Option<CompositionEffectBrush>,
         effect_factory: Option<CompositionEffectFactory>,
-        /// Shared refraction effect of the clear looks; `None` for the original glass.
-        lens_factory: Option<CompositionEffectFactory>,
         tint_brush: Option<CompositionColorBrush>,
         backdrop: CompositionBackdropBrush,
         root: ContainerVisual,
@@ -1316,9 +1294,6 @@ mod imp {
                 let _ = brush.Close();
             }
             if let Some(factory) = self.effect_factory.take() {
-                let _ = factory.Close();
-            }
-            if let Some(factory) = self.lens_factory.take() {
                 let _ = factory.Close();
             }
             if let Some(brush) = self.tint_brush.take() {
@@ -1421,7 +1396,6 @@ mod imp {
             Ok(Self {
                 effect_brush: None,
                 effect_factory: None,
-                lens_factory: None,
                 tint_brush: None,
                 primary,
                 secondary: None,
@@ -1664,7 +1638,8 @@ mod imp {
             offset_y_px: f32,
             animating: bool,
         ) {
-            self.sync_rects(
+            // Single surfaces keep the last successful drawing on failure.
+            let _ = self.sync_rects(
                 GlassRect {
                     x_px,
                     y_px,
@@ -1679,6 +1654,8 @@ mod imp {
             );
         }
 
+        /// The dock forwards compositor errors to the same bounded recovery
+        /// path as its foreground surfaces, including failures on a split tray.
         pub fn sync_rects(
             &mut self,
             seg0: GlassRect,
@@ -1686,9 +1663,9 @@ mod imp {
             dpi: f32,
             off: (f32, f32),
             animating: bool,
-        ) {
+        ) -> WinResult<()> {
             if !dpi.is_finite() || dpi <= 0.0 {
-                return;
+                return Ok(());
             }
             let dpi_changed = self.last_dpi != dpi.max(0.5);
             self.last_dpi = dpi.max(0.5);
@@ -1702,95 +1679,68 @@ mod imp {
                 self.dirty.set(true);
             }
             if !self.config.enabled {
-                return;
+                return Ok(());
             }
             self.refresh_generation();
             if self.brush_dirty {
                 if !self.brush_retry.ready() {
-                    return;
+                    return Ok(());
                 }
                 if let Err(error) = self.rebuild_glass_brush() {
                     // Kept dirty: retried after the bounded backoff, not suppressed.
                     self.brush_retry.on_failure();
                     opentaskbar_core::log::warn(format!("glass brush rebuild failed: {error}"));
-                    return;
+                    return Err(error);
                 }
                 self.brush_retry.on_success();
                 self.dirty.set(true);
             }
             self.primary
-                .sync(seg0, dpi, animating, &self.compositor, &self.gfx_device);
+                .sync(seg0, dpi, animating, &self.compositor, &self.gfx_device)?;
             if let Some(rect) = seg1 {
-                if self.secondary.is_none()
-                    && let Ok(mut segment) = GlassSegment::new(&self.compositor, self.config)
-                    && segment.bind(self.effect_brush.as_ref()).is_ok()
-                    && segment.attach_to(&self.root, &self.point_light).is_ok()
-                {
+                if self.secondary.is_none() {
+                    let mut segment = GlassSegment::new(&self.compositor, self.config)?;
+                    segment.bind(self.effect_brush.as_ref())?;
+                    segment.attach_to(&self.root, &self.point_light)?;
                     self.secondary = Some(segment);
                     self.dirty.set(true);
                 }
                 if let Some(segment) = &mut self.secondary {
-                    segment.sync(rect, dpi, animating, &self.compositor, &self.gfx_device);
+                    segment.sync(rect, dpi, animating, &self.compositor, &self.gfx_device)?;
                 }
             }
-            if self.config.optics.is_some() {
-                let lens = self
-                    .lens_factory
-                    .as_ref()
-                    .map(|factory| (factory, &self.backdrop));
-                self.primary
-                    .sync_refraction(seg0, seg1, dpi, &self.compositor, lens);
-                if let (Some(segment), Some(rect)) = (&mut self.secondary, seg1) {
-                    segment.sync_refraction(rect, Some(seg0), dpi, &self.compositor, lens);
-                }
-            }
+            Ok(())
         }
 
-        /// Brushes of a clear look: a blurred middle only when the look is frosted,
-        /// plus the shared refraction effect. A system that rejects the frost or the
-        /// refraction keeps the clear glass and its rim light.
-        fn rebuild_clear_brushes(&mut self, blur_sigma: f32) -> WinResult<()> {
-            let build_frost = || -> WinResult<_> {
-                let factory = refraction::frost_factory(&self.compositor, blur_sigma)?;
+        /// Keep the curved edge in the existing rim surface. A tree of transformed
+        /// host backdrops and oversized path clips can crash DWM asynchronously,
+        /// even when every composition call succeeds. Only Light Frost samples
+        /// the desktop here, with a single blur shared by both dock segments.
+        fn rebuild_clear_brushes(&mut self, optics: super::ClearOptics) -> WinResult<()> {
+            let frost = if let Some(sigma) = optics.frost_sigma() {
+                let blur = IGraphicsEffect::from(GaussianBlurEffect {
+                    name: RefCell::new(HSTRING::from("Blur")),
+                    blur_sigma: sigma,
+                    source: CompositionEffectSourceParameter::Create(&HSTRING::from("Backdrop"))?
+                        .cast()?,
+                });
+                optional_frost(self.compositor.CreateEffectFactory(&blur))?
+            } else {
+                None
+            };
+            if let Some(factory) = frost {
                 let factory_guard = guard_close!(factory);
                 let brush = factory.CreateBrush()?;
                 let brush_guard = guard_close!(brush);
                 brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
+                self.bind_dock_brush(Some(&brush))?;
                 brush_guard.disarm();
                 factory_guard.disarm();
-                Ok((factory, brush))
-            };
-            let frost = if blur_sigma > 0.0 {
-                build_frost()
-                    .inspect_err(|error| {
-                        opentaskbar_core::log::warn(format!(
-                            "glass frost is unavailable; keeping the clear glass: {error}"
-                        ));
-                    })
-                    .ok()
+                self.replace_brushes(Some(brush), Some(factory), None);
             } else {
-                None
-            };
-            let (factory, brush) = frost.unzip();
-            for segment in [Some(&mut self.primary), self.secondary.as_mut()]
-                .into_iter()
-                .flatten()
-            {
-                segment.bind(brush.as_ref())?;
-                segment.invalidate_refraction();
+                self.bind_dock_brush(None)?;
+                self.replace_brushes(None, None, None);
             }
-            let lens = if self.config.optics.is_some_and(|optics| optics.refracts()) {
-                refraction::lens_factory(&self.compositor, blur_sigma)
-                    .inspect_err(|error| {
-                        opentaskbar_core::log::warn(format!(
-                            "glass refraction is unavailable; keeping the clear glass: {error}"
-                        ));
-                    })
-                    .ok()
-            } else {
-                None
-            };
-            self.replace_brushes(brush, factory, lens, None);
             Ok(())
         }
 
@@ -1818,7 +1768,7 @@ mod imp {
                 match built {
                     Ok((factory, brush)) => {
                         tint_guard.disarm();
-                        self.replace_brushes(Some(brush), Some(factory), None, Some(tint));
+                        self.replace_brushes(Some(brush), Some(factory), Some(tint));
                         return Ok(());
                     }
                     Err(error) => opentaskbar_core::log::warn(format!(
@@ -1838,7 +1788,7 @@ mod imp {
             let layer_guard = guard_close!(layer);
             self.primary.bind(Some(&layer))?;
             layer_guard.disarm();
-            self.replace_brushes(None, None, None, Some(layer));
+            self.replace_brushes(None, None, Some(layer));
             Ok(())
         }
 
@@ -1847,7 +1797,6 @@ mod imp {
             &mut self,
             effect_brush: Option<CompositionEffectBrush>,
             effect_factory: Option<CompositionEffectFactory>,
-            lens_factory: Option<CompositionEffectFactory>,
             tint_brush: Option<CompositionColorBrush>,
         ) {
             if let Some(old) = std::mem::replace(&mut self.effect_brush, effect_brush) {
@@ -1856,19 +1805,28 @@ mod imp {
             if let Some(old) = std::mem::replace(&mut self.effect_factory, effect_factory) {
                 let _ = old.Close();
             }
-            if let Some(old) = std::mem::replace(&mut self.lens_factory, lens_factory) {
-                let _ = old.Close();
-            }
             if let Some(old) = std::mem::replace(&mut self.tint_brush, tint_brush) {
                 let _ = old.Close();
             }
             self.brush_dirty = false;
         }
 
+        /// A split dock must switch both segments before releasing the old brush.
+        fn bind_dock_brush(&self, brush: Option<&CompositionEffectBrush>) -> WinResult<()> {
+            self.primary.bind(brush)?;
+            if let Some(segment) = &self.secondary
+                && let Err(err) = segment.bind(brush)
+            {
+                let _ = self.primary.bind(self.effect_brush.as_ref());
+                return Err(err);
+            }
+            Ok(())
+        }
+
         fn rebuild_glass_brush(&mut self) -> WinResult<()> {
             let p = self.config;
-            if p.optics.is_some() {
-                return self.rebuild_clear_brushes(p.blur_sigma);
+            if let Some(optics) = p.optics {
+                return self.rebuild_clear_brushes(optics);
             }
             if let Some(body) = p.frosted {
                 return self.rebuild_frosted_brush(body);
@@ -1960,26 +1918,17 @@ mod imp {
             effect_brush.SetSourceParameter(&HSTRING::from("Backdrop"), &self.backdrop)?;
             effect_brush.SetSourceParameter(&HSTRING::from("Tint"), &tint_brush)?;
             self.point_light.SetColor(point_light_color(p))?;
-            self.primary.bind(Some(&effect_brush))?;
-            if let Some(segment) = &self.secondary
-                && let Err(err) = segment.bind(Some(&effect_brush))
-            {
-                let _ = self.primary.bind(self.effect_brush.as_ref());
-                return Err(err);
-            }
+            self.bind_dock_brush(Some(&effect_brush))?;
             effect_brush_guard.disarm();
             factory_guard.disarm();
             tint_brush_guard.disarm();
 
-            self.replace_brushes(Some(effect_brush), Some(factory), None, Some(tint_brush));
+            self.replace_brushes(Some(effect_brush), Some(factory), Some(tint_brush));
             Ok(())
         }
     }
 
     struct GlassSegment {
-        /// Refracting rim of the clear looks, built on first use.
-        refraction: Option<RefractionLayer>,
-        refraction_retry: SurfaceRetry,
         glint_brush: Option<CompositionEffectBrush>,
         glint_factory: Option<CompositionEffectFactory>,
         // Segment resources retain the single capsule dependency order.
@@ -2021,7 +1970,6 @@ mod imp {
                 return;
             }
             self.closed = true;
-            self.refraction = None;
             let _ = self.glint_visual.SetBrush(None);
             let _ = self.glint_visual.SetClip(None);
             self.close_glint();
@@ -2106,8 +2054,6 @@ mod imp {
             rim_overlay_visual_guard.disarm();
 
             Ok(Self {
-                refraction: None,
-                refraction_retry: SurfaceRetry::new(),
                 glint_brush: None,
                 glint_factory: None,
                 rim_mask_brush: None,
@@ -2161,7 +2107,6 @@ mod imp {
         }
 
         fn detach_from(&mut self, root: &ContainerVisual, light: &PointLight) {
-            self.refraction = None;
             if let Ok(targets) = light.Targets() {
                 let _ = targets.Remove(&self.glint_visual);
             }
@@ -2188,58 +2133,6 @@ mod imp {
             {
                 self.surface_key = None;
                 self.retry = SurfaceRetry::new();
-            }
-            if config.optics.is_none() {
-                self.refraction = None;
-            }
-        }
-
-        /// Rebuilds the refraction bands with the next sync.
-        fn invalidate_refraction(&mut self) {
-            self.refraction_retry = SurfaceRetry::new();
-            if let Some(layer) = &mut self.refraction {
-                layer.invalidate_bands();
-            }
-        }
-
-        /// Follows the glass geometry with the refracting rim of a clear look.
-        fn sync_refraction(
-            &mut self,
-            rect: GlassRect,
-            neighbour: Option<GlassRect>,
-            dpi: f32,
-            compositor: &Compositor,
-            lens: Option<(&CompositionEffectFactory, &CompositionBackdropBrush)>,
-        ) {
-            let (Some(optics), Some(place)) = (self.config.optics, Placement::new(rect)) else {
-                return;
-            };
-            if !self.refraction_retry.ready() {
-                return;
-            }
-            let result = (|| {
-                let layer = match self.refraction.take() {
-                    Some(layer) => layer,
-                    None => RefractionLayer::new(
-                        compositor,
-                        &self.glass_visual,
-                        [&self.drop_shadow_lift, &self.drop_shadow_contact],
-                    )?,
-                };
-                self.refraction.insert(layer).sync(
-                    compositor,
-                    lens,
-                    optics,
-                    (place, neighbour.and_then(Placement::new)),
-                    dpi,
-                )
-            })();
-            match result {
-                Ok(()) => self.refraction_retry.on_success(),
-                Err(error) => {
-                    self.refraction_retry.on_failure();
-                    opentaskbar_core::log::warn(format!("glass refraction sync failed: {error}"));
-                }
             }
         }
 
@@ -2274,7 +2167,7 @@ mod imp {
             animating: bool,
             compositor: &Compositor,
             gfx: &CompositionGraphicsDevice,
-        ) {
+        ) -> WinResult<()> {
             let GlassRect {
                 x_px,
                 y_px,
@@ -2288,7 +2181,7 @@ mod imp {
                 || w_px < 2.0
                 || h_px < 2.0
             {
-                return;
+                return Ok(());
             }
             let rw = w_px.round().max(2.0);
             let rh = h_px.round().max(2.0);
@@ -2313,35 +2206,24 @@ mod imp {
             if self.last_layout != Some(layout) {
                 self.last_layout = None;
                 for v in self.visuals() {
-                    if v.SetSize(size).is_err() || v.SetOffset(pos).is_err() {
-                        return;
-                    }
+                    v.SetSize(size)?;
+                    v.SetOffset(pos)?;
                 }
-                if pad > 0.0
-                    && (self
-                        .rim_overlay_visual
-                        .SetSize(Vector2 {
-                            X: rw + 2.0 * pad,
-                            Y: rh + 2.0 * pad,
-                        })
-                        .is_err()
-                        || self
-                            .rim_overlay_visual
-                            .SetOffset(Vector3 {
-                                X: pos.X - pad,
-                                Y: pos.Y - pad,
-                                Z: 0.0,
-                            })
-                            .is_err())
-                {
-                    return;
+                if pad > 0.0 {
+                    self.rim_overlay_visual.SetSize(Vector2 {
+                        X: rw + 2.0 * pad,
+                        Y: rh + 2.0 * pad,
+                    })?;
+                    self.rim_overlay_visual.SetOffset(Vector3 {
+                        X: pos.X - pad,
+                        Y: pos.Y - pad,
+                        Z: 0.0,
+                    })?;
                 }
 
                 self.last_layout = Some(layout);
             }
-            if self.apply_geometry(rw, rh, rr).is_err() {
-                return;
-            }
+            self.apply_geometry(rw, rh, rr)?;
             if self.surface_key != Some(key)
                 && (!animating || self.surface_key.is_none())
                 && self.retry.ready()
@@ -2358,9 +2240,11 @@ mod imp {
                         opentaskbar_core::log::warn(format!(
                             "glass surface rebuild failed: {error}"
                         ));
+                        return Err(error);
                     }
                 }
             }
+            Ok(())
         }
 
         /// Applies the rounded clip geometry only when it changed (cheap, no surface work).
@@ -3324,7 +3208,8 @@ mod imp {
             _dpi: f32,
             _off: (f32, f32),
             _animating: bool,
-        ) {
+        ) -> Result<(), ()> {
+            Ok(())
         }
 
         pub fn sync_rect_quantized(
