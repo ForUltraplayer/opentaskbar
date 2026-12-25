@@ -1,10 +1,11 @@
-//! 8BitDo wireless keyboards and controllers (`VID 0x2DC8`).
+//! 8BitDo wireless keyboards, mice, and controllers (`VID 0x2DC8`).
 //!
-//! Implements wire specification §5.1 (19 `implement` entries; `2DC8:310A` deferred):
+//! Implements wire specification §5.1 (19 `implement` entries; `2DC8:310A` deferred) plus Retro R8:
 //! 1. Retro 87 Mechanical Keyboard X (`202E` rx / `2028` cable, `FFA0:0001`, 64B `81 04 0B/0A`)
-//! 2. Ultimate 2 Wireless XInput (`310B` rx, `FF7A:0001`, 64B `81 04 21 01 00 00 06`)
-//! 3. Ultimate 3C+ (`2069` rx, `FFA0:0001`, 64B `81 85 C0` with CRC-16/MODBUS)
-//! 4. Passive DInput / Bluetooth pads (`6012/6009/202E/202F/3012/3013/301A/301B/3106/6000/6100/6001/6101/6003/6006/6007`)
+//! 2. Retro R8 Mouse (`5206` 2.4 GHz receiver, `MI_02` `FF00:0001`, 65B `00 01 01 02 01`)
+//! 3. Ultimate 2 Wireless XInput (`310B` rx, `FF7A:0001`, 64B `81 04 21 01 00 00 06`)
+//! 4. Ultimate 3C+ (`2069` rx, `FFA0:0001`, 64B `81 85 C0` with CRC-16/MODBUS)
+//! 5. Passive DInput / Bluetooth pads (`6012/6009/202E/202F/3012/3013/301A/301B/3106/6000/6100/6001/6101/6003/6006/6007`)
 //!    — strictly read-only, never writes `GetFeature(0x06)` and never opens `&IG_` XInput paths.
 
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,7 @@ pub const EBD_RETRO87_RX_PID: u16 = 0x202E;
 pub const EBD_RETRO87_CABLE_PID: u16 = 0x2028;
 pub const EBD_ULTIMATE2_XINPUT_PID: u16 = 0x310B;
 pub const EBD_ULTIMATE3C_PLUS_PID: u16 = 0x2069;
+pub const EBD_RETRO_R8_MOUSE_PID: u16 = 0x5206;
 pub const EBD_ULTIMATE2C_XINPUT_DEFERRED_PID: u16 = 0x310A;
 
 pub const EBD_PASSIVE_DINPUT_PIDS: &[u16] = &[
@@ -47,6 +49,7 @@ fn retro87_cache() -> &'static Mutex<HashMap<String, CachedLevel>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EightBitDoProtocol {
     Retro87Keyboard { is_cable: bool },
+    RetroR8Mouse,
     Ultimate2XInput,
     Ultimate3CPlus,
     PassiveDInput,
@@ -58,6 +61,7 @@ pub fn is_eightbitdo_supported_pid(pid: u16) -> bool {
             pid,
             EBD_RETRO87_RX_PID
                 | EBD_RETRO87_CABLE_PID
+                | EBD_RETRO_R8_MOUSE_PID
                 | EBD_ULTIMATE2_XINPUT_PID
                 | EBD_ULTIMATE3C_PLUS_PID
         ) || EBD_PASSIVE_DINPUT_PIDS.contains(&pid))
@@ -69,6 +73,7 @@ pub fn eightbitdo_model_name(pid: u16, is_retro87_kb: bool) -> &'static str {
     }
     match pid {
         0x2028 => "8BitDo Retro 87 Keyboard",
+        0x5206 => "8BitDo Retro R8 Mouse",
         0x310B => "8BitDo Ultimate 2 Wireless",
         0x2069 => "8BitDo Ultimate 3C+",
         0x6012 => "8BitDo Ultimate 2",
@@ -154,6 +159,16 @@ pub fn match_eightbitdo_collection(
         return Some(EightBitDoProtocol::Ultimate2XInput);
     }
 
+    // 2b. Retro R8 Mouse (`2DC8:5206`, `MI_02`, `0xFF00:0x0001`, 65B Interrupt HID)
+    if device.pid == EBD_RETRO_R8_MOUSE_PID
+        && device.usage_page == 0xFF00
+        && device.usage == 0x0001
+        && device.input_len >= 64
+        && device.output_len >= 64
+    {
+        return Some(EightBitDoProtocol::RetroR8Mouse);
+    }
+
     // 3. Passive DInput / BT Gamepad (`0001:0004/0005`, never `&IG_`, never write!)
     let min_in = if device.pid == 0x6012 { 34 } else { 15 };
     if EBD_PASSIVE_DINPUT_PIDS.contains(&device.pid)
@@ -206,6 +221,86 @@ pub fn parse_retro87_battery_reply(raw: &[u8]) -> Option<u8> {
         return None;
     }
     Some(raw[10])
+}
+
+pub fn build_retro_r8_battery_request() -> [u8; 65] {
+    let mut pkt = [0u8; 65];
+    pkt[0] = 0x00; // Report ID 0 (unnumbered 64B report)
+    pkt[1] = 0x01; // Target: mouse (over-the-air via 2.4G receiver)
+    pkt[2] = 0x01; // Command class: system/power
+    pkt[3] = 0x02; // Command ID: battery status (voltage + pct + charging)
+    pkt[4] = 0x01; // Op: read
+    pkt
+}
+
+/// Parses an 8BitDo Retro R8 Mouse (`2DC8:5206`, `MI_02` `0xFF00`) battery reply:
+/// - With Windows Report ID prefix (`0x00`):
+///   `[0x00, 0x01|0x21, 0x01, 0x02, 0x11, volt_lo, volt_hi, pct, chg, ...]`
+/// - Without Report ID prefix:
+///   `[0x01|0x21, 0x01, 0x02, 0x11, volt_lo, volt_hi, pct, chg, ...]`
+///
+/// Rejects receiver forwarding ACKs (`flags == 0x01`), empty zero-voltage frames,
+/// out-of-range percentages (`> 100`), and invalid charging flags (`> 1`).
+pub fn parse_retro_r8_battery_reply(raw: &[u8]) -> Option<(u8, bool)> {
+    let payload = if raw.len() >= 9
+        && raw[0] == 0x00
+        && matches!(raw[1], 0x01 | 0x21)
+        && raw[2] == 0x01
+        && raw[3] == 0x02
+        && raw[4] == 0x11
+    {
+        &raw[5..9]
+    } else if raw.len() >= 8
+        && matches!(raw[0], 0x01 | 0x21)
+        && raw[1] == 0x01
+        && raw[2] == 0x02
+        && raw[3] == 0x11
+    {
+        &raw[4..8]
+    } else {
+        return None;
+    };
+
+    let voltage_mv = u16::from_le_bytes([payload[0], payload[1]]);
+    let pct = payload[2];
+    let charging_raw = payload[3];
+    if voltage_mv == 0 || pct > 100 || charging_raw > 1 {
+        return None;
+    }
+    Some((pct, charging_raw == 1))
+}
+
+fn probe_retro_r8_mouse_with_io<I: EightBitDoActiveIo>(
+    io: &mut I,
+    cancel: &AtomicBool,
+    budget: &Budget,
+) -> Option<(u8, bool)> {
+    let req = build_retro_r8_battery_request();
+    let mut buf = [0u8; 65];
+    for attempt in 0..2 {
+        if budget.expired(cancel) {
+            break;
+        }
+        if !io.write_output(&req, remaining_budget_ms(budget, 200).max(80)) {
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..8 {
+            if budget.expired(cancel) {
+                break;
+            }
+            let Some(n) = io.read_input(&mut buf, remaining_budget_ms(budget, 150).max(60)) else {
+                break;
+            };
+            if let Some((pct, charging)) = parse_retro_r8_battery_reply(&buf[..n]) {
+                return Some((pct, charging));
+            }
+        }
+        if attempt == 0 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    None
 }
 
 pub fn build_ultimate2_xinput_request() -> [u8; 64] {
@@ -480,6 +575,39 @@ pub(crate) fn probe_eightbitdo(
 
     let mut result = Vec::new();
 
+    // Retro R8 Mouse (`2DC8:5206`, MI_02 0xFF00:0x0001)
+    if !policy.listen_only {
+        for d in devices {
+            if budget.expired(cancel) {
+                break;
+            }
+            if policy.is_vid_disabled(d.vid, &d.product) || seen.contains(&d.id("hid")) {
+                continue;
+            }
+            if match_eightbitdo_collection(d, Some(devices))
+                == Some(EightBitDoProtocol::RetroR8Mouse)
+                && let Some(session) = HidSession::open(&d.path, false)
+            {
+                let mut io = HidActiveIo { session };
+                if let Some((pct, charging)) = probe_retro_r8_mouse_with_io(&mut io, cancel, budget)
+                {
+                    seen.insert(d.id("hid"));
+                    result.push(reading_with_meta(
+                        "8bitdo:2DC8:5206".to_owned(),
+                        "8BitDo Retro R8 Mouse".to_owned(),
+                        percent_01(i32::from(pct)),
+                        true,
+                        charging,
+                        BatterySource::StandardHid,
+                        WirelessDeviceKind::Mouse,
+                        None,
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+
     // Retro 87 cable (2028) first so it wins over receiver (202E) under shared key.
     if !policy.listen_only {
         let mut retro_cable: Option<&HidDevice> = None;
@@ -581,7 +709,7 @@ pub(crate) fn probe_eightbitdo(
             continue;
         };
         match proto {
-            EightBitDoProtocol::Retro87Keyboard { .. } => {}
+            EightBitDoProtocol::Retro87Keyboard { .. } | EightBitDoProtocol::RetroR8Mouse => {}
             EightBitDoProtocol::Ultimate2XInput => {
                 if policy.listen_only {
                     continue;
@@ -668,6 +796,7 @@ pub fn format_diagnostics(device: &HidDevice, probe: &mut dyn FnMut(&str, Result
         match match_eightbitdo_collection(device, None) {
             Some(EightBitDoProtocol::Retro87Keyboard { is_cable: true }) => Ok("retro87_cable"),
             Some(EightBitDoProtocol::Retro87Keyboard { is_cable: false }) => Ok("retro87_rx"),
+            Some(EightBitDoProtocol::RetroR8Mouse) => Ok("retro_r8_mouse"),
             Some(EightBitDoProtocol::Ultimate2XInput) => Ok("ultimate2_xinput"),
             Some(EightBitDoProtocol::Ultimate3CPlus) => Ok("ultimate3c_plus"),
             Some(EightBitDoProtocol::PassiveDInput) => Ok("passive_dinput"),
@@ -856,5 +985,89 @@ mod tests {
         let r = probe_passive_dinput_with_io(&pad_hid, &mut pio, &cancel, &budget).unwrap();
         assert_eq!(r.level_percent(), 88);
         assert!(r.is_charging);
+    }
+
+    #[test]
+    fn retro_r8_mouse_battery_frame_parsing_and_probe() {
+        let mi02 = mock_dev(
+            0x5206,
+            0xFF00,
+            0x0001,
+            65,
+            65,
+            r"\\?\hid#vid_2dc8&pid_5206&mi_02#7&2d1c9ae4&0&0000",
+        );
+        assert_eq!(
+            match_eightbitdo_collection(&mi02, None),
+            Some(EightBitDoProtocol::RetroR8Mouse)
+        );
+        // MI_03 CFU update channel (0xFF0B:0x0104) must not be matched
+        let mi03 = mock_dev(
+            0x5206,
+            0xFF0B,
+            0x0104,
+            61,
+            61,
+            r"\\?\hid#vid_2dc8&pid_5206&mi_03&col01#7&19ec7ea6&0&0000",
+        );
+        assert_eq!(match_eightbitdo_collection(&mi03, None), None);
+
+        let req = build_retro_r8_battery_request();
+        assert_eq!(&req[..5], &[0x00, 0x01, 0x01, 0x02, 0x01]);
+
+        // Live captured 2.4G receiver forwarding ACK (flags=0x01) must be ignored
+        let mut ack = [0u8; 65];
+        ack[..5].copy_from_slice(&[0x00, 0x21, 0x01, 0x02, 0x01]);
+        assert_eq!(parse_retro_r8_battery_reply(&ack), None);
+
+        // Live captured 2.4G reply from 2DC8:5206 FW 10.14: 4107 mV (0x100B), 100% (0x64), discharging (0x00)
+        let mut reply = [0u8; 65];
+        reply[..9].copy_from_slice(&[0x00, 0x01, 0x01, 0x02, 0x11, 0x0B, 0x10, 0x64, 0x00]);
+        assert_eq!(parse_retro_r8_battery_reply(&reply), Some((100, false)));
+
+        // Charging frame (84%, 4020 mV = 0x0FB4, charging = 1)
+        let mut charging = [0u8; 65];
+        charging[..9].copy_from_slice(&[0x00, 0x01, 0x01, 0x02, 0x11, 0xB4, 0x0F, 0x54, 0x01]);
+        assert_eq!(parse_retro_r8_battery_reply(&charging), Some((84, true)));
+
+        // Unprefixed 64-byte frame
+        assert_eq!(
+            parse_retro_r8_battery_reply(&charging[1..]),
+            Some((84, true))
+        );
+
+        // Reject zero-voltage, out-of-range pct, invalid charging byte, and short frames
+        let mut zero_volt = reply;
+        zero_volt[5] = 0;
+        zero_volt[6] = 0;
+        assert_eq!(parse_retro_r8_battery_reply(&zero_volt), None);
+        let mut bad_pct = reply;
+        bad_pct[7] = 101;
+        assert_eq!(parse_retro_r8_battery_reply(&bad_pct), None);
+        let mut bad_chg = reply;
+        bad_chg[8] = 2;
+        assert_eq!(parse_retro_r8_battery_reply(&bad_chg), None);
+        assert_eq!(parse_retro_r8_battery_reply(&reply[..8]), None);
+
+        // End-to-end probe skips receiver ACK and returns parsed battery
+        struct MockR8Io(VecDeque<Vec<u8>>);
+        impl EightBitDoActiveIo for MockR8Io {
+            fn write_output(&mut self, buf: &[u8], _timeout_ms: u32) -> bool {
+                buf.len() == 65 && buf[..5] == [0x00, 0x01, 0x01, 0x02, 0x01]
+            }
+            fn read_input(&mut self, buf: &mut [u8], _timeout_ms: u32) -> Option<usize> {
+                let f = self.0.pop_front()?;
+                let n = buf.len().min(f.len());
+                buf[..n].copy_from_slice(&f[..n]);
+                Some(n)
+            }
+        }
+        let mut io = MockR8Io(VecDeque::from([ack.to_vec(), reply.to_vec()]));
+        let cancel = AtomicBool::new(false);
+        let budget = Budget::new(2000);
+        assert_eq!(
+            probe_retro_r8_mouse_with_io(&mut io, &cancel, &budget),
+            Some((100, false))
+        );
     }
 }
