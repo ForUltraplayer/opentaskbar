@@ -2555,6 +2555,12 @@ pub struct DockSettings {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HolidayRegion {
+    Japan,
+    SouthKorea,
+    Singapore,
+    UnitedStates,
+    France,
+    Germany,
     MainlandChina,
     HongKong,
     #[default]
@@ -2570,6 +2576,7 @@ pub struct CalendarSettings {
     pub lunar: bool,
     pub terms: bool,
     pub schedule: bool,
+    pub auto_update: bool,
 }
 
 impl Default for CalendarSettings {
@@ -2580,6 +2587,7 @@ impl Default for CalendarSettings {
             lunar: true,
             terms: true,
             schedule: true,
+            auto_update: true,
         }
     }
 }

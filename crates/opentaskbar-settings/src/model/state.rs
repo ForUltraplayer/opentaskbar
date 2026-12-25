@@ -461,6 +461,8 @@ impl SettingsView {
                 .collect(),
             ai_identity_page_visible: false,
             ai_refresh_records: widgets::telemetry::ai_provider_refresh_records(),
+            holiday_reports: Vec::new(),
+            holiday_busy: false,
             ai_state_poll_task: None,
             saved_settings: settings.clone(),
             settings,
@@ -1689,6 +1691,28 @@ impl SettingsView {
         }
     }
 
+    pub(crate) fn check_holidays(&mut self, manual: bool, cx: &mut Context<Self>) {
+        use widgets::telemetry::holidays;
+        if self.holiday_busy {
+            return;
+        }
+        self.holiday_busy = true;
+        let request = manual.then(|| holidays::resolve(self.settings.calendar.region));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let reports = cx
+                .background_executor()
+                .spawn(async move { holidays::reports(request) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.holiday_reports = reports;
+                view.holiday_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_widget_editor(&mut self, editor: WidgetEditor, cx: &mut Context<Self>) {
         self.finish_stepper_edit(cx);
         self.open_dropdown = None;
@@ -1698,6 +1722,7 @@ impl SettingsView {
         match &editor {
             WidgetEditor::Widget(id) if id == "weather" => self.ensure_weather_cities_loaded(cx),
             WidgetEditor::Widget(id) if id == "prayer" => self.ensure_prayer_cities_loaded(cx),
+            WidgetEditor::Widget(id) if id == "clock" => self.check_holidays(false, cx),
             _ => {}
         }
         self.widget_panel = Some(WidgetPanel {

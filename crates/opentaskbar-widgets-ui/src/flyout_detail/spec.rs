@@ -1298,7 +1298,7 @@ impl WidgetRuntime {
             "{} {wd_name}",
             telemetry::format_month_day(loc::language(), today.1, today.2, false)
         );
-        if let Some(title) = calendar.day(today).title() {
+        if let Some(title) = calendar.day(today).heading() {
             date_text.push_str(" · ");
             date_text.push_str(title);
         }

@@ -1173,6 +1173,11 @@ pub struct SettingsView {
     /// Cached cross-process AI provider refresh timestamps (non-secret), used to resolve
     /// the live account-row robot icon state without hitting disk on every render.
     pub ai_refresh_records: HashMap<String, widgets::telemetry::AiProviderRefreshRecord>,
+    pub(crate) holiday_reports: Vec<(
+        opentaskbar_core::settings::HolidayRegion,
+        widgets::telemetry::holidays::Report,
+    )>,
+    pub(crate) holiday_busy: bool,
     /// Periodic live-refresh watcher active only while the AI Accounts page is visible.
     pub(crate) ai_state_poll_task: Option<gpui::Task<()>>,
     pub settings: DockSettings,

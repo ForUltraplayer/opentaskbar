@@ -903,6 +903,20 @@ pub fn catalog(
         ),
         (
             "clock",
+            "CalendarAutoUpdate",
+            "WidgetClock",
+            "",
+            "calendar holidays automatic updates",
+        ),
+        (
+            "clock",
+            "CalendarData",
+            "WidgetClock",
+            "",
+            "calendar holidays data check updates",
+        ),
+        (
+            "clock",
             "DateStyleDayShort",
             "WidgetClock",
             "",

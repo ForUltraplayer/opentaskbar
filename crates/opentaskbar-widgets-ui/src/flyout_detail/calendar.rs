@@ -1,61 +1,30 @@
 mod years;
 
 use opentaskbar_core::i18n::{self as loc, Key};
-use opentaskbar_core::settings::{CalendarSettings, HolidayRegion};
+use opentaskbar_core::settings::CalendarSettings;
 use opentaskbar_ui::flyout::CalendarLabel;
 use opentaskbar_widgets::telemetry::days_in_month;
 
 type Date = (i32, u32, u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Region {
-    Mainland,
-    HongKong,
-    Other,
-}
-
-fn system_region() -> Region {
-    #[cfg(windows)]
-    {
-        let mut code = [0u16; 4];
-        // SAFETY: The buffer holds four UTF-16 units including the terminator.
-        let len = unsafe {
-            windows_sys::Win32::Globalization::GetUserDefaultGeoName(
-                code.as_mut_ptr(),
-                code.len() as i32,
-            )
-        };
-        if len == 3 {
-            return match [code[0] as u8, code[1] as u8] {
-                [b'C', b'N'] => Region::Mainland,
-                [b'H', b'K'] => Region::HongKong,
-                _ => Region::Other,
-            };
-        }
-    }
-    Region::Other
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Schedule {
-    Off,
-    Work,
-}
+use opentaskbar_core::settings::HolidayRegion as Region;
+use opentaskbar_widgets::telemetry::holidays::{self, Schedule};
+use std::sync::Arc;
 
 // State Council notices 2025/7 and 2026/10. Hong Kong general holidays
 // (gazette announcements 2025-05-16 and 2026-05-15), excluding regular Sundays.
 // Only mark published dates; festival dates alone never imply time off.
 fn schedule(region: Region, (year, month, day): Date) -> Option<Schedule> {
     match (region, year, month * 100 + day) {
-        (Region::Mainland, 2026, 104 | 214 | 228 | 509 | 920 | 1010)
-        | (Region::Mainland, 2027, 131 | 214 | 508 | 926 | 1009) => Some(Schedule::Work),
+        (Region::MainlandChina, 2026, 104 | 214 | 228 | 509 | 920 | 1010)
+        | (Region::MainlandChina, 2027, 131 | 214 | 508 | 926 | 1009) => Some(Schedule::Work),
         (
-            Region::Mainland,
+            Region::MainlandChina,
             2026,
             101..=103 | 215..=223 | 404..=406 | 501..=505 | 619..=621 | 925..=927 | 1001..=1007,
         )
         | (
-            Region::Mainland,
+            Region::MainlandChina,
             2027,
             101..=103 | 205..=213 | 403..=405 | 501..=505 | 609 | 915 | 1001..=1007,
         )
@@ -135,7 +104,7 @@ fn festival(region: Region, (y, m, d): Date) -> Option<Key> {
         (1, 1) => Key::CalendarNewYear,
         (12, 24) => Key::CalendarChristmasEve,
         (12, 25) => Key::CalendarChristmas,
-        _ if region == Region::Other => return None,
+        _ if !matches!(region, Region::MainlandChina | Region::HongKong) => return None,
         (5, 1) => Key::CalendarLabour,
         (10, 1) => Key::CalendarNational,
         (7, 1) if region == Region::HongKong => Key::CalendarEstablishment,
@@ -170,12 +139,14 @@ fn name(key: Key, index: usize) -> &'static str {
 }
 
 pub(super) struct Calendar {
+    data: Option<Arc<holidays::Data>>,
     region: Region,
     settings: CalendarSettings,
 }
 
 #[derive(Default)]
 pub(super) struct Annotation {
+    published: Option<String>,
     festival: Option<Key>,
     traditional: Option<Key>,
     term: Option<&'static str>,
@@ -185,45 +156,56 @@ pub(super) struct Annotation {
 
 impl Calendar {
     pub(super) fn new(settings: CalendarSettings) -> Self {
-        let region = match settings.region {
-            HolidayRegion::System => system_region(),
-            HolidayRegion::MainlandChina => Region::Mainland,
-            HolidayRegion::HongKong => Region::HongKong,
-        };
-        Self { region, settings }
+        let region = holidays::resolve(settings.region);
+        Self {
+            region,
+            settings,
+            data: holidays::snapshot(region),
+        }
     }
 
     pub(super) fn day(&self, date: Date) -> Annotation {
         let s = self.settings;
-        let data = (self.region != Region::Other && (s.festivals || s.lunar || s.terms))
+        let data = (matches!(self.region, Region::MainlandChina | Region::HongKong)
+            && (s.festivals || s.lunar || s.terms))
             .then(|| almanac(date))
             .flatten();
         let lunar = data.map(|(l, _)| l);
         let term = data.and_then(|(_, t)| t);
+        let published = self.data.as_ref().and_then(|data| data.day(date));
+        let festival = s.festivals.then(|| festival(self.region, date)).flatten();
+        let traditional = lunar
+            .filter(|_| s.festivals)
+            .and_then(|l| traditional(self.region, l));
         Annotation {
-            festival: if s.festivals {
-                festival(self.region, date)
-            } else {
-                None
-            },
-            traditional: lunar
-                .filter(|_| s.festivals)
-                .and_then(|l| traditional(self.region, l)),
+            published: published
+                .filter(|v| {
+                    s.festivals && festival.is_none() && traditional.is_none() && !v.name.is_empty()
+                })
+                .map(|v| v.name.clone()),
+            festival,
+            traditional,
             term: term
                 .filter(|&i| s.terms || (s.festivals && i == 6))
                 .map(|i| name(Key::CalendarSolarNames, i)),
             lunar: lunar.filter(|_| s.lunar),
-            status: if s.schedule {
-                schedule(self.region, date)
-            } else {
+            status: if !s.schedule {
                 None
+            } else if self.data.as_ref().is_some_and(|v| v.covers(date.0)) {
+                published.map(|v| v.status)
+            } else {
+                schedule(self.region, date)
             },
         }
     }
 }
 
 impl Annotation {
-    pub(super) fn title(&self) -> Option<&'static str> {
+    pub(super) fn heading(&self) -> Option<&str> {
+        self.title().or(self.published.as_deref())
+    }
+
+    fn title(&self) -> Option<&'static str> {
         self.festival.or(self.traditional).map(loc::t).or(self.term)
     }
 
@@ -265,6 +247,7 @@ impl Annotation {
             ])));
         }
         for text in [
+            self.published.as_deref(),
             self.festival.map(loc::t),
             self.traditional.map(loc::t),
             self.term,
@@ -316,7 +299,7 @@ mod tests {
     #[test]
     fn festivals_and_schedules_are_independent() {
         let mut cal = Calendar::new(CalendarSettings {
-            region: HolidayRegion::MainlandChina,
+            region: Region::MainlandChina,
             ..Default::default()
         });
         let christmas = cal.day((2026, 12, 25));
@@ -353,7 +336,7 @@ mod tests {
         assert_eq!(defaults, CalendarSettings::default());
         let settings: CalendarSettings =
             serde_json::from_str(r#"{"Region":"HongKong","Schedule":false}"#).unwrap();
-        assert_eq!(settings.region, HolidayRegion::HongKong);
+        assert_eq!(settings.region, Region::HongKong);
         assert!(!settings.schedule && settings.lunar);
         let saved = serde_json::to_string(&settings).unwrap();
         assert_eq!(

@@ -720,6 +720,21 @@ impl SettingsView {
                                     HolidayRegion::MainlandChina,
                                 ),
                                 (loc::t(loc::Key::CalendarHongKong), HolidayRegion::HongKong),
+                                (loc::t(loc::Key::CalendarJapan), HolidayRegion::Japan),
+                                (
+                                    loc::t(loc::Key::CalendarSouthKorea),
+                                    HolidayRegion::SouthKorea,
+                                ),
+                                (
+                                    loc::t(loc::Key::CalendarSingapore),
+                                    HolidayRegion::Singapore,
+                                ),
+                                (
+                                    loc::t(loc::Key::CalendarUnitedStates),
+                                    HolidayRegion::UnitedStates,
+                                ),
+                                (loc::t(loc::Key::CalendarFrance), HolidayRegion::France),
+                                (loc::t(loc::Key::CalendarGermany), HolidayRegion::Germany),
                             ],
                             self.settings.calendar.region,
                             |this, region, cx| {
@@ -799,6 +814,57 @@ impl SettingsView {
                     ),
                     SettingRowLayout::Inline,
                 ),
+                self.setting_row(
+                    Some("CalendarAutoUpdate"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarAutoUpdate),
+                    None,
+                    self.bool_switch(
+                        "calendar-auto-update",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.auto_update,
+                            field: |s| &mut s.calendar.auto_update,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                {
+                    let region =
+                        widgets::telemetry::holidays::resolve(self.settings.calendar.region);
+                    let report = self.holiday_reports.iter().find(|(r, _)| *r == region);
+                    let description = if self.holiday_busy {
+                        loc::t(loc::Key::QuickLoading).to_owned()
+                    } else if let Some((_, report)) = report {
+                        let coverage =
+                            loc::t(loc::Key::CalendarCoverage.args(&[&report.years, &report.last]));
+                        if report.failed {
+                            format!("{} {coverage}", loc::t(loc::Key::UpdateFailed))
+                        } else {
+                            coverage
+                        }
+                    } else {
+                        loc::t(loc::Key::CalendarUnsupported).to_owned()
+                    };
+                    self.setting_row(
+                        Some("CalendarData"),
+                        t,
+                        None,
+                        loc::t(loc::Key::CalendarData),
+                        Some(description.into()),
+                        button_with_state(
+                            "calendar-check",
+                            t,
+                            loc::t(loc::Key::CheckForUpdates),
+                            ButtonVariant::Secondary,
+                            !self.holiday_busy && report.is_some(),
+                            cx.listener(|this, _, _, cx| this.check_holidays(true, cx)),
+                        ),
+                        SettingRowLayout::Inline,
+                    )
+                },
                 self.setting_row(
                     Some("ClockFormat24Hour"),
                     t,

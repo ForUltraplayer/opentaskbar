@@ -98,6 +98,7 @@ mod email;
 mod git_status;
 mod github_activity;
 mod gpu;
+pub mod holidays;
 mod http;
 mod kick;
 mod markets;
