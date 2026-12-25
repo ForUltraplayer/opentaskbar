@@ -98,6 +98,46 @@ fn numbered_look_items(wid: &str, ids: Vec<String>, labels: Vec<String>) -> Vec<
         .collect()
 }
 
+// An explicit part layout replaces the clock face, even with all parts in
+// their default order. Selecting a preset hands layout back to the clock.
+fn select_clock_appearance(settings: &mut DockSettings, next: ClockAppearance) -> bool {
+    if settings.clock_appearance == next
+        && !opentaskbar_widgets_ui::personalize::has_layout(settings, "clock")
+    {
+        return false;
+    }
+    settings.set_chip_part_layout("clock", None);
+    settings.clock_appearance = next;
+    true
+}
+
+#[test]
+fn clock_presets_replace_a_composed_dock_clock_even_on_reselection() {
+    use opentaskbar_core::settings::{ChipPartLayout, WidgetGlass};
+    use opentaskbar_ui::chip_spec::WidgetChipSpec;
+
+    let mut settings = DockSettings::default();
+    let runtime = opentaskbar_widgets_ui::WidgetRuntime::with_settings(&settings);
+    let glass = WidgetGlass::new("#a1b2c3", 60);
+    settings.set_widget_glass("clock", glass.clone());
+    settings.set_chip_part_layout("stats", Some(ChipPartLayout::default()));
+    for choice in ClockAppearance::ALL {
+        settings.set_chip_part_layout("clock", Some(ChipPartLayout::default()));
+        assert!(select_clock_appearance(&mut settings, choice));
+        let saved = serde_json::to_value(&settings).unwrap();
+        settings = serde_json::from_value(saved).unwrap();
+        assert!(matches!(
+            runtime.dock_chip_spec("clock", &settings, false),
+            WidgetChipSpec::Clock { appearance, .. } if appearance == choice
+        ));
+        assert!(!select_clock_appearance(&mut settings, choice));
+        assert_eq!(settings.widget_personal("clock").unwrap().glass, glass);
+        assert!(opentaskbar_widgets_ui::personalize::has_layout(
+            &settings, "stats"
+        ));
+    }
+}
+
 impl SettingsView {
     /// Renders the accessible radio group of an appearance picker.
     ///
@@ -398,8 +438,7 @@ impl SettingsView {
             let Some(&next) = ClockAppearance::ALL.get(*index) else {
                 return;
             };
-            if this.settings.clock_appearance != next {
-                this.settings.clock_appearance = next;
+            if select_clock_appearance(&mut this.settings, next) {
                 this.auto_save(cx);
                 cx.notify();
             }
