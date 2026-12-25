@@ -703,6 +703,103 @@ impl SettingsView {
             "clock" => vec![
                 self.clock_appearance_picker(t, cx),
                 self.setting_row(
+                    Some("CalendarRegion"),
+                    t,
+                    Some("\u{E787}"),
+                    loc::t(loc::Key::CalendarRegion),
+                    None,
+                    {
+                        use opentaskbar_core::settings::HolidayRegion;
+                        self.enum_dropdown(
+                            "calendar-region",
+                            t,
+                            vec![
+                                (loc::t(loc::Key::CalendarSystem), HolidayRegion::System),
+                                (
+                                    loc::t(loc::Key::CalendarMainland),
+                                    HolidayRegion::MainlandChina,
+                                ),
+                                (loc::t(loc::Key::CalendarHongKong), HolidayRegion::HongKong),
+                            ],
+                            self.settings.calendar.region,
+                            |this, region, cx| {
+                                this.settings.calendar.region = region;
+                                this.auto_save(cx);
+                            },
+                            cx,
+                        )
+                    },
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarFestivals"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarFestivals),
+                    None,
+                    self.bool_switch(
+                        "calendar-festivals",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.festivals,
+                            field: |s| &mut s.calendar.festivals,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarLunar"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarLunar),
+                    None,
+                    self.bool_switch(
+                        "calendar-lunar",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.lunar,
+                            field: |s| &mut s.calendar.lunar,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarTerms"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarTerms),
+                    None,
+                    self.bool_switch(
+                        "calendar-terms",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.terms,
+                            field: |s| &mut s.calendar.terms,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
+                    Some("CalendarSchedule"),
+                    t,
+                    None,
+                    loc::t(loc::Key::CalendarSchedule),
+                    None,
+                    self.bool_switch(
+                        "calendar-schedule",
+                        t,
+                        BoolSwitchBinding::Field {
+                            checked: self.settings.calendar.schedule,
+                            field: |s| &mut s.calendar.schedule,
+                        },
+                        cx,
+                    ),
+                    SettingRowLayout::Inline,
+                ),
+                self.setting_row(
                     Some("ClockFormat24Hour"),
                     t,
                     Some("\u{E823}"),

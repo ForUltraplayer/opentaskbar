@@ -1379,6 +1379,14 @@ pub struct SparkCard {
     pub accent: Rgb,
 }
 
+/// Compact annotations indexed by day of the displayed month.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CalendarLabel {
+    pub text: &'static str,
+    pub highlighted: bool,
+    pub badge: &'static str,
+}
+
 /// Zoom level of [`FlyoutBlock::CalendarGrid`] (standard date-picker drill-up).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CalendarView {
@@ -1763,6 +1771,7 @@ pub enum FlyoutBlock {
         note_cells: u64,
         /// Days with one or more cached calendar occurrences (green).
         ics_cells: u64,
+        labels: Vec<CalendarLabel>,
     },
     /// Adaptive grid of real app icons with names underneath (group flyout).
     /// Column count derives from the content width; tiles carry no mandatory

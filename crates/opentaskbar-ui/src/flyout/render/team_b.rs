@@ -436,6 +436,7 @@ pub(crate) fn paint_team_b_calendar_grid(
     marked_cells: u64,
     note_cells: u64,
     ics_cells: u64,
+    labels: &[crate::flyout::CalendarLabel],
 ) {
     let nav_h = ctx.s(34.0);
     let btn_w = ctx.s(34.0);
@@ -533,6 +534,12 @@ pub(crate) fn paint_team_b_calendar_grid(
             let sel_bg = ctx.accent_color(ctx.blue, 1.0);
             let sel_ink = ctx.on_fill_fg(ctx.blue);
 
+            let annotated = labels.iter().any(|label| !label.text.is_empty());
+            let trailing = if crate::direction::direction().is_rtl() {
+                -1.0
+            } else {
+                1.0
+            };
             for cell in 0..(rows * 7) {
                 let ((cy, cm, cd), in_month) = grid.cell_date(year, month, cell);
                 if !in_month {
@@ -546,9 +553,21 @@ pub(crate) fn paint_team_b_calendar_grid(
                 let is_hov = ctx.is_hot(id);
 
                 let cx = (ctx.pad + col * cell_w) as f32 + cell_w as f32 * 0.5;
-                let cy_px = (*y + row * cell_h) as f32 + ctx.sf(18.0);
+                let label = labels.get(cd as usize - 1).copied().unwrap_or_default();
+                let top = (*y + row * cell_h) as f32;
+                let cy_px = top + ctx.sf(18.0);
 
-                if is_sel {
+                if annotated && (is_sel || is_hov) {
+                    let half = (cell_w as f32 * 0.5 - ctx.sf(2.0)).min(ctx.sf(21.0));
+                    d2d.fill_rrect(
+                        cx - half,
+                        top,
+                        cx + half,
+                        top + ctx.sf(36.0),
+                        ctx.card_r,
+                        if is_sel { sel_bg } else { ctx.btn_hover_bg },
+                    );
+                } else if is_sel {
                     d2d.fill_circle(cx, cy_px, circle_r, sel_bg);
                 } else if is_hov {
                     d2d.fill_circle(cx, cy_px, circle_r, ctx.btn_hover_bg);
@@ -568,14 +587,15 @@ pub(crate) fn paint_team_b_calendar_grid(
                 } else {
                     DWRITE_FONT_WEIGHT_NORMAL
                 };
+                let number_y = if annotated { top + ctx.sf(10.0) } else { cy_px };
                 let ds = cd.to_string();
                 d2d.draw_text(
                     &ds,
                     d2d_rect(
                         cx - circle_r,
-                        cy_px - circle_r,
+                        number_y - circle_r,
                         cx + circle_r,
-                        cy_px + circle_r,
+                        number_y + circle_r,
                     ),
                     ctx.sf(13.5),
                     weight,
@@ -584,11 +604,68 @@ pub(crate) fn paint_team_b_calendar_grid(
                     true,
                 );
 
+                let accent = ctx.accent_color(ctx.blue, 1.0);
+                if !label.text.is_empty() {
+                    let caption = if label.text.chars().count() > 4 {
+                        "◆"
+                    } else {
+                        label.text
+                    };
+                    d2d.draw_text(
+                        caption,
+                        d2d_rect(
+                            cx - cell_w as f32 * 0.5,
+                            top + ctx.sf(18.0),
+                            cx + cell_w as f32 * 0.5,
+                            top + ctx.sf(34.0),
+                        ),
+                        ctx.sf(if caption.chars().count() >= 4 {
+                            9.0
+                        } else {
+                            10.5
+                        }),
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        TextAlign::Center,
+                        if is_sel {
+                            sel_ink
+                        } else if label.highlighted {
+                            accent
+                        } else {
+                            ctx.sub_fg
+                        },
+                        false,
+                    );
+                }
+                if !label.badge.is_empty() {
+                    let bx = cx + trailing * ctx.sf(14.0);
+                    d2d.draw_text(
+                        label.badge,
+                        d2d_rect(
+                            bx - ctx.sf(6.0),
+                            top + ctx.sf(2.0),
+                            bx + ctx.sf(6.0),
+                            top + ctx.sf(15.0),
+                        ),
+                        ctx.sf(9.5),
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        TextAlign::Center,
+                        if annotated && is_sel {
+                            sel_ink
+                        } else {
+                            ctx.text_fg
+                        },
+                        false,
+                    );
+                }
                 let marked = (note_cells | marked_cells | ics_cells) & (1u64 << cell) != 0;
                 if marked {
                     let dot_r = ctx.sf(2.0);
-                    let dot_y = cy_px + circle_r - ctx.sf(4.0);
-                    d2d.fill_circle(cx, dot_y, dot_r, fg);
+                    let (dot_x, dot_y) = if annotated {
+                        (cx - trailing * ctx.sf(14.0), top + ctx.sf(9.0))
+                    } else {
+                        (cx, cy_px + circle_r - ctx.sf(4.0))
+                    };
+                    d2d.fill_circle(dot_x, dot_y, dot_r, fg);
                 }
             }
             *y += rows * cell_h - ctx.s(4.0) + ctx.s(10.0);

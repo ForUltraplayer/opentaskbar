@@ -106,6 +106,7 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         "clock" => {
             s.clock_24_hour = defaults.clock_24_hour;
             s.clock_show_seconds = defaults.clock_show_seconds;
+            s.calendar = defaults.calendar;
             s.date_style = defaults.date_style;
             s.clock_date_layout = defaults.clock_date_layout;
             s.date_format = defaults.date_format;
@@ -1090,6 +1091,11 @@ mod tests {
         let mut settings = DockSettings {
             clock_24_hour: !defaults.clock_24_hour,
             clock_show_seconds: !defaults.clock_show_seconds,
+            calendar: opentaskbar_core::settings::CalendarSettings {
+                region: opentaskbar_core::settings::HolidayRegion::HongKong,
+                lunar: false,
+                ..Default::default()
+            },
             date_style: ClockDateStyle::NumericDate,
             clock_date_layout: ClockDateLayout::Below,
             date_format: ClockDateFormat::YyyyMmDd,
@@ -1103,6 +1109,7 @@ mod tests {
         reset_widget_settings(&mut settings, WidgetEditor::Widget("clock".to_owned()));
         assert_eq!(settings.clock_24_hour, defaults.clock_24_hour);
         assert_eq!(settings.clock_show_seconds, defaults.clock_show_seconds);
+        assert_eq!(settings.calendar, defaults.calendar);
         assert_eq!(settings.date_style, defaults.date_style);
         assert_eq!(settings.clock_date_layout, defaults.clock_date_layout);
         assert_eq!(settings.date_format, defaults.date_format);

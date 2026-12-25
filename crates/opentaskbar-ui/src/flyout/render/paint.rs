@@ -881,6 +881,7 @@ impl FlyoutState<'_> {
                         marked_cells,
                         note_cells,
                         ics_cells,
+                        labels,
                         ..
                     } if is_team_b => {
                         super::team_b::paint_team_b_calendar_grid(
@@ -899,6 +900,7 @@ impl FlyoutState<'_> {
                             *marked_cells,
                             *note_cells,
                             *ics_cells,
+                            labels,
                         );
                     }
                     FlyoutBlock::CalendarGrid {
@@ -916,6 +918,7 @@ impl FlyoutState<'_> {
                         marked_cells,
                         note_cells,
                         ics_cells,
+                        labels,
                     } => {
                         let nav_h = s(30.0);
                         let nav_hf = nav_h as f32;
@@ -1124,6 +1127,31 @@ impl FlyoutState<'_> {
                                         fg,
                                         true,
                                     );
+                                    if in_month && let Some(label) = labels.get(cd as usize - 1) {
+                                        if !label.badge.is_empty() {
+                                            d2d.draw_text(
+                                                label.badge,
+                                                d2d_rect(r - sf(12.0), t, r, t + sf(13.0)),
+                                                sf(9.0),
+                                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                                TextAlign::Center,
+                                                fg,
+                                                false,
+                                            );
+                                        }
+                                        if label.highlighted {
+                                            d2d.fill_circle(
+                                                l + sf(5.0),
+                                                t + sf(5.0),
+                                                sf(2.0),
+                                                if is_today {
+                                                    primary_fg
+                                                } else {
+                                                    interaction_accent
+                                                },
+                                            );
+                                        }
+                                    }
                                     let has_note = note_cells & (1 << cell) != 0;
                                     let has_rem = marked_cells & (1 << cell) != 0;
                                     let dot_y = b - sf(3.8);

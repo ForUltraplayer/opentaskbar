@@ -590,6 +590,95 @@ fn dump_service_panels(dir: &std::path::Path) {
     save_spec_png(dir, "keyboard.png", &keyboard, true);
 }
 
+#[test]
+fn calendar_separates_today_from_the_selected_day() {
+    let mut settings = DockSettings::default();
+    settings.calendar.region = opentaskbar_core::settings::HolidayRegion::MainlandChina;
+    let spec = WidgetRuntime::build_calendar_spec_with_now(
+        2027,
+        2,
+        Some((2027, 2, 6)),
+        flyout::CalendarView::Days,
+        &ReminderBook::default(),
+        Some(Vec::new()),
+        &settings,
+        (2026, 12, 25),
+        10,
+        40,
+        "10:40".to_owned(),
+    );
+    let [
+        flyout::FlyoutBlock::ClockHero { date_text, .. },
+        flyout::FlyoutBlock::CalendarGrid { labels, .. },
+        flyout::FlyoutBlock::Separator,
+        flyout::FlyoutBlock::StatRow { label, .. },
+    ] = spec.blocks.as_slice()
+    else {
+        panic!("missing calendar details");
+    };
+    assert!(date_text.contains(loc::t(loc::Key::CalendarChristmas)));
+    assert!(label.contains(loc::t(loc::Key::CalendarSpring)));
+    assert_eq!(labels.len(), 28);
+    assert_eq!(labels[5].text, loc::t(loc::Key::CalendarSpring));
+    assert_eq!(labels[13].badge, loc::t(loc::Key::CalendarWorkMark));
+}
+
+#[test]
+#[ignore = "writes calendar previews to OPENTASKBAR_PARITY_PNG_DIR"]
+fn dump_calendar_previews() {
+    let Some(dir) = std::env::var_os("OPENTASKBAR_PARITY_PNG_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let prev = loc::language().to_owned();
+    use opentaskbar_core::settings::HolidayRegion;
+    for (lang, region, day, name, dark) in [
+        (
+            "zh-CN",
+            HolidayRegion::HongKong,
+            (2026, 12, 25),
+            "hong-kong.png",
+            false,
+        ),
+        (
+            "zh-CN",
+            HolidayRegion::MainlandChina,
+            (2027, 2, 6),
+            "mainland.png",
+            true,
+        ),
+        (
+            "en-US",
+            HolidayRegion::HongKong,
+            (2026, 12, 25),
+            "english.png",
+            false,
+        ),
+    ] {
+        loc::set_language(lang);
+        let mut settings = DockSettings::default();
+        settings.calendar.region = region;
+        let mut book = ReminderBook::default();
+        book.add_note((day.0, day.1, 15), "Review").unwrap();
+        let blocks = ReminderPanel::default().blocks(day, &book, &settings, dark);
+        let spec = WidgetRuntime::build_calendar_spec_with_now(
+            day.0,
+            day.1,
+            Some(day),
+            flyout::CalendarView::Days,
+            &book,
+            Some(blocks),
+            &settings,
+            (2026, 12, 25),
+            10,
+            40,
+            "10:40".to_owned(),
+        );
+        save_spec_png(&dir, name, &spec, dark);
+    }
+    loc::set_language(&prev);
+}
+
 /// Native Direct2D offscreen dump of the gallery panels in Turkish (`tr-TR`), for side-by-side
 /// comparison with the design. Writes to `OPENTASKBAR_PARITY_PNG_DIR`.
 #[test]
