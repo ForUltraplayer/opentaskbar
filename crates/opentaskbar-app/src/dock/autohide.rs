@@ -103,6 +103,8 @@ const fn should_reconcile_stale_mouse_tracking(
     cursor_over_dock_or_preview: bool,
 ) -> bool {
     tracking_mouse && !drag_active && !cursor_over_dock_or_preview
+}
+
 /// Maximum duration an attention flash (`HSHELL_FLASH`) holds an auto-hidden
 /// dock revealed before retracting on its own if ignored.
 const ATTENTION_REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -3079,6 +3081,9 @@ mod tests {
         assert!(!should_reconcile_stale_mouse_tracking(false, false, false));
         assert!(!should_reconcile_stale_mouse_tracking(true, true, false));
         assert!(!should_reconcile_stale_mouse_tracking(true, false, true));
+    }
+
+    #[test]
     fn attention_reveal_respects_setting_fullscreen_and_start_fallback() {
         assert!(attention_reveal_should_hold(true, false, false, true));
         assert!(!attention_reveal_should_hold(false, false, false, true));
