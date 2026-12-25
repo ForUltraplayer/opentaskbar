@@ -94,6 +94,15 @@ pub(crate) fn resolve_auto_hide_should_hide(
     )
 }
 
+/// Returns `true` when `tracking_mouse` is stale because Windows dropped
+/// `WM_MOUSELEAVE` after the pointer already left the dock and preview.
+#[must_use]
+const fn should_reconcile_stale_mouse_tracking(
+    tracking_mouse: bool,
+    drag_active: bool,
+    cursor_over_dock_or_preview: bool,
+) -> bool {
+    tracking_mouse && !drag_active && !cursor_over_dock_or_preview
 /// Maximum duration an attention flash (`HSHELL_FLASH`) holds an auto-hidden
 /// dock revealed before retracting on its own if ignored.
 const ATTENTION_REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -784,6 +793,16 @@ impl DockState {
         self.hide_motion.sample(now);
         if allow_cross_process {
             self.refresh_fullscreen_state(now);
+        }
+        // Reconcile missed Win32 `WM_MOUSELEAVE` events (e.g. after a modal
+        // flyout or fast cursor exit) so stale `tracking_mouse` never deadlocks
+        // auto-hide open until the next foreground window switch.
+        if should_reconcile_stale_mouse_tracking(
+            self.tracking_mouse,
+            self.any_drag_active(),
+            self.is_cursor_over_dock_or_preview(),
+        ) {
+            self.handle_mouse_leave();
         }
         let pointer_busy = self.tracking_mouse
             || self.any_drag_active()
@@ -3055,6 +3074,11 @@ mod tests {
     }
 
     #[test]
+    fn stale_mouse_tracking_reconciles_only_when_pointer_left_and_no_drag() {
+        assert!(should_reconcile_stale_mouse_tracking(true, false, false));
+        assert!(!should_reconcile_stale_mouse_tracking(false, false, false));
+        assert!(!should_reconcile_stale_mouse_tracking(true, true, false));
+        assert!(!should_reconcile_stale_mouse_tracking(true, false, true));
     fn attention_reveal_respects_setting_fullscreen_and_start_fallback() {
         assert!(attention_reveal_should_hold(true, false, false, true));
         assert!(!attention_reveal_should_hold(false, false, false, true));
