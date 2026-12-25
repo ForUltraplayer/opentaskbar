@@ -1240,8 +1240,15 @@ impl Window {
             && (!require_foreground || self.foreground_for_toggle(dock_hwnd, last_foreground))
         {
             // SAFETY: the HWND's process and current window state were just checked.
-            unsafe {
-                ShowWindow(self.hwnd().0, SW_MINIMIZE);
+            let was_visible = unsafe { ShowWindow(self.hwnd().0, SW_MINIMIZE) } != 0;
+            // A denied ShowWindow can return zero for a still-visible window.
+            // Only retry a dock toggle that still owns the foreground. Leave
+            // batch operations such as Show Desktop on their original path.
+            if !was_visible
+                && require_foreground
+                && self.foreground_for_toggle(dock_hwnd, last_foreground)
+            {
+                tracker::minimize_via_system_menu(self.hwnd, self.pid);
             }
         }
     }

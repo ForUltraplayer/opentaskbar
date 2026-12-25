@@ -30,8 +30,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
     GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    IsWindowVisible, PostMessageW, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SMTO_ERRORONEXIT, SW_MINIMIZE, SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow,
+    ShowWindowAsync, WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -1406,14 +1408,81 @@ pub enum Activation {
     Foreground,
 }
 
-fn request_activation(hwnd: HWND) -> Activation {
+// Elevated apps can accept system menu commands even when ShowWindowAsync
+// is denied. Keep the wait short on the dock's input thread.
+const WINDOW_COMMAND_TIMEOUT_MS: u32 = 100;
+
+fn send_window_command(hwnd: HWND, command: u32) -> bool {
+    // SAFETY: SC_RESTORE and SC_MINIMIZE have no pointer arguments. The return value reports
+    // delivery, not the target's LRESULT (which is normally zero) or focus.
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_SYSCOMMAND,
+            command as usize,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+            WINDOW_COMMAND_TIMEOUT_MS,
+            std::ptr::null_mut(),
+        ) != 0
+    }
+}
+
+/// Fall back once after a rejected minimize. A closing app can hide its
+/// window in the tray or destroy it between the two requests.
+pub fn minimize_via_system_menu(hwnd: usize, pid: u32) {
+    if !identity_matches(hwnd, pid) {
+        return;
+    }
+    let target = hwnd as HWND;
+    // SAFETY: the OS validates the handle on each read.
+    if unsafe { IsWindowVisible(target) != 0 && IsIconic(target) == 0 }
+        && !send_window_command(target, SC_MINIMIZE)
+    {
+        opentaskbar_core::log::warn(format!("Minimize request declined for {hwnd:#x}."));
+    }
+}
+
+fn restore_minimized(
+    async_accepted: bool,
+    mut same_window: impl FnMut() -> bool,
+    request_command: impl FnOnce() -> bool,
+) -> Result<bool, Activation> {
+    if async_accepted {
+        return Ok(true);
+    }
+    if !same_window() {
+        return Err(Activation::Stale);
+    }
+    let sent = request_command();
+    // The app can exit while handling WM_SYSCOMMAND. The click was already
+    // consumed: returning Stale here would let the dock launch it again.
+    if !same_window() {
+        return Err(Activation::Denied);
+    }
+    Ok(sent)
+}
+
+fn request_activation(hwnd: HWND, pid: u32) -> Activation {
     // SAFETY: HWNDs are opaque. Never join foreign input queues or replace
     // the focused child selected by the target application's message loop.
     unsafe {
         if hwnd.is_null() || IsWindow(hwnd) == 0 {
             return Activation::Stale;
         }
-        let restoring = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
+        let restoring = IsIconic(hwnd) != 0
+            && match restore_minimized(
+                ShowWindowAsync(hwnd, SW_RESTORE) != 0,
+                || identity_matches(hwnd as usize, pid),
+                || {
+                    IsWindowVisible(hwnd) != 0
+                        && IsIconic(hwnd) != 0
+                        && send_window_command(hwnd, SC_RESTORE)
+                },
+            ) {
+                Ok(requested) => requested,
+                Err(outcome) => return outcome,
+            };
         let accepted = SetForegroundWindow(hwnd) != 0;
         let foreground = GetForegroundWindow();
         if foreground == hwnd
@@ -1433,13 +1502,14 @@ fn request_activation(hwnd: HWND) -> Activation {
 }
 
 pub fn activate_window(hwnd: usize) {
-    request_activation(hwnd as HWND);
+    let hwnd = hwnd as HWND;
+    request_activation(hwnd, window_pid(hwnd));
 }
 
 /// A click can outlive the window snapshot used to resolve its target.
 pub fn activate_window_verified(hwnd: usize, pid: u32) -> Activation {
     if identity_matches(hwnd, pid) {
-        request_activation(hwnd as HWND)
+        request_activation(hwnd as HWND, pid)
     } else {
         Activation::Stale
     }
@@ -1619,7 +1689,10 @@ pub fn execute_window_intent(intent: WindowIntent) -> bool {
                 return false;
             }
             // SAFETY: the HWND/PID identity was checked immediately above.
-            unsafe { ShowWindowAsync(hwnd as HWND, SW_MINIMIZE) };
+            if unsafe { ShowWindowAsync(hwnd as HWND, SW_MINIMIZE) } == 0 {
+                minimize_via_system_menu(hwnd, pid);
+            }
+            // A refused minimize must not turn this click into a new launch.
             true
         }
     }
