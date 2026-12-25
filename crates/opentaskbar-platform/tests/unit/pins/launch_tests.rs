@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn ordinary_click_uses_desktop_only_when_host_is_elevated_or_unknown() {
+    use ProcessElevation::{Elevated, NotElevated, Unknown};
+    for (host, delegated) in [(Elevated, true), (Unknown, true), (NotElevated, false)] {
+        let used_desktop = std::cell::Cell::new(None);
+        dispatch_launch(
+            false,
+            host,
+            || {
+                used_desktop.set(Some(false));
+                Ok(())
+            },
+            || {
+                used_desktop.set(Some(true));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(used_desktop.get(), Some(delegated));
+    }
+}
+
+#[test]
+fn explicit_run_as_admin_always_preserves_the_runas_path() {
+    use ProcessElevation::{Elevated, NotElevated, Unknown};
+    for host in [Elevated, NotElevated, Unknown] {
+        dispatch_launch(true, host, || Ok(()), || panic!("unexpected delegation")).unwrap();
+    }
+}
+
+#[test]
+fn failed_desktop_call_never_retries_an_ordinary_click_as_admin() {
+    use windows::Win32::Foundation::E_ACCESSDENIED;
+    let result = dispatch_launch(
+        false,
+        ProcessElevation::Elevated,
+        || panic!("ordinary click must not fall back to the administrator"),
+        || Err(E_ACCESSDENIED.into()),
+    );
+    assert_eq!(result.unwrap_err().code(), E_ACCESSDENIED);
+}
+
+#[test]
 fn steam_helper_prefers_the_launcher_shortcut_without_special_arguments() {
     let helper = Path::new(r"C:\Apps\Steam\bin\cef\steamwebhelper.exe");
     let launcher = Path::new(r"C:\Apps\Steam\steam.exe");

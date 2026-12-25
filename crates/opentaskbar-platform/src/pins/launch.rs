@@ -6,6 +6,7 @@ use std::fs;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use crate::win32_helpers::{ProcessElevation, process_elevation};
 use opentaskbar_core::log;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -499,10 +500,11 @@ fn launch_impl(
         }
         if let Err(error) =
             execute_shell_target(&target, elevated, args.as_deref(), origin.as_ref())
-            && error != ERROR_CANCELLED
+            && error.code() != windows::core::HRESULT::from_win32(ERROR_CANCELLED)
         {
             log::warn(format!(
-                "Windows Shell could not launch the target (Win32 {error})"
+                "Windows Shell could not launch the target ({:?})",
+                error.code()
             ));
         }
     });
@@ -514,12 +516,74 @@ fn launch_impl(
     }
 }
 
+/// A normal click must never retry through an elevated caller, even when
+/// Explorer is restarting or the caller's token cannot be queried.
+fn dispatch_launch(
+    run_as_admin: bool,
+    host: ProcessElevation,
+    direct: impl FnOnce() -> windows::core::Result<()>,
+    desktop: impl FnOnce() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    if run_as_admin || host == ProcessElevation::NotElevated {
+        direct()
+    } else {
+        desktop()
+    }
+}
+
+/// Use the desktop's out-of-process automation object, so Explorer handles
+/// the default verb in the interactive user's context.
+fn execute_in_explorer(
+    target: &str,
+    args: Option<&str>,
+    work_dir: Option<&Path>,
+) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{
+        CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        CSIDL_DESKTOP, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows,
+        SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    use windows::core::{BSTR, Interface};
+
+    let location = VARIANT::from(CSIDL_DESKTOP as i32);
+    let root = VARIANT::default();
+    let mut hwnd = 0;
+    // SAFETY: launch_impl owns a COM apartment on this worker. The output
+    // slot, VARIANTs and all interfaces live through their synchronous calls.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let desktop = windows.FindWindowSW(
+            &raw const location,
+            &raw const root,
+            SWC_DESKTOP,
+            &raw mut hwnd,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let services: IServiceProvider = desktop.cast()?;
+        let browser: IShellBrowser = services.QueryService(&SID_STopLevelBrowser)?;
+        let view = browser.QueryActiveShellView()?;
+        let background: IDispatch = view.GetItemObject(SVGIO_BACKGROUND)?;
+        let folder: IShellFolderViewDual = background.cast()?;
+        let shell: IShellDispatch2 = folder.Application()?.cast()?;
+        shell.ShellExecute(
+            &BSTR::from(target),
+            &VARIANT::from(args.unwrap_or_default()),
+            &VARIANT::from(work_dir.and_then(Path::to_str).unwrap_or_default()),
+            &VARIANT::from(""),
+            &VARIANT::from(SW_SHOWNORMAL),
+        )
+    }
+}
+
 fn execute_shell_target(
     target: &str,
     elevated: bool,
     args: Option<&str>,
     origin: Option<&LaunchOrigin>,
-) -> Result<(), u32> {
+) -> windows::core::Result<()> {
     let monitor = origin.map(|origin| &origin.monitor);
     let monitor_handle = monitor
         .and_then(resolve_launch_monitor)
@@ -541,21 +605,19 @@ fn execute_shell_target(
     let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let params = args.map(|args| args.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let path = Path::new(target);
-    let directory = path
-        .parent()
-        .filter(|_| {
-            path.is_absolute()
-                && path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        })
-        .map(|parent| {
-            parent
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect::<Vec<_>>()
-        });
+    let work_dir = path.parent().filter(|_| {
+        path.is_absolute()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    });
+    let directory = work_dir.map(|parent| {
+        parent
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    });
     // Resolve at launch time because display handles can change after a topology event.
     let mut info = SHELLEXECUTEINFOW {
         hwnd: origin.map_or(std::ptr::null_mut(), |origin| {
@@ -588,9 +650,21 @@ fn execute_shell_target(
         nShow: SW_SHOWNORMAL,
         ..Default::default()
     };
-    // SAFETY: All pointers refer to live, null-terminated strings.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        let error = unsafe { GetLastError() };
+    // Explorer returns no process handle. In that case the existing monitor
+    // watcher matches new windows by executable or app ID instead of PID.
+    if let Err(error) = dispatch_launch(
+        elevated,
+        process_elevation(),
+        || {
+            // SAFETY: All pointers refer to live, null-terminated strings.
+            if unsafe { ShellExecuteExW(&mut info) } == 0 {
+                Err(windows::core::Error::from_thread())
+            } else {
+                Ok(())
+            }
+        },
+        || execute_in_explorer(target, args, work_dir),
+    ) {
         if let Some(hooks) = launch_hooks {
             finish_launch_window_events(hooks);
             LAUNCH_WINDOW_WATCH.with(|slot| *slot.borrow_mut() = None);
