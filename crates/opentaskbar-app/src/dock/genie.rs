@@ -5,7 +5,7 @@ mod gpu;
 use super::alt_tab_3d::trace;
 use super::{DockEdge, DockSettings, DockState, effective_edge, layout};
 use crate::platform::win32;
-use gpu::{Capture, Gpu, Overlay, PixelProbe, Snapshot};
+use gpu::{Capture, Gpu, Overlay, Snapshot};
 use opentaskbar_shell::tracker;
 use std::sync::{
     Arc, Mutex,
@@ -147,18 +147,12 @@ enum GenieAction {
     Minimize,
     Restore,
     Switch,
-    Activated,
 }
 
 #[derive(Clone, Copy)]
 enum VisualIntent {
-    Minimize {
-        require_foreground: bool,
-    },
-    Activated {
-        was_minimized: bool,
-        ignored_foreground: usize,
-    },
+    Minimize { require_foreground: bool },
+    Restore(PendingRestore),
 }
 
 impl GenieAction {
@@ -169,15 +163,6 @@ impl GenieAction {
             Self::Minimize
         } else {
             Self::Switch
-        }
-    }
-
-    fn still_pending(self, minimized: bool, foreground: bool) -> bool {
-        if self == Self::Activated {
-            // Foreground changes are handled by the restore interruption policy.
-            !minimized
-        } else {
-            self == Self::toggle(minimized, foreground)
         }
     }
 }
@@ -505,6 +490,134 @@ struct Window {
     pid: u32,
 }
 
+/// A dock restore still owns the native request until the last frame. A click
+/// on another monitor can supersede it even if our dock receives no messages.
+#[derive(Clone, Copy)]
+struct PendingRestore {
+    generation: usize,
+    foreground: usize,
+    dock_hwnd: usize,
+    ignored_foreground: usize,
+}
+
+impl PendingRestore {
+    fn new(
+        window: Window,
+        dock_hwnd: usize,
+        last_foreground: usize,
+        ignored_foreground: usize,
+    ) -> Self {
+        let foreground = foreground_for_target(window.hwnd);
+        Self {
+            generation: supersede_activation(),
+            foreground: if foreground == 0 || is_own_process_window(foreground) {
+                restore_foreground_baseline(
+                    window.hwnd,
+                    last_foreground,
+                    ignored_foreground,
+                    |hwnd| {
+                        // SAFETY: Win32 validates the borrowed HWND.
+                        (unsafe { IsWindow(hwnd as _) != 0 && IsIconic(hwnd as _) == 0 })
+                            && !is_own_process_window(hwnd)
+                            && root_owner_hwnd(hwnd) != window.hwnd
+                    },
+                )
+            } else {
+                foreground
+            },
+            dock_hwnd,
+            ignored_foreground,
+        }
+    }
+
+    fn still_pending(
+        &mut self,
+        generation: usize,
+        target: usize,
+        minimized: bool,
+        foreground: usize,
+        own_foreground: bool,
+    ) -> bool {
+        self.generation == generation
+            && minimized
+            && !restore_interrupted_by_foreground(
+                &mut self.foreground,
+                foreground,
+                own_foreground,
+                self.dock_hwnd,
+                target,
+                self.ignored_foreground,
+            )
+    }
+
+    fn current(&mut self, window: Window) -> bool {
+        let foreground = foreground_for_target(window.hwnd);
+        window.live()
+            && self.still_pending(
+                ACTIVATION_GENERATION.load(Ordering::Acquire),
+                window.hwnd,
+                window.minimized(),
+                foreground,
+                is_own_process_window(foreground),
+            )
+    }
+
+    fn submit(mut self, window: Window) -> bool {
+        // Drawing the final frame may block. Check again immediately before
+        // handing off, including on the native fallback path.
+        self.current(window)
+            && matches!(
+                tracker::activate_window_verified(window.hwnd, window.pid),
+                tracker::Activation::Requested | tracker::Activation::Foreground
+            )
+    }
+
+    /// Cached and newly captured images must follow the same order. If any
+    /// step fails, the caller restores natively with suppression already gone.
+    fn begin(
+        mut self,
+        window: Window,
+        image: Image,
+        geometry: Geometry,
+        dock_anchor: usize,
+        pool: &mut Option<PooledOverlay>,
+    ) -> windows::core::Result<Option<Stage>> {
+        if !self.current(window) {
+            return Ok(None);
+        }
+        let suppression = TransitionSuppression::disable(window);
+        if !suppression.safe() {
+            genie_abort_log("restore", "suppression-unsafe", window);
+            return Ok(None);
+        }
+        let overlay = acquire_overlay(pool, &image.gpu, geometry.surface())?;
+        if !overlay.draw_first(
+            &image.gpu,
+            &image.snapshot,
+            geometry.rect,
+            geometry.point,
+            geometry.edge,
+            1.0,
+            geometry.dpi,
+        )? {
+            genie_abort_log("restore", "first-frame-not-presented", window);
+            return Ok(None);
+        }
+        if !self.current(window) {
+            return Ok(None);
+        }
+        overlay.show_below(dock_anchor);
+        Ok(Some(Stage::Restoring {
+            request: self,
+            image,
+            overlay,
+            _suppression: suppression,
+            geometry,
+            start: Instant::now(),
+        }))
+    }
+}
+
 /// A native request has already been issued. A delayed visual must never
 /// reactivate the window or run after another foreground choice.
 #[derive(Clone, Copy)]
@@ -671,6 +784,19 @@ impl HiddenWindow {
     pub(crate) fn minimized(self) -> bool {
         // SAFETY: Win32 accepts invalid handles and reports a false result.
         unsafe { IsIconic(self.hwnd as _) != 0 }
+    }
+}
+
+/// Keep refused or still-pending windows available for a later Show Desktop
+/// restore. Handles that have disappeared or been restored leave the set.
+fn settle_hidden_window(hidden: &mut Vec<HiddenWindow>, current: HiddenWindow, still_hidden: bool) {
+    if !still_hidden {
+        hidden.retain(|entry| !entry.matches(current.hwnd, current.pid));
+    } else if !hidden
+        .iter()
+        .any(|entry| entry.matches(current.hwnd, current.pid))
+    {
+        hidden.push(current);
     }
 }
 
@@ -1114,8 +1240,15 @@ impl Window {
             && (!require_foreground || self.foreground_for_toggle(dock_hwnd, last_foreground))
         {
             // SAFETY: the HWND's process and current window state were just checked.
-            unsafe {
-                ShowWindow(self.hwnd().0, SW_MINIMIZE);
+            let was_visible = unsafe { ShowWindow(self.hwnd().0, SW_MINIMIZE) } != 0;
+            // A denied ShowWindow can return zero for a still-visible window.
+            // Only retry a dock toggle that still owns the foreground. Leave
+            // batch operations such as Show Desktop on their original path.
+            if !was_visible
+                && require_foreground
+                && self.foreground_for_toggle(dock_hwnd, last_foreground)
+            {
+                tracker::minimize_via_system_menu(self.hwnd, self.pid);
             }
         }
     }
@@ -1213,8 +1346,6 @@ fn should_preserve_genie_on_window_destroyed(kind: StageKind) -> bool {
 enum Stage {
     AwaitingActivation {
         visual: ActivationVisual,
-        point: (i32, i32),
-        edge: DockEdge,
         ignored_foreground: usize,
     },
     Capturing {
@@ -1231,18 +1362,14 @@ enum Stage {
         /// into the icon once the window is confirmed destroyed.
         close_after: bool,
     },
-    /// A background switch or cache-miss restore captures a single
-    /// offscreen DWM thumbnail frame before starting `Stage::Restoring`.
+    /// Capture a minimized window's DWM thumbnail when the cache misses.
     CapturingRestore {
-        action: GenieAction,
+        request: PendingRestore,
         result: Receiver<windows::core::Result<Option<Image>>>,
         _cancel: CancelGuard,
         geometry: Geometry,
         deadline: Instant,
-        dock_hwnd: usize,
         dock_anchor: usize,
-        foreground: usize,
-        ignored_foreground: usize,
     },
     /// Close posted, waiting for the window to actually destroy itself before
     /// the snapshot overlay is shown shrinking into the icon. A window that
@@ -1284,7 +1411,7 @@ enum Stage {
         presented_progress: Option<f32>,
     },
     Restoring {
-        action: GenieAction,
+        request: PendingRestore,
         image: Image,
         overlay: Overlay,
         /// Keeps native DWM transitions disabled for the whole restore so the
@@ -1293,15 +1420,15 @@ enum Stage {
         _suppression: TransitionSuppression,
         geometry: Geometry,
         start: Instant,
-        foreground: usize,
-        ignored_foreground: usize,
-        dock_hwnd: usize,
     },
     /// Holds the unwarped final (`progress = 0.0`) overlay frame and DWM
     /// transition suppression across the VSync composition frame where the real
     /// window un-minimizes, preventing Windows' native restore animation and
     /// ensuring a 1:1 geometric handoff.
     CompletingRestore {
+        generation: usize,
+        foreground: usize,
+        ignored_foreground: usize,
         /// Declared before `_suppression` so the overlay hides/tears down while
         /// DWM transitions remain suppressed, then `_suppression` restores DWM.
         gpu: Arc<Gpu>,
@@ -1314,6 +1441,26 @@ enum Stage {
 }
 
 impl Stage {
+    fn activation_generation(&self) -> Option<usize> {
+        match self {
+            Self::AwaitingActivation { visual, .. } => Some(visual.generation),
+            Self::CapturingRestore { request, .. } | Self::Restoring { request, .. } => {
+                Some(request.generation)
+            }
+            Self::CompletingRestore { generation, .. } => Some(*generation),
+            _ => None,
+        }
+    }
+
+    fn pending_restore(&mut self) -> Option<&mut PendingRestore> {
+        match self {
+            Self::CapturingRestore { request, .. } | Self::Restoring { request, .. } => {
+                Some(request)
+            }
+            _ => None,
+        }
+    }
+
     fn kind(&self) -> StageKind {
         match self {
             Self::AwaitingActivation { .. } => StageKind::AwaitingActivation,
@@ -1375,12 +1522,6 @@ fn note_present_backpressure(presented: bool, stage: &str) {
 }
 
 enum StepOutcome {
-    ActivationReady {
-        was_minimized: bool,
-        point: (i32, i32),
-        edge: DockEdge,
-        ignored_foreground: usize,
-    },
     Continue(Stage),
     MinimizeComplete {
         image: Image,
@@ -1398,10 +1539,11 @@ enum StepOutcome {
     RestoreComplete {
         recycled: Option<PooledOverlay>,
     },
-    /// The animated handoff could not confirm a restored window (timeout,
-    /// re-minimize, render failure). Any native fallback has already run, but
-    /// this must not be recorded as a successful foreground change.
+    /// The animation or handoff failed. Only a pre-handoff stage can still
+    /// own a native request, and no foreground success can be inferred here.
     RestoreAbandoned,
+    /// Another foreground choice also cancels the rest of a Win+D restore.
+    RestoreInterrupted,
     /// A close genie finished shrinking into the icon; nothing to cache
     /// for a destroyed window.
     CloseComplete {
@@ -1594,6 +1736,23 @@ fn project_target_to_monitor(
     }
 }
 
+/// If the dock took focus on mouse-down, keep the last known app as the
+/// baseline. Only an in-flight minimize needs to adopt its successor.
+fn restore_foreground_baseline(
+    target: usize,
+    last: usize,
+    ignored: usize,
+    eligible: impl FnOnce(usize) -> bool,
+) -> usize {
+    if ignored != 0 {
+        ignored
+    } else if last != 0 && last != target && eligible(last) {
+        last
+    } else {
+        0
+    }
+}
+
 /// Pure foreground-interrupt decision during `Stage::Restoring`:
 /// - `0`, `dock_hwnd`, any OpenTaskbar process window (`current_is_own`),
 ///   `target_hwnd`, or `ignored_hwnd` (a window we just asked `cancel_genie(true)`
@@ -1623,6 +1782,22 @@ fn restore_interrupted_by_foreground(
         return false;
     }
     current != *tracked
+}
+
+/// Before the target takes focus, its predecessor can legitimately remain
+/// foreground. After it takes focus, even a switch back is a new choice.
+fn handoff_interrupted_by_foreground(
+    tracked: &mut usize,
+    current: usize,
+    current_is_own: bool,
+    target: usize,
+    ignored: usize,
+) -> bool {
+    if current == target {
+        *tracked = target;
+    }
+    let ignored = if *tracked == target { 0 } else { ignored };
+    restore_interrupted_by_foreground(tracked, current, current_is_own, 0, target, ignored)
 }
 
 /// A cancelled `AwaitingActivation` is the usual end of a failed Alt+Tab
@@ -1672,6 +1847,38 @@ fn close_settle_decision(destroyed: bool, elapsed: Duration) -> CloseSettle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreFrame {
+    Traveling,
+    Presented,
+    NotPresented,
+    Cancelled,
+}
+
+/// The real HWND must stay iconic until the exact, unwarped frame is accepted.
+/// A failed presentation falls back outside the renderer, after dropping the
+/// overlay and its DWM guard. A denied or stale request must never be retried.
+fn render_restore_frame(
+    elapsed: Duration,
+    draw: impl FnOnce(f32, bool) -> windows::core::Result<bool>,
+    submit: impl FnOnce() -> bool,
+) -> windows::core::Result<RestoreFrame> {
+    if elapsed < TRAVEL {
+        let progress = 1.0 - ease_in_out(elapsed.as_secs_f32() / TRAVEL.as_secs_f32());
+        let presented = draw(progress, false)?;
+        note_present_backpressure(presented, "restore");
+        return Ok(RestoreFrame::Traveling);
+    }
+    if !draw(0.0, true)? {
+        return Ok(RestoreFrame::NotPresented);
+    }
+    Ok(if submit() {
+        RestoreFrame::Presented
+    } else {
+        RestoreFrame::Cancelled
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RestoreHandoff {
     Continue {
         unminimized_seen: bool,
@@ -1687,7 +1894,7 @@ enum RestoreHandoff {
     Cancelled,
 }
 
-/// Pure handoff policy after `activate_window` is invoked at the end of a Genie
+/// Pure handoff policy after verified activation at the end of a Genie
 /// restore: hold the unwarped `progress = 0.0` overlay and DWM transition
 /// suppression until the window is non-iconic AND at least
 /// `RESTORE_HANDOFF_VSYNC_FRAMES` VSync tick AND `RESTORE_HANDOFF_MIN_HOLD`
@@ -1933,7 +2140,6 @@ fn start_capture(
 }
 
 fn start_restore_thumbnail_capture(
-    action: GenieAction,
     window: Window,
     rect: RECT,
     placement: WindowPlacementSnapshot,
@@ -1968,44 +2174,15 @@ fn start_restore_thumbnail_capture(
                 if worker_cancel.load(Ordering::Acquire)
                     || Instant::now() >= deadline
                     || !window.live()
-                    || window.minimized() != (action == GenieAction::Restore)
+                    || !window.minimized()
                     || window.capture_excluded()
                 {
                     return Ok(None);
                 }
-                let direct = if matches!(action, GenieAction::Switch | GenieAction::Activated) {
-                    let direct_deadline =
-                        (Instant::now() + Duration::from_millis(120)).min(deadline);
-                    Capture::start(&gpu, window.hwnd())
-                        .ok()
-                        .and_then(|capture| {
-                            let mut probe = PixelProbe::new();
-                            while Instant::now() < direct_deadline
-                                && !worker_cancel.load(Ordering::Acquire)
-                            {
-                                if let Ok(Some(snapshot)) = capture.snapshot(&gpu)
-                                    && probe.has_visible_pixels(&gpu, &snapshot)
-                                {
-                                    return Some(snapshot);
-                                }
-                                capture.wait_frame(&worker_cancel, direct_deadline);
-                            }
-                            None
-                        })
-                } else {
-                    None
-                };
-                let snapshot = match direct {
-                    Some(snapshot) => snapshot,
-                    None => match gpu::capture_window_thumbnail(
-                        &gpu,
-                        window.hwnd(),
-                        &worker_cancel,
-                        deadline,
-                    )? {
-                        Some(snapshot) => snapshot,
-                        None => return Ok(None),
-                    },
+                let Some(snapshot) =
+                    gpu::capture_window_thumbnail(&gpu, window.hwnd(), &worker_cancel, deadline)?
+                else {
+                    return Ok(None);
                 };
                 Ok(Some(Image {
                     gpu: Arc::clone(&gpu),
@@ -2376,35 +2553,15 @@ impl DockState {
             } else {
                 self.genie_enabled() && self.try_genie(window, point, edge, true, false)
             };
-            if started {
-                if self.genie.is_some() {
-                    return;
-                }
-                // The native action was handled without an animation. There
-                // will be no completion frame to advance this batch.
-                self.show_desktop_current = None;
-                continue;
+            if started && self.genie.is_some() {
+                return;
             }
-
-            if self.show_desktop_restoring {
-                super::tracker::activate_window(hidden.hwnd);
-                if hidden.live()
-                    && hidden.minimized()
-                    && !self
-                        .show_desktop_hidden
-                        .iter()
-                        .any(|entry| entry.matches(hidden.hwnd, hidden.pid))
-                {
-                    self.show_desktop_hidden.push(hidden);
-                }
-            } else {
-                window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
-                if !window.minimized() {
-                    self.show_desktop_hidden
-                        .retain(|entry| !entry.matches(hidden.hwnd, hidden.pid));
-                }
+            if !started && self.show_desktop_restoring {
+                tracker::activate_window_verified(hidden.hwnd, hidden.pid);
             }
-            self.show_desktop_current = None;
+            // No completion frame will arrive for a denied native request.
+            // Resolve it here as well as the no-animation path, without retry.
+            self.resolve_show_desktop_current(window, !started);
         }
         if self.show_desktop_restoring {
             // The restore batch is complete: every reachable window was
@@ -2424,40 +2581,16 @@ impl DockState {
         else {
             return false;
         };
-        if !window.live() {
-            self.show_desktop_hidden
-                .retain(|entry| !entry.matches(window.hwnd, window.pid));
-        } else if fallback {
-            if self.show_desktop_restoring {
-                if window.minimized() {
-                    super::tracker::activate_window(window.hwnd);
-                }
-            } else {
-                window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
-                if !window.minimized() {
-                    self.show_desktop_hidden
-                        .retain(|entry| !entry.matches(window.hwnd, window.pid));
-                }
-            }
+        if fallback && !self.show_desktop_restoring && current.live() {
+            // Restores are submitted once by the transition. An asynchronous
+            // SW_RESTORE may still report IsIconic here, even after success.
+            window.minimize(self.hwnd, self.keyboard_target_hwnd, false);
         }
-        if self.show_desktop_restoring && window.live() {
-            if window.minimized() {
-                if !self
-                    .show_desktop_hidden
-                    .iter()
-                    .any(|entry| entry.matches(window.hwnd, window.pid))
-                {
-                    self.show_desktop_hidden.push(current);
-                }
-            } else {
-                self.show_desktop_hidden
-                    .retain(|entry| !entry.matches(window.hwnd, window.pid));
-            }
-        }
-        if !self.show_desktop_restoring && window.live() && !window.minimized() {
-            self.show_desktop_hidden
-                .retain(|entry| !entry.matches(window.hwnd, window.pid));
-        }
+        settle_hidden_window(
+            &mut self.show_desktop_hidden,
+            current,
+            current.live() && current.minimized(),
+        );
         self.show_desktop_current = None;
         true
     }
@@ -2672,6 +2805,7 @@ impl DockState {
             self.cancel_pending_show_desktop_snapshot();
             return;
         }
+        supersede_activation();
         self.cancel_genie(true);
         self.show_desktop_hidden.retain(|hidden| {
             hidden.live()
@@ -2766,9 +2900,10 @@ impl DockState {
     }
 
     fn cancel_genie_internal(&mut self, finish_pending: bool, continue_show_desktop: bool) {
-        if let Some(transition) = self.genie.take() {
+        if let Some(mut transition) = self.genie.take() {
             let transition_window = transition.window;
             if finish_pending {
+                let pending = transition.stage.pending_restore().copied();
                 match transition.stage {
                     Stage::Capturing {
                         dock_hwnd,
@@ -2785,8 +2920,6 @@ impl DockState {
                             require_foreground,
                         );
                     }
-                    // Restore activation belongs to the click. Cancelling an old
-                    // animation must never activate its target over a newer choice.
                     Stage::AwaitingActivation { visual, .. } => {
                         log_awaiting_activation_cancel(self.hwnd, visual, finish_pending);
                     }
@@ -2833,6 +2966,21 @@ impl DockState {
                             self.record_restored_foreground(transition.window.hwnd);
                         }
                     }
+                }
+                // Only a still-current click can finish early after a settings
+                // or display change. Interrupted Win+D batches retain their
+                // hidden windows for the next restore or shutdown.
+                if let Some(request) = pending
+                    && (!self.show_desktop_restoring || continue_show_desktop)
+                    && !self.session_locked
+                    && !self.display_off
+                    && self.restore_natively(
+                        transition_window,
+                        request,
+                        continue_show_desktop && self.genie_enabled(),
+                    )
+                {
+                    return;
                 }
             } else {
                 match transition.stage {
@@ -3201,6 +3349,7 @@ impl DockState {
     /// snapshot path exists or the window is already minimized, in which case
     /// the caller closes natively without flashing an overlay.
     pub(super) fn close_dock_window(&mut self, index: usize, hwnd: usize, pid: u32) -> bool {
+        supersede_activation();
         if !self.genie_enabled() {
             return false;
         }
@@ -3348,14 +3497,19 @@ impl DockState {
         // Compare the new resolved action with the *existing* animation before
         // coalescing it. A background Activate after an in-flight Minimize must
         // supersede that Minimize, even if the target is not yet IsIconic.
-        if let Some(transition) = &self.genie
+        if let Some(transition) = &mut self.genie
             && transition.window == window
             && now.duration_since(transition.started) < TRANSITION_TIMEOUT
         {
-            match transition.stage {
-                Stage::AwaitingActivation { .. }
-                    if action != GenieAction::Minimize && minimized =>
+            match &mut transition.stage {
+                Stage::AwaitingActivation {
+                    visual: ActivationVisual { generation, .. },
+                    ..
+                }
+                | Stage::CompletingRestore { generation, .. }
+                    if action == GenieAction::Restore =>
                 {
+                    *generation = ACTIVATION_GENERATION.load(Ordering::Acquire);
                     return true;
                 }
                 Stage::Capturing {
@@ -3366,11 +3520,17 @@ impl DockState {
                 {
                     return true;
                 }
-                Stage::CapturingRestore { .. } | Stage::Restoring { .. }
-                    if action != GenieAction::Minimize
-                        && !minimized
-                        && foreground_for_target(window.hwnd) == window.hwnd =>
+                Stage::CapturingRestore { request, .. } | Stage::Restoring { request, .. }
+                    if action == GenieAction::Restore =>
                 {
+                    // A second click on this same minimized window renews the
+                    // request without restarting its animation.
+                    *request = PendingRestore::new(
+                        window,
+                        dock_hwnd,
+                        last_foreground,
+                        request.ignored_foreground,
+                    );
                     return true;
                 }
                 _ => {}
@@ -3397,14 +3557,19 @@ impl DockState {
             let different_window = transition.window != window;
             self.cancel_genie(different_window);
         }
-        if action != GenieAction::Minimize {
-            let (visual, result) = ActivationVisual::submit(window.hwnd, window.pid);
-            if matches!(
-                result,
-                tracker::Activation::Requested | tracker::Activation::Foreground
-            ) {
-                self.await_activation(visual, dock_point, edge, ignored_foreground);
+        if action == GenieAction::Restore {
+            let request =
+                PendingRestore::new(window, dock_hwnd, last_foreground, ignored_foreground);
+            if !window.live() || !window.minimized() {
+                return true;
             }
+            if !self.begin_genie_visual(window, dock_point, edge, VisualIntent::Restore(request)) {
+                self.restore_natively(window, request, true);
+            }
+            return true;
+        }
+        if action == GenieAction::Switch {
+            self.submit_native_activation(window, ignored_foreground, None);
             // Never turn denial or a disappearing target into a second native request.
             return true;
         }
@@ -3416,6 +3581,51 @@ impl DockState {
                 require_foreground: require_foreground_for_minimize,
             },
         )
+    }
+
+    /// Returns true when the batch must pause (waiting for foreground), or
+    /// stop (superseded). Without an active frame loop, do not start a wait.
+    fn restore_natively(
+        &mut self,
+        window: Window,
+        mut request: PendingRestore,
+        wait: bool,
+    ) -> bool {
+        if !request.current(window) {
+            self.abort_show_desktop_current(window, false);
+            return true;
+        }
+        if wait {
+            self.submit_native_activation(
+                window,
+                request.ignored_foreground,
+                Some(request.foreground),
+            );
+            self.genie.is_some()
+        } else {
+            tracker::activate_window_verified(window.hwnd, window.pid);
+            false
+        }
+    }
+
+    /// An accepted SW_RESTORE can be asynchronous. Wait before starting
+    /// another restore so that the previous foreground change cannot cancel it.
+    fn submit_native_activation(
+        &mut self,
+        window: Window,
+        ignored_foreground: usize,
+        baseline: Option<usize>,
+    ) {
+        let (mut visual, result) = ActivationVisual::submit(window.hwnd, window.pid);
+        if let Some(previous) = baseline {
+            visual.previous = previous;
+        }
+        if matches!(
+            result,
+            tracker::Activation::Requested | tracker::Activation::Foreground
+        ) {
+            self.await_activation(visual, ignored_foreground);
+        }
     }
 
     pub(super) fn animate_activated_window(&mut self, visual: ActivationVisual) {
@@ -3452,21 +3662,12 @@ impl DockState {
             return;
         }
         self.cancel_genie(false);
-        if let Some((point, edge)) = self
-            .find_slot_index_for_hwnd(window.hwnd)
-            .and_then(|index| self.genie_target(index))
-        {
-            self.await_activation(visual, point, edge, 0);
-        }
+        // Alt+Tab already handed the real window to the foreground. Do not
+        // replay a restore over it, even if the window used to be minimized.
+        self.await_activation(visual, 0);
     }
 
-    fn await_activation(
-        &mut self,
-        visual: ActivationVisual,
-        point: (i32, i32),
-        edge: DockEdge,
-        ignored_foreground: usize,
-    ) {
+    fn await_activation(&mut self, visual: ActivationVisual, ignored_foreground: usize) {
         let dock_monitor = self.genie_monitor();
         if visual.trace != 0 {
             let mut fields = trace::foreground_fields();
@@ -3485,8 +3686,6 @@ impl DockState {
             started: visual.requested,
             stage: Stage::AwaitingActivation {
                 visual,
-                point,
-                edge,
                 ignored_foreground,
             },
         });
@@ -3534,14 +3733,9 @@ impl DockState {
         let now = Instant::now();
         let dock_monitor = self.genie_monitor();
         let dock_hwnd = self.hwnd;
-        // Retry a failed GPU init without delaying the foreground request.
+        // Retry a failed GPU init, throttled by the renderer itself.
         update_renderer(&self.settings);
-        let (monitor, stage) = if let VisualIntent::Activated {
-            was_minimized: minimized,
-            ignored_foreground,
-        } = intent
-        {
-            let action = GenieAction::Activated;
+        let (monitor, stage) = if let VisualIntent::Restore(request) = intent {
             if window.capture_excluded() || window.cloaked() {
                 genie_abort_log("restore", "capture-excluded", window);
                 return false;
@@ -3550,36 +3744,16 @@ impl DockState {
                 genie_abort_log("restore", "placement-unavailable", window);
                 return false;
             };
-            let (est_rect, target_monitor) = if minimized {
-                let Some(bounds) = self.resolve_window_bounds_and_monitor(window).or_else(|| {
-                    estimated_restore_rect_and_monitor(current_placement, dock_monitor)
-                }) else {
-                    return false;
-                };
-                bounds
-            } else {
-                let Some(bounds) = self.resolve_window_bounds_and_monitor(window) else {
-                    return false;
-                };
-                bounds
+            // The iconic HWND can be parked off-screen. Use its restore
+            // placement for both the target monitor and the cache key.
+            let Some((est_rect, target_monitor)) =
+                estimated_restore_rect_and_monitor(current_placement, dock_monitor)
+            else {
+                return false;
             };
             let (point, dpi, dock_anchor) =
                 self.resolve_target_for_monitor(target_monitor, dock_point, edge);
-            let initial_fg = foreground_for_target(window.hwnd);
-            let initial_fg_is_own = is_own_process_window(initial_fg);
-            let tracked_fg = if initial_fg == 0
-                || initial_fg == dock_hwnd
-                || initial_fg_is_own
-                || (ignored_foreground != 0 && initial_fg == ignored_foreground)
-            {
-                0
-            } else {
-                initial_fg
-            };
-            // A visible window may have changed since its last minimize.
-            let cached = minimized
-                .then(|| shared_cache_get(window, target_monitor, now))
-                .flatten()
+            let cached = shared_cache_get(window, target_monitor, now)
                 .filter(|img| placement_matches_for_restore(img.placement, current_placement));
             if let Some(image) = cached {
                 let geometry = Geometry {
@@ -3588,55 +3762,23 @@ impl DockState {
                     edge,
                     dpi,
                 };
-                // Suppress the native restore animation for the whole flight.
-                let suppression = TransitionSuppression::disable(window);
-                if !suppression.safe() {
-                    genie_abort_log("restore", "suppression-unsafe", window);
-                    return false;
+                match request.begin(
+                    window,
+                    image,
+                    geometry,
+                    dock_anchor,
+                    &mut self.genie_overlay,
+                ) {
+                    Ok(Some(stage)) => (target_monitor, stage),
+                    Ok(None) => return false,
+                    Err(error) => {
+                        log_error("preparing restore", &error);
+                        if is_device_lost_error(&error) {
+                            self.handle_device_lost();
+                        }
+                        return false;
+                    }
                 }
-                let overlay =
-                    match acquire_overlay(&mut self.genie_overlay, &image.gpu, geometry.surface())
-                        .and_then(|overlay| {
-                            overlay
-                                .draw_first(
-                                    &image.gpu,
-                                    &image.snapshot,
-                                    geometry.rect,
-                                    geometry.point,
-                                    geometry.edge,
-                                    1.0,
-                                    geometry.dpi,
-                                )
-                                .map(|presented| presented.then_some(overlay))
-                        }) {
-                        Ok(Some(overlay)) => overlay,
-                        Ok(None) => {
-                            genie_abort_log("restore", "first-frame-not-presented", window);
-                            return false;
-                        }
-                        Err(error) => {
-                            log_error("preparing restore", &error);
-                            if is_device_lost_error(&error) {
-                                self.handle_device_lost();
-                            }
-                            return false;
-                        }
-                    };
-                overlay.show_below(dock_anchor);
-                (
-                    target_monitor,
-                    Stage::Restoring {
-                        action,
-                        image,
-                        overlay,
-                        _suppression: suppression,
-                        geometry,
-                        start: Instant::now(),
-                        foreground: tracked_fg,
-                        ignored_foreground,
-                        dock_hwnd,
-                    },
-                )
             } else {
                 // Capture only the target surface, even when other windows cover it.
                 let geometry = Geometry {
@@ -3646,13 +3788,9 @@ impl DockState {
                     dpi,
                 };
                 let deadline = now + RESTORE_CAPTURE_LIMIT;
-                let Some((result, cancel)) = start_restore_thumbnail_capture(
-                    action,
-                    window,
-                    est_rect,
-                    current_placement,
-                    deadline,
-                ) else {
+                let Some((result, cancel)) =
+                    start_restore_thumbnail_capture(window, est_rect, current_placement, deadline)
+                else {
                     opentaskbar_core::log::info("Genie: no cached snapshot for restore");
                     genie_abort_log("restore", "no-snapshot", window);
                     return false;
@@ -3660,15 +3798,12 @@ impl DockState {
                 (
                     target_monitor,
                     Stage::CapturingRestore {
-                        action,
+                        request,
                         result,
                         _cancel: cancel,
                         geometry,
                         deadline,
-                        dock_hwnd,
                         dock_anchor,
-                        foreground: tracked_fg,
-                        ignored_foreground,
                     },
                 )
             }
@@ -3736,7 +3871,7 @@ impl DockState {
                 (
                     "direction",
                     match intent {
-                        VisualIntent::Activated { .. } => "activated",
+                        VisualIntent::Restore(_) => "restore",
                         VisualIntent::Minimize { .. } => "minimize",
                     }
                     .to_owned(),
@@ -3765,75 +3900,75 @@ impl DockState {
     }
 
     pub(super) fn tick_genie(&mut self) {
-        let Some(Transition {
-            window,
+        let Some(mut transition) = self.genie.take() else {
+            return;
+        };
+        let window = transition.window;
+        let generation = transition.stage.activation_generation();
+        let superseded =
+            || generation.is_some_and(|old| old != ACTIVATION_GENERATION.load(Ordering::Acquire));
+        // Supersession wins even if this window also closed. Advancing its
+        // stale batch could take focus back from a click on another display.
+        if superseded() {
+            self.abort_show_desktop_current(window, false);
+            return;
+        }
+        // Close stages wait for the target's destruction. For all other
+        // stages, skip a closed window and let the batch advance.
+        if !should_preserve_genie_on_window_destroyed(transition.stage.kind()) && !window.live() {
+            self.finish_show_desktop_current(window, false);
+            return;
+        }
+        let now = Instant::now();
+        let pending = if let Some(request) = transition.stage.pending_restore() {
+            if !request.current(window) {
+                // A newer choice cancels the rest of a Show Desktop restore too.
+                self.abort_show_desktop_current(window, false);
+                return;
+            }
+            Some(*request)
+        } else {
+            None
+        };
+        if self.genie_monitor() != transition.dock_monitor
+            || (pending.is_some() && now.duration_since(transition.started) >= TRANSITION_TIMEOUT)
+            || !self.genie_enabled()
+        {
+            self.genie = Some(transition);
+            self.cancel_genie_and_continue_show_desktop(!self.session_locked && !self.display_off);
+            return;
+        }
+        let Transition {
             monitor,
             dock_monitor,
             stage,
             started,
-        }) = self.genie.take()
-        else {
-            return;
-        };
-        if self.genie_monitor() != dock_monitor {
-            self.genie = Some(Transition {
-                window,
-                monitor,
-                dock_monitor,
-                stage,
-                started,
-            });
-            self.cancel_genie_and_continue_show_desktop(true);
-            return;
-        }
-        // Close stages are the exception: their window is *supposed* to be
-        // destroyed while they run, so the liveness guard must not drop them.
-        let awaiting_close = should_preserve_genie_on_window_destroyed(stage.kind());
-        if !awaiting_close && !window.live() {
-            self.finish_show_desktop_current(window, false);
-            return;
-        }
-        if !self.genie_enabled() {
-            self.genie = Some(Transition {
-                window,
-                monitor,
-                dock_monitor,
-                stage,
-                started,
-            });
-            self.cancel_genie_and_continue_show_desktop(!self.session_locked && !self.display_off);
-            return;
-        }
-        let now = Instant::now();
+            ..
+        } = transition;
         let was_capturing = matches!(stage, Stage::Capturing { .. });
-        let was_restoring = matches!(
-            stage,
-            Stage::Restoring { .. } | Stage::CapturingRestore { .. }
-        );
         let show_desktop_current = self
             .show_desktop_current
             .is_some_and(|current| current.matches(window.hwnd, window.pid));
-        match step(window, monitor, stage, now, &mut self.genie_overlay) {
-            Ok(StepOutcome::ActivationReady {
-                was_minimized,
-                point,
-                edge,
-                ignored_foreground,
-            }) => {
-                self.note_external_foreground();
-                self.begin_genie_visual(
-                    window,
-                    point,
-                    edge,
-                    VisualIntent::Activated {
-                        was_minimized,
-                        ignored_foreground,
-                    },
-                );
-                if show_desktop_current && self.genie.is_none() {
-                    self.finish_show_desktop_current(window, false);
-                }
+        let result = step(window, monitor, stage, now, &mut self.genie_overlay);
+        if let Err(error) = &result {
+            log_error("rendering transition", error);
+            if is_device_lost_error(error) {
+                self.handle_device_lost();
             }
+        }
+        // A draw can block while another dock handles a click. Never advance
+        // this batch on behalf of the superseded action.
+        if superseded() {
+            self.abort_show_desktop_current(window, false);
+            return;
+        }
+        if let Some(request) = pending
+            && matches!(result, Err(_) | Ok(StepOutcome::RestoreAbandoned))
+            && self.restore_natively(window, request, true)
+        {
+            return;
+        }
+        match result {
             Ok(StepOutcome::MinimizeComplete {
                 image,
                 expires,
@@ -3878,8 +4013,11 @@ impl DockState {
                 // The handoff never confirmed a restored window; only native
                 // resources were cleaned up, so do not report a foreground change.
                 if show_desktop_current {
-                    self.finish_show_desktop_current(window, true);
+                    self.finish_show_desktop_current(window, false);
                 }
+            }
+            Ok(StepOutcome::RestoreInterrupted) => {
+                self.abort_show_desktop_current(window, false);
             }
             Ok(StepOutcome::RefusedMinimize { recycled }) => {
                 if recycled.is_some() {
@@ -3911,23 +4049,72 @@ impl DockState {
                     self.genie_overlay = recycled;
                 }
                 if show_desktop_current {
-                    self.finish_show_desktop_current(window, true);
+                    // A different foreground during the final present cancels
+                    // the batch. A refused request only skips this window.
+                    if pending.is_some_and(|mut request| !request.current(window)) {
+                        self.abort_show_desktop_current(window, false);
+                    } else {
+                        self.finish_show_desktop_current(window, true);
+                    }
                 }
             }
-            Err(error) => {
-                log_error("rendering transition", &error);
-                if was_restoring && window.live() && !window.minimized() {
-                    self.record_restored_foreground(window.hwnd);
-                }
-                if is_device_lost_error(&error) {
-                    self.handle_device_lost();
-                }
+            Err(_) => {
                 if show_desktop_current {
                     self.finish_show_desktop_current(window, true);
                 }
             }
         }
     }
+}
+
+fn step_awaiting_activation(
+    mut visual: ActivationVisual,
+    ignored_foreground: usize,
+    now: Instant,
+    current: usize,
+    current_is_own: bool,
+    ready: impl FnOnce() -> bool,
+) -> StepOutcome {
+    let window = visual.window;
+    let timed_out = now.duration_since(visual.requested) >= RESTORE_CAPTURE_LIMIT;
+    let interrupted = restore_interrupted_by_foreground(
+        &mut visual.previous,
+        current,
+        current_is_own,
+        0,
+        window.hwnd,
+        ignored_foreground,
+    );
+    if timed_out || interrupted {
+        if visual.trace != 0 {
+            let mut fields = trace::foreground_fields();
+            fields.extend(trace::window_fields(window.hwnd));
+            fields.push(("timed_out", timed_out.to_string()));
+            fields.push(("interrupted", interrupted.to_string()));
+            fields.push(("current", trace::hex(current)));
+            fields.push(("previous", trace::hex(visual.previous)));
+            fields.push(("ignored", trace::hex(ignored_foreground)));
+            trace::gesture_event(visual.trace, "genie-abandon", &fields);
+        }
+        return if interrupted {
+            StepOutcome::RestoreInterrupted
+        } else {
+            StepOutcome::RestoreAbandoned
+        };
+    }
+    if current == window.hwnd && ready() {
+        if visual.trace != 0 {
+            let mut fields = trace::foreground_fields();
+            fields.push(("target", trace::hex(window.hwnd)));
+            fields.push(("was_minimized", visual.was_minimized.to_string()));
+            trace::gesture_event(visual.trace, "genie-ready", &fields);
+        }
+        return StepOutcome::RestoreComplete { recycled: None };
+    }
+    StepOutcome::Continue(Stage::AwaitingActivation {
+        visual,
+        ignored_foreground,
+    })
 }
 
 fn step(
@@ -3939,61 +4126,18 @@ fn step(
 ) -> windows::core::Result<StepOutcome> {
     match stage {
         Stage::AwaitingActivation {
-            mut visual,
-            point,
-            edge,
+            visual,
             ignored_foreground,
         } => {
             let current = foreground_for_target(window.hwnd);
-            let timed_out = now.duration_since(visual.requested) >= RESTORE_CAPTURE_LIMIT;
-            // Keep the original short-circuit: computing the interruption
-            // mutates `visual.previous`, which must not happen after a timeout.
-            let interrupted = !timed_out
-                && restore_interrupted_by_foreground(
-                    &mut visual.previous,
-                    current,
-                    is_own_process_window(current),
-                    0,
-                    window.hwnd,
-                    ignored_foreground,
-                );
-            if timed_out || interrupted {
-                if visual.trace != 0 {
-                    let mut fields = trace::foreground_fields();
-                    fields.extend(trace::window_fields(window.hwnd));
-                    fields.push(("timed_out", timed_out.to_string()));
-                    fields.push(("interrupted", interrupted.to_string()));
-                    fields.push(("current", trace::hex(current)));
-                    fields.push(("previous", trace::hex(visual.previous)));
-                    fields.push(("ignored", trace::hex(ignored_foreground)));
-                    trace::gesture_event(visual.trace, "genie-abandon", &fields);
-                }
-                return Ok(StepOutcome::RestoreAbandoned);
-            }
-            if current == window.hwnd
-                && !window.minimized()
-                && window.visible()
-                && !window.cloaked()
-            {
-                if visual.trace != 0 {
-                    let mut fields = trace::foreground_fields();
-                    fields.push(("target", trace::hex(window.hwnd)));
-                    fields.push(("was_minimized", visual.was_minimized.to_string()));
-                    trace::gesture_event(visual.trace, "genie-ready", &fields);
-                }
-                return Ok(StepOutcome::ActivationReady {
-                    was_minimized: visual.was_minimized,
-                    point,
-                    edge,
-                    ignored_foreground,
-                });
-            }
-            Ok(StepOutcome::Continue(Stage::AwaitingActivation {
+            Ok(step_awaiting_activation(
                 visual,
-                point,
-                edge,
                 ignored_foreground,
-            }))
+                now,
+                current,
+                is_own_process_window(current),
+                || !window.minimized() && window.visible() && !window.cloaked(),
+            ))
         }
         Stage::Capturing {
             result,
@@ -4221,99 +4365,36 @@ fn step(
             }
         }
         Stage::CapturingRestore {
-            action,
+            request,
             result,
             _cancel,
             geometry,
             deadline,
-            dock_hwnd,
             dock_anchor,
-            mut foreground,
-            ignored_foreground,
-        } => {
-            let current_fg = foreground_for_target(window.hwnd);
-            if !action.still_pending(window.minimized(), current_fg == window.hwnd)
-                || restore_interrupted_by_foreground(
-                    &mut foreground,
-                    current_fg,
-                    is_own_process_window(current_fg),
-                    dock_hwnd,
-                    window.hwnd,
-                    ignored_foreground,
-                )
-            {
-                return Ok(StepOutcome::Abort { recycled: None });
+        } => match result.try_recv() {
+            Ok(Ok(Some(image))) => Ok(request
+                .begin(window, image, geometry, dock_anchor, overlay_pool)?
+                .map_or(StepOutcome::RestoreAbandoned, StepOutcome::Continue)),
+            Err(TryRecvError::Empty) => {
+                if now >= deadline {
+                    genie_abort_log("restore", "thumbnail-capture-deadline", window);
+                    return Ok(StepOutcome::RestoreAbandoned);
+                }
+                Ok(StepOutcome::Continue(Stage::CapturingRestore {
+                    request,
+                    result,
+                    _cancel,
+                    geometry,
+                    deadline,
+                    dock_anchor,
+                }))
             }
-            match result.try_recv() {
-                Ok(Ok(Some(image))) => {
-                    let suppression = TransitionSuppression::disable(window);
-                    if !suppression.safe() {
-                        genie_abort_log("restore", "suppression-unsafe", window);
-                        return Ok(StepOutcome::RestoreAbandoned);
-                    }
-                    let first_frame = acquire_overlay(overlay_pool, &image.gpu, geometry.surface())
-                        .and_then(|overlay| {
-                            overlay
-                                .draw_first(
-                                    &image.gpu,
-                                    &image.snapshot,
-                                    geometry.rect,
-                                    geometry.point,
-                                    geometry.edge,
-                                    1.0,
-                                    geometry.dpi,
-                                )
-                                .map(|presented| presented.then_some(overlay))
-                        });
-                    let overlay = match first_frame {
-                        Ok(Some(overlay)) => overlay,
-                        Ok(None) => {
-                            drop(suppression);
-                            genie_abort_log("restore", "first-frame-not-presented", window);
-                            return Ok(StepOutcome::RestoreAbandoned);
-                        }
-                        Err(error) => {
-                            drop(suppression);
-                            return Err(error);
-                        }
-                    };
-                    overlay.show_below(dock_anchor);
-                    Ok(StepOutcome::Continue(Stage::Restoring {
-                        action,
-                        image,
-                        overlay,
-                        _suppression: suppression,
-                        geometry,
-                        start: Instant::now(),
-                        foreground,
-                        ignored_foreground,
-                        dock_hwnd,
-                    }))
-                }
-                Err(TryRecvError::Empty) => {
-                    if now >= deadline {
-                        genie_abort_log("restore", "thumbnail-capture-deadline", window);
-                        return Ok(StepOutcome::RestoreAbandoned);
-                    }
-                    Ok(StepOutcome::Continue(Stage::CapturingRestore {
-                        action,
-                        result,
-                        _cancel,
-                        geometry,
-                        deadline,
-                        dock_hwnd,
-                        dock_anchor,
-                        foreground,
-                        ignored_foreground,
-                    }))
-                }
-                Ok(Err(error)) => Err(error),
-                Ok(Ok(None)) | Err(TryRecvError::Disconnected) => {
-                    genie_abort_log("restore", "no-snapshot", window);
-                    Ok(StepOutcome::RestoreAbandoned)
-                }
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(None)) | Err(TryRecvError::Disconnected) => {
+                genie_abort_log("restore", "no-snapshot", window);
+                Ok(StepOutcome::RestoreAbandoned)
             }
-        }
+        },
         Stage::Minimizing {
             image,
             overlay,
@@ -4472,104 +4553,82 @@ fn step(
             }))
         }
         Stage::Restoring {
-            action,
+            request,
             image,
             overlay,
             _suppression,
             geometry,
             start,
-            mut foreground,
-            ignored_foreground,
-            dock_hwnd,
         } => {
-            let current_fg = foreground_for_target(window.hwnd);
-            if !action.still_pending(window.minimized(), current_fg == window.hwnd)
-                || restore_interrupted_by_foreground(
-                    &mut foreground,
-                    current_fg,
-                    is_own_process_window(current_fg),
-                    dock_hwnd,
-                    window.hwnd,
-                    ignored_foreground,
-                )
-            {
-                let recycled = recycle_overlay(image.gpu, overlay);
-                drop(_suppression);
-                return Ok(StepOutcome::Abort { recycled });
-            }
-            let elapsed = now.duration_since(start);
-            if elapsed >= TRAVEL {
-                // Present the exact unwarped final frame (`progress = 0.0`) so
-                // the overlay matches the target window's screen rect 1:1 before
-                // restoring the real HWND underneath it.
-                let final_frame = overlay.draw_first(
-                    &image.gpu,
-                    &image.snapshot,
-                    geometry.rect,
-                    geometry.point,
-                    geometry.edge,
-                    0.0,
-                    geometry.dpi,
-                );
-                match final_frame {
-                    Ok(true) => {
-                        let started = Instant::now();
-                        let unminimized_at = (!window.minimized()).then(Instant::now);
-                        return Ok(StepOutcome::Continue(Stage::CompletingRestore {
-                            gpu: image.gpu,
-                            overlay,
-                            _suppression,
-                            started,
-                            unminimized_at,
-                            post_unminimize_frames: 0,
-                        }));
-                    }
-                    Ok(false) => {
-                        opentaskbar_core::log::warn(
-                            "Genie: final restore frame was not presented; using native restore",
-                        );
-                        let recycled = recycle_overlay(image.gpu, overlay);
-                        drop(_suppression);
-                        return Ok(StepOutcome::Abort { recycled });
-                    }
-                    Err(error) => {
-                        log_error("presenting final restore frame", &error);
-                        drop(overlay);
-                        drop(_suppression);
-                        if is_device_lost_error(&error) {
-                            return Err(error);
-                        }
-                        return Ok(StepOutcome::RestoreAbandoned);
-                    }
+            let frame = render_restore_frame(
+                now.duration_since(start),
+                |progress, final_frame| {
+                    let draw = if final_frame {
+                        Overlay::draw_first
+                    } else {
+                        Overlay::draw
+                    };
+                    draw(
+                        &overlay,
+                        &image.gpu,
+                        &image.snapshot,
+                        geometry.rect,
+                        geometry.point,
+                        geometry.edge,
+                        progress,
+                        geometry.dpi,
+                    )
+                },
+                || request.submit(window),
+            );
+            match frame {
+                Ok(RestoreFrame::Traveling) => Ok(StepOutcome::Continue(Stage::Restoring {
+                    request,
+                    image,
+                    overlay,
+                    _suppression,
+                    geometry,
+                    start,
+                })),
+                Ok(RestoreFrame::Presented) => {
+                    Ok(StepOutcome::Continue(Stage::CompletingRestore {
+                        generation: request.generation,
+                        foreground: if foreground_for_target(window.hwnd) == window.hwnd {
+                            window.hwnd
+                        } else {
+                            request.foreground
+                        },
+                        ignored_foreground: request.ignored_foreground,
+                        gpu: image.gpu,
+                        overlay,
+                        _suppression,
+                        started: Instant::now(),
+                        unminimized_at: (!window.minimized()).then(Instant::now),
+                        post_unminimize_frames: 0,
+                    }))
+                }
+                Ok(RestoreFrame::Cancelled) => {
+                    let recycled = recycle_overlay(image.gpu, overlay);
+                    drop(_suppression);
+                    Ok(StepOutcome::Abort { recycled })
+                }
+                Ok(RestoreFrame::NotPresented) => {
+                    genie_abort_log("restore", "final-frame-not-presented", window);
+                    drop(overlay);
+                    drop(_suppression);
+                    Ok(StepOutcome::RestoreAbandoned)
+                }
+                Err(error) => {
+                    drop(overlay);
+                    drop(_suppression);
+                    Err(error)
                 }
             }
-            let progress = 1.0 - ease_in_out(elapsed.as_secs_f32() / TRAVEL.as_secs_f32());
-            if let Err(error) = overlay.draw(
-                &image.gpu,
-                &image.snapshot,
-                geometry.rect,
-                geometry.point,
-                geometry.edge,
-                progress,
-                geometry.dpi,
-            ) {
-                drop(overlay);
-                drop(_suppression);
-                return Err(error);
-            }
-            Ok(StepOutcome::Continue(Stage::Restoring {
-                action,
-                image,
-                overlay,
-                _suppression,
-                geometry,
-                start,
-                foreground,
-                ignored_foreground,
-                dock_hwnd,
-            }))
         }
         Stage::CompletingRestore {
+            generation,
+            mut foreground,
+            ignored_foreground,
             gpu,
             overlay,
             _suppression,
@@ -4579,13 +4638,25 @@ fn step(
         } => {
             let elapsed = now.duration_since(started);
             let post_elapsed = unminimized_at.map_or(Duration::ZERO, |t0| now.duration_since(t0));
-            match restore_handoff_decision(
-                unminimized_at.is_some(),
-                window.minimized(),
-                post_unminimize_frames,
-                elapsed,
-                post_elapsed,
+            let current = foreground_for_target(window.hwnd);
+            let handoff = if handoff_interrupted_by_foreground(
+                &mut foreground,
+                current,
+                is_own_process_window(current),
+                window.hwnd,
+                ignored_foreground,
             ) {
+                RestoreHandoff::Cancelled
+            } else {
+                restore_handoff_decision(
+                    unminimized_at.is_some(),
+                    window.minimized(),
+                    post_unminimize_frames,
+                    elapsed,
+                    post_elapsed,
+                )
+            };
+            match handoff {
                 RestoreHandoff::Complete => {
                     let recycled = recycle_overlay(gpu, overlay);
                     drop(_suppression);
@@ -4595,6 +4666,9 @@ fn step(
                     unminimized_seen,
                     post_unminimize_frames,
                 } => Ok(StepOutcome::Continue(Stage::CompletingRestore {
+                    generation,
+                    foreground,
+                    ignored_foreground,
                     gpu,
                     overlay,
                     _suppression,
@@ -4613,9 +4687,9 @@ fn step(
                     Ok(StepOutcome::RestoreAbandoned)
                 }
                 RestoreHandoff::Cancelled => {
-                    let recycled = recycle_overlay(gpu, overlay);
+                    *overlay_pool = recycle_overlay(gpu, overlay);
                     drop(_suppression);
-                    Ok(StepOutcome::Abort { recycled })
+                    Ok(StepOutcome::RestoreInterrupted)
                 }
             }
         }
@@ -5299,11 +5373,181 @@ mod tests {
         assert_eq!(GenieAction::toggle(false, true), GenieAction::Minimize);
         assert_eq!(GenieAction::toggle(true, false), GenieAction::Restore);
         assert_eq!(GenieAction::toggle(true, true), GenieAction::Restore);
-        let switch = GenieAction::toggle(false, false);
-        assert_eq!(switch, GenieAction::Switch);
-        assert!(switch.still_pending(false, false));
-        assert!(!switch.still_pending(true, false));
-        assert!(!switch.still_pending(false, true));
+        assert_eq!(GenieAction::toggle(false, false), GenieAction::Switch);
+    }
+
+    #[test]
+    fn show_desktop_retains_each_denied_restore_once_until_it_leaves_the_hidden_set() {
+        let mut hidden = Vec::new();
+        let current = HiddenWindow {
+            hwnd: 20,
+            pid: 30,
+            class: 40,
+        };
+        settle_hidden_window(&mut hidden, current, true);
+        settle_hidden_window(&mut hidden, current, true);
+        assert_eq!(hidden, [current]);
+        settle_hidden_window(&mut hidden, current, false);
+        assert_eq!(hidden, [] as [HiddenWindow; 0]);
+    }
+
+    #[test]
+    fn a_native_fallback_waits_for_the_real_window_without_owning_another_request() {
+        let now = Instant::now();
+        let visual = ActivationVisual {
+            generation: 8,
+            window: Window { hwnd: 20, pid: 30 },
+            was_minimized: true,
+            previous: 10,
+            requested: now,
+            trace: 0,
+        };
+        let tick = |elapsed, current, ready| {
+            step_awaiting_activation(visual, 0, now + elapsed, current, false, || ready)
+        };
+        for (current, ready) in [(10, true), (20, false)] {
+            let StepOutcome::Continue(mut stage) = tick(Duration::ZERO, current, ready) else {
+                unreachable!("must wait for foreground and an actual restore");
+            };
+            assert_eq!(stage.activation_generation(), Some(8));
+            assert!(stage.pending_restore().is_none());
+        }
+        assert!(matches!(
+            tick(Duration::ZERO, 20, true),
+            StepOutcome::RestoreComplete { .. }
+        ));
+        assert!(matches!(
+            tick(RESTORE_CAPTURE_LIMIT, 10, false),
+            StepOutcome::RestoreAbandoned
+        ));
+        assert!(matches!(
+            tick(Duration::ZERO, 40, false),
+            StepOutcome::RestoreInterrupted
+        ));
+        assert!(matches!(
+            tick(RESTORE_CAPTURE_LIMIT, 40, false),
+            StepOutcome::RestoreInterrupted
+        ));
+    }
+
+    #[test]
+    fn handoff_stops_on_an_external_switch_even_back_to_the_previous_app() {
+        let mut tracked = 10;
+        let mut changed =
+            |current, own| handoff_interrupted_by_foreground(&mut tracked, current, own, 20, 12);
+        assert!(!changed(10, false));
+        assert!(!changed(12, false));
+        assert!(changed(30, false));
+        assert!(!changed(20, false));
+        assert!(!changed(0, false));
+        assert!(!changed(1, true));
+        assert!(changed(10, false));
+        assert!(changed(12, false));
+        assert!(changed(30, false));
+    }
+
+    #[test]
+    fn a_dock_click_preserves_the_last_external_foreground_unless_a_minimize_is_settling() {
+        let mut baseline = restore_foreground_baseline(20, 10, 0, |_| true);
+        assert_eq!(baseline, 10);
+        assert!(restore_interrupted_by_foreground(
+            &mut baseline,
+            30,
+            false,
+            1,
+            20,
+            0
+        ));
+        assert_eq!(restore_foreground_baseline(20, 10, 0, |_| false), 0);
+        assert_eq!(restore_foreground_baseline(20, 20, 0, |_| true), 0);
+        assert_eq!(restore_foreground_baseline(20, 10, 40, |_| true), 40);
+    }
+
+    #[test]
+    fn restore_submits_only_after_the_full_size_frame_has_been_presented() {
+        let mut submissions = 0;
+        for elapsed in [
+            Duration::ZERO,
+            TRAVEL / 2,
+            TRAVEL.checked_sub(Duration::from_millis(1)).unwrap(),
+            TRAVEL,
+        ] {
+            let final_presented = std::cell::Cell::new(false);
+            let frame = render_restore_frame(
+                elapsed,
+                |progress, final_frame| {
+                    assert_eq!(final_frame, elapsed == TRAVEL);
+                    if final_frame {
+                        assert_eq!(progress, 0.0);
+                        final_presented.set(true);
+                    } else {
+                        assert!(progress > 0.0);
+                    }
+                    Ok(true)
+                },
+                || {
+                    assert!(final_presented.get());
+                    submissions += 1;
+                    true
+                },
+            )
+            .expect("frame should render");
+            assert_eq!(
+                frame,
+                if elapsed == TRAVEL {
+                    RestoreFrame::Presented
+                } else {
+                    RestoreFrame::Traveling
+                }
+            );
+        }
+        assert_eq!(submissions, 1);
+    }
+
+    #[test]
+    fn restore_distinguishes_failed_presentation_from_denied_activation() {
+        let mut submissions = 0;
+        let mut denied = || {
+            submissions += 1;
+            false
+        };
+        assert_eq!(
+            render_restore_frame(TRAVEL, |_, _| Ok(false), &mut denied).expect("dropped frame"),
+            RestoreFrame::NotPresented
+        );
+        assert!(
+            render_restore_frame(
+                TRAVEL,
+                |_, _| Err(windows::core::Error::from_hresult(
+                    DXGI_ERROR_DEVICE_REMOVED
+                )),
+                &mut denied,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            render_restore_frame(TRAVEL, |_, _| Ok(true), &mut denied).expect("frame accepted"),
+            RestoreFrame::Cancelled
+        );
+        assert_eq!(
+            submissions, 1,
+            "never issue an in-overlay request on presentation failure"
+        );
+    }
+
+    #[test]
+    fn restore_cannot_reclaim_a_newer_click_external_restore_or_focus_change() {
+        let mut request = PendingRestore {
+            generation: 7,
+            foreground: 10,
+            dock_hwnd: 1,
+            ignored_foreground: 0,
+        };
+        assert!(request.still_pending(7, 20, true, 10, false));
+        assert!(request.still_pending(7, 20, true, 1, true));
+        assert!(!request.still_pending(8, 20, true, 10, false));
+        assert!(!request.still_pending(7, 20, false, 20, false));
+        assert!(!request.still_pending(7, 20, true, 30, false));
     }
 
     #[test]

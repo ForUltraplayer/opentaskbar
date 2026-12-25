@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "喺其他顯示器使用主要 Dock 嘅版面、釘選應用程式同小工具。",
         "RevealDockOnWinKey": "撳 Windows 鍵時顯示 Dock",
         "RevealDockOnWinKeyDescription": "當 Dock 因自動隱藏或全螢幕應用程式而隱藏時，撳一下 Windows 鍵就會即刻顯示。",
+        "RevealDockOnAttention": "應用程式閃爍提醒時顯示 Dock",
+        "RevealDockOnAttentionDescription": "當視窗閃爍提示新訊息時，暫時顯示自動隱藏嘅 Dock 最多 15 秒（全螢幕應用程式期間唔會彈出）。",
         "SecondaryAppsDescription": "揀邊啲已開啟視窗會喺次要顯示器嘅 Dock 出現。",
         "SecondaryAppsCurrent": "只限呢個顯示器嘅視窗",
         "SecondaryAppsAll": "所有已開啟視窗",

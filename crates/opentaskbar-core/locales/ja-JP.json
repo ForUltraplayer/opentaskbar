@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "他のディスプレイにもメイン ドックの配置、ピン留めアプリ、ウィジェットを表示します。",
     "RevealDockOnWinKey": "Windows キーを押したときにドックを表示",
     "RevealDockOnWinKeyDescription": "自動非表示や全画面アプリによってドックが隠れているとき、Windows キーを押すとドックを即座に表示します。",
+    "RevealDockOnAttention": "アプリの通知点滅時にドックを表示",
+    "RevealDockOnAttentionDescription": "ウィンドウが注意喚起のために点滅したとき、自動非表示のドックを最大 15 秒間一時的に表示します（全画面アプリの上には表示しません）。",
     "SecondaryAppsDescription": "サブディスプレイのドックに表示する開いているウィンドウを選択します。",
     "SecondaryAppsCurrent": "このディスプレイのウィンドウのみ",
     "SecondaryAppsAll": "すべての開いているウィンドウ",

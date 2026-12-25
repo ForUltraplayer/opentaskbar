@@ -513,6 +513,11 @@ pub fn catalog(
                 "windows key reveal show hotkey fullscreen",
             ),
             (
+                "RevealDockOnAttention",
+                "",
+                "attention flash notification message reveal auto-hide",
+            ),
+            (
                 "PreviewsEnabled",
                 "",
                 "hover thumbnail preview disabled hint",

@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "Koristite raspored, zakačene aplikacije i vidžete glavnog doka na ostalim ekranima.",
         "RevealDockOnWinKey": "Otkrij dok pri pritisku na Windows taster",
         "RevealDockOnWinKeyDescription": "Odmah prikažite dok kada pritisnete Windows taster, ako ga je sakrilo automatsko sakrivanje ili aplikacija preko celog ekrana.",
+        "RevealDockOnAttention": "Prikaži dok pri obaveštenju aplikacije",
+        "RevealDockOnAttentionDescription": "Privremeno prikazuje automatski sakriven dok do 15 sekundi kada prozor treperi za pažnju (nikada preko aplikacija preko celog ekrana).",
         "SecondaryAppsDescription": "Izaberite koji se otvoreni prozori prikazuju na dokovima sekundarnih ekrana.",
         "SecondaryAppsCurrent": "Samo prozori na ovom ekranu",
         "SecondaryAppsAll": "Svi otvoreni prozori",

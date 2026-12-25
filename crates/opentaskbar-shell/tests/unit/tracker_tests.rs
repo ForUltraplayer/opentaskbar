@@ -69,6 +69,102 @@ impl Drop for HiddenWindow {
 }
 
 #[test]
+fn restore_skips_the_command_after_async_acceptance_or_a_stale_snapshot() {
+    assert!(matches!(
+        restore_minimized(true, || true, || panic!("duplicate restore")),
+        Ok(true)
+    ));
+    assert!(matches!(
+        restore_minimized(false, || false, || panic!("recycled HWND")),
+        Err(Activation::Stale)
+    ));
+}
+
+#[test]
+fn restore_stops_before_focus_without_relaunching_if_the_target_exits() {
+    let mut identities = [true, false].into_iter();
+    assert!(matches!(
+        restore_minimized(false, || identities.next() == Some(true), || true),
+        Err(Activation::Denied)
+    ));
+}
+
+#[test]
+fn restore_and_minimize_commands_are_delivered_even_when_the_window_returns_zero() {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_USERDATA, SetWindowLongPtrW};
+
+    unsafe extern "system" fn receive(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if msg == WM_SYSCOMMAND {
+            let command = if lparam == 0 { wparam } else { 0 };
+            // SAFETY: only this test uses the hidden fixture's user data.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, command as _) };
+            return 0;
+        }
+        // SAFETY: pass unrelated messages through the original subclass chain.
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    let window = HiddenWindow::new(WS_EX_TOOLWINDOW, w!("Restore command"));
+    // SAFETY: the fixture lives on this thread and the subclass intercepts
+    // the command without showing or activating the window.
+    unsafe {
+        assert_ne!(SetWindowSubclass(window.0, Some(receive), 1, 0), 0);
+        assert!(matches!(
+            restore_minimized(false, || true, || send_window_command(window.0, SC_RESTORE)),
+            Ok(true)
+        ));
+        assert_eq!(
+            GetWindowLongPtrW(window.0, GWLP_USERDATA) as usize,
+            SC_RESTORE as usize
+        );
+        assert!(send_window_command(window.0, SC_MINIMIZE));
+        assert_eq!(
+            GetWindowLongPtrW(window.0, GWLP_USERDATA) as usize,
+            SC_MINIMIZE as usize
+        );
+        assert_eq!(IsWindowVisible(window.0), 0);
+        assert_ne!(RemoveWindowSubclass(window.0, Some(receive), 1), 0);
+    }
+}
+
+#[test]
+fn restore_rejects_a_missing_window_or_mismatched_snapshot() {
+    assert!(matches!(
+        restore_minimized(
+            false,
+            || true,
+            || send_window_command(std::ptr::null_mut(), SC_RESTORE)
+        ),
+        Ok(false)
+    ));
+    let window = HiddenWindow::new(WS_EX_TOOLWINDOW, w!("Stale restore"));
+    assert!(matches!(
+        activate_window_verified(window.0 as usize, u32::MAX),
+        Activation::Stale
+    ));
+}
+
+#[test]
+fn minimize_rejects_a_stale_target_and_failed_delivery() {
+    let window = HiddenWindow::new(WS_EX_TOOLWINDOW, w!("Stale minimize"));
+    assert!(!execute_window_intent(WindowIntent::Minimize {
+        hwnd: window.0 as usize,
+        pid: u32::MAX,
+    }));
+    assert!(!send_window_command(std::ptr::null_mut(), SC_MINIMIZE));
+    // SAFETY: this thread owns the fixture and it must remain hidden.
+    assert_eq!(unsafe { IsWindowVisible(window.0) }, 0);
+}
+
+#[test]
 fn close_request_reports_whether_the_message_was_posted() {
     let window = HiddenWindow::new(0, w!("Close request"));
     assert!(!close_window(0));

@@ -117,6 +117,29 @@ fn with_theme_tint_applies_only_in_glass_mode() {
 
 #[cfg(windows)]
 #[test]
+fn unsupported_frost_degrades_but_graphics_faults_reach_recovery() {
+    use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_NOTIMPL, E_OUTOFMEMORY};
+    use windows::Win32::Graphics::Dxgi::{
+        DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_UNSUPPORTED,
+    };
+
+    assert_eq!(imp::optional_frost(Ok(7)).unwrap(), Some(7));
+    for code in [DXGI_ERROR_UNSUPPORTED, E_NOTIMPL] {
+        assert_eq!(imp::optional_frost::<()>(Err(code.into())).unwrap(), None);
+    }
+    for code in [
+        DXGI_ERROR_DEVICE_REMOVED,
+        DXGI_ERROR_DEVICE_RESET,
+        D2DERR_RECREATE_TARGET,
+        E_OUTOFMEMORY,
+    ] {
+        let error = imp::optional_frost::<()>(Err(code.into())).unwrap_err();
+        assert_eq!(error.code(), code);
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn generation_guard_bounds_refresh_attempts_without_ignoring_later_generations() {
     use imp::{GenerationGuard, SurfaceRetry};
 
@@ -258,11 +281,12 @@ fn clear_glass_without_a_live_backdrop_samples_nothing_and_keeps_its_rim() {
         assert!(still.enabled && !optics.refracts());
         assert_eq!((still.blur_sigma, still.tint_alpha), (0.0, 0.0));
         assert_eq!(still.edge_glow, live.edge_glow);
-        assert_eq!(optics::lens_rings(optics, 24.0, 1.0), []);
-        assert_ne!(
-            effect_graph_key(live, true),
-            effect_graph_key(still, true),
-            "turning transparency back on must rebuild the refraction"
+        assert_eq!(optics::rim_profile(optics, 24.0, 1.0), [] as [f32; 0]);
+        assert_eq!(optics.frost_sigma(), None);
+        assert_eq!(
+            effect_graph_key(live, true) != effect_graph_key(still, true),
+            material == DockGlassMaterial::LightFrost,
+            "only the frosted centre changes its brush"
         );
         let pixels = optics::rim_light_bgra((400, 56), 24.0, 1.0, optics, still.edge_glow);
         assert!(pixels.iter().any(|value| *value > 100), "visible rim");
@@ -272,7 +296,7 @@ fn clear_glass_without_a_live_backdrop_samples_nothing_and_keeps_its_rim() {
 }
 
 #[test]
-fn clear_rims_bend_the_backdrop_by_the_designed_amount() {
+fn clear_rims_keep_their_designed_optical_profiles() {
     for (material, expected) in CLEAR_MATERIALS.into_iter().zip([4.0, 20.0, 9.0]) {
         let optics = ClearOptics::for_material(material).expect("clear look");
         let peak = (0..1000)
@@ -284,25 +308,21 @@ fn clear_rims_bend_the_backdrop_by_the_designed_amount() {
 }
 
 #[test]
-fn lens_rings_cover_the_rim_once_and_stay_bounded() {
+fn baked_rim_profile_fits_the_segment_at_every_scale() {
     for material in CLEAR_MATERIALS {
         let optics = ClearOptics::for_material(material).expect("clear look");
         for dpi in [1.0, 1.25, 1.5, 2.0, 3.0] {
             for radius in [6.0_f32, 12.0, 24.0, 28.0] {
                 let radius_px = (radius * dpi).round();
-                let rings = optics::lens_rings(optics, radius_px, dpi);
-                assert!(!rings.is_empty() && rings.len() <= 12, "{material:?} {dpi}");
-                assert_eq!(rings[0].inset, 0.0);
-                for pair in rings.windows(2) {
-                    assert_eq!(pair[0].end, pair[1].inset);
-                }
-                for ring in &rings {
-                    assert!(ring.end <= (optics.bezel * dpi).min(radius_px).ceil());
-                    let scale = ring.sample_scale(radius_px);
-                    assert!((0.1..1.0).contains(&scale), "sampling must stay inside");
-                }
+                let profile = optics::rim_profile(optics, radius_px, dpi);
+                assert_eq!(
+                    profile.len(),
+                    (optics.bezel * dpi).min(radius_px).ceil() as usize
+                );
+                assert!(profile.iter().all(|s| (0.0..=1.0).contains(s)));
+                assert!(profile[0] > profile[profile.len() - 1]);
             }
-            assert_eq!(optics::lens_rings(optics, 0.0, dpi), []);
+            assert_eq!(optics::rim_profile(optics, 0.0, dpi), [] as [f32; 0]);
         }
     }
 }
@@ -351,31 +371,38 @@ fn the_thin_look_has_a_faint_outline_at_every_scale() {
     }
 }
 
-/// The compositor validates every effect, clip path and property when it is created,
-/// so this catches a graph Windows would reject without showing a window.
-#[cfg(windows)]
 #[test]
-fn compositor_accepts_the_refraction_layer() {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+fn switching_clear_materials_only_uses_a_backdrop_for_light_frost() {
+    let base = SpatialGlassConfig::default_glass(true, 0.9);
+    let thin = base.with_dock_material(DockGlassMaterial::ThinClear);
+    let lens = base.with_dock_material(DockGlassMaterial::LensEdge);
+    let frost = base.with_dock_material(DockGlassMaterial::LightFrost);
+    assert_eq!(effect_graph_key(thin, true), effect_graph_key(lens, true));
+    assert_ne!(effect_graph_key(lens, true), effect_graph_key(frost, true));
+    for config in [thin, lens, frost, thin] {
+        let optics = config.optics.expect("clear material");
+        assert_eq!(optics.frost_sigma(), (config == frost).then_some(1.8));
+        assert!(!config.shadows_visible());
+        assert!(!config.pointer_light);
+    }
+}
 
-    std::thread::spawn(|| {
-        // SAFETY: a dedicated STA thread owns every composition object of the test.
-        assert!(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
-        keep_com_loaded();
-        for material in CLEAR_MATERIALS {
-            let optics = ClearOptics::for_material(material).expect("clear look");
-            let bands = optics::lens_rings(optics, 24.0, 1.0).len() * 3;
-            assert_eq!(
-                imp::build_refraction_for_test(optics).expect("refraction layer"),
-                [bands; 3]
-            );
-        }
-        release_thread_resources();
-        // SAFETY: paired with the successful CoInitializeEx above.
-        unsafe { CoUninitialize() };
-    })
-    .join()
-    .expect("refraction layer must build and close cleanly");
+#[test]
+fn changing_the_lens_redraws_the_rim_without_filling_the_middle() {
+    for size in [(692, 56), (900, 56), (56, 692), (84, 84)] {
+        let render = |material| {
+            let optics = ClearOptics::for_material(material).expect("clear material");
+            optics::rim_light_bgra(size, 24.0, 1.5, optics, 0.88)
+        };
+        let thin = render(DockGlassMaterial::ThinClear);
+        let lens = render(DockGlassMaterial::LensEdge);
+        let (w, h) = size;
+        let centre = ((h / 2 * w + w / 2) * 4) as usize;
+        assert_eq!(thin.len(), (w * h * 4) as usize);
+        assert_ne!(thin, lens);
+        assert_eq!(thin[centre..centre + 4], [0; 4]);
+        assert_eq!(lens[centre..centre + 4], [0; 4]);
+    }
 }
 
 fn frosted(surface: FrostedSurface, dark: bool, opacity: f64, live: bool) -> SpatialGlassConfig {

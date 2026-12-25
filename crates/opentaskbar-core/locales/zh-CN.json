@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "在其他显示器上使用主程序坞的布局、固定应用和小组件。",
     "RevealDockOnWinKey": "按下 Windows 键时显示程序坞",
     "RevealDockOnWinKeyDescription": "当程序坞因自动隐藏或全屏应用而隐藏时，轻按 Windows 键可立即显示程序坞。",
+    "RevealDockOnAttention": "应用闪烁提醒时显示程序坞",
+    "RevealDockOnAttentionDescription": "当窗口闪烁提示新消息时，临时显示自动隐藏的程序坞最多 15 秒（全屏应用期间绝不弹出）。",
     "SecondaryAppsDescription": "选择在副显示器程序坞上显示的打开窗口。",
     "SecondaryAppsCurrent": "仅此显示器上的窗口",
     "SecondaryAppsAll": "所有打开的窗口",

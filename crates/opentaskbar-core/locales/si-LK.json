@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "අනෙකුත් සංදර්ශකවල ප්‍රධාන Dock වින්‍යාසය, අමුණා ඇති යෙදුම් සහ විජට් භාවිත කරන්න.",
         "RevealDockOnWinKey": "Windows යතුර එබූ විට Dock හෙළි කරන්න",
         "RevealDockOnWinKeyDescription": "ස්වයංක්‍රීය සැඟවීම හෝ සම්පූර්ණ තිර යෙදුමකින් සැඟවී ඇති විට Windows යතුර තට්ටු කළ විට Dock වහාම පෙන්වන්න.",
+        "RevealDockOnAttention": "යෙදුම් අවධානය දැල්වීමේදී Dock පෙන්වන්න",
+        "RevealDockOnAttentionDescription": "කවුළුවක් අවධානය සඳහා දැල්වෙන විට ස්වයංක්‍රීයව සැඟවුණු Dock තත්පර 15ක් දක්වා තාවකාලිකව පෙන්වන්න (සම්පූර්ණ තිර යෙදුම් මත කිසිවිටෙක නොපෙන්වයි).",
         "SecondaryAppsDescription": "ද්විතීය සංදර්ශක Dock වල දිස්වන විවෘත කවුළු තෝරන්න.",
         "SecondaryAppsCurrent": "මෙම සංදර්ශකයේ කවුළු පමණි",
         "SecondaryAppsAll": "සියලුම විවෘත කවුළු",

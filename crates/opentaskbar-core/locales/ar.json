@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "استخدم تخطيط الرصيف الرئيسي والتطبيقات المثبّتة والأدوات على الشاشات الأخرى.",
         "RevealDockOnWinKey": "إظهار الرصيف عند الضغط على مفتاح Windows",
         "RevealDockOnWinKeyDescription": "أظهر الرصيف فوراً عند الضغط على مفتاح Windows وهو مخفي بسبب الإخفاء التلقائي أو تطبيق بملء الشاشة.",
+        "RevealDockOnAttention": "إظهار الرصيف عند تنبيهات التطبيقات",
+        "RevealDockOnAttentionDescription": "إظهار الرصيف المخفي تلقائياً لمدة تصل إلى 15 ثانية عند وميض نافذة تطبيق لطلب الانتباه (لا يظهر فوق تطبيقات ملء الشاشة).",
         "SecondaryAppsDescription": "اختر النوافذ المفتوحة التي تظهر على أرصفة الشاشات الثانوية.",
         "SecondaryAppsCurrent": "نوافذ هذه الشاشة فقط",
         "SecondaryAppsAll": "كل النوافذ المفتوحة",

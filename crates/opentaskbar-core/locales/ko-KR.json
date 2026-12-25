@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "다른 디스플레이에서도 기본 독의 레이아웃, 고정된 앱 및 위젯을 표시합니다.",
     "RevealDockOnWinKey": "Windows 키를 누르면 독 표시",
     "RevealDockOnWinKeyDescription": "자동 숨김이나 전체 화면 앱으로 독이 숨겨져 있을 때 Windows 키를 누르면 독을 즉시 표시합니다.",
+    "RevealDockOnAttention": "앱 알림 깜박임 시 독 표시",
+    "RevealDockOnAttentionDescription": "창이 주의를 끌기 위해 깜박일 때 자동 숨김된 독을 최대 15초 동안 일시적으로 표시합니다(전체 화면 앱 위에는 표시하지 않음).",
     "SecondaryAppsDescription": "보조 디스플레이 독에 표시할 열려 있는 창을 선택합니다.",
     "SecondaryAppsCurrent": "이 디스플레이의 창만",
     "SecondaryAppsAll": "모든 열린 창",

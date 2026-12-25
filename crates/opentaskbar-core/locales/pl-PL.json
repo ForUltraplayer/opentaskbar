@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "Używaj układu, przypiętych aplikacji i widżetów głównego doku na pozostałych ekranach.",
     "RevealDockOnWinKey": "Pokaż dok po naciśnięciu klawisza Windows",
     "RevealDockOnWinKeyDescription": "Natychmiast pokazuje dok po naciśnięciu klawisza Windows, gdy jest ukryty przez automatyczne ukrywanie lub aplikację w trybie pełnoekranowym.",
+    "RevealDockOnAttention": "Pokaż dock przy powiadomieniu aplikacji",
+    "RevealDockOnAttentionDescription": "Tymczasowo pokazuje automatycznie ukrywany dock przez maksymalnie 15 sekund, gdy okno miga, prosząc o uwagę (nigdy nad aplikacjami pełnoekranowymi).",
     "SecondaryAppsDescription": "Wybierz okna wyświetlane na dokach dodatkowych ekranów.",
     "SecondaryAppsCurrent": "Tylko okna na tym ekranie",
     "SecondaryAppsAll": "Wszystkie otwarte okna",
