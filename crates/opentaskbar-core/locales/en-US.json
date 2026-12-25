@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "Use the main dock layout, pinned apps and widgets on other displays.",
     "RevealDockOnWinKey": "Reveal dock when pressing Windows key",
     "RevealDockOnWinKeyDescription": "Immediately show the dock when tapping the Windows key while hidden by auto-hide or a fullscreen app.",
+    "RevealDockOnAttention": "Reveal dock on app attention flash",
+    "RevealDockOnAttentionDescription": "Temporarily show an auto-hidden dock for up to 15 seconds when a window flashes for attention (never over fullscreen apps).",
     "SecondaryAppsDescription": "Choose which open windows appear on secondary display docks.",
     "SecondaryAppsCurrent": "Windows on this display only",
     "SecondaryAppsAll": "All open windows",

@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "Ana dock'un düzenini, sabit uygulamalarını ve widget'larını diğer ekranlarda gösterin.",
     "RevealDockOnWinKey": "Windows tuşuna basıldığında dock'u göster",
     "RevealDockOnWinKeyDescription": "Otomatik gizleme veya tam ekran uygulama nedeniyle gizliyken Windows tuşuna basıp bıraktığınızda dock'u anında gösterir.",
+    "RevealDockOnAttention": "Uygulama dikkat uyarısında dock'u göster",
+    "RevealDockOnAttentionDescription": "Bir pencere dikkat çekmek için yanıp söndüğünde otomatik gizlenen dock'u en fazla 15 saniye boyunca geçici olarak gösterir (tam ekran uygulamaların üzerinde asla göstermez).",
     "SecondaryAppsDescription": "İkinci ekranlardaki dock üzerinde hangi pencerelerin listeleneceğini seçin.",
     "SecondaryAppsCurrent": "Yalnızca bu ekrandaki pencereler",
     "SecondaryAppsAll": "Tüm açık pencereler",

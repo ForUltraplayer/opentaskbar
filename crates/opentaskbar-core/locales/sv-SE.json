@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "Använd huvuddockans layout, fästa appar och widgetar på andra bildskärmar.",
         "RevealDockOnWinKey": "Visa dockan när Windows-tangenten trycks ned",
         "RevealDockOnWinKeyDescription": "Visa dockan omedelbart när du trycker på Windows-tangenten medan den är dold av automatisk döljning eller en app i helskärm.",
+        "RevealDockOnAttention": "Visa dockan vid appavisering",
+        "RevealDockOnAttentionDescription": "Visar en automatiskt dold docka tillfälligt i upp till 15 sekunder när ett fönster blinkar för uppmärksamhet (aldrig över helskärmsappar).",
         "SecondaryAppsDescription": "Välj vilka öppna fönster som visas på dockorna på sekundära bildskärmar.",
         "SecondaryAppsCurrent": "Endast fönster på den här bildskärmen",
         "SecondaryAppsAll": "Alla öppna fönster",

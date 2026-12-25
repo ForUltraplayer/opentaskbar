@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "Gunakan tata letak dock utama, aplikasi tersemat, dan widget di layar lain.",
         "RevealDockOnWinKey": "Tampilkan dock saat menekan tombol Windows",
         "RevealDockOnWinKeyDescription": "Segera tampilkan dock saat menekan tombol Windows meskipun tersembunyi karena sembunyikan otomatis atau aplikasi layar penuh.",
+        "RevealDockOnAttention": "Tampilkan dock saat aplikasi meminta perhatian",
+        "RevealDockOnAttentionDescription": "Tampilkan sementara dock yang disembunyikan otomatis hingga 15 detik saat jendela berkedip meminta perhatian (tidak pernah di atas aplikasi layar penuh).",
         "SecondaryAppsDescription": "Pilih jendela terbuka yang muncul di dock layar sekunder.",
         "SecondaryAppsCurrent": "Hanya jendela di layar ini",
         "SecondaryAppsAll": "Semua jendela terbuka",

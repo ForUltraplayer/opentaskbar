@@ -2093,6 +2093,10 @@ pub struct DockSettings {
     pub show_desktop_mode: ShowDesktopMode,
     pub dock_custom_width_dips: Option<f32>,
     pub reveal_dock_on_win_key: bool,
+    /// Temporarily reveal an auto-hidden dock (up to 15 s, never over fullscreen)
+    /// when a taskbar window flashes for attention (`HSHELL_FLASH`).
+    #[serde(default)]
+    pub reveal_dock_on_attention: bool,
     pub current_desktop_only: bool,
     /// Whether the user answered the first-run prompt that asks before the
     /// Windows taskbar is hidden. Older settings without this key are unknown,
@@ -2585,6 +2589,7 @@ impl Default for DockSettings {
             show_desktop_mode: ShowDesktopMode::WindowsDefault,
             dock_custom_width_dips: None,
             reveal_dock_on_win_key: true,
+            reveal_dock_on_attention: false,
             current_desktop_only: false,
             taskbar_replacement_consented: false,
             replace_windows_taskbar: true,

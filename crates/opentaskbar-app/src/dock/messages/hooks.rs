@@ -235,19 +235,21 @@ impl DockState {
                 let Some(idx) = self.find_window_attention_slot(target_hwnd) else {
                     return;
                 };
-                let animate = self.animations_effective();
                 if let Some(slot) = self.slots.get_mut(idx) {
                     if slot.is_foreground {
                         return;
                     }
                     slot.attention_active = true;
                     slot.attention_dimmed = false;
-                    slot.attention_started = if animate { Some(Instant::now()) } else { None };
+                    slot.attention_started = Some(Instant::now());
                 }
                 record_attention_flash(&mut self.attention_flashes, target_hwnd, Instant::now());
                 if !self.is_suspended() {
                     self.ensure_animation();
                     self.update_visuals();
+                    if self.settings.reveal_dock_on_attention {
+                        self.evaluate_auto_hide();
+                    }
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {

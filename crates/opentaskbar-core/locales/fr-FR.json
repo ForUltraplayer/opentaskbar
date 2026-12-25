@@ -502,6 +502,8 @@
     "MirrorMainDockDescription": "Utiliser la disposition, les applications épinglées et les widgets du dock principal sur les autres écrans.",
     "RevealDockOnWinKey": "Afficher le dock avec la touche Windows",
     "RevealDockOnWinKeyDescription": "Affiche immédiatement le dock lors d'un appui sur la touche Windows quand il est masqué automatiquement ou par une application en plein écran.",
+    "RevealDockOnAttention": "Afficher le dock lors d'une alerte d'application",
+    "RevealDockOnAttentionDescription": "Affiche temporairement le dock masqué automatiquement jusqu'à 15 secondes lorsqu'une fenêtre clignote pour attirer l'attention (jamais sur les apps en plein écran).",
     "SecondaryAppsDescription": "Choisissez les fenêtres ouvertes à afficher sur les docks secondaires.",
     "SecondaryAppsCurrent": "Fenêtres de cet écran uniquement",
     "SecondaryAppsAll": "Toutes les fenêtres ouvertes",

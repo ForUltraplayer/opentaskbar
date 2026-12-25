@@ -502,6 +502,8 @@
         "MirrorMainDockDescription": "अन्य डिस्प्ले पर मुख्य डॉक का लेआउट, पिन किए गए ऐप और विजेट उपयोग करें।",
         "RevealDockOnWinKey": "Windows कुंजी दबाने पर डॉक दिखाएं",
         "RevealDockOnWinKeyDescription": "ऑटो-हाइड या फ़ुलस्क्रीन ऐप से छिपे होने पर Windows कुंजी दबाते ही डॉक तुरंत दिखाएं।",
+        "RevealDockOnAttention": "ऐप ध्यान सूचना पर डॉक दिखाएं",
+        "RevealDockOnAttentionDescription": "जब कोई विंडो ध्यान आकर्षित करने के लिए फ़्लैश करती है, तो ऑटो-हाइड डॉक को 15 सेकंड तक अस्थायी रूप से दिखाएं (फ़ुलस्क्रीन ऐप के ऊपर कभी नहीं)।",
         "SecondaryAppsDescription": "चुनें कि द्वितीयक डिस्प्ले डॉक पर कौन सी खुली विंडो दिखें।",
         "SecondaryAppsCurrent": "केवल इस डिस्प्ले की विंडो",
         "SecondaryAppsAll": "सभी खुली विंडो",

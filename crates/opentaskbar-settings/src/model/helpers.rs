@@ -474,6 +474,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "WheelVolumeEnabled" => "SettingDescWheelVolume",
         "FocusMode" => "FocusModeDescription",
         "RevealDockOnWinKey" => "RevealDockOnWinKeyDescription",
+        "RevealDockOnAttention" => "RevealDockOnAttentionDescription",
         "CurrentDesktopOnly" => "CurrentDesktopOnlyDescription",
         "ShowStartButton" => "SettingDescShowStartButton",
         "ShowSearchButton" => "SettingDescShowSearchButton",

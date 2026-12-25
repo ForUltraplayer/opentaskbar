@@ -94,6 +94,22 @@ pub(crate) fn resolve_auto_hide_should_hide(
     )
 }
 
+/// Maximum duration an attention flash (`HSHELL_FLASH`) holds an auto-hidden
+/// dock revealed before retracting on its own if ignored.
+const ATTENTION_REVEAL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Returns `true` when an active attention flash should temporarily reveal an
+/// auto-hidden dock (never over a fullscreen app or Start fallback).
+#[must_use]
+const fn attention_reveal_should_hold(
+    enabled: bool,
+    fullscreen_on_own_monitor: bool,
+    start_menu_fallback: bool,
+    has_recent_attention: bool,
+) -> bool {
+    enabled && !fullscreen_on_own_monitor && !start_menu_fallback && has_recent_attention
+}
+
 /// Checks whether a maximized window (`IsZoomed`) belongs to the dock's monitor.
 /// Prevents a maximized window on Monitor 1 from falsely triggering Smart overlap
 /// on Monitor 2. When `monitor_handle == 0` (synthetic single-monitor fallback),
@@ -860,6 +876,19 @@ impl DockState {
         let manual_hide_win_escape = self.manual_hidden_override == Some(true)
             && (self.win_key_reveal_until.is_some_and(|until| now < until)
                 || start_menu_open_on_own_monitor);
+        let has_recent_attention = self.settings.reveal_dock_on_attention
+            && self.slots.iter().any(|slot| {
+                slot.attention_lit()
+                    && slot.attention_started.is_some_and(|started| {
+                        now.saturating_duration_since(started) < ATTENTION_REVEAL_TIMEOUT
+                    })
+            });
+        let attention_hold = attention_reveal_should_hold(
+            self.settings.reveal_dock_on_attention,
+            self.fullscreen_on_own_monitor,
+            start_fallback,
+            has_recent_attention,
+        );
         let should_hide = if self.manual_hidden_override == Some(true)
             && !win_key_hold
             && !manual_hide_win_escape
@@ -872,17 +901,21 @@ impl DockState {
             {
                 self.manual_hidden_override = None;
             }
-            resolve_auto_hide_should_hide(
-                self.settings.auto_hide,
-                self.fullscreen_on_own_monitor,
-                start_fallback,
-                pointer_busy,
-                at_edge,
-                overlap,
-                start_menu_open_on_own_monitor,
-                interaction_locked,
-                win_key_hold,
-            )
+            if attention_hold {
+                false
+            } else {
+                resolve_auto_hide_should_hide(
+                    self.settings.auto_hide,
+                    self.fullscreen_on_own_monitor,
+                    start_fallback,
+                    pointer_busy,
+                    at_edge,
+                    overlap,
+                    start_menu_open_on_own_monitor,
+                    interaction_locked,
+                    win_key_hold,
+                )
+            }
         };
 
         // Keep `HIDDEN_DOCK_COUNT` synchronized even if a caller toggled
@@ -3019,5 +3052,14 @@ mod tests {
             plan_hide_slide(&mut motion, true, true, t0, true),
             HideSlidePlan::Snap(1.0)
         );
+    }
+
+    #[test]
+    fn attention_reveal_respects_setting_fullscreen_and_start_fallback() {
+        assert!(attention_reveal_should_hold(true, false, false, true));
+        assert!(!attention_reveal_should_hold(false, false, false, true));
+        assert!(!attention_reveal_should_hold(true, true, false, true));
+        assert!(!attention_reveal_should_hold(true, false, true, true));
+        assert!(!attention_reveal_should_hold(true, false, false, false));
     }
 }
