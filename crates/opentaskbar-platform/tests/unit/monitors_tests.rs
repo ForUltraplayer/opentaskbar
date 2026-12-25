@@ -304,6 +304,78 @@ fn fullscreen_hides_only_while_it_is_the_top_window_on_its_monitor() {
     assert!(!top_is_fullscreen(&[]));
 }
 
+/// Runs the scan policy over `(ex_style, style, pid)` windows that all cover the
+/// monitor exactly, top-most first, and returns the pid that hides the dock.
+fn covering_windows_verdict(windows: &[(u32, u32, u32)]) -> u32 {
+    let mon = monitor_from_raw(1, String::new(), (0, 0, 1920, 1080), 96, false);
+    let rect = (mon.left, mon.top, mon.right, mon.bottom);
+    let mut tops = FullscreenTops::new();
+    for &(ex_style, style, pid) in windows {
+        if joins_fullscreen_scan(ex_style, false) {
+            record_fullscreen_step(
+                &mut tops,
+                mon.handle,
+                is_borderless_fullscreen_candidate(style, false, false, rect, None, &mon),
+                (ex_style & WS_EX_TOPMOST) != 0,
+                pid,
+            );
+        }
+    }
+    fullscreen_pid_on_monitor(&tops, mon.handle)
+}
+
+#[test]
+fn click_through_overlay_is_not_a_fullscreen_app() {
+    const OVERLAY: u32 = 11;
+    const GAME: u32 = 22;
+    // A borderless desktop overlay: NOACTIVATE | LAYERED | APPWINDOW | TRANSPARENT |
+    // ACCEPTFILES | TOPMOST over the whole monitor.
+    let overlay = (0x080C_0038, 0x1408_0000, OVERLAY);
+    assert_eq!(covering_windows_verdict(&[overlay]), 0);
+    // The overlay does not hide the fullscreen app under it from the walk either.
+    assert_eq!(covering_windows_verdict(&[overlay, (0, 0, GAME)]), GAME);
+    // Neither does a click-through overlay that is not topmost.
+    let not_topmost = (overlay.0 & !WS_EX_TOPMOST, overlay.1, OVERLAY);
+    assert_eq!(covering_windows_verdict(&[not_topmost, (0, 0, GAME)]), GAME);
+}
+
+#[test]
+fn borderless_windows_that_take_input_still_count_as_fullscreen() {
+    for ex_style in [
+        0,
+        WS_EX_TOPMOST,
+        WS_EX_LAYERED,
+        WS_EX_LAYERED | WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT,
+    ] {
+        assert_eq!(
+            covering_windows_verdict(&[(ex_style, 0, 7)]),
+            7,
+            "{ex_style:#x}"
+        );
+    }
+}
+
+#[test]
+fn fullscreen_scan_keeps_the_taskbar_button_rule() {
+    assert!(joins_fullscreen_scan(0, false));
+    assert!(!joins_fullscreen_scan(0, true));
+    assert!(joins_fullscreen_scan(WS_EX_APPWINDOW, true));
+    assert!(!joins_fullscreen_scan(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW,
+        true
+    ));
+    assert!(!joins_fullscreen_scan(WS_EX_NOACTIVATE, false));
+    assert!(joins_fullscreen_scan(
+        WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
+        false
+    ));
+    assert!(!joins_fullscreen_scan(
+        WS_EX_TOOLWINDOW | WS_EX_APPWINDOW,
+        false
+    ));
+}
+
 #[test]
 fn fullscreen_hides_the_dock_only_while_it_owns_the_foreground() {
     const GAME: u32 = 4242;

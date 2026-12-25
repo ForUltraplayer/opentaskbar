@@ -43,7 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
     GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CMONITORS,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
@@ -656,6 +656,25 @@ pub fn is_borderless_fullscreen_candidate(
     rect_covers_monitor_exact(rect, monitor)
 }
 
+/// Whether a window takes part in the fullscreen walk: it must own a taskbar
+/// button and receive input. `WS_EX_LAYERED` with `WS_EX_TRANSPARENT` passes every
+/// click to the window below, so such an overlay is never the app in use and must
+/// neither count as fullscreen nor hide the window it floats over from the walk.
+/// `WS_EX_TRANSPARENT` alone only changes paint order, and a game may use
+/// `WS_EX_LAYERED` alone, so neither flag excludes a window by itself.
+#[must_use]
+pub(crate) const fn joins_fullscreen_scan(ex_style: u32, owned: bool) -> bool {
+    const CLICK_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    if ex_style & CLICK_THROUGH == CLICK_THROUGH {
+        return false;
+    }
+    let app_window = (ex_style & WS_EX_APPWINDOW) != 0;
+    if owned {
+        return app_window;
+    }
+    ((ex_style & WS_EX_NOACTIVATE) == 0 || app_window) && (ex_style & WS_EX_TOOLWINDOW) == 0
+}
+
 /// One step of the top-down z-order walk in [`is_any_fullscreen_on_monitor`] over
 /// the monitor's application windows: `Some(true)` when the window is fullscreen,
 /// `Some(false)` when a normal window sits above any fullscreen one (the user
@@ -785,15 +804,7 @@ fn scan_fullscreen_tops() -> FullscreenTops {
                 return 1;
             }
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let app_window = (ex & WS_EX_APPWINDOW) != 0;
-            let no_activate = (ex & WS_EX_NOACTIVATE) != 0;
-            let tool_window = (ex & WS_EX_TOOLWINDOW) != 0;
-            let has_taskbar_btn = if GetWindow(hwnd, GW_OWNER).is_null() {
-                (!no_activate || app_window) && !tool_window
-            } else {
-                app_window
-            };
-            if !has_taskbar_btn {
+            if !joins_fullscreen_scan(ex, !GetWindow(hwnd, GW_OWNER).is_null()) {
                 return 1;
             }
             let mut cls = [0u16; 64];
