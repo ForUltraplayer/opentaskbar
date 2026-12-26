@@ -1043,6 +1043,8 @@ pub(super) struct Scene {
     title_icon: VisualNode,
     caption_bounds: Option<(i32, i32, i32, i32)>,
     highlight: Option<VisualNode>,
+    strip_first: usize,
+    strip_icons: Vec<VisualNode>,
     reflective_bar: Option<ReflectiveBar>,
     radial_state: Option<RadialState>,
     cards: HashMap<usize, Card>,
@@ -1189,6 +1191,7 @@ impl Scene {
         }
 
         let mut highlight: Option<VisualNode> = None;
+        let mut strip_icons = Vec::new();
         let mut reflective_bar = None;
         let mut radial_state = None;
 
@@ -1298,7 +1301,8 @@ impl Scene {
             let active_surf =
                 panel_colored(&engine, slot, slot, slot * 0.30, accent, 0.56, accent, 0.92)?;
             highlight = Some(child(&engine, &engine.root, Some(&active_surf))?);
-            for (i, surface) in icons.iter().enumerate() {
+            for i in l.icon_strip_window(icons.len(), 0, 0) {
+                let surface = &icons[i];
                 let node = child(&engine, &engine.root, Some(surface))?;
                 place_icon(
                     &node,
@@ -1307,6 +1311,7 @@ impl Scene {
                     slot * 0.66,
                     icon_px,
                 );
+                strip_icons.push(node);
             }
         } else if style == AltTabStyle::RadialWheel && !windows.is_empty() {
             let (cx, cy, r_inner, r_outer, slices) = l.radial_metrics(windows.len(), 0);
@@ -1385,6 +1390,8 @@ impl Scene {
             title_icon,
             caption_bounds: None,
             highlight,
+            strip_first: 0,
+            strip_icons,
             reflective_bar,
             radial_state,
             cards: HashMap::new(),
@@ -1451,7 +1458,7 @@ impl Scene {
     pub fn hit(&self, count: usize, selected: usize, x: f32, y: f32) -> Option<usize> {
         let l = self.layout;
         match l.style {
-            AltTabStyle::IconStrip => l.icon_strip_at(count, x, y),
+            AltTabStyle::IconStrip => l.icon_strip_at(count, self.strip_first, x, y),
             AltTabStyle::RadialWheel => l.radial_slice_at(count, selected, x, y),
             _ => l.icon_at(x, y).or_else(|| {
                 self.stack
@@ -1831,7 +1838,7 @@ impl Scene {
         let selected = selected.min(count - 1);
         match self.layout.style {
             AltTabStyle::IconStrip => {
-                self.arrange_icon_strip(count, selected, offset);
+                self.arrange_icon_strip(count, selected, offset)?;
                 return self.commit();
             }
             AltTabStyle::RadialWheel => {
@@ -1901,18 +1908,28 @@ impl Scene {
         self.commit()
     }
 
-    fn arrange_icon_strip(&self, count: usize, selected: usize, offset: f32) {
+    fn arrange_icon_strip(&mut self, count: usize, selected: usize, offset: f32) -> Result<()> {
         let Some(highlight) = &self.highlight else {
-            return;
+            return Ok(());
         };
-        let (_, _, _, _, slot, start_x, center_y) = self.layout.icon_strip_metrics(count);
-        let visual_idx = (selected as f32 - offset).clamp(0.0, count.saturating_sub(1) as f32);
+        let l = self.layout;
+        let visible = l.icon_strip_window(count, self.strip_first, selected);
+        if visible.start != self.strip_first {
+            for (node, surface) in self.strip_icons.iter().zip(&self.icons[visible.clone()]) {
+                node.try_set_content(Some(surface))?;
+            }
+            self.strip_first = visible.start;
+        }
+        let (_, _, _, _, slot, start_x, center_y) = l.icon_strip_metrics(count);
+        let local = selected - visible.start;
+        let visual_idx = (local as f32 - offset).clamp(0.0, visible.len().saturating_sub(1) as f32);
         highlight.set_transform(
             1.0,
             1.0,
             (start_x + visual_idx * slot).round(),
             (center_y - slot * 0.5).round(),
         );
+        Ok(())
     }
 
     fn arrange_radial_wheel(&mut self, count: usize, selected: usize, offset: f32) -> Result<()> {

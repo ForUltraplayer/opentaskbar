@@ -346,12 +346,40 @@ impl Layout {
 
     // ---- 2D & Radial styles (zero-WGC) ----
 
-    pub fn icon_strip_metrics(self, count: usize) -> (f32, f32, f32, f32, f32, f32, f32) {
-        let n = count.max(1);
+    fn icon_strip_slots(self, count: usize) -> (f32, f32, usize) {
+        const MIN_SLOT: f32 = 28.0;
         let pad = (14.0 * self.dpi).round();
-        let slot = (68.0 * self.dpi).min((self.screen_w * 0.86 - pad * 2.0) / n as f32);
-        let slot = slot.max(28.0);
-        let pill_w = slot * n as f32 + pad * 2.0;
+        let available = self.screen_w * 0.86 - pad * 2.0;
+        let capacity = ((available / MIN_SLOT) as usize).max(1);
+        let slot = (68.0 * self.dpi)
+            .min(available / count.max(1) as f32)
+            .max(MIN_SLOT);
+        (pad, slot, count.min(capacity))
+    }
+
+    pub fn icon_strip_window(
+        self,
+        count: usize,
+        first: usize,
+        selected: usize,
+    ) -> std::ops::Range<usize> {
+        let (_, _, len) = self.icon_strip_slots(count);
+        if len == 0 {
+            return 0..0;
+        }
+        // Scroll only past an edge so hovering a visible icon never moves it
+        // away from the pointer before the click.
+        let selected = selected.min(count - 1);
+        let first = first.clamp(
+            (selected + 1).saturating_sub(len),
+            selected.min(count - len),
+        );
+        first..first + len
+    }
+
+    pub fn icon_strip_metrics(self, count: usize) -> (f32, f32, f32, f32, f32, f32, f32) {
+        let (pad, slot, len) = self.icon_strip_slots(count);
+        let pill_w = slot * len.max(1) as f32 + pad * 2.0;
         let pill_h = slot + pad * 2.0;
         let pill_x = (self.screen_w - pill_w) * 0.5;
         let pill_y = self.screen_h * 0.46 - pill_h * 0.5;
@@ -360,7 +388,7 @@ impl Layout {
         (pill_x, pill_y, pill_w, pill_h, slot, start_x, center_y)
     }
 
-    pub fn icon_strip_at(self, count: usize, x: f32, y: f32) -> Option<usize> {
+    pub fn icon_strip_at(self, count: usize, first: usize, x: f32, y: f32) -> Option<usize> {
         if count == 0 {
             return None;
         }
@@ -369,7 +397,9 @@ impl Layout {
             return None;
         }
         let idx = ((x - start_x) / slot).floor();
-        (idx >= 0.0 && idx < count as f32).then_some(idx as usize)
+        let (_, _, len) = self.icon_strip_slots(count);
+        (idx >= 0.0 && idx < len.min(count.saturating_sub(first)) as f32)
+            .then(|| first + idx as usize)
     }
 
     pub fn radial_window(self, count: usize, selected: usize) -> (usize, usize) {
@@ -727,6 +757,37 @@ mod tests {
     }
 
     #[test]
+    fn long_icon_strip_keeps_clickable_icons_on_screen() {
+        let count = 40;
+        let layout = Layout::new(AltTabStyle::IconStrip, 1024.0, 768.0, 1.0, count);
+        let (left, _, width, _, slot, start_x, cy) = layout.icon_strip_metrics(count);
+        assert!(left >= 0.0 && left + width <= layout.screen_w);
+        assert!(slot >= 28.0);
+        assert_eq!(
+            layout.icon_strip_at(count, 0, start_x + slot * 0.5, cy),
+            Some(0)
+        );
+        assert_eq!(layout.icon_strip_at(count, 0, start_x - 1.0, cy), None);
+        assert_eq!(layout.icon_strip_window(0, 0, 0), 0..0);
+
+        let mut first = 0;
+        for selected in [0, 29, 30, 39, 22, 9, 0, 39] {
+            let visible = layout.icon_strip_window(count, first, selected);
+            assert!(visible.contains(&selected));
+            assert_eq!(visible.len(), 30);
+            first = visible.start;
+            let right = start_x + slot * visible.len() as f32;
+            assert!(right <= layout.screen_w);
+            assert_eq!(layout.icon_strip_at(count, first, right, cy), None);
+            for (local, index) in visible.clone().enumerate() {
+                let x = start_x + (local as f32 + 0.5) * slot;
+                assert_eq!(layout.icon_strip_at(count, first, x, cy), Some(index));
+                assert_eq!(layout.icon_strip_window(count, first, index), visible);
+            }
+        }
+    }
+
+    #[test]
     fn every_style_has_finite_matrices_bounded_counts_and_center_hit_tests() {
         for style in AltTabStyle::ALL {
             for count in [0usize, 1, 2, 7, 30] {
@@ -791,6 +852,7 @@ mod tests {
                                     layout.icon_strip_metrics(count);
                                 let hit = layout.icon_strip_at(
                                     count,
+                                    0,
                                     start_x + (selected as f32 + 0.5) * slot,
                                     cy,
                                 );
