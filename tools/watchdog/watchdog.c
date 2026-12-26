@@ -300,7 +300,8 @@ static DWORD PrimaryContent(HWND primary, DWORD reveal) {
     TrayContent content = {primary, ShellProcessId(), reveal, 0, FALSE};
     if (!IsShellTray(primary, L"Shell_TrayWnd", content.pid)) return 0;
     EnumChildWindows(primary, ObserveTrayContent, (LPARAM)&content);
-    if (content.xamlHost && !(content.visible & 1) && (content.visible & (2 | 4)) &&
+    // Only a read-only sample uses the result of the bounded UIA query.
+    if (!reveal && content.xamlHost && !(content.visible & 1) && (content.visible & (2 | 4)) &&
         XamlStartPresent(primary, content.pid)) content.visible |= 8;
     return IsShellTray(primary, L"Shell_TrayWnd", content.pid) ? content.visible : 0;
 }
@@ -470,6 +471,13 @@ static BOOL ReadTaskbarValue(LPCWSTR path, DWORD maximum, DWORD *value) {
     return TRUE;
 }
 
+// A verification sample must not reveal the windows it is checking.
+static BOOL TaskbarsPresented(HWND primary, int expectedSecondary, DWORD content) {
+    return primary == FindPrimaryTray() && IsTaskbarPresented(primary) &&
+        SecondaryTraysRestored(ObserveSecondaryTrays(primary, FALSE), expectedSecondary) &&
+        ContentIsRestored(content, PrimaryContent(primary, 0));
+}
+
 static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     AttachToDefaultDesktop();
 
@@ -500,21 +508,22 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
 
     // 2b. Missing or unreadable journal (e.g. the app data was removed by an MSIX uninstall while the
     //     dock was running). A hidden taskbar must still come back, with the Windows defaults: visible,
-    //     auto-hide off. A taskbar that is already visible was never hidden by us, so leave the user's own
-    //     auto-hide preference untouched and only make sure the secondary taskbars are shown.
+    //     auto-hide off. If the primary tray is already visible, preserve the user's auto-hide
+    //     preference while restoring secondary trays and recorded children.
     if (!journalLoaded) {
         if (IsWindowVisible(hPrimary)) {
-            TrayObservation trays = ObserveSecondaryTrays(hPrimary, TRUE);
+            ObserveSecondaryTrays(hPrimary, TRUE);
+            if (content) PrimaryContent(hPrimary, content);
             if (hasFlyoutJournal && flyoutStatus == FLYOUT_JOURNAL_CLEAN
                 && DeleteFileW(flyoutPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
                 DebugLogW(L"Could not delete flyout position recovery journal.");
             }
-            DWORD visibleContent = PrimaryContent(hPrimary, content);
-            if ((!pending || contentLoaded) && flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored &&
-                IsTaskbarPresented(hPrimary) && SecondaryTraysRestored(trays, expectedSecondary) &&
-                ContentIsRestored(content, visibleContent))
-                return TRUE;
-            return FALSE;
+            if ((pending && !contentLoaded) || flyoutStatus != FLYOUT_JOURNAL_CLEAN || !bandRestored)
+                return FALSE;
+            // Explorer can undo the reveal even when no AppBar state was written.
+            if (!TaskbarsPresented(hPrimary, expectedSecondary, content)) return FALSE;
+            Sleep(60);
+            return TaskbarsPresented(hPrimary, expectedSecondary, content);
         }
         DebugLogW(L"No taskbar-state journal; restoring the hidden taskbar with default state.");
         state = 0;
@@ -541,7 +550,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
 
         ObserveSecondaryTrays(hPrimary, TRUE);
-        PrimaryContent(hPrimary, reveal);
+        if (reveal) PrimaryContent(hPrimary, reveal);
 
         if (attempt < 2) Sleep(60);
     }
@@ -552,16 +561,13 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     //    Observe children without revealing them. Only retry after a failed check.
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
-        TrayObservation trays = ObserveSecondaryTrays(hPrimary, FALSE);
         APPBARDATA query = {0};
         query.cbSize = sizeof(query);
         query.hWnd = hPrimary;
         UINT_PTR observed = 0;
         BOOL stateObserved = TaskbarMessage(hPrimary, ABM_GETSTATE, &query, &observed);
         bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
-        if (stateObserved && bandRestored && hPrimary == FindPrimaryTray() && IsTaskbarPresented(hPrimary) &&
-            SecondaryTraysRestored(trays, expectedSecondary) &&
-            ContentIsRestored(content, PrimaryContent(hPrimary, 0)) &&
+        if (stateObserved && bandRestored && TaskbarsPresented(hPrimary, expectedSecondary, content) &&
             (observed & (ABS_AUTOHIDE | ABS_ALWAYSONTOP)) == state) {
             cleanPasses++;
             if (cleanPasses >= 2) break;
@@ -570,7 +576,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             if (hPrimary != FindPrimaryTray()) return FALSE;
             ShowWindow(hPrimary, SW_SHOW);
             ObserveSecondaryTrays(hPrimary, TRUE);
-            PrimaryContent(hPrimary, reveal);
+            if (reveal) PrimaryContent(hPrimary, reveal);
         }
         if (attempt < 2) Sleep(60);
     }
