@@ -4,6 +4,21 @@ mod non_store {
 
     use super::super::{OverlayStore, RawIcon, is_taskbar_list_message, overlay_change};
 
+    #[test]
+    fn stopping_the_tap_before_shutdown_never_targets_a_retired_window() {
+        use super::super::imp::TapLifecycle;
+
+        let starting = TapLifecycle::default();
+        assert_eq!(starting.stop_target(), 0);
+        assert!(!starting.publish(41), "exit instead of entering the loop");
+        assert_eq!(starting.stop_target(), 0, "drop after early cancellation");
+
+        let running = TapLifecycle::default();
+        assert!(running.publish(42));
+        assert_eq!(running.stop_target(), 42);
+        assert_eq!(running.stop_target(), 0, "only send one close request");
+    }
+
     fn icon(tint: u8) -> Option<RawIcon> {
         Some(RawIcon {
             width: 1,
@@ -90,6 +105,7 @@ mod non_store {
 #[test]
 fn store_overlay_tap_is_clean_noop() {
     let _tap = super::OverlayIconTap::start(|| {}).expect("Store overlay tap must return Ok no-op");
+    super::request_stop();
     assert!(super::overlay_for_windows([1, 2]).is_none());
     super::forget_window(1);
 }

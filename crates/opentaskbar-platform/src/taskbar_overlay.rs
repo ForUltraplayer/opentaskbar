@@ -47,6 +47,9 @@ mod imp {
     /// redirection is compiled out for Microsoft Store compliance.
     pub struct OverlayIconTap;
 
+    /// Store builds have no overlay observer to stop.
+    pub fn request_stop() {}
+
     impl OverlayIconTap {
         /// Returns a clean no-op handle without installing a `Shell_TrayWnd` property tap.
         pub fn start(_notify: fn()) -> Result<Self, String> {
@@ -70,7 +73,7 @@ mod imp {
     use std::collections::HashMap;
     use std::mem::size_of;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
     use std::thread::JoinHandle;
 
     use opentaskbar_core::wide;
@@ -83,7 +86,7 @@ mod imp {
         DispatchMessageW, EnumChildWindows, GetClassNameW, GetMessageW, GetPropW,
         GetWindowThreadProcessId, IsChild, IsWindow, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW,
         PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
-        SendMessageTimeoutW, SetPropW, SetTimer, WM_CLOSE, WM_DESTROY, WM_TIMER, WM_USER,
+        SendMessageTimeoutW, SetPropW, SetTimer, WM_CLOSE, WM_DESTROY, WM_NULL, WM_TIMER, WM_USER,
         WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
@@ -208,6 +211,7 @@ mod imp {
         store: OverlayStore,
         /// Asks the dock to repaint; `None` while no tap runs.
         notify: Option<fn()>,
+        lifecycle: Weak<TapLifecycle>,
     }
 
     static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
@@ -219,9 +223,42 @@ mod imp {
     /// Window handle and stop flag shared with the tap thread after `start`
     /// returned, so the handshake never blocks the dock's pre-loop.
     #[derive(Default)]
-    struct TapLifecycle {
+    pub(super) struct TapLifecycle {
         hwnd: AtomicUsize,
         stop: AtomicBool,
+    }
+
+    impl TapLifecycle {
+        pub(super) fn publish(&self, hwnd: usize) -> bool {
+            self.hwnd.store(hwnd, Ordering::SeqCst);
+            !self.stop.load(Ordering::SeqCst)
+        }
+
+        pub(super) fn stop_target(&self) -> usize {
+            // Either the worker sees the request at publication, or we see
+            // its window. A later drop must never post to a retired handle.
+            if self.stop.swap(true, Ordering::SeqCst) {
+                return 0;
+            }
+            self.hwnd.load(Ordering::SeqCst)
+        }
+
+        fn request_stop(&self) {
+            let hwnd = self.stop_target();
+            if hwnd != 0 {
+                // SAFETY: wake the tap's message loop. A full queue also
+                // wakes the worker, which checks the flag before waiting.
+                unsafe { PostMessageW(hwnd as HWND, WM_NULL, 0, 0) };
+            }
+        }
+    }
+
+    /// Return overlay handling to Explorer without joining on the dock thread.
+    pub fn request_stop() {
+        let lifecycle = shared().lifecycle.upgrade();
+        if let Some(lifecycle) = lifecycle {
+            lifecycle.request_stop();
+        }
     }
 
     /// Owns the tap thread; dropping it hands `TaskbandHWND` back to Explorer.
@@ -250,8 +287,12 @@ mod imp {
                     thread: None,
                 });
             }
-            shared().notify = Some(notify);
             let lifecycle = Arc::new(TapLifecycle::default());
+            {
+                let mut shared = shared();
+                shared.notify = Some(notify);
+                shared.lifecycle = Arc::downgrade(&lifecycle);
+            }
             let tap_lifecycle = Arc::clone(&lifecycle);
             let thread = std::thread::Builder::new()
                 .name("opentaskbar-overlay-tap".into())
@@ -269,33 +310,25 @@ mod imp {
 
     impl Drop for OverlayIconTap {
         fn drop(&mut self) {
-            // SeqCst pairs the stop flag with the published handle: either this
-            // side sees the handle and posts `WM_CLOSE`, or the thread sees the
-            // stop flag after publishing and tears itself down.
-            self.lifecycle.stop.store(true, Ordering::SeqCst);
-            let hwnd = self.lifecycle.hwnd.load(Ordering::SeqCst);
-            {
-                let mut shared = shared();
-                shared.notify = None;
-                shared.store = OverlayStore::default();
-            }
-            if hwnd != 0 {
-                // SAFETY: posting to the tap window; its thread uninstalls and destroys it on `WM_CLOSE`.
-                let posted = unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) } != 0;
-                if !posted {
-                    // The tap thread may have exited without its `WM_CLOSE`; hand the
-                    // property back ourselves so it never names the dead window.
-                    uninstall_stale(hwnd);
-                }
-            }
+            shared().notify = None;
+            self.lifecycle.request_stop();
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
+            let hwnd = self.lifecycle.hwnd.load(Ordering::SeqCst);
+            if hwnd != 0 {
+                // The worker exited without handing the property back.
+                uninstall_stale(hwnd);
+            }
+            *shared() = Shared::default();
         }
     }
 
-    /// Creates the tap window, installs it and pumps its messages until `WM_CLOSE`.
+    /// Creates the tap window and pumps its messages until stopped.
     fn run_tap(lifecycle: &TapLifecycle) {
+        if lifecycle.stop.load(Ordering::SeqCst) {
+            return;
+        }
         let class_name = wide(TAP_CLASS);
         // SAFETY: plain window class/creation calls; the class name buffer outlives both calls
         // and `tap_wnd_proc` matches `WNDPROC`. Re-registering an existing class fails
@@ -344,6 +377,13 @@ mod imp {
         let taskbar_created = wide("TaskbarCreated");
         // SAFETY: NUL-terminated name buffer.
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(taskbar_created.as_ptr()) };
+        if !lifecycle.publish(hwnd as usize) {
+            // The dock already fell back while the window was being created.
+            // SAFETY: this thread owns the window and has installed no tap.
+            unsafe { DestroyWindow(hwnd) };
+            lifecycle.hwnd.store(0, Ordering::SeqCst);
+            return;
+        }
         let installation = install(hwnd);
         if installation.is_none() {
             opentaskbar_core::log::warn(
@@ -361,23 +401,20 @@ mod imp {
         if installation.is_none() {
             schedule_reinstall(hwnd);
         }
-        lifecycle.hwnd.store(hwnd as usize, Ordering::SeqCst);
-        if lifecycle.stop.load(Ordering::SeqCst) {
-            // The dock dropped the tap while this thread was starting: undo the
-            // installation instead of pumping messages nobody will close.
-            close_tap(hwnd);
-            return;
-        }
         // SAFETY: standard message loop for this thread's window.
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            while !lifecycle.stop.load(Ordering::SeqCst)
+                && GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) > 0
+            {
                 DispatchMessageW(&raw const msg);
             }
         }
         // The loop can also end without `WM_CLOSE` (WM_QUIT or a get-message
         // error); always hand the property back before this thread exits.
         close_tap(hwnd);
+        lifecycle.hwnd.store(0, Ordering::SeqCst);
+        update_store(|store| store.retain_live(|_| false));
     }
 
     /// Hands the property back and destroys the tap window (tap thread only).
@@ -630,11 +667,7 @@ mod imp {
                 reinstall();
                 return 0;
             }
-            WM_CLOSE => {
-                close_tap(hwnd);
-                return 0;
-            }
-            WM_DESTROY => {
+            WM_CLOSE | WM_DESTROY => {
                 // SAFETY: ends this thread's message loop.
                 unsafe { PostQuitMessage(0) };
                 return 0;
@@ -658,7 +691,7 @@ mod imp {
     }
 }
 
-pub use imp::{OverlayIconTap, forget_window, overlay_for_windows};
+pub use imp::{OverlayIconTap, forget_window, overlay_for_windows, request_stop};
 
 #[cfg(all(test, not(feature = "store")))]
 use imp::{

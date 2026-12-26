@@ -34,7 +34,7 @@ mod spy;
 #[cfg(not(feature = "store"))]
 pub use spy::{
     ReassertBudget, cached_snapshot, is_reassert_trigger, is_running, observed_pin_keys,
-    recovered_callback, snapshot, spy_needs_raise, start, stop, subscribe_updates,
+    recovered_callback, request_stop, snapshot, spy_needs_raise, start, stop, subscribe_updates,
     taskbar_generation, unsubscribe_updates,
 };
 
@@ -66,6 +66,8 @@ mod store_api {
     pub fn subscribe_updates(_hwnd: usize, _message: u32) {}
 
     pub fn unsubscribe_updates(_hwnd: usize) {}
+
+    pub fn request_stop() {}
 
     #[must_use]
     pub fn observed_pin_keys() -> std::collections::HashSet<String> {

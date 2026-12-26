@@ -272,19 +272,44 @@ pub(crate) fn taskbar_started(
     let (phase, retries) = crate::taskbar_consent::after_start(start, active, retries);
     if crate::taskbar_consent::set_phase(phase) {
         opentaskbar_core::log::info(format!("Native taskbar: {phase:?} after {start:?}."));
-        notify_native_bar_changed();
+        notify_native_bar_changed(phase);
     }
     retries
 }
 
 /// The native taskbar came back while the dock keeps running.
 pub(crate) fn taskbar_replacement_lost() {
-    if crate::taskbar_consent::set_phase(crate::taskbar_consent::TaskbarPhase::Kept) {
-        notify_native_bar_changed();
+    let phase = crate::taskbar_consent::TaskbarPhase::Kept;
+    if crate::taskbar_consent::set_phase(phase) {
+        notify_native_bar_changed(phase);
     }
 }
 
-fn notify_native_bar_changed() {
+fn notify_native_bar_changed(phase: crate::taskbar_consent::TaskbarPhase) {
+    dispatch_native_bar_change(
+        phase,
+        || {
+            crate::platform::live_tray::request_stop();
+            crate::platform::taskbar_overlay::request_stop();
+        },
+        post_native_bar_changed,
+    );
+}
+
+fn dispatch_native_bar_change(
+    phase: crate::taskbar_consent::TaskbarPhase,
+    stop_observers: impl FnOnce(),
+    refresh_docks: impl FnOnce(),
+) {
+    // A failed start or lost recovery can leave the dock running beside
+    // Explorer. Stop both observers now, but defer joins to normal shutdown.
+    if phase == crate::taskbar_consent::TaskbarPhase::Kept {
+        stop_observers();
+    }
+    refresh_docks();
+}
+
+fn post_native_bar_changed() {
     let docks = ACTIVE_DOCK_HWNDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4087,6 +4112,34 @@ mod run_fix_tests {
         assert!(!should_start_shell_interception(false, true));
         assert!(!should_start_shell_interception(true, false));
         assert!(should_start_shell_interception(true, true));
+    }
+
+    #[test]
+    fn shell_interception_stops_before_dock_refresh_only_on_permanent_fallback() {
+        use crate::taskbar_consent::{TaskbarPhase, after_start};
+        use opentaskbar_shell::taskbar::ReplacementStart::{ShellPending, Started, Unavailable};
+        use std::cell::Cell;
+
+        for (phase, should_stop) in [
+            (after_start(Started, true, 0).0, false),
+            (after_start(ShellPending, false, 1).0, false),
+            (after_start(Unavailable, true, 0).0, false),
+            (after_start(ShellPending, false, 0).0, true),
+            (after_start(Unavailable, false, 1).0, true),
+            (TaskbarPhase::Kept, true), // Lost recovery while running.
+        ] {
+            let stopped = Cell::new(false);
+            let mut refreshed = false;
+            super::dispatch_native_bar_change(
+                phase,
+                || stopped.set(true),
+                || {
+                    assert_eq!(stopped.get(), should_stop, "{phase:?}");
+                    refreshed = true;
+                },
+            );
+            assert!(refreshed);
+        }
     }
 
     #[test]
