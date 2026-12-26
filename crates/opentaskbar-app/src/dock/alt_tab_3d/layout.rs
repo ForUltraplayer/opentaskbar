@@ -97,6 +97,10 @@ impl Spring {
 /// Most cards the overview grid shows before it pages.
 const MAX_GRID_VISIBLE: usize = 16;
 
+fn grid_padding(dpi: f32) -> f32 {
+    (18.0 * dpi).round()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layout {
     pub style: AltTabStyle,
@@ -112,6 +116,7 @@ pub(super) struct Layout {
     strip_direction: Direction,
     pub dpi: f32,
     pub grid_cols: usize,
+    grid_page_size: usize,
     pub grid_gap_x: f32,
     pub grid_gap_y: f32,
 }
@@ -126,6 +131,7 @@ impl Layout {
         // so full-screen/maximized windows fill the card 1:1 without zoom or letterboxing.
         let aspect = (h / w).clamp(0.5, 0.75);
 
+        let mut grid_page_size = MAX_GRID_VISIBLE;
         let (width, height, center, grid_cols, grid_gap_x, grid_gap_y) = match style {
             AltTabStyle::OverviewGrid => {
                 let visible = count.clamp(1, MAX_GRID_VISIBLE);
@@ -146,7 +152,18 @@ impl Layout {
                     .clamp(78.0 * dpi, 270.0 * dpi);
                 let cw = cell_w.min(cell_h / aspect).round().max(96.0);
                 let ch = (cw * aspect).round().max(64.0);
-                (cw, ch, (w * 0.5, h * 0.46), cols, gap_x, gap_y)
+                // Minimum card sizes can push a full page off screen. Fit the
+                // padded grid around its center and page by complete rows so
+                // keyboard navigation and the projected cards use the same columns.
+                let center = (w * 0.5, h * 0.46);
+                let fit = |mid: f32, cell: f32, gap: f32| {
+                    let available = (mid - grid_padding(dpi)) * 2.0;
+                    (((available + gap) / (cell + gap)) as usize).max(1)
+                };
+                let cols = cols.min(fit(center.0, cw, gap_x));
+                let rows = fit(center.1, ch, gap_y).min(MAX_GRID_VISIBLE / cols);
+                grid_page_size = cols * rows;
+                (cw, ch, center, cols, gap_x, gap_y)
             }
             AltTabStyle::ReflectiveDeck => {
                 let cw = (w * 0.39).min(h * 0.74).round().max(160.0);
@@ -177,6 +194,7 @@ impl Layout {
             strip_direction: direction::direction(),
             dpi,
             grid_cols,
+            grid_page_size,
             grid_gap_x,
             grid_gap_y,
         }
@@ -223,18 +241,9 @@ impl Layout {
         if count == 0 {
             return (0, 0);
         }
-        let cap = MAX_GRID_VISIBLE;
-        if count <= cap {
-            return (0, count);
-        }
-        let cols = self.grid_cols.max(1);
-        let sel = selected.min(count - 1);
-        let page_rows = (cap / cols).max(1);
-        let page_size = page_rows * cols;
-        let page = sel / page_size;
-        let start = (page * page_size).min(count.saturating_sub(1));
-        let len = (count - start).min(page_size);
-        (start, len)
+        let page = selected.min(count - 1) / self.grid_page_size;
+        let start = page * self.grid_page_size;
+        (start, (count - start).min(self.grid_page_size))
     }
 
     pub fn grid_cell_center(self, local_idx: usize, visible_len: usize) -> (f32, f32) {
@@ -265,7 +274,7 @@ impl Layout {
         let cell_h = self.height;
         let total_w = cols as f32 * self.width + cols.saturating_sub(1) as f32 * self.grid_gap_x;
         let total_h = rows as f32 * cell_h + rows.saturating_sub(1) as f32 * self.grid_gap_y;
-        let pad = (18.0 * self.dpi).round();
+        let pad = grid_padding(self.dpi);
         (
             self.center.0 - total_w * 0.5 - pad,
             self.center.1 - total_h * 0.5 - pad,
@@ -704,6 +713,41 @@ mod tests {
         assert_eq!(select_for_style(style, 10, Some(2), Move::Up, 4), Some(6));
         assert_eq!(select_for_style(style, 10, Some(0), Move::Up, 4), Some(8));
         assert_eq!(select_for_style(style, 10, Some(5), Move::Up, 4), Some(1));
+    }
+
+    #[test]
+    fn overview_pages_keep_focused_cards_and_close_buttons_on_screen() {
+        let count = 33;
+        let style = AltTabStyle::OverviewGrid;
+        for (w, h, dpi) in [
+            (1024.0, 768.0, 2.0),
+            (768.0, 1024.0, 1.5),
+            (320.0, 240.0, 1.0),
+        ] {
+            let l = Layout::new(style, w, h, dpi, count);
+            for selected in 0..count {
+                let (start, len) = l.grid_window(count, selected);
+                assert_eq!(start % l.grid_cols, 0);
+                assert!((start..start + len).contains(&selected));
+                let cards = l.cards(count, selected, 0.0);
+                assert_eq!(cards.len(), len);
+                let (_, pose) = cards.iter().find(|(i, _)| *i == selected).unwrap();
+                for u in [0.0, l.width] {
+                    for v in [0.0, l.height] {
+                        let (x, y) = pose.project_point(l, u, v).unwrap();
+                        assert!((0.0..=w).contains(&x) && (0.0..=h).contains(&y), "{x}, {y}");
+                    }
+                }
+                let (x, y, bw, bh) = l.close_button_rect();
+                let (cx, cy) = pose.project_point(l, x + bw * 0.5, y + bh * 0.5).unwrap();
+                assert!(pose.contains_close_button(l, cx, cy));
+            }
+        }
+
+        let roomy = Layout::new(style, 1920.0, 1080.0, 1.0, count);
+        assert_eq!(roomy.grid_window(count, 15), (0, 16));
+        assert_eq!(roomy.grid_window(count, 16), (16, 16));
+        assert_eq!(roomy.grid_window(count, 32), (32, 1));
     }
 
     #[test]
