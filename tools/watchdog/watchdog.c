@@ -7,6 +7,7 @@
 #include <dwmapi.h>
 #include <UIAutomationClient.h>
 #include <oleauto.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -435,6 +436,31 @@ static void BroadcastTaskbarCreated(void) {
     if (message) SendNotifyMessageW((HWND)0xFFFF, message, 0, 0);
 }
 
+// Like journal.rs, accept one decimal value with surrounding whitespace.
+// Reading one extra byte distinguishes a 64-byte record from a longer prefix.
+static BOOL ReadTaskbarValue(LPCWSTR path, DWORD maximum, DWORD *value) {
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return FALSE;
+    unsigned char bytes[65];
+    size_t length = fread(bytes, 1, sizeof(bytes), file);
+    BOOL complete = !ferror(file) && length < sizeof(bytes);
+    fclose(file);
+    if (!complete) return FALSE;
+
+    size_t pos = 0;
+    while (pos < length && isspace(bytes[pos])) pos++;
+    while (pos < length && isspace(bytes[length - 1])) length--;
+    if (pos == length) return FALSE;
+    DWORD parsed = 0;
+    for (; pos < length; pos++) {
+        if (bytes[pos] < '0' || bytes[pos] > '9') return FALSE;
+        parsed = parsed * 10 + (bytes[pos] - '0');
+        if (parsed > maximum) return FALSE;
+    }
+    *value = parsed;
+    return TRUE;
+}
+
 static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     AttachToDefaultDesktop();
 
@@ -448,33 +474,15 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     WCHAR journalPath[WATCHDOG_PATH_CAPACITY] = {0};
     BOOL hasJournal = GetJournalPath(L"taskbar-state.txt", journalPath, WATCHDOG_PATH_CAPACITY);
     DWORD state = 0;
-    BOOL journalLoaded = FALSE;
+    BOOL journalLoaded = hasJournal &&
+        ReadTaskbarValue(journalPath, ABS_AUTOHIDE | ABS_ALWAYSONTOP, &state);
     DWORD content = 0;
-    BOOL contentLoaded = FALSE;
     WCHAR contentPath[WATCHDOG_PATH_CAPACITY] = {0};
     BOOL hasContent = GetJournalPath(L"taskbar-content.txt", contentPath, WATCHDOG_PATH_CAPACITY);
-    if (hasContent) {
-        FILE *cf = _wfopen(contentPath, L"r");
-        unsigned int value = 0;
-        if (cf) {
-            if (fwscanf(cf, L"%u", &value) == 1 && (value & ~15u) == 0) {
-                content = value;
-                contentLoaded = TRUE;
-            }
-            fclose(cf);
-        }
-    }
-    if (hasJournal) {
-        FILE *jf = _wfopen(journalPath, L"r");
-        if (jf) {
-            unsigned int readVal = 0;
-            if (fwscanf(jf, L"%u", &readVal) == 1) {
-                state = (DWORD)readVal & (ABS_AUTOHIDE | ABS_ALWAYSONTOP);
-                journalLoaded = TRUE;
-            }
-            fclose(jf);
-        }
-    }
+    BOOL contentLoaded = hasContent && ReadTaskbarValue(contentPath, 15, &content);
+    // A damaged state file is still a pending recovery. As in taskbar.rs,
+    // require the saved content mask before confirming any pending restore.
+    BOOL pending = journalLoaded || (hasJournal && GetFileAttributesW(journalPath) != INVALID_FILE_ATTRIBUTES);
 
     // 2. Locate primary taskbar
     HWND hPrimary = FindPrimaryTray();
@@ -493,7 +501,8 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
                 DebugLogW(L"Could not delete flyout position recovery journal.");
             }
             DWORD visibleContent = PrimaryContent(hPrimary, content);
-            if (flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored && IsTaskbarPresented(hPrimary) && trays.presented && trays.count >= expectedSecondary &&
+            if ((!pending || contentLoaded) && flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored &&
+                IsTaskbarPresented(hPrimary) && trays.presented && trays.count >= expectedSecondary &&
                 ContentIsRestored(content, visibleContent))
                 return TRUE;
             return FALSE;
@@ -501,6 +510,10 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
         DebugLogW(L"No taskbar-state journal; restoring the hidden taskbar with default state.");
         state = 0;
     }
+
+    // Older journals have no content mask. Like the Rust restore path, try
+    // Start, the task list and the task band without treating a guess as proof.
+    DWORD reveal = contentLoaded ? content : (1u | 2u | 4u);
 
     // 3. Re-assert state and visibility with retries (defeats transient Explorer re-hides)
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -519,7 +532,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
 
         ObserveSecondaryTrays(hPrimary, TRUE);
-        PrimaryContent(hPrimary, content);
+        PrimaryContent(hPrimary, reveal);
 
         if (attempt < 2) Sleep(60);
     }
@@ -550,11 +563,11 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             if (hPrimary != FindPrimaryTray()) return FALSE;
             ShowWindow(hPrimary, SW_SHOW);
             ObserveSecondaryTrays(hPrimary, TRUE);
-            PrimaryContent(hPrimary, content);
+            PrimaryContent(hPrimary, reveal);
         }
         if (attempt < 2) Sleep(60);
     }
-    if (cleanPasses < 2 || flyoutStatus != FLYOUT_JOURNAL_CLEAN || (journalLoaded && !contentLoaded)) return FALSE;
+    if (cleanPasses < 2 || flyoutStatus != FLYOUT_JOURNAL_CLEAN || (pending && !contentLoaded)) return FALSE;
 
     if (hasJournal && DeleteFileW(journalPath) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND) {
         DebugLogW(L"Could not delete taskbar-state recovery journal.");
