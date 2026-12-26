@@ -3284,6 +3284,7 @@ fn twitch_flyout_builds_clickable_live_and_offline_rows_with_followers() {
                 viewers_unknown: false,
                 followers: Some(4_800_000),
                 started_at_unix: None,
+                avatar_url: None,
             },
             telemetry::TwitchChannelStatus {
                 login: "beta".to_owned(),
@@ -3413,6 +3414,7 @@ fn twitch_chip_and_flyout_hero_adapt_for_single_and_multi_channel_states() {
             viewers_unknown: false,
             followers: Some(4_800_000),
             started_at_unix: None,
+            avatar_url: None,
         }];
     }
     assert_eq!(
@@ -4050,6 +4052,7 @@ fn social_youtube_widget_builds_chip_island_detail_and_flyout_from_cached_stats(
             view_count: 1_200_000,
             video_count: 88,
             hidden_subscriber_count: false,
+            avatar_url: None,
         });
     }
 
@@ -4316,6 +4319,7 @@ fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
                 viewers_unknown: false,
                 followers: Some(1_942_619),
                 started_at_unix: None,
+                avatar_url: None,
             },
             telemetry::KickChannelStatus {
                 slug: "elraenn".to_owned(),
@@ -4327,6 +4331,7 @@ fn kick_flyout_renders_live_and_clickable_offline_rows_with_followers() {
                 viewers_unknown: false,
                 followers: Some(1_546_197),
                 started_at_unix: None,
+                avatar_url: None,
             },
         ];
     }
@@ -4430,6 +4435,7 @@ fn youtube_chip_tracks_artwork_revision_even_without_timeline() {
         view_count: 0,
         video_count: 1,
         hidden_subscriber_count: false,
+        avatar_url: None,
     });
     // Inject the configuration result so this fixture never depends on a local API key.
     let source = || {

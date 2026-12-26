@@ -690,6 +690,7 @@ mod tests {
             viewers_unknown: false,
             followers: Some(48_200),
             started_at_unix: started,
+            avatar_url: None,
         }
     }
 
@@ -826,6 +827,7 @@ mod tests {
                 viewers_unknown: false,
                 followers: None,
                 started_at_unix: Some(NOW - 2_780),
+                avatar_url: None,
             }],
             ..Default::default()
         };
@@ -891,6 +893,7 @@ mod tests {
             view_count: 1,
             video_count: 128,
             hidden_subscriber_count: false,
+            avatar_url: None,
         });
         let playing = youtube_live_detail(true, "@kentarsivi", &snap, &media);
         assert!(playing.active);

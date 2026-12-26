@@ -138,6 +138,7 @@ fn populate(runtime: &mut WidgetRuntime, settings: &mut DockSettings) {
         view_count: 1_245_000,
         video_count: 87,
         hidden_subscriber_count: false,
+        avatar_url: None,
     });
     let stats = telemetry::SocialFollowerStats {
         handle: "kentarsivi".into(),
@@ -145,6 +146,7 @@ fn populate(runtime: &mut WidgetRuntime, settings: &mut DockSettings) {
         followers: 41800,
         following: Some(312),
         delta_24h: Some(184),
+        avatar_url: None,
     };
     social.x.data = Some(stats.clone());
     social.instagram.data = Some(stats.clone());

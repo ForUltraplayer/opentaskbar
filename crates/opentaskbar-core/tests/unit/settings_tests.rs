@@ -4574,7 +4574,7 @@ fn wireless_battery_device_alerts_validate_and_roundtrip() {
     settings
         .wireless_battery_device_alerts
         .insert("bt:headset-02".to_owned(), 30);
-    assert!(settings.validate().is_empty());
+    assert_eq!(settings.validate(), [] as [&str; 0]);
 
     let json = serde_json::to_string(&settings).expect("serialize");
     let back: DockSettings = serde_json::from_str(&json).expect("deserialize");

@@ -4193,11 +4193,11 @@ mod release_tests {
             &mut notified,
             t0 + Duration::from_secs(60),
         );
-        assert!(repeat.is_empty());
+        assert_eq!(repeat, Vec::new());
 
         // Rising above threshold + 5 clears hysteresis so dipping again re-alerts.
         let recovered = vec![mk("bt:normal", "Normal Mouse", 27, false)];
-        assert!(
+        assert_eq!(
             evaluate_wireless_low_battery_alerts(
                 &recovered,
                 &[],
@@ -4205,8 +4205,8 @@ mod release_tests {
                 &overrides,
                 &mut notified,
                 t0 + Duration::from_secs(120),
-            )
-            .is_empty()
+            ),
+            Vec::new()
         );
         let dipped = vec![mk("bt:normal", "Normal Mouse", 19, false)];
         assert_eq!(

@@ -817,6 +817,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 viewers_unknown: false,
                 followers: Some(48_240),
                 started_at_unix: Some(clock.utc_unix_secs - 5_050),
+                avatar_url: None,
             },
             TwitchChannelStatus {
                 login: "atolye".to_owned(),
@@ -828,6 +829,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 viewers_unknown: false,
                 followers: Some(12_100),
                 started_at_unix: None,
+                avatar_url: None,
             },
         ];
         twitch.last_fetch = Some(now);
@@ -843,6 +845,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
             viewers_unknown: false,
             followers: Some(12_680),
             started_at_unix: Some(clock.utc_unix_secs - 2_640),
+            avatar_url: None,
         }];
         kick.last_fetch = Some(now);
     }
@@ -925,6 +928,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
             view_count: 1_245_000,
             video_count: 87,
             hidden_subscriber_count: false,
+            avatar_url: None,
         });
         let make_follower =
             |handle: &str, name: &str, followers: u64, following: u64, delta: i64| {
@@ -934,6 +938,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                     followers,
                     following: Some(following),
                     delta_24h: Some(delta),
+                    avatar_url: None,
                 }
             };
         social.twitch.data = Some(make_follower("denizplays", "DenizPlays", 48_240, 128, 312));
