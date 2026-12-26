@@ -1102,21 +1102,16 @@ mod tests {
             worldclock_cities: vec!["tokyo".into(), "london".into()],
             ..DockSettings::default()
         };
+        // WorldClock keeps only Original (Flip Clock), so pruned looks stay on Original.
         settings.set_chip_look("worldclock@london", ChipLook::UtcBadge);
         let runtime = WidgetRuntime::with_settings(&settings);
         assert!(matches!(
             runtime.chip_spec("worldclock", &settings, true),
             WidgetChipSpec::WorldClock { .. }
         ));
-        let WidgetChipSpec::Styled { look, data, .. } =
-            runtime.chip_spec("worldclock@london", &settings, true)
-        else {
-            panic!("london must be styled");
-        };
-        assert_eq!(look, ChipLook::UtcBadge);
         assert!(matches!(
-            data,
-            ChipLookData::City { code, minute: Some(0..1440), .. } if code == "LON"
+            runtime.chip_spec("worldclock@london", &settings, true),
+            WidgetChipSpec::WorldClock { .. }
         ));
     }
 }

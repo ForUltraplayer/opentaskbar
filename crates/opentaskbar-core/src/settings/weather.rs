@@ -38,11 +38,10 @@ pub enum WeatherAppearance {
 
 impl WeatherAppearance {
     /// All user-selectable appearances in settings grid order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Original,
         Self::Classic,
         Self::Range,
-        Self::Pill,
         Self::Metrics,
         Self::Hourly,
         Self::Compact,

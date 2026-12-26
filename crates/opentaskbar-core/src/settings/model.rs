@@ -318,13 +318,12 @@ pub enum NetSpeedAppearance {
 
 impl NetSpeedAppearance {
     /// Ordered user-selectable appearances shown in the Settings drawer picker.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Original,
         Self::Stacked,
         Self::Horizontal,
         Self::DirectionBars,
         Self::CompactColumns,
-        Self::FilledCapsule,
     ];
 
     /// Resolves `Unknown` to [`Self::Original`].
@@ -742,12 +741,11 @@ pub enum WirelessBatteryAppearance {
 
 impl WirelessBatteryAppearance {
     /// Ordered user-selectable appearances shown in the Settings drawer picker.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Classic,
         Self::RingPercent,
         Self::SingleFocus,
         Self::CompactColumns,
-        Self::FilledCapsule,
     ];
 
     /// Resolves `Unknown` to [`Self::Classic`].
@@ -1220,12 +1218,11 @@ pub enum OpenCodeAppearance {
 
 impl OpenCodeAppearance {
     /// Ordered user-selectable appearances shown in the Settings drawer picker.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Bars,
         Self::Focus,
         Self::Rings,
         Self::Columns,
-        Self::Capsules,
         Self::Reset,
     ];
 

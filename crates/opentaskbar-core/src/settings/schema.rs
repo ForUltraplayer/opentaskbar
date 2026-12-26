@@ -895,15 +895,34 @@ impl DockSettings {
         }
         if matches!(
             self.power_mode_appearance,
-            PowerModeAppearance::AccentCapsule | PowerModeAppearance::SegmentedTier
+            PowerModeAppearance::AccentCapsule
+                | PowerModeAppearance::SegmentedTier
+                | PowerModeAppearance::IconOnly
+                | PowerModeAppearance::StepBars
+                | PowerModeAppearance::DualStack
         ) {
-            self.power_mode_appearance = PowerModeAppearance::StepBars;
+            self.power_mode_appearance = PowerModeAppearance::GaugeLabel;
         }
-        if self.wireless_battery_appearance == WirelessBatteryAppearance::Ring {
+        if matches!(
+            self.wireless_battery_appearance,
+            WirelessBatteryAppearance::Ring
+        ) {
             self.wireless_battery_appearance = WirelessBatteryAppearance::RingPercent;
         }
-        if self.net_speed_appearance == NetSpeedAppearance::SingleFocus {
+        if self.wireless_battery_appearance == WirelessBatteryAppearance::FilledCapsule {
+            self.wireless_battery_appearance = WirelessBatteryAppearance::CompactColumns;
+        }
+        if matches!(
+            self.net_speed_appearance,
+            NetSpeedAppearance::SingleFocus | NetSpeedAppearance::FilledCapsule
+        ) {
             self.net_speed_appearance = NetSpeedAppearance::DirectionBars;
+        }
+        if self.opencode_appearance == OpenCodeAppearance::Capsules {
+            self.opencode_appearance = OpenCodeAppearance::Bars;
+        }
+        if self.weather_appearance == WeatherAppearance::Pill {
+            self.weather_appearance = WeatherAppearance::Original;
         }
 
         for id in [
@@ -916,6 +935,20 @@ impl DockSettings {
                 && style.appearance == AiChipAppearance::Split
             {
                 style.appearance = AiChipAppearance::Headline;
+            }
+        }
+        for id in ["AiUsageClaude", "AiUsageCodex"] {
+            if let Some(style) = self.ai_widget_styles.get_mut(id)
+                && style.appearance == AiChipAppearance::Capsules
+            {
+                style.appearance = AiChipAppearance::Focus;
+            }
+        }
+        for id in ["AiUsageCopilot", "AiUsageCursor"] {
+            if let Some(style) = self.ai_widget_styles.get_mut(id)
+                && style.appearance == AiChipAppearance::Capsules
+            {
+                style.appearance = AiChipAppearance::Original;
             }
         }
 
@@ -936,8 +969,34 @@ impl DockSettings {
                 ) => {
                     *look = ChipLook::Badge;
                 }
-                ("QuickSettings", ChipLook::Active) => {
-                    *look = ChipLook::Count;
+                (
+                    "DevSupabase" | "QuickNotes" | "StickyNotes" | "FileDrop" | "Email",
+                    ChipLook::Capsule,
+                ) => {
+                    *look = ChipLook::Badge;
+                }
+                (
+                    "WorldClock",
+                    ChipLook::City
+                    | ChipLook::UtcBadge
+                    | ChipLook::Stacked
+                    | ChipLook::DayNight
+                    | ChipLook::Minimal,
+                ) => {
+                    remove_keys.push(stored_key.clone());
+                }
+                (
+                    "QuickSettings",
+                    ChipLook::Active
+                    | ChipLook::Dot
+                    | ChipLook::Count
+                    | ChipLook::Joined
+                    | ChipLook::Labels,
+                ) => {
+                    remove_keys.push(stored_key.clone());
+                }
+                ("Screenshot", ChipLook::Labels | ChipLook::Single | ChipLook::Split) => {
+                    remove_keys.push(stored_key.clone());
                 }
                 ("DevGitHubOverview", ChipLook::Minimal) => {
                     remove_keys.push(stored_key.clone());

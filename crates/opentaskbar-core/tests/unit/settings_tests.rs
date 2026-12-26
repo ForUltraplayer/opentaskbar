@@ -3738,7 +3738,7 @@ fn clock_and_power_mode_appearances_default_on_legacy_json_and_round_trip() {
     // round-trips cleanly through JSON.
     assert_eq!(ClockAppearance::ALL.len(), 7);
     assert_eq!(ClockAppearance::OPT_IN.len(), 6);
-    assert_eq!(PowerModeAppearance::ALL.len(), 4);
+    assert_eq!(PowerModeAppearance::ALL.len(), 1);
     for choice in ClockAppearance::ALL {
         let json = serde_json::to_string(&choice).expect("serialize clock appearance");
         let parsed: ClockAppearance =
@@ -4008,17 +4008,14 @@ fn chip_looks_are_opt_in_and_independent_per_widget() {
         let looks = ChipLookFamily::looks_for_widget(id);
         let default_look = ChipLookFamily::default_look_for_widget(id);
         let count = match id {
-            "keyboard" | "screenshot" => 4,
-            "quicksettings"
-            | "dev_github_overview"
+            "worldclock" | "screenshot" | "quicksettings" => 1,
+            "keyboard" | "quicknotes" | "stickynotes" | "filedrop" | "email" => 4,
+            "dev_github_overview"
+            | "dev_supabase"
             | "social_twitch"
             | "social_kick"
-            | "quicknotes"
-            | "stickynotes"
             | "todo"
-            | "filedrop"
-            | "clipboardhistory"
-            | "email" => 5,
+            | "clipboardhistory" => 5,
             _ => 6,
         };
         assert_eq!((looks.len(), looks[0]), (count, default_look), "{id}");
@@ -4037,7 +4034,7 @@ fn chip_looks_are_opt_in_and_independent_per_widget() {
         );
         assert_eq!(
             settings.chip_looks.len(),
-            1,
+            usize::from(looks.len() > 1),
             "{id} leaked into another widget"
         );
         settings.set_chip_look(id, default_look);
@@ -4139,21 +4136,12 @@ fn chip_looks_of_single_locations_override_the_widget_look() {
         prayer_city: "Ankara".into(),
         ..DockSettings::default()
     };
+    // WorldClock now keeps only Original, so pruned looks safely resolve to Original.
     settings.set_chip_look("worldclock", ChipLook::City);
     settings.set_chip_look("worldclock@tokyo", ChipLook::Minimal);
-    // The plain chip shows the first city and keeps that city's look after a reorder.
-    assert_eq!(settings.chip_look("worldclock"), ChipLook::Minimal);
-    assert_eq!(settings.chip_look("WorldClock@Tokyo"), ChipLook::Minimal);
-    assert_eq!(settings.chip_look("worldclock@london"), ChipLook::City);
-    settings.worldclock_cities.reverse();
-    assert_eq!(settings.chip_look("worldclock"), ChipLook::City);
-    assert_eq!(settings.chip_look("worldclock@tokyo"), ChipLook::Minimal);
-
-    // A location can go back to the original chip under a styled widget.
-    settings.set_chip_look("worldclock@london", ChipLook::Original);
-    assert!(settings.chip_look("worldclock@london").is_original());
-    settings.set_chip_look("worldclock@london", ChipLook::City);
-    assert_eq!(settings.chip_looks.len(), 2);
+    assert_eq!(settings.chip_look("worldclock"), ChipLook::Original);
+    assert_eq!(settings.chip_look("WorldClock@Tokyo"), ChipLook::Original);
+    assert_eq!(settings.chip_look("worldclock@london"), ChipLook::Original);
 
     let primary = prayer_instance_id_at("TR", "Ankara", 0);
     settings.set_chip_look(&primary, ChipLook::Bar);
@@ -4344,10 +4332,10 @@ fn malformed_or_unsupported_chip_looks_fall_back_to_the_original_chip() {
 fn every_ai_provider_offers_only_layouts_its_data_can_fill() {
     use std::collections::HashSet;
     for (id, count) in [
-        ("aiusage_claude", 6),
-        ("aiusage_codex", 6),
-        ("aiusage_copilot", 6),
-        ("aiusage_cursor", 6),
+        ("aiusage_claude", 5),
+        ("aiusage_codex", 5),
+        ("aiusage_copilot", 5),
+        ("aiusage_cursor", 5),
         ("aiusage_openrouter", 5),
         ("aiusage_ollama", 5),
         ("aiusage_deepseek", 3),
@@ -4408,7 +4396,7 @@ fn pruned_and_merged_widget_appearances_migrate_idempotently() {
     }"#;
     let first = parse_settings_json(raw.as_bytes()).expect("parse legacy settings");
     assert_eq!(first.storage_appearance, StorageAppearance::DriveBar);
-    assert_eq!(first.power_mode_appearance, PowerModeAppearance::StepBars);
+    assert_eq!(first.power_mode_appearance, PowerModeAppearance::GaugeLabel);
     assert_eq!(
         first.wireless_battery_appearance,
         WirelessBatteryAppearance::RingPercent
@@ -4439,7 +4427,8 @@ fn pruned_and_merged_widget_appearances_migrate_idempotently() {
     ] {
         assert_eq!(first.chip_look(id), ChipLook::Badge, "{id}");
     }
-    assert_eq!(first.chip_look("quicksettings"), ChipLook::Count);
+    assert_eq!(first.chip_look("quicksettings"), ChipLook::Original);
+    assert!(!first.chip_looks.contains_key("QuickSettings"));
     assert_eq!(first.chip_look("dev_github_overview"), ChipLook::Original);
     assert_eq!(first.chip_look("social_kick"), ChipLook::Stacked);
     assert_eq!(first.chip_look("social_twitch"), ChipLook::Stacked);
@@ -4464,10 +4453,94 @@ fn pruned_and_merged_widget_appearances_migrate_idempotently() {
     let reloaded = parse_settings_json(&resaved).expect("reload migrated settings");
     assert_eq!(reloaded, first);
 
-    // PowerMode SegmentedTier also migrates to StepBars.
-    let seg = parse_settings_json(br#"{"PowerModeAppearance":"SegmentedTier"}"#)
-        .expect("parse SegmentedTier");
-    assert_eq!(seg.power_mode_appearance, PowerModeAppearance::StepBars);
+    // PowerMode SegmentedTier/IconOnly/StepBars/DualStack all migrate to GaugeLabel.
+    for legacy in ["SegmentedTier", "IconOnly", "StepBars", "DualStack"] {
+        let raw_pm = format!(r#"{{"PowerModeAppearance":"{legacy}"}}"#);
+        let parsed = parse_settings_json(raw_pm.as_bytes()).expect("parse legacy PowerMode");
+        assert_eq!(
+            parsed.power_mode_appearance,
+            PowerModeAppearance::GaugeLabel,
+            "{legacy}"
+        );
+    }
+
+    // WP-1 & WP-2 additional pruning migrations (WorldClock, QuickSettings, Screenshot,
+    // NetSpeed FilledCapsule, WirelessBattery FilledCapsule, OpenCode Capsules,
+    // Weather Pill, AI Capsules, and tint-only ChipLook::Capsule families).
+    let wp12_raw = r#"{
+        "NetSpeedAppearance": "FilledCapsule",
+        "WirelessBatteryAppearance": "FilledCapsule",
+        "OpenCodeAppearance": "Capsules",
+        "WeatherAppearance": "Pill",
+        "AiWidgetStyles": {
+            "AiUsageClaude": {"Appearance": "Capsules", "ShowReset": true},
+            "AiUsageCodex": {"Appearance": "Capsules", "ShowReset": false},
+            "AiUsageCopilot": {"Appearance": "Capsules", "ShowReset": true},
+            "AiUsageCursor": {"Appearance": "Capsules", "ShowReset": false}
+        },
+        "WidgetChipLooks": {
+            "WorldClock": "UtcBadge",
+            "WorldClock@Tokyo": "City",
+            "WorldClock@London": "Stacked",
+            "WorldClock@Paris": "DayNight",
+            "WorldClock@Berlin": "Minimal",
+            "QuickSettings": "Joined",
+            "Screenshot": "Split",
+            "DevSupabase": "Capsule",
+            "QuickNotes": "Capsule",
+            "StickyNotes": "Capsule",
+            "FileDrop": "Capsule",
+            "Email": "Capsule",
+            "DevResend": "Capsule",
+            "Todo": "Capsule"
+        }
+    }"#;
+    let wp12 = parse_settings_json(wp12_raw.as_bytes()).expect("parse WP-1/WP-2 legacy settings");
+    assert_eq!(wp12.net_speed_appearance, NetSpeedAppearance::DirectionBars);
+    assert_eq!(
+        wp12.wireless_battery_appearance,
+        WirelessBatteryAppearance::CompactColumns
+    );
+    assert_eq!(wp12.opencode_appearance, OpenCodeAppearance::Bars);
+    assert_eq!(wp12.weather_appearance, WeatherAppearance::Original);
+    assert_eq!(
+        wp12.ai_widget_style("aiusage_claude").appearance,
+        AiChipAppearance::Focus
+    );
+    assert_eq!(
+        wp12.ai_widget_style("aiusage_codex").appearance,
+        AiChipAppearance::Focus
+    );
+    assert_eq!(
+        wp12.ai_widget_style("aiusage_copilot").appearance,
+        AiChipAppearance::Original
+    );
+    assert_eq!(
+        wp12.ai_widget_style("aiusage_cursor").appearance,
+        AiChipAppearance::Original
+    );
+    assert!(!wp12.chip_looks.contains_key("WorldClock"));
+    assert!(!wp12.chip_looks.contains_key("WorldClock@Tokyo"));
+    assert!(!wp12.chip_looks.contains_key("WorldClock@London"));
+    assert!(!wp12.chip_looks.contains_key("WorldClock@Paris"));
+    assert!(!wp12.chip_looks.contains_key("WorldClock@Berlin"));
+    assert!(!wp12.chip_looks.contains_key("QuickSettings"));
+    assert!(!wp12.chip_looks.contains_key("Screenshot"));
+    for id in [
+        "dev_supabase",
+        "quicknotes",
+        "stickynotes",
+        "filedrop",
+        "email",
+    ] {
+        assert_eq!(wp12.chip_look(id), ChipLook::Badge, "{id}");
+    }
+    // Progress-bearing Capsule looks remain intact.
+    assert_eq!(wp12.chip_look("dev_resend"), ChipLook::Capsule);
+    assert_eq!(wp12.chip_look("todo"), ChipLook::Capsule);
+    let wp12_resaved = serde_json::to_vec(&wp12).expect("resave wp12");
+    let wp12_reloaded = parse_settings_json(&wp12_resaved).expect("reload wp12");
+    assert_eq!(wp12_reloaded, wp12);
 
     // Unknown values still fall back to defaults safely.
     let unknown = parse_settings_json(

@@ -65,12 +65,6 @@ impl SettingsView {
                 loc::t("WirelessBatteryCompactColumns"),
                 loc::t("WirelessBatteryCompactColumnsDescription"),
             ),
-            (
-                Look::FilledCapsule,
-                "WirelessBatteryFilledCapsule",
-                loc::t("WirelessBatteryFilledCapsule"),
-                loc::t("WirelessBatteryFilledCapsuleDescription"),
-            ),
         ];
         let active = self.settings.wireless_battery_appearance.resolved();
         let handles = options.each_ref().map(|(choice, key, _, _)| {
@@ -2342,9 +2336,12 @@ impl SettingsView {
                     ),
                 ]
             }
-            "powermode" => vec![
-                self.power_mode_appearance_picker(t, cx),
-                self.setting_row(
+            "powermode" => {
+                let mut rows = Vec::new();
+                if opentaskbar_core::settings::PowerModeAppearance::ALL.len() > 1 {
+                    rows.push(self.power_mode_appearance_picker(t, cx));
+                }
+                rows.push(self.setting_row(
                     Some("PowerModeLabelMode"),
                     t,
                     Some("\u{E8D2}"),
@@ -2375,8 +2372,8 @@ impl SettingsView {
                         cx,
                     ),
                     SettingRowLayout::Inline,
-                ),
-                self.setting_row(
+                ));
+                rows.push(self.setting_row(
                     Some("PowerModeColorEmphasis"),
                     t,
                     Some("\u{E790}"),
@@ -2392,8 +2389,9 @@ impl SettingsView {
                         cx,
                     ),
                     SettingRowLayout::Inline,
-                ),
-            ],
+                ));
+                rows
+            }
             "screentime" => self.render_screen_time_drawer(t, cx),
             "kick" => {
                 let current = widgets::kick_channels(&self.settings);

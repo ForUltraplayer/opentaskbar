@@ -44,12 +44,6 @@ impl SettingsView {
                 loc::t("OpenCodeAppearanceColumnsDesc"),
             ),
             (
-                OpenCodeAppearance::Capsules,
-                "OpenCodeAppearanceCapsules",
-                loc::t("OpenCodeAppearanceCapsules"),
-                loc::t("OpenCodeAppearanceCapsulesDesc"),
-            ),
-            (
                 OpenCodeAppearance::Reset,
                 "OpenCodeAppearanceReset",
                 loc::t("OpenCodeAppearanceReset"),

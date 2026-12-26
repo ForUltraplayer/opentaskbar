@@ -242,14 +242,7 @@ impl ChipLookFamily {
                 Look::Capsule,
                 Look::Minimal,
             ],
-            Self::WorldClock => &[
-                Look::Original,
-                Look::City,
-                Look::UtcBadge,
-                Look::Stacked,
-                Look::DayNight,
-                Look::Minimal,
-            ],
+            Self::WorldClock => &[Look::Original],
             Self::Prayer => &[
                 Look::Original,
                 Look::Remaining,
@@ -306,13 +299,7 @@ impl ChipLookFamily {
                 Look::Capsule,
                 Look::Icon,
             ],
-            Self::QuickSettings => &[
-                Look::Original,
-                Look::Dot,
-                Look::Count,
-                Look::Joined,
-                Look::Labels,
-            ],
+            Self::QuickSettings => &[Look::Original],
             Self::Keyboard => &[Look::Original, Look::Keycap, Look::Name, Look::Stacked],
             Self::Awake => &[
                 Look::Original,
@@ -322,7 +309,7 @@ impl ChipLookFamily {
                 Look::Capsule,
                 Look::Icon,
             ],
-            Self::Screenshot => &[Look::Original, Look::Labels, Look::Single, Look::Split],
+            Self::Screenshot => &[Look::Original],
             Self::Quote => &[
                 Look::Original,
                 Look::Badge,
@@ -362,7 +349,7 @@ impl ChipLookFamily {
                 Look::Stripe,
                 Look::Minimal,
             ],
-            Self::Delivery | Self::Issues | Self::Project => &[
+            Self::Delivery | Self::Issues => &[
                 Look::Original,
                 Look::Badge,
                 Look::Stacked,
@@ -370,13 +357,23 @@ impl ChipLookFamily {
                 Look::Capsule,
                 Look::Minimal,
             ],
-            Self::Notes | Self::Tasks | Self::Files | Self::Mail => &[
+            Self::Project => &[
+                Look::Original,
+                Look::Badge,
+                Look::Stacked,
+                Look::Stripe,
+                Look::Minimal,
+            ],
+            Self::Tasks => &[
                 Look::Original,
                 Look::Badge,
                 Look::Stacked,
                 Look::Capsule,
                 Look::Minimal,
             ],
+            Self::Notes | Self::Files | Self::Mail => {
+                &[Look::Original, Look::Badge, Look::Stacked, Look::Minimal]
+            }
             Self::Traffic => &[
                 Look::Original,
                 Look::Badge,

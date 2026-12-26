@@ -3783,7 +3783,7 @@ mod chip_behavior_tests {
 
         let mut settings = DockSettings::default();
         settings.set_chip_look("screenshot", ChipLook::Split);
-        assert_eq!(capture_look(&settings), ChipLook::Split);
+        assert_eq!(capture_look(&settings), ChipLook::Original);
         settings.set_chip_part_layout("screenshot", Some(ChipPartLayout::default()));
         assert_eq!(capture_look(&settings), ChipLook::Original);
     }

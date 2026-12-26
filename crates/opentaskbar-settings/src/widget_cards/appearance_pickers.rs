@@ -594,6 +594,10 @@ impl SettingsView {
         let Some(family) = ChipLookFamily::for_widget(wid) else {
             return Vec::new();
         };
+        let looks = ChipLookFamily::looks_for_widget(wid);
+        if looks.len() <= 1 {
+            return Vec::new();
+        }
         let mut locations = self.chip_look_items(wid, family);
         if locations.len() < 2 {
             locations.clear();
@@ -656,7 +660,6 @@ impl SettingsView {
             Some(0) => (wid.to_owned(), locations[0].0.clone()),
             Some(index) => (locations[index].0.clone(), locations[index].0.clone()),
         };
-        let looks = ChipLookFamily::looks_for_widget(wid);
         let active = if scope.is_some() {
             self.settings.chip_look(&target)
         } else {
