@@ -8,3 +8,4 @@ TODO.md
 # .tmp/ is the conventional scratch directory from AGENTS.md.
 target/
 .tmp/
+/tmp/
