@@ -342,6 +342,10 @@ struct GuardState {
 
 static GUARD: OnceLock<Mutex<GuardState>> = OnceLock::new();
 
+// Config updates also run on theme animation frames. Only the first enabled
+// host after a look change needs to enter the guard and arm the new trial.
+static REARM_ON_REUSE: AtomicBool = AtomicBool::new(false);
+
 /// Initializes the process-wide guard once at startup before any glass surface
 /// or GPU device is created. Safe Mode disables live glass without modifying
 /// the persisted guard file.
@@ -442,6 +446,12 @@ fn init_at(path: PathBuf, version: String, look_hash: u64, safe_mode: bool) {
     let _ = state;
 }
 
+pub(crate) fn on_host_reuse(enabled: bool) {
+    if enabled && REARM_ON_REUSE.load(Ordering::Acquire) {
+        begin_trial();
+    }
+}
+
 /// Flushes a trial marker before live glass attaches so a compositor crash or
 /// hard reboot during the first frames breaks the loop on the next start.
 /// No-op when [`init`] was not called (tests and helper processes).
@@ -462,7 +472,11 @@ pub(crate) fn begin_trial() {
     }
     state.record.trial_active = true;
     state.trial_started = Some(Instant::now());
-    if let Err(err) = write_record_synced(&state.path, &state.record) {
+    let result = write_record_synced(&state.path, &state.record);
+    // Clear the flag under the lock so we cannot lose a newer look change.
+    REARM_ON_REUSE.store(false, Ordering::Release);
+    drop(state);
+    if let Err(err) = result {
         opentaskbar_core::log::warn(format!(
             "glass-guard.json trial marker could not be saved: {err}"
         ));
@@ -559,6 +573,7 @@ pub fn update_look(look_hash: u64) {
     state.trial_started = None;
     state.frame_probe = None;
     remove_record(&state.path);
+    REARM_ON_REUSE.store(true, Ordering::Release);
     drop(state);
     crate::spatial_glass::set_glass_disabled(false);
     opentaskbar_core::log::info(
@@ -809,6 +824,89 @@ mod tests {
         let record = GuardRecord::from_json(raw).unwrap();
         assert!(record.held);
         assert_eq!(record.cut_trials, 0);
+    }
+
+    fn with_isolated_guard(test: &str, run: impl FnOnce(&Path)) {
+        // The guard and the Safe Mode switch live for the whole process.
+        let module = module_path!().split_once("::").unwrap().1;
+        let name = format!("{module}::{test}");
+        if !std::env::args().skip(1).eq(["--exact", &name]) {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name])
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && output.contains(&name),
+                "{output}{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("otb-glass-reuse-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        run(&dir.join(GUARD_FILE_NAME));
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn reused_host_starts_one_trial_per_look() {
+        use crate::spatial_glass::SpatialGlassConfig;
+
+        with_isolated_guard("reused_host_starts_one_trial_per_look", |path| {
+            let mut settings = DockSettings {
+                dock_background: SurfaceBackground::Glass,
+                dock_glass_material: DockGlassMaterial::Original,
+                ..DockSettings::default()
+            };
+            init_at(
+                path.to_owned(),
+                APP_VERSION.to_owned(),
+                look_hash(&settings),
+                false,
+            );
+            begin_trial();
+            assert!(path.exists());
+
+            settings.dock_glass_material = DockGlassMaterial::LightFrost;
+            let frost = SpatialGlassConfig::default_glass(true, 0.5)
+                .with_dock_material(settings.dock_glass_material);
+            let look = look_hash(&settings);
+            update_look(look);
+            on_host_reuse(SpatialGlassConfig::disabled(true).enabled);
+            assert!(!path.exists());
+            on_host_reuse(frost.enabled);
+            let record = read_record(path).expect("reused glass needs a trial marker");
+            assert_eq!(
+                evaluate_startup(Some(&record), APP_VERSION, look),
+                StartupDecision::HoldInterruptedTrial
+            );
+
+            let started = || {
+                let state = GUARD.get().unwrap().lock().unwrap();
+                assert!(state.live_attached);
+                state.trial_started.unwrap()
+            };
+            let first = started();
+            // A second host or animation frame must not write a fresh marker.
+            std::fs::remove_file(path).unwrap();
+            update_look(look);
+            on_host_reuse(frost.enabled);
+            assert_eq!(started(), first);
+            assert!(!path.exists());
+        });
+    }
+
+    #[test]
+    fn safe_mode_never_rearms_reused_glass() {
+        with_isolated_guard("safe_mode_never_rearms_reused_glass", |path| {
+            init_at(path.to_owned(), APP_VERSION.to_owned(), 1, true);
+            update_look(2);
+            on_host_reuse(true);
+            assert!(crate::spatial_glass::is_glass_disabled());
+            assert!(!path.exists());
+        });
     }
 
     #[test]

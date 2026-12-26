@@ -1993,6 +1993,9 @@ mod imp {
         }
 
         pub fn apply_config(&mut self, config: SpatialGlassConfig) {
+            // A different surface can change the shared look even when this
+            // host keeps its effect graph. Rearm before the no-op return.
+            crate::glass_guard::on_host_reuse(config.enabled);
             let graph_key =
                 super::effect_graph_key(config, crate::windows_palette::live_backdrop_available());
             let graph_changed = self.effect_key != Some(graph_key);
