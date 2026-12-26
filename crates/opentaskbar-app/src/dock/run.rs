@@ -46,9 +46,8 @@ thread_local! {
     /// `layout::win_tap_decide`); cleared when its keyup is answered.
     static BUFFERED_WIN_KEY: std::cell::Cell<Option<BufferedWinKey>> =
         const { std::cell::Cell::new(None) };
-    /// Bitmask of `Win+0..9` presses this hook already dispatched. Their
-    /// auto-repeat is swallowed until the matching key-up, so one held chord
-    /// never launches an app many times or toggles a slot back and forth.
+    /// Latch dispatched `Win+0..9` and `Win+B` presses until key-up so holding
+    /// a shortcut cannot repeatedly toggle a slot or reset tray focus.
     static WIN_SLOT_KEY_LATCH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
     /// Bit 0/1: synthetic LWIN/RWIN DOWN successfully injected by this hook.
     /// Record both sides independently; never overwrite an unreleased side.
@@ -2217,7 +2216,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         let replacement = crate::taskbar_consent::replacement_enabled();
         let shortcut = if replacement
             && TRAY_KEYBOARD_ENABLED.load(Ordering::Relaxed)
-            && info.vk_code == 0x42
+            && info.vk_code == layout::WIN_TRAY_FOCUS_KEY
             && ctrl_down >= 0
             && shift_down >= 0
             && !alt_down

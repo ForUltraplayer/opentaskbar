@@ -871,18 +871,21 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
     WinTapAction::Pass
 }
 
-/// Latch bit of one digit virtual key (`0` for anything else).
+pub(crate) const WIN_TRAY_FOCUS_KEY: u32 = 0x42; // B
+
+/// Latch bit for a digit or the tray focus key (`0` for other keys).
 #[must_use]
 pub const fn win_slot_latch_bit(vk_code: u32) -> u16 {
     if vk_code >= 0x30 && vk_code <= 0x39 {
         1 << (vk_code - 0x30)
+    } else if vk_code == WIN_TRAY_FOCUS_KEY {
+        1 << 10
     } else {
         0
     }
 }
 
-/// True when `vk_code` is an auto-repeat of a `Win+digit` press the hook
-/// already dispatched. `latch` is the bitmask of dispatched digits.
+/// True for auto-repeat of a `Win+digit` or `Win+B` press already dispatched.
 #[must_use]
 pub const fn win_slot_is_repeat(latch: u16, vk_code: u32) -> bool {
     latch & win_slot_latch_bit(vk_code) != 0

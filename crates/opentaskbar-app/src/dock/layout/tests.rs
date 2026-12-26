@@ -327,7 +327,7 @@ fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
 #[test]
 fn win_slot_latch_suppresses_only_the_held_digit() {
     let bit = win_slot_latch_bit;
-    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(u32::from(b'D')), 0, "Win+D has its own latch");
     assert_eq!(bit(0x31), 1 << 1);
     let mut latch = 0u16;
     assert!(!win_slot_is_repeat(latch, 0x31));
@@ -343,6 +343,23 @@ fn win_slot_latch_suppresses_only_the_held_digit() {
     latch &= !bit(0x31);
     assert!(!win_slot_is_repeat(latch, 0x31));
     assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
+fn win_b_latches_until_release_independently_of_slot_digits() {
+    let b = u32::from(b'B');
+    let mut latch = win_slot_latch_bit(b);
+    assert!(win_slot_is_repeat(latch, b));
+    for digit in 0x30..=0x39 {
+        assert!(!win_slot_is_repeat(latch, digit));
+        latch |= win_slot_latch_bit(digit);
+    }
+    latch &= !win_slot_latch_bit(0x31);
+    assert!(win_slot_is_repeat(latch, b));
+    latch &= !win_slot_latch_bit(b);
+    assert!(!win_slot_is_repeat(latch, b));
+    assert!(win_slot_is_repeat(latch, 0x30));
+    assert!(win_slot_is_repeat(latch, 0x39));
 }
 
 #[test]
