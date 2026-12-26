@@ -222,6 +222,57 @@ fn copilot_stale_usage_expires_at_the_reported_utc_reset() {
 }
 
 #[test]
+fn codex_detail_rejects_invalid_reset_offsets_without_losing_usage() {
+    let invalid = serde_json::json!([1e20, "1e20", -1, 315_360_001, "NaN", "infinity"]);
+    for offset in invalid.as_array().unwrap() {
+        let response = serde_json::json!({
+            "rate_limit": { "primary_window": {
+                "used_percent": 25, "reset_after_seconds": offset
+            } }
+        });
+        let detail = parse_full_detail(&response.to_string(), "aiusage_codex").unwrap();
+        assert_eq!(detail.used, 0.25);
+        assert_eq!(detail.reset_unix_ms, None, "{offset}");
+        assert_eq!(detail.reset_text, "–");
+    }
+}
+
+#[test]
+fn codex_reset_prefers_unix_time_then_bounded_offsets_then_iso() {
+    use detail::codex_reset_ms;
+
+    let now = 1_800_000_000_000;
+    let mut window = serde_json::json!({
+        "reset_at": "2030-05-01T12:00:00Z",
+        "resetTime": 1_900_000_000,
+        "reset_after_seconds": 0
+    });
+    assert_eq!(codex_reset_ms(&window, now), Some(1_900_000_000_000));
+    window["resetTime"] = serde_json::Value::Null;
+    assert_eq!(codex_reset_ms(&window, now), Some(now));
+    window["reset_after_seconds"] = serde_json::json!("315360000");
+    assert_eq!(codex_reset_ms(&window, now), Some(now + 315_360_000_000));
+    window["reset_after_seconds"] = serde_json::json!(-1);
+    assert_eq!(codex_reset_ms(&window, now), Some(1_903_867_200_000));
+}
+
+#[test]
+fn codex_detail_keeps_the_selected_windows_iso_reset() {
+    let detail = parse_full_detail(
+        r#"{"rate_limit":{
+            "primary_window":{"used_percent":10,"reset_at":1764180000},
+            "secondary_window":{"used_percent":75,"reset_at":"invalid",
+                "resets_at":"2030-05-01T17:30:00+05:30"}
+        }}"#,
+        "codex",
+    )
+    .unwrap();
+    assert_eq!(detail.label, "7d");
+    assert_eq!(detail.reset_unix_ms, Some(1_903_867_200_000));
+    assert_ne!(detail.reset_text, "–");
+}
+
+#[test]
 fn unknown_provider_is_rejected_and_codex_pool_parsing() {
     assert!(parse_full_detail(r#"{"used_percent":10}"#, "unknown_provider").is_some());
     let cx = r#"{"rate_limit":{"primary_window":{"used_percent":37.5,"reset_at":1764180000}},"credits":{"unlimited":true}}"#;

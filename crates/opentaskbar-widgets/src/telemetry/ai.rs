@@ -2344,33 +2344,16 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
                 && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(rl) = root.get("rate_limit")
             {
+                let now = now_unix_ms();
                 for (key, lbl) in [("primary_window", "5h"), ("secondary_window", "7d")] {
                     if let Some(w) = rl.get(key)
                         && let Some(used) = w.get("used_percent").and_then(parse_pct_100)
                     {
-                        let ms = full_unix_ms(w, &["reset_at", "resets_at", "resetTime"]).or_else(
-                            || {
-                                const MAX_OFFSET_SECS: f64 = 10.0 * 365.0 * 86_400.0;
-                                let s = full_num(w, "reset_after_seconds")?;
-                                if !s.is_finite() || !(0.0..=MAX_OFFSET_SECS).contains(&s) {
-                                    return None;
-                                }
-                                now_unix_ms().checked_add((s * 1000.0) as i64)
-                            },
-                        );
-                        let reset_text = if ms.is_some() {
-                            format_reset_from_ms_or_dash(ms)
-                        } else {
-                            w.get("reset_at")
-                                .or_else(|| w.get("resets_at"))
-                                .and_then(|v| v.as_str())
-                                .map(format_reset_iso)
-                                .unwrap_or_else(|| "–".to_owned())
-                        };
+                        let ms = super::detail::codex_reset_ms(w, now);
                         snap.windows.push(AiWindowData {
                             label: lbl.to_owned(),
                             used,
-                            reset_text,
+                            reset_text: format_reset_from_ms_or_dash(ms),
                             reset_unix_ms: ms,
                         });
                     }
