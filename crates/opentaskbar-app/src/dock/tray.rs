@@ -1573,15 +1573,24 @@ fn activation_is_current(generation: usize) -> bool {
     TRAY_ACTIVATION_GENERATION.load(Ordering::Acquire) == generation
 }
 
+fn tray_cursor_position() -> POINT {
+    let mut point = POINT::default();
+    // SAFETY: point is a valid cursor position out parameter.
+    unsafe { GetCursorPos(&mut point) };
+    point
+}
+
 /// Discovery and cross-process activation can both block. Run them outside
 /// the dock's window procedure, and discard superseded requests.
-fn dispatch_tray_activation(generation: usize, action: impl FnOnce(usize, POINT) + Send + 'static) {
+fn dispatch_tray_activation(
+    generation: usize,
+    keyboard_point: Option<POINT>,
+    action: impl FnOnce(usize, POINT) + Send + 'static,
+) {
     if !activation_is_current(generation) {
         return;
     }
-    let mut point = POINT { x: 0, y: 0 };
-    // SAFETY: point is a valid cursor position out parameter.
-    unsafe { GetCursorPos(&mut point) };
+    let point = keyboard_point.unwrap_or_else(tray_cursor_position);
     if let Err(error) = std::thread::Builder::new()
         .name("opentaskbar-tray-activation".into())
         .spawn(move || action(generation, point))
@@ -1679,7 +1688,7 @@ fn activate_or_relaunch(
         unsafe { AllowSetForegroundWindow(app.pid) };
     }
     let app = app.clone();
-    dispatch_tray_activation(generation, move |generation, point| {
+    dispatch_tray_activation(generation, None, move |generation, point| {
         activate_background_app(owner, app, generation, point, double_click, source_flyout);
     });
 }
@@ -1884,30 +1893,45 @@ fn open_pinned_app_for_generation(owner_hwnd: usize, pin_key: &str, generation: 
         return;
     }
     let pin_key = pin_key.to_owned();
-    dispatch_tray_activation(generation, move |generation, point| {
+    dispatch_tray_activation(generation, None, move |generation, point| {
         open_pinned_app_worker(owner_hwnd, &pin_key, generation, point, None);
     });
 }
 
 fn post_primary_at_cursor(icon: &LiveTrayIcon, double_click: bool) -> bool {
-    let mut point = POINT::default();
-    // SAFETY: point is a valid output parameter.
-    unsafe { GetCursorPos(&mut point) };
-    live_tray::post_tray_primary_activation(icon, point, double_click)
+    live_tray::post_tray_primary_activation(icon, tray_cursor_position(), double_click)
         == TrayContextMenuResult::Posted
 }
 
-pub(super) fn click_pinned_app(owner: usize, pin_key: &str, double_click: bool) {
+fn activate_pinned_with(
+    pin_key: &str,
+    keyboard_point: Option<POINT>,
+    post_live: impl FnOnce() -> bool,
+    worker: impl FnOnce(&str, usize, POINT) + Send + 'static,
+) {
+    // Even a successful live post supersedes pending window restores.
     let generation = next_activation_generation();
-    if let Some(icon) = live_pin_icon(&live_tray::snapshot(), pin_key)
-        && post_primary_at_cursor(icon, double_click)
-    {
+    if post_live() {
         return;
     }
     let pin_key = pin_key.to_owned();
-    dispatch_tray_activation(generation, move |generation, point| {
-        open_pinned_app_worker(owner, &pin_key, generation, point, Some(double_click));
+    dispatch_tray_activation(generation, keyboard_point, move |generation, point| {
+        worker(&pin_key, generation, point);
     });
+}
+
+pub(super) fn click_pinned_app(owner: usize, pin_key: &str, double_click: bool) {
+    activate_pinned_with(
+        pin_key,
+        None,
+        || {
+            live_pin_icon(&live_tray::snapshot(), pin_key)
+                .is_some_and(|icon| post_primary_at_cursor(icon, double_click))
+        },
+        move |pin, generation, point| {
+            open_pinned_app_worker(owner, pin, generation, point, Some(double_click));
+        },
+    );
 }
 
 fn open_pinned_app_worker(
@@ -1940,12 +1964,21 @@ fn open_pinned_app_worker(
 }
 
 pub(super) fn keyboard_activate_pinned_app(owner: usize, pin: &str, point: POINT) {
-    if let Some(icon) = live_pin_icon(&live_tray::snapshot(), pin)
-        && live_tray::post_tray_keyboard_activation(icon, point) == TrayContextMenuResult::Posted
-    {
-        return;
-    }
-    click_pinned_app(owner, pin, false);
+    activate_pinned_with(
+        pin,
+        Some(point),
+        || {
+            live_pin_icon(&live_tray::snapshot(), pin).is_some_and(|icon| {
+                live_tray::post_tray_keyboard_activation(icon, point)
+                    == TrayContextMenuResult::Posted
+                    || live_tray::post_tray_primary_activation(icon, point, false)
+                        == TrayContextMenuResult::Posted
+            })
+        },
+        move |pin, generation, point| {
+            open_pinned_app_worker(owner, pin, generation, point, Some(false));
+        },
+    );
 }
 
 /// Middle-click belongs to the registered notification icon.
@@ -3560,13 +3593,16 @@ mod tray_fix_tests {
     };
     use opentaskbar_core::settings::DockSettings;
 
+    static ACTIVATION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn deferred_open_cannot_supersede_a_newer_activation() {
+        let _lock = ACTIVATION_TEST_LOCK.lock().unwrap();
         let deferred = super::next_activation_generation();
         let newer = super::next_activation_generation();
         assert!(!super::activation_is_current(deferred));
         let (sender, receiver) = std::sync::mpsc::channel();
-        super::dispatch_tray_activation(deferred, move |_, _| {
+        super::dispatch_tray_activation(deferred, None, move |_, _| {
             let _ = sender.send(());
         });
         assert_eq!(
@@ -3574,6 +3610,43 @@ mod tray_fix_tests {
             Err(std::sync::mpsc::TryRecvError::Disconnected)
         );
         assert!(super::activation_is_current(newer));
+    }
+
+    #[test]
+    fn keyboard_activation_keeps_focus_coordinates_and_supersedes_a_worker() {
+        let _lock = ACTIVATION_TEST_LOCK.lock().unwrap();
+        let focus = super::POINT { x: -840, y: 985 };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::activate_pinned_with(
+            "pin",
+            Some(focus),
+            || false,
+            move |pin, id, point| {
+                assert_eq!(pin, "pin");
+                sender.send((id, point.x, point.y)).unwrap();
+            },
+        );
+        let (worker, x, y) = receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert_eq!((x, y), (-840, 985));
+        assert!(super::activation_is_current(worker));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::activate_pinned_with(
+            "pin",
+            Some(focus),
+            || {
+                assert!(!super::activation_is_current(worker));
+                true
+            },
+            move |_, _, _| {
+                let _ = sender.send(());
+            },
+        );
+        assert_eq!(
+            receiver.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 
     #[test]
