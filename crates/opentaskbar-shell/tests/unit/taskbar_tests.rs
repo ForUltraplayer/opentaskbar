@@ -231,6 +231,27 @@ fn end_replacement_order_tears_down_session_before_restore() {
 }
 
 #[test]
+fn restore_settle_needs_two_consecutive_observations_of_the_saved_state() {
+    use std::time::{Duration, Instant};
+
+    let settles = |saved: u32, states: [Option<u32>; 3]| {
+        let mut states = states.into_iter();
+        session::verify_settled(
+            session::RESTORE_SETTLE_ATTEMPTS,
+            Duration::ZERO,
+            Instant::now() + Duration::from_secs(5),
+            || Some(appbar::state_verified(saved, states.next().unwrap())),
+        )
+    };
+    // The tray and its children can still be visible after auto-hide returns.
+    assert!(!settles(2, [Some(2), Some(3), Some(2)]));
+    assert!(!settles(2, [Some(0); 3]));
+    assert!(!settles(0, [Some(0), None, Some(0)]));
+    assert!(settles(0, [None, Some(0), Some(0)]));
+    assert!(settles(3, [Some(2), Some(3), Some(0x83)]));
+}
+
+#[test]
 fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
     let src = include_str!("../../src/taskbar.rs");
     let start = src
@@ -273,6 +294,11 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
         gate.contains("session::secondary_trays_presented()"),
         "every clean sample must still account for secondary taskbars"
     );
+    assert!(
+        gate.contains("appbar::try_get_state(") && gate.contains("appbar::state_verified("),
+        "a clean sample must still observe the requested AppBar state"
+    );
+    assert!(!gate.contains("set_taskbar_state("));
     assert!(
         !gate.contains("ShowWindow") && !gate.contains("SetWindowPos"),
         "the settle gate must only observe, never reveal"

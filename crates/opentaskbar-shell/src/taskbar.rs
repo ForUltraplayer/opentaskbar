@@ -831,6 +831,22 @@ pub(crate) fn restore_from_journal_owned() {
                     cause = "secondary-not-presented";
                     return Some(false);
                 }
+                // Explorer can reapply auto-hide while the tray still looks
+                // visible. Observe the saved state without setting it again.
+                let observed = appbar::try_get_state("Restore/SettleState");
+                if !appbar::state_verified(prev, observed) {
+                    cause = if observed.is_some() {
+                        "state-mismatch"
+                    } else {
+                        "state-query-failed"
+                    };
+                    return Some(false);
+                }
+                // The AppBar call can outlive the tray we just inspected.
+                if !lease.is_valid_primary() {
+                    cause = "lease-dead";
+                    return None;
+                }
                 Some(true)
             },
         )
