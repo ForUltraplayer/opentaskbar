@@ -490,6 +490,10 @@ fn store_build_never_registers_a_shell_tray_wnd_class() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassInfoExW, WNDCLASSEXW};
 
     assert_eq!(snapshot(), Vec::new());
+    assert!(!is_running());
+    assert!(cached_snapshot().is_empty());
+    assert!(observed_pin_keys().is_empty());
+    assert_eq!(taskbar_generation(), 0);
     let class = crate::win32_helpers::wide("Shell_TrayWnd");
     let mut info = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -639,6 +643,7 @@ fn artwork_is_replaced_including_transparent_frames_and_preserved_on_tooltip_cha
     assert!(store.observed_pin_keys().is_empty());
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn validation_probes_run_without_the_store_lock_and_prune_dead_icons() {
     use std::cell::Cell;
@@ -676,6 +681,7 @@ fn validation_probes_run_without_the_store_lock_and_prune_dead_icons() {
     assert_eq!(remaining, [] as [LiveTrayIcon; 0]);
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn a_registration_replaced_after_the_check_survives_pruning() {
     let mut store = LiveTrayStore::default();
@@ -748,6 +754,7 @@ fn a_reused_hicon_can_publish_different_pixels() {
     assert_eq!(store.visible_icons()[0].image, Some(image(34)));
 }
 
+#[cfg(not(feature = "store"))]
 #[test]
 fn startup_wait_ends_on_readiness_budget_or_stop() {
     use std::time::Duration;
