@@ -1,4 +1,4 @@
-// Exercise the slow-recovery decision without touching Explorer or a real journal.
+// Exercise recovery without touching Explorer or a real journal.
 // From a Developer Command Prompt in the test output directory:
 // cl /W4 /O2 <path>\watchdog_recovery_test.c user32.lib shell32.lib dwmapi.lib
 //    ole32.lib oleaut32.lib uiautomationcore.lib uuid.lib /link /subsystem:console
@@ -6,6 +6,7 @@
 #define _UNICODE
 #define COBJMACROS
 #include <windows.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <dwmapi.h>
 #include <stdio.h>
@@ -16,6 +17,33 @@ static DWORD testCloaked;
 static RECT testBounds = {0, 0, 1920, 1080};
 static RECT testBar;
 static WCHAR testProfile[MAX_PATH];
+static HWND testStart = (HWND)3;
+static HWND testList = (HWND)4;
+static BOOL startVisible;
+static unsigned rehideChecks;
+static int checks;
+
+static LPCWSTR test_class(HWND hwnd) {
+    if (hwnd == testStart) return L"Start";
+    if (hwnd == testList) return L"MSTaskListWClass";
+    return L"Shell_TrayWnd";
+}
+
+static void test_show(HWND hwnd) {
+    if (hwnd == testStart) startVisible = TRUE;
+}
+
+static UINT_PTR test_appbar_message(DWORD message, const APPBARDATA *data) {
+    if (data->hWnd != testTray) exit(2);
+    if (message == ABM_GETSTATE) {
+        // Explorer can hide Start again just before each verification sample.
+        if (rehideChecks & 1u) startVisible = FALSE;
+        rehideChecks >>= 1;
+        checks++;
+        return 0;
+    }
+    return 1;
+}
 
 // Model a single Explorer tray and monitor. Keep the watchdog's own discovery,
 // presentation checks and file reads in the test.
@@ -23,8 +51,21 @@ static WCHAR testProfile[MAX_PATH];
 #define GetWindowThreadProcessId(hwnd, pid) ((hwnd) ? (*(pid) = 1) : 0)
 #define FindWindowExW(parent, after, name, text) ((after) ? NULL : testTray)
 #define IsWindow(hwnd) ((hwnd) != NULL)
-#define GetClassNameW(hwnd, name, size) (lstrcpynW(name, L"Shell_TrayWnd", size) != NULL)
-#define IsWindowVisible(hwnd) (testVisible)
+#define GetClassNameW(hwnd, name, size) (lstrcpynW(name, test_class(hwnd), size) != NULL)
+#define IsWindowVisible(hwnd) ((hwnd) == testStart ? startVisible : testVisible)
+#define IsChild(parent, hwnd) ((parent) == testTray && ((hwnd) == testStart || (hwnd) == testList))
+#define EnumChildWindows(parent, proc, arg) ((proc)(testStart, arg) && (proc)(testList, arg))
+#define EnumWindows(proc, arg) ((proc)(testTray, arg))
+#define ShowWindow(hwnd, cmd) test_show(hwnd)
+#define SetWindowPos(...) TRUE
+#define GetPropW(hwnd, name) NULL
+#define SetPropW(hwnd, name, value) FALSE
+#define OpenDesktopW(...) NULL
+#define SendMessageTimeoutW(...) 1
+#define SHAppBarMessage(message, data) test_appbar_message(message, data)
+#define GetSystemMetrics(index) 1
+#define RegisterWindowMessageW(name) 0
+#define Sleep(ms) ((void)0)
 #define GetWindowRect(hwnd, rect) (*(rect) = testBar, TRUE)
 #define DwmGetWindowAttribute(hwnd, attr, out, size) (*(DWORD *)(out) = testCloaked, S_OK)
 #define MonitorFromWindow(hwnd, flags) ((HMONITOR)1)
@@ -49,6 +90,26 @@ static void save_state(const WCHAR *path, const char *value) {
         fprintf(stderr, "Could not write test journal\n");
         exit(2);
     }
+}
+
+static void check_restore(unsigned rehide, BOOL expected, int expectedChecks, const char *label) {
+    WCHAR state[WATCHDOG_PATH_CAPACITY], content[WATCHDOG_PATH_CAPACITY];
+    if (!GetJournalPath(L"taskbar-state.txt", state, WATCHDOG_PATH_CAPACITY) ||
+        !GetJournalPath(L"taskbar-content.txt", content, WATCHDOG_PATH_CAPACITY)) exit(2);
+    save_state(state, "0");
+    save_state(content, "3"); // Classic Start and task list.
+    startVisible = FALSE;
+    rehideChecks = rehide;
+    checks = 0;
+    BOOL restored = RestoreNativeTaskbars(42, 0);
+    BOOL hasState = GetFileAttributesW(state) != INVALID_FILE_ATTRIBUTES;
+    BOOL hasContent = GetFileAttributesW(content) != INVALID_FILE_ATTRIBUTES;
+    if (restored != expected || checks != expectedChecks || hasState != !expected || hasContent != !expected) {
+        fprintf(stderr, "FAIL: %s (restored=%d checks=%d state=%d content=%d)\n",
+            label, restored, checks, hasState, hasContent);
+        failures++;
+    }
+    if ((hasState && !DeleteFileW(state)) || (hasContent && !DeleteFileW(content))) exit(2);
 }
 
 int main(void) {
@@ -90,6 +151,13 @@ int main(void) {
     save_state(path, "4");
     check(FALSE, "unsupported state bits");
 
-    if (!DeleteFileW(path) || !RemoveDirectoryW(directory) || !RemoveDirectoryW(testProfile)) return 2;
+    if (!DeleteFileW(path)) return 2;
+    testCloaked = 0;
+    check_restore(0, TRUE, 2, "stable after initial reveal");
+    check_restore(1, TRUE, 3, "two clean checks after a single re-hide");
+    check_restore(2, FALSE, 3, "a re-hide breaks the clean streak");
+    check_restore(7, FALSE, 3, "persistent re-hides retain both journals");
+
+    if (!RemoveDirectoryW(directory) || !RemoveDirectoryW(testProfile)) return 2;
     return failures ? 1 : 0;
 }

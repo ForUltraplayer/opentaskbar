@@ -527,6 +527,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     // 4. Match the Rust path: two CONSECUTIVE presented observations 60 ms
     //    apart. Explorer may re-hide the tray right after we show it; one
     //    positive observation is not enough to delete the only recovery clue.
+    //    Observe children without revealing them. Only retry after a failed check.
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
         TrayObservation trays = ObserveSecondaryTrays(hPrimary, FALSE);
@@ -540,7 +541,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
         bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
         if (stateObserved && bandRestored && hPrimary == FindPrimaryTray() && IsTaskbarPresented(hPrimary) &&
             trays.presented && trays.count >= required &&
-            ContentIsRestored(content, PrimaryContent(hPrimary, content)) &&
+            ContentIsRestored(content, PrimaryContent(hPrimary, 0)) &&
             (observed & (ABS_AUTOHIDE | ABS_ALWAYSONTOP)) == state) {
             cleanPasses++;
             if (cleanPasses >= 2) break;
