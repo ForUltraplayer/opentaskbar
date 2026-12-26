@@ -788,6 +788,12 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
             // chip: reclaimable space is painted as its own segment, not
             // subtracted from how full the drive is.
             let utilization = (used_ratio + reclaimable_ratio).clamp(0.0, 1.0);
+            let used_tone = storage_used_tone(&pal, utilization);
+            let reclaimable_tone = if used_tone == pal.warning {
+                pal.accent
+            } else {
+                tones.amber
+            };
             blocks.push(FlyoutBlock::DriveCapacity {
                 id: Some(STORAGE_DRIVE_BASE + idx as u32),
                 letter: format!("{letter}:"),
@@ -795,8 +801,8 @@ pub fn build_storage_gallery_spec(state: &StorageFlyoutState, is_dark: bool) -> 
                 free_text: loc::t(loc::Key::StorageFreeSpace.arg(&format_storage_gb(free_gb))),
                 used_ratio,
                 reclaimable_ratio,
-                used_tone: storage_used_tone(&pal, utilization),
-                reclaimable_tone: tones.amber,
+                used_tone,
+                reclaimable_tone,
                 used_total_text: format!(
                     "{} / {}",
                     format_storage_gb(used_gb),

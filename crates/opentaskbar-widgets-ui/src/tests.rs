@@ -4865,7 +4865,7 @@ fn storage_flyout_includes_explorer_and_disk_cleanup_button_bars() {
             total_gb: 1000.0,
         },
     ];
-    let spec = WidgetRuntime::build_storage_spec(&drives);
+    let spec = WidgetRuntime::build_storage_spec(&drives, true);
     let drive_ids: Vec<u32> = spec
         .blocks
         .iter()

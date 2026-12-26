@@ -558,7 +558,7 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
         FlyoutPreviewItem {
             id: "storage",
             title: loc::t(loc::Key::WidgetStorage).to_owned(),
-            spec: widgets::WidgetRuntime::build_storage_spec(&drives),
+            spec: widgets::WidgetRuntime::build_storage_spec(&drives, is_dark),
         },
         FlyoutPreviewItem {
             id: "audio",

@@ -71,6 +71,7 @@ impl FlyoutState<'_> {
             .and_then(|index| self.targets.get(index))
             .map(|target| target.id);
         let hovered_id = self.hovered_id;
+        let pressed_id = self.pressed_id;
         let power_mode_anim = self.power_mode_anim.as_ref();
         let grid_active_id = self.tray_ui.active_id(hovered_id, focused_id);
         let hover_pt = self.hover_pt;
@@ -1490,7 +1491,7 @@ impl FlyoutState<'_> {
                                     mute_t + mute_sz - inset + sf(1.0),
                                     pad_f + mute_sz - inset,
                                     mute_t + inset + sf(1.0),
-                                    d2d_rgba((0, 0, 0), 0.72),
+                                    d2d_rgba(pal.surface, 0.85),
                                     sf(2.2).max(2.0),
                                 );
                                 d2d.draw_line(
@@ -3148,14 +3149,16 @@ impl FlyoutState<'_> {
                                 pad_f + content_wf,
                                 yf + hf,
                                 card_r,
-                                if is_dark {
-                                    d2d_rgba(
-                                        (0x7f, 0xce, 0xed),
-                                        if hovered { 0.078 } else { 0.071 },
-                                    )
-                                } else {
-                                    d2d_rgba(pal.accent, if hovered { 0.14 } else { 0.09 })
-                                },
+                                d2d_rgba(
+                                    pal.accent,
+                                    if is_dark {
+                                        if hovered { 0.16 } else { 0.12 }
+                                    } else if hovered {
+                                        0.14
+                                    } else {
+                                        0.09
+                                    },
+                                ),
                             );
                         } else if *expanded || hovered {
                             d2d.fill_rrect(
@@ -3166,10 +3169,8 @@ impl FlyoutState<'_> {
                                 sf(8.0),
                                 if hovered {
                                     hover_bg
-                                } else if is_dark {
-                                    d2d_rgba((0xff, 0xff, 0xff), 0.05)
                                 } else {
-                                    d2d_rgba((0x00, 0x00, 0x00), 0.04)
+                                    d2d_rgba(pal.text_primary, if is_dark { 0.05 } else { 0.04 })
                                 },
                             );
                         }
@@ -3177,8 +3178,7 @@ impl FlyoutState<'_> {
                         let lit = (u32::from(*signal_bars).min(5) * 4).div_ceil(5).max(1) as usize;
                         let bar_base_y = yf + hf * 0.5 + sf(9.0);
                         let bar_lit_col = text_fg;
-                        let bar_dim_col =
-                            d2d_rgba(if is_dark { (255, 255, 255) } else { (0, 0, 0) }, 0.20);
+                        let bar_dim_col = d2d_rgba(pal.text_primary, 0.20);
                         for i in 0..4usize {
                             let bh = sf(4.56 * (i + 1) as f32);
                             let bx = pad_f
@@ -4314,42 +4314,95 @@ impl FlyoutState<'_> {
                             let bwf = bw as f32;
                             let pad_x = sf(if peer_actions { 10.0 } else { 12.0 })
                                 .min((bwf - sf(8.0)).max(0.0) * 0.5);
-                            let hovered =
-                                !*disabled && (hovered_id == Some(*id) || focused_id == Some(*id));
-                            let alpha = if *disabled { 0.45 } else { 1.0 };
+                            let focused = !*disabled && focused_id == Some(*id);
+                            let pressed = !*disabled && pressed_id == Some(*id);
+                            let hovered = !*disabled && (hovered_id == Some(*id) || focused);
+                            let alpha = if *disabled { 0.48 } else { 1.0 };
                             let fg = if *primary {
                                 team_b_ctx.draw_primary_button(
                                     d2d,
                                     (left, yf, left + bwf, yf + hf),
                                     button.accent_override.or(*tone),
                                     *disabled,
-                                    hovered,
+                                    hovered || pressed,
                                 )
                             } else {
+                                let mix_rgb = |a: Rgb, b: Rgb, t: f32| -> Rgb {
+                                    let inv = 1.0 - t;
+                                    (
+                                        (f32::from(a.0) * inv + f32::from(b.0) * t)
+                                            .round()
+                                            .clamp(0.0, 255.0)
+                                            as u8,
+                                        (f32::from(a.1) * inv + f32::from(b.1) * t)
+                                            .round()
+                                            .clamp(0.0, 255.0)
+                                            as u8,
+                                        (f32::from(a.2) * inv + f32::from(b.2) * t)
+                                            .round()
+                                            .clamp(0.0, 255.0)
+                                            as u8,
+                                    )
+                                };
                                 let (fill, bd, fg) = if let Some(rgb) = tone {
                                     let rgb = system_ink.unwrap_or(*rgb);
-                                    let fill = if hovered {
-                                        d2d_rgba(rgb, if is_dark { 0.12 } else { 0.10 })
+                                    let base_fill = if pressed {
+                                        mix_rgb(
+                                            pal.elevated,
+                                            rgb,
+                                            if is_dark { 0.22 } else { 0.16 },
+                                        )
+                                    } else if hovered {
+                                        mix_rgb(
+                                            pal.elevated,
+                                            rgb,
+                                            if is_dark { 0.14 } else { 0.10 },
+                                        )
+                                    } else {
+                                        pal.elevated
+                                    };
+                                    let fill = if border.glass_mode {
+                                        d2d_rgba(base_fill, if is_dark { 0.52 } else { 0.78 })
+                                    } else {
+                                        d2d_rgba(base_fill, 1.0)
+                                    };
+                                    let bg_rgba = opentaskbar_design::tokens::Rgba::from_rgb(
+                                        base_fill.0,
+                                        base_fill.1,
+                                        base_fill.2,
+                                    );
+                                    let tone_rgba = opentaskbar_design::tokens::Rgba::from_rgb(
+                                        rgb.0, rgb.1, rgb.2,
+                                    );
+                                    let fg_rgb = if system_ink.is_some()
+                                        || tone_rgba.contrast_ratio(bg_rgba) >= 4.5
+                                    {
+                                        rgb
+                                    } else {
+                                        let fallback =
+                                            bg_rgba.best_foreground(Some(tone_rgba), 4.5);
+                                        (fallback.r, fallback.g, fallback.b)
+                                    };
+                                    let bd_alpha = if is_dark { 0.42 } else { 0.72 } * alpha;
+                                    (fill, d2d_rgba(rgb, bd_alpha), d2d_rgba(fg_rgb, alpha))
+                                } else {
+                                    let fill = if pressed {
+                                        d2d_rgba(
+                                            mix_rgb(pal.elevated, pal.text_primary, 0.12),
+                                            card_bg.a,
+                                        )
+                                    } else if hovered {
+                                        hover_bg
                                     } else {
                                         card_bg
                                     };
-                                    (
-                                        fill,
-                                        d2d_rgba(rgb, if is_dark { 0.28 } else { 0.42 } * alpha),
-                                        d2d_rgba(rgb, alpha),
-                                    )
-                                } else if hovered {
-                                    (hover_bg, border_col, text_fg)
-                                } else {
-                                    let mut f = card_bg;
-                                    let mut b = subtle_border;
-                                    let mut t = text_fg;
+                                    let mut bd = if hovered { border_col } else { subtle_border };
+                                    let mut fg = text_fg;
                                     if *disabled {
-                                        f.a *= 0.45;
-                                        b.a *= 0.45;
-                                        t.a *= 0.45;
+                                        bd.a *= 0.55;
+                                        fg.a *= 0.48;
                                     }
-                                    (f, b, t)
+                                    (fill, bd, fg)
                                 };
                                 d2d.fill_rrect_bordered(
                                     left,
@@ -4358,8 +4411,12 @@ impl FlyoutState<'_> {
                                     yf + hf,
                                     hf * 0.5,
                                     fill,
-                                    bd,
-                                    border_w,
+                                    if focused { interaction_accent } else { bd },
+                                    if focused {
+                                        (2.0 * dpi).max(border_w)
+                                    } else {
+                                        border_w
+                                    },
                                 );
                                 fg
                             };
@@ -5672,9 +5729,9 @@ impl FlyoutState<'_> {
                             let fill = if hov {
                                 hover_bg
                             } else if *action_active {
-                                d2d_rgba(if is_dark { (255, 255, 255) } else { (0, 0, 0) }, 0.06)
+                                d2d_rgba(pal.text_primary, 0.06)
                             } else {
-                                d2d_rgba((0, 0, 0), 0.0)
+                                d2d_rgba(pal.surface, 0.0)
                             };
                             d2d.fill_rrect_bordered(
                                 bl,
@@ -5796,10 +5853,8 @@ impl FlyoutState<'_> {
                         let plot_top = yf;
                         let plot_h = sf(104.0);
                         let plot_bot = plot_top + plot_h;
-                        let grid_col = d2d_rgba(
-                            if is_dark { (255, 255, 255) } else { (0, 0, 0) },
-                            if is_dark { 0.08 } else { 0.09 },
-                        );
+                        let grid_col =
+                            d2d_rgba(pal.text_primary, if is_dark { 0.08 } else { 0.09 });
                         for step in 1..=4 {
                             let gy = plot_top + plot_h * (step as f32 / 4.0);
                             d2d.draw_line(pad_f, gy, pad_f + content_wf, gy, grid_col, 1.0);
@@ -6164,11 +6219,7 @@ impl FlyoutState<'_> {
                             text_fg,
                             true,
                         );
-                        let bar_track = if is_dark {
-                            d2d_rgba((255, 255, 255), 0.09)
-                        } else {
-                            track_col
-                        };
+                        let bar_track = track_col;
                         draw_segmented_bar(
                             d2d,
                             (
@@ -6267,7 +6318,7 @@ impl FlyoutState<'_> {
                                 bx + box_sz,
                                 by + box_sz,
                                 sf(4.0),
-                                d2d_rgba((0, 0, 0), if is_dark { 0.25 } else { 0.04 }),
+                                well_bg,
                                 subtle_border,
                                 1.2,
                             );
@@ -6323,13 +6374,7 @@ impl FlyoutState<'_> {
                         let hov = *multiple
                             && (hovered_id == Some(*selector_id)
                                 || focused_id == Some(*selector_id));
-                        let well_fill = if hov {
-                            hover_bg
-                        } else if is_dark {
-                            d2d_rgba((0x19, 0x1c, 0x21), 1.0)
-                        } else {
-                            card_bg
-                        };
+                        let well_fill = if hov { hover_bg } else { card_bg };
                         d2d.fill_rrect_bordered(
                             pill_l,
                             pill_t,

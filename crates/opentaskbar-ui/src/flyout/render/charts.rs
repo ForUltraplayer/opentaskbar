@@ -202,11 +202,8 @@ pub(crate) fn draw_tooltip_pill(
     };
     let left = cx - half;
     let radius = sf(6.0);
-    let fill = if is_dark {
-        d2d_rgba((0x10, 0x13, 0x17), 1.0)
-    } else {
-        d2d_rgba((0xff, 0xff, 0xff), 1.0)
-    };
+    let pal = opentaskbar_design::active_palette(is_dark);
+    let fill = d2d_rgba(pal.surface, 1.0);
     d2d.fill_rrect_bordered(
         left,
         top,
@@ -223,14 +220,7 @@ pub(crate) fn draw_tooltip_pill(
         font,
         DWRITE_FONT_WEIGHT_MEDIUM,
         TextAlign::Center,
-        d2d_rgba(
-            if is_dark {
-                (0xf2, 0xf4, 0xf8)
-            } else {
-                (0x18, 0x1b, 0x22)
-            },
-            1.0,
-        ),
+        d2d_rgba(pal.text_primary, 1.0),
         true,
     );
     height

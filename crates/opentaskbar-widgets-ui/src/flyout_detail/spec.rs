@@ -2477,8 +2477,8 @@ impl WidgetRuntime {
 
     /// Expanded fixed-drives flyout for the Storage widget (`DriveType.Fixed && IsReady`),
     /// matching the gallery drive capacity list and inline Disk Cleanup toggle.
-    pub fn build_storage_spec(drives: &[telemetry::DriveSpace]) -> FlyoutSpec {
-        build_storage_gallery_spec(&StorageFlyoutState::new(drives.to_vec()), true)
+    pub fn build_storage_spec(drives: &[telemetry::DriveSpace], is_dark: bool) -> FlyoutSpec {
+        build_storage_gallery_spec(&StorageFlyoutState::new(drives.to_vec()), is_dark)
     }
 }
 
