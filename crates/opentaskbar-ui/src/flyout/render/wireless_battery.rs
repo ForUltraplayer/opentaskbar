@@ -852,62 +852,18 @@ fn paint_device_card(
         );
     }
 
-    // Semantic card border & critical solid red left bar (distinguishable without colour).
-    match dev.state {
-        WirelessChipState::Low => {
-            d2d.stroke_dashed_rrect(
-                cl,
-                ct,
-                cr,
-                cb,
-                rad,
-                d2d_rgba(pal.warning, (if is_dark { 0.56 } else { 0.62 }) * alpha),
-                1.0,
-            );
-        }
+    // Subtle semantic card border without noisy dashed outlines or heavy left accent bars.
+    let card_border = match dev.state {
         WirelessChipState::Critical => {
-            d2d.stroke_rrect(
-                cl,
-                ct,
-                cr,
-                cb,
-                rad,
-                d2d_rgba(pal.danger, (if is_dark { 0.52 } else { 0.56 }) * alpha),
-                1.0,
-            );
-            let bar_x = cl + sf(2.0);
-            d2d.fill_rrect(
-                bar_x,
-                ct + sf(8.0),
-                bar_x + sf(3.0),
-                cb - sf(8.0),
-                sf(1.5),
-                d2d_rgba(danger_solid_bg(is_dark), alpha),
-            );
+            d2d_rgba(pal.danger, (if is_dark { 0.48 } else { 0.54 }) * alpha)
         }
-        WirelessChipState::Disconnected => {
-            d2d.stroke_dashed_rrect(
-                cl,
-                ct,
-                cr,
-                cb,
-                rad,
-                d2d_rgba(pal.border_rgb, 0.85 * alpha),
-                1.0,
-            );
+        WirelessChipState::Low => {
+            d2d_rgba(pal.warning, (if is_dark { 0.48 } else { 0.56 }) * alpha)
         }
-        _ => {
-            d2d.stroke_rrect(
-                cl,
-                ct,
-                cr,
-                cb,
-                rad,
-                d2d_rgba(pal.border_rgb, (if is_dark { 0.85 } else { 1.0 }) * alpha),
-                1.0,
-            );
-        }
-    }
+        WirelessChipState::Disconnected => d2d_rgba(pal.border_rgb, 0.70 * alpha),
+        _ => d2d_rgba(pal.border_rgb, (if is_dark { 0.85 } else { 1.0 }) * alpha),
+    };
+    d2d.stroke_rrect(cl, ct, cr, cb, rad, card_border, 1.0);
 
     let pad_l = cl
         + sf(if dev.state == WirelessChipState::Critical {
@@ -1054,46 +1010,43 @@ fn paint_device_card(
             false,
         );
     } else if layout.is_feature {
-        // Single-device featured horizontal card (54 DIP ring + full detail stack).
-        let ring_d = sf(54.0);
-        let r_cx = pad_l + ring_d * 0.5 + sf(2.0);
-        let r_cy = (ct + cb) * 0.5;
-        draw_battery_ring(
+        // Single-device featured horizontal card using the v0.3.8 BatteryLiquid silhouette.
+        let bat_w = sf(52.0);
+        let bat_h = sf(26.0);
+        let bat_l = pad_l + sf(2.0);
+        let bat_t = (ct + cb - bat_h) * 0.5;
+        draw_battery_liquid_silhouette(
             d2d,
-            r_cx,
-            r_cy,
-            ring_d * 0.5,
-            sf(4.0),
+            bat_l,
+            bat_t,
+            bat_w,
+            bat_h,
             fill_ratio,
             dev.state,
             dev.coarse,
             alpha,
             sheen.filter(|_| dev.state == WirelessChipState::Charging),
+            dpi,
             is_dark,
             pal,
         );
-        let ico = sf(20.0);
-        d2d.draw_svg_stroke_24(
-            device_svg_path(dev.kind, dev.earbuds.is_some()),
-            d2d_rect(
-                r_cx - ico * 0.5,
-                r_cy - ico * 0.5,
-                r_cx + ico * 0.5,
-                r_cy + ico * 0.5,
-            ),
-            ico_rgb,
-            alpha,
-            1.8,
-        );
-        let info_l = pad_l + ring_d + sf(14.0);
+        let info_l = bat_l + bat_w + sf(16.0);
         let info_r = pad_r - sf(2.0);
         let pct_w =
             d2d.measure_text_width(&dev.percent_text, sf(22.0), DWRITE_FONT_WEIGHT_BOLD, true)
                 + sf(4.0);
+        let ico = sf(14.0);
+        d2d.draw_svg_stroke_24(
+            device_svg_path(dev.kind, dev.earbuds.is_some()),
+            d2d_rect(info_l, ct + sf(17.0), info_l + ico, ct + sf(17.0) + ico),
+            ico_rgb,
+            alpha,
+            1.8,
+        );
         d2d.draw_text(
             &dev.name,
             d2d_rect(
-                info_l,
+                info_l + ico + sf(6.0),
                 ct + sf(13.0),
                 (info_r - pct_w - sf(6.0)).max(info_l + sf(40.0)),
                 ct + sf(35.0),
@@ -1160,46 +1113,43 @@ fn paint_device_card(
             false,
         );
     } else if layout.is_span {
-        // Odd trailing card spanning both columns (46 DIP ring + compact horizontal layout).
-        let ring_d = sf(46.0);
-        let r_cx = pad_l + ring_d * 0.5;
-        let r_cy = (ct + cb) * 0.5;
-        draw_battery_ring(
+        // Odd trailing card spanning both columns using the v0.3.8 BatteryLiquid silhouette.
+        let bat_w = sf(46.0);
+        let bat_h = sf(22.0);
+        let bat_l = pad_l;
+        let bat_t = (ct + cb - bat_h) * 0.5;
+        draw_battery_liquid_silhouette(
             d2d,
-            r_cx,
-            r_cy,
-            ring_d * 0.5,
-            sf(3.5),
+            bat_l,
+            bat_t,
+            bat_w,
+            bat_h,
             fill_ratio,
             dev.state,
             dev.coarse,
             alpha,
             sheen.filter(|_| dev.state == WirelessChipState::Charging),
+            dpi,
             is_dark,
             pal,
         );
-        let ico = sf(18.0);
-        d2d.draw_svg_stroke_24(
-            device_svg_path(dev.kind, dev.earbuds.is_some()),
-            d2d_rect(
-                r_cx - ico * 0.5,
-                r_cy - ico * 0.5,
-                r_cx + ico * 0.5,
-                r_cy + ico * 0.5,
-            ),
-            ico_rgb,
-            alpha,
-            1.8,
-        );
-        let info_l = pad_l + ring_d + sf(12.0);
+        let info_l = bat_l + bat_w + sf(14.0);
         let info_r = pad_r;
         let pct_w =
             d2d.measure_text_width(&dev.percent_text, sf(17.0), DWRITE_FONT_WEIGHT_BOLD, true)
                 + sf(4.0);
+        let ico = sf(13.0);
+        d2d.draw_svg_stroke_24(
+            device_svg_path(dev.kind, dev.earbuds.is_some()),
+            d2d_rect(info_l, ct + sf(18.0), info_l + ico, ct + sf(18.0) + ico),
+            ico_rgb,
+            alpha,
+            1.8,
+        );
         d2d.draw_text(
             &dev.name,
             d2d_rect(
-                info_l,
+                info_l + ico + sf(5.0),
                 ct + sf(15.0),
                 (info_r - pct_w - sf(6.0)).max(info_l + sf(40.0)),
                 ct + sf(34.0),
@@ -1282,38 +1232,26 @@ fn paint_device_card(
             );
         }
     } else {
-        // Standard 2-column single-battery card: 38 DIP top zone + 31 DIP footer.
-        let ring_d = sf(38.0);
-        let r_cx = pad_l + ring_d * 0.5;
-        let r_cy = pad_t + ring_d * 0.5;
-        draw_battery_ring(
+        // Standard 2-column single-battery card using the v0.3.8 BatteryLiquid silhouette.
+        let bat_w = sf(40.0);
+        let bat_h = sf(20.0);
+        let bat_t = pad_t + sf(9.0);
+        draw_battery_liquid_silhouette(
             d2d,
-            r_cx,
-            r_cy,
-            ring_d * 0.5,
-            sf(3.0),
+            pad_l,
+            bat_t,
+            bat_w,
+            bat_h,
             fill_ratio,
             dev.state,
             dev.coarse,
             alpha,
             sheen.filter(|_| dev.state == WirelessChipState::Charging),
+            dpi,
             is_dark,
             pal,
         );
-        let ico = sf(15.0);
-        d2d.draw_svg_stroke_24(
-            device_svg_path(dev.kind, dev.earbuds.is_some()),
-            d2d_rect(
-                r_cx - ico * 0.5,
-                r_cy - ico * 0.5,
-                r_cx + ico * 0.5,
-                r_cy + ico * 0.5,
-            ),
-            ico_rgb,
-            alpha,
-            1.85,
-        );
-        let metric_l = pad_l + ring_d + sf(6.0);
+        let metric_l = pad_l + bat_w + sf(8.0);
         let has_secondary = dev.state_badge_short.is_some() || !dev.estimate_mini.is_empty();
         let pct_t = if has_secondary {
             pad_t + sf(1.0)
@@ -1356,11 +1294,24 @@ fn paint_device_card(
             );
         }
 
-        // Footer (31 DIP).
+        // Footer (31 DIP) with inline device glyph beside name.
         let foot_t = pad_b - sf(31.0);
+        let ico_sz = sf(12.5);
+        d2d.draw_svg_stroke_24(
+            device_svg_path(dev.kind, dev.earbuds.is_some()),
+            d2d_rect(
+                pad_l,
+                foot_t + sf(1.5),
+                pad_l + ico_sz,
+                foot_t + sf(1.5) + ico_sz,
+            ),
+            pal.text_secondary,
+            alpha,
+            1.85,
+        );
         d2d.draw_text(
             &dev.name,
-            d2d_rect(pad_l, foot_t, pad_r, foot_t + sf(16.0)),
+            d2d_rect(pad_l + ico_sz + sf(5.0), foot_t, pad_r, foot_t + sf(16.0)),
             sf(12.0),
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             TextAlign::Left,
@@ -1481,65 +1432,25 @@ fn paint_detail_view(
     let hb = rects.hero.bottom as f32 + view_slide_y;
     let h_rad = sf(10.0);
     d2d.fill_rrect(hl, ht, hr, hb, h_rad, d2d_rgba(pal.elevated, body_alpha));
-    match active_state {
-        WirelessChipState::Low => {
-            d2d.stroke_dashed_rrect(
-                hl,
-                ht,
-                hr,
-                hb,
-                h_rad,
-                d2d_rgba(
-                    pal.warning,
-                    (if is_dark { 0.56 } else { 0.62 }) * body_alpha,
-                ),
-                1.0,
-            );
-        }
+    let hero_border = match active_state {
         WirelessChipState::Critical => {
-            d2d.stroke_rrect(
-                hl,
-                ht,
-                hr,
-                hb,
-                h_rad,
-                d2d_rgba(pal.danger, (if is_dark { 0.52 } else { 0.56 }) * body_alpha),
-                1.0,
-            );
-            d2d.fill_rrect(
-                hl + sf(3.0),
-                ht + sf(10.0),
-                hl + sf(6.0),
-                hb - sf(10.0),
-                sf(1.5),
-                d2d_rgba(danger_solid_bg(is_dark), body_alpha),
-            );
+            d2d_rgba(pal.danger, (if is_dark { 0.48 } else { 0.54 }) * body_alpha)
         }
-        _ => {
-            d2d.stroke_rrect(
-                hl,
-                ht,
-                hr,
-                hb,
-                h_rad,
-                d2d_rgba(
-                    pal.border_rgb,
-                    (if is_dark { 0.85 } else { 1.0 }) * body_alpha,
-                ),
-                1.0,
-            );
-        }
-    }
+        WirelessChipState::Low => d2d_rgba(
+            pal.warning,
+            (if is_dark { 0.48 } else { 0.56 }) * body_alpha,
+        ),
+        _ => d2d_rgba(
+            pal.border_rgb,
+            (if is_dark { 0.85 } else { 1.0 }) * body_alpha,
+        ),
+    };
+    d2d.stroke_rrect(hl, ht, hr, hb, h_rad, hero_border, 1.0);
 
-    let hero_pad_l = hl
-        + sf(if active_state == WirelessChipState::Critical {
-            15.0
-        } else {
-            12.0
-        });
-    let ring_d = sf(74.0);
-    let r_cx = hero_pad_l + ring_d * 0.5;
-    let r_cy = (ht + hb) * 0.5;
+    let hero_pad_l = hl + sf(14.0);
+    let bat_w = sf(68.0);
+    let bat_h = sf(32.0);
+    let bat_t = (ht + hb - bat_h) * 0.5 - sf(8.0);
     let hero_ratio = motion.map_or_else(
         || {
             if active_state == WirelessChipState::Disconnected {
@@ -1552,28 +1463,29 @@ fn paint_detail_view(
         },
         |m| m.hero_fill.value.clamp(0.0, 1.0),
     );
-    draw_battery_ring(
+    draw_battery_liquid_silhouette(
         d2d,
-        r_cx,
-        r_cy,
-        ring_d * 0.5,
-        sf(5.0),
+        hero_pad_l,
+        bat_t,
+        bat_w,
+        bat_h,
         hero_ratio,
         active_state,
         dev.coarse,
         body_alpha,
         sheen.filter(|_| active_state == WirelessChipState::Charging),
+        dpi,
         is_dark,
         pal,
     );
-    let pct_sz = if dev.coarse { sf(15.0) } else { sf(16.5) };
+    let pct_sz = if dev.coarse { sf(15.0) } else { sf(18.0) };
     d2d.draw_text(
         active_pct_text,
         d2d_rect(
-            r_cx - sf(30.0),
-            r_cy - sf(15.0),
-            r_cx + sf(30.0),
-            r_cy + sf(4.0),
+            hero_pad_l,
+            bat_t + bat_h + sf(4.0),
+            hero_pad_l + bat_w + sf(4.0),
+            bat_t + bat_h + sf(24.0),
         ),
         pct_sz,
         DWRITE_FONT_WEIGHT_BOLD,
@@ -1581,22 +1493,9 @@ fn paint_detail_view(
         d2d_rgba(state_text_rgb(active_state, is_dark, pal), body_alpha),
         true,
     );
-    d2d.draw_text(
-        active_ring_sub,
-        d2d_rect(
-            r_cx - sf(30.0),
-            r_cy + sf(3.0),
-            r_cx + sf(30.0),
-            r_cy + sf(16.0),
-        ),
-        sf(9.5),
-        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        TextAlign::Center,
-        d2d_rgba(pal.text_secondary, body_alpha),
-        false,
-    );
+    let _ = active_ring_sub;
 
-    let info_l = hero_pad_l + ring_d + sf(14.0);
+    let info_l = hero_pad_l + bat_w + sf(18.0);
     let info_r = hr - sf(12.0);
     let mut info_y = ht + sf(15.0);
     d2d.draw_text(
@@ -2612,110 +2511,183 @@ fn draw_polyline_stroke(
     }
 }
 
+/// Shared horizontal battery silhouette mirroring the restored v0.3.8 `BatteryLiquid`
+/// dock primitive (chamber radius, right terminal nub, Aurora-aligned gradient ramp,
+/// discrete 4-cell rendering for coarse-stepped devices, charging bolt & sheen).
 #[allow(clippy::too_many_arguments)]
-fn draw_battery_ring(
-    d2d: &DcD2d,
-    cx: f32,
-    cy: f32,
-    outer_r: f32,
-    stroke_w: f32,
+fn draw_battery_liquid_silhouette(
+    d2d: &mut DcD2d,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
     ratio: f32,
     state: WirelessChipState,
     coarse: bool,
     alpha: f32,
     sheen: Option<f32>,
+    dpi: f32,
     is_dark: bool,
     pal: &opentaskbar_design::Palette,
 ) {
-    let radius = (outer_r - stroke_w * 0.5).max(4.0);
-    let track_col = d2d_rgba(
-        pal.text_primary,
-        (if is_dark { 0.14 } else { 0.12 }) * alpha,
-    );
-    let tone = state_stroke_rgb(state, is_dark, pal);
+    let clamped = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let pct = (clamped * 100.0).round() as u32;
+    let body_w = (width - 4.0 * dpi).max(10.0 * dpi);
+    let body_h = height.max(8.0 * dpi);
+    let br = (body_h * 0.28).min(8.5 * dpi);
+    let right = left + body_w;
+    let bottom = top + body_h;
 
-    if coarse && state != WirelessChipState::Disconnected {
-        // 4 distinct arc segments for coarse-stepped devices (e.g. XInput 25% steps).
-        let gap_rad = 12.0_f32.to_radians();
-        let seg_sweep = (TAU - gap_rad * 4.0) / 4.0;
-        let filled = ((ratio * 4.0).round() as usize).clamp(1, 4);
-        for s in 0..4 {
-            let start = -FRAC_PI_2 + gap_rad * 0.5 + s as f32 * (seg_sweep + gap_rad);
-            let col = if s < filled {
-                d2d_rgba(tone, alpha)
+    let chamber_bg = if is_dark {
+        d2d_rgba((0x00, 0x00, 0x00), 0.28 * alpha)
+    } else {
+        d2d_rgba((0x18, 0x18, 0x1b), 0.085 * alpha)
+    };
+    let border_col = match state {
+        WirelessChipState::Critical => d2d_rgba((0xec, 0x5e, 0x6c), 0.72 * alpha),
+        WirelessChipState::Low => d2d_rgba((0xf2, 0xb8, 0x4e), 0.65 * alpha),
+        _ => d2d_rgba(pal.text_secondary, 0.42 * alpha),
+    };
+    d2d.fill_rrect_bordered(left, top, right, bottom, br, chamber_bg, border_col, 1.0);
+
+    // Restored v0.3.8 BatteryLiquid palette stops.
+    let (left_c, right_c) = if matches!(
+        state,
+        WirelessChipState::Sleeping | WirelessChipState::Disconnected
+    ) {
+        (pal.text_secondary, pal.text_secondary)
+    } else if pct <= 25 || state == WirelessChipState::Critical {
+        ((0xc2_u8, 0x30_u8, 0x42_u8), (0xec, 0x5e, 0x6c))
+    } else if pct <= 50 || state == WirelessChipState::Low {
+        ((0xc0_u8, 0x7e_u8, 0x22_u8), (0xf2, 0xb8, 0x4e))
+    } else {
+        ((0x1d_u8, 0x94_u8, 0x86_u8), (0x44, 0xd6, 0xb8))
+    };
+
+    // Subtle right-side terminal nub matching BatteryLiquid geometry.
+    let nub_h = (body_h * 0.36).round().max(4.5 * dpi);
+    let nub_w = 2.4 * dpi;
+    let nub_x = right + 1.6 * dpi;
+    let nub_y = top + (body_h - nub_h) * 0.5;
+    let nub_col = if pct >= 98 && state != WirelessChipState::Disconnected {
+        d2d_rgba(right_c, 0.95 * alpha)
+    } else if is_dark {
+        d2d_rgba((0xff, 0xff, 0xff), 0.24 * alpha)
+    } else {
+        d2d_rgba((0x18, 0x18, 0x1b), 0.22 * alpha)
+    };
+    d2d.fill_rrect(
+        nub_x,
+        nub_y,
+        nub_x + nub_w,
+        nub_y + nub_h,
+        1.2 * dpi,
+        nub_col,
+    );
+
+    if state == WirelessChipState::Disconnected || clamped <= 0.005 {
+        return;
+    }
+
+    let pad = 2.0 * dpi;
+    let inner_l = left + pad;
+    let inner_t = top + pad;
+    let inner_r = (right - pad).max(inner_l + 2.0);
+    let inner_b = (bottom - pad).max(inner_t + 2.0);
+    let inner_w = inner_r - inner_l;
+    let inner_h = inner_b - inner_t;
+    let inner_r_rad = (br - pad * 0.6).max(1.5 * dpi);
+    let fill_alpha = if state == WirelessChipState::Sleeping {
+        0.55 * alpha
+    } else {
+        alpha
+    };
+
+    if coarse {
+        let gap = 2.0 * dpi;
+        let seg_w = ((inner_w - gap * 3.0) / 4.0).max(2.0);
+        let filled = ((clamped * 4.0).round() as usize).clamp(1, 4);
+        for i in 0..4 {
+            let x0 = inner_l + i as f32 * (seg_w + gap);
+            let col = if i < filled {
+                d2d_rgba(right_c, fill_alpha)
             } else {
-                track_col
+                d2d_rgba(pal.text_primary, 0.10 * alpha)
             };
-            d2d.draw_ring_arc(cx, cy, radius, start, seg_sweep, col, stroke_w, true, None);
+            d2d.fill_rrect(x0, inner_t, x0 + seg_w, inner_b, 1.5 * dpi, col);
         }
         return;
     }
 
-    if state == WirelessChipState::Sleeping {
-        // Dashed track ring for sleeping devices (matches 14-flyout-grid-8dev-alerts-dark.png).
-        d2d.draw_ring_arc(
-            cx,
-            cy,
-            radius,
-            -FRAC_PI_2,
-            TAU * 0.999,
-            d2d_rgba(pal.text_secondary, 0.52 * alpha),
-            stroke_w,
-            false,
-            Some(&[1.2, 1.15]),
-        );
-        return;
-    }
-
-    if state == WirelessChipState::Disconnected {
-        d2d.draw_ring_arc(
-            cx,
-            cy,
-            radius,
-            -FRAC_PI_2,
-            TAU * 0.999,
-            d2d_rgba(pal.text_secondary, 0.34 * alpha),
-            stroke_w,
-            false,
-            Some(&[0.8, 1.6]),
-        );
-        return;
-    }
-
-    // Track + active arc.
-    d2d.stroke_circle(cx, cy, radius, track_col, stroke_w);
-    if ratio > 0.005 {
-        let sweep = (TAU * ratio.clamp(0.0, 0.999)).max(0.08);
-        d2d.draw_ring_arc(
-            cx,
-            cy,
-            radius,
-            -FRAC_PI_2,
-            sweep,
-            d2d_rgba(tone, alpha),
-            stroke_w,
-            true,
+    let fw = (inner_w * clamped)
+        .max(inner_h.min(inner_w) * 0.35)
+        .min(inner_w);
+    let fill_right = inner_l + fw;
+    let target = d2d.target();
+    // SAFETY: brush created and drawn on the active render target.
+    unsafe {
+        if let Ok(stops) = target.CreateGradientStopCollection(
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: d2d_rgba(left_c, fill_alpha),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: d2d_rgba(right_c, fill_alpha),
+                },
+            ],
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        ) && let Ok(brush) = target.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 {
+                    X: inner_l,
+                    Y: inner_t,
+                },
+                endPoint: Vector2 {
+                    X: fill_right,
+                    Y: inner_t,
+                },
+            },
             None,
-        );
-        // Bounded single-pass highlight arc during plug-in / open charging sheen.
-        if let Some(p) = sheen
-            && state == WirelessChipState::Charging
-        {
-            let arc_len = (sweep * 0.32).min(0.9);
-            let head_start = -FRAC_PI_2 + (sweep - arc_len).max(0.0) * p;
+            &stops,
+        ) {
+            let rr = windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                rect: d2d_rect(inner_l, inner_t, fill_right, inner_b),
+                radiusX: inner_r_rad.min(fw * 0.5),
+                radiusY: inner_r_rad.min(inner_h * 0.5),
+            };
+            target.FillRoundedRectangle(&rr, &brush);
+        }
+    }
+
+    // Optional bounded single-pass charging sheen + crisp lightning glyph (`\u{E945}`).
+    if state == WirelessChipState::Charging {
+        if let Some(p) = sheen {
+            let band_w = (fw * 0.36).max(6.0 * dpi);
+            let bx = inner_l + (fw - band_w) * p;
             let fade = (1.0 - (p * 2.0 - 1.0).abs()).clamp(0.0, 1.0);
-            d2d.draw_ring_arc(
-                cx,
-                cy,
-                radius,
-                head_start,
-                arc_len,
-                d2d_rgba((0xD1, 0xFA, 0xE5), 0.72 * fade * alpha),
-                stroke_w,
-                true,
-                None,
+            d2d.fill_rrect(
+                bx.max(inner_l),
+                inner_t,
+                (bx + band_w).min(fill_right),
+                inner_b,
+                inner_r_rad.min(fw * 0.5),
+                d2d_rgba((0xff, 0xff, 0xff), 0.34 * fade * alpha),
             );
         }
+        let glyph_sz = (body_h * 0.58).max(9.0 * dpi);
+        d2d.draw_glyph(
+            '\u{E945}',
+            d2d_rect(left, top, right, bottom),
+            glyph_sz,
+            d2d_rgba((0xff, 0xff, 0xff), 0.96 * alpha),
+        );
     }
 }
 

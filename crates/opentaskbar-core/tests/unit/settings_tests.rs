@@ -4564,3 +4564,38 @@ fn pruned_and_merged_widget_appearances_migrate_idempotently() {
         NetSpeedAppearance::Original
     );
 }
+
+#[test]
+fn wireless_battery_device_alerts_validate_and_roundtrip() {
+    let mut settings = DockSettings::default();
+    settings
+        .wireless_battery_device_alerts
+        .insert("bt:mouse-01".to_owned(), -1);
+    settings
+        .wireless_battery_device_alerts
+        .insert("bt:headset-02".to_owned(), 30);
+    assert!(settings.validate().is_empty());
+
+    let json = serde_json::to_string(&settings).expect("serialize");
+    let back: DockSettings = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(
+        back.wireless_battery_device_alerts.get("bt:mouse-01"),
+        Some(&-1)
+    );
+    assert_eq!(
+        back.wireless_battery_device_alerts.get("bt:headset-02"),
+        Some(&30)
+    );
+
+    let mut bad = DockSettings::default();
+    bad.wireless_battery_device_alerts
+        .insert("bt:mouse-01".to_owned(), 15);
+    assert!(bad.validate().contains(&"WirelessDeviceAlertsInvalid"));
+
+    let mut dup = DockSettings::default();
+    dup.wireless_battery_device_alerts
+        .insert("bt:a".to_owned(), 10);
+    dup.wireless_battery_device_alerts
+        .insert("BT:A".to_owned(), 20);
+    assert!(dup.validate().contains(&"WirelessDeviceAlertsInvalid"));
+}

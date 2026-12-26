@@ -2474,6 +2474,12 @@ pub struct DockSettings {
     pub dock_height_percent: i32,
     pub wireless_battery_poll_seconds: i32,
     pub wireless_battery_low_threshold: i32,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub wireless_battery_device_alerts: BTreeMap<String, i32>,
     #[serde(deserialize_with = "deserialize_null_default")]
     pub ignored_wireless_devices: Vec<String>,
     #[serde(deserialize_with = "deserialize_null_default")]
@@ -2811,6 +2817,7 @@ impl Default for DockSettings {
             dock_height_percent: 7,
             wireless_battery_poll_seconds: 30,
             wireless_battery_low_threshold: 0,
+            wireless_battery_device_alerts: BTreeMap::new(),
             ignored_wireless_devices: Vec::new(),
             wireless_device_aliases: BTreeMap::new(),
             wireless_battery_listen_only: false,

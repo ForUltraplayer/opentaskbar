@@ -706,7 +706,7 @@ pub struct WidgetRuntime {
     /// Live-update handle of the open Wireless Battery flyout (`None` once dismissed).
     pub wb_live_update: Arc<Mutex<Option<flyout::LiveUpdateHandle>>>,
     pub(crate) last_wb_poll: Arc<Mutex<Option<Instant>>>,
-    pub(crate) notified_low_bt: HashSet<String>,
+    pub(crate) notified_low_bt: HashMap<String, Instant>,
     /// The process-wide NetSpeed sampler when this runtime shares telemetry with
     /// another dock; `None` in previews and tests, which sample privately.
     pub(crate) net_shared: Option<Arc<Mutex<telemetry::NetSpeedSampler>>>,
@@ -1611,7 +1611,7 @@ impl WidgetRuntime {
             wb_queue: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_queue)),
             last_wb_poll: shared.map_or_else(Arc::default, |s| Arc::clone(&s.last_wb_poll)),
             wb_live_update: shared.map_or_else(Arc::default, |s| Arc::clone(&s.wb_live_update)),
-            notified_low_bt: HashSet::new(),
+            notified_low_bt: HashMap::new(),
             net_shared: shared.map(|s| Arc::clone(&s.net)),
             ai_usage: shared.map_or_else(Arc::default, |s| Arc::clone(&s.ai_usage)),
             insights: shared.map_or_else(Arc::default, |s| Arc::clone(&s.insights)),

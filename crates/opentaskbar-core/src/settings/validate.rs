@@ -785,6 +785,19 @@ impl DockSettings {
         if ![0, 10, 20, 30].contains(&self.wireless_battery_low_threshold) {
             errors.push("WirelessThresholdInvalid");
         }
+        if self.wireless_battery_device_alerts.len() > 128
+            || has_duplicate_keys_ignore_case(self.wireless_battery_device_alerts.keys())
+            || self
+                .wireless_battery_device_alerts
+                .iter()
+                .any(|(key, threshold)| {
+                    key.trim().is_empty()
+                        || key.len() > 256
+                        || ![-1, 0, 10, 20, 30].contains(threshold)
+                })
+        {
+            errors.push("WirelessDeviceAlertsInvalid");
+        }
         if !OPENCODE_WARNING_THRESHOLDS.contains(&self.opencode_warning_threshold) {
             errors.push("OpenCodeWarningThresholdInvalid");
         }

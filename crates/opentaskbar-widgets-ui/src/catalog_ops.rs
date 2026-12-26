@@ -208,6 +208,9 @@ pub fn setting_value(settings: &DockSettings, key: &str) -> Option<serde_json::V
             "wirelessbatterylowthreshold" => {
                 return Some(Value::from(settings.wireless_battery_low_threshold));
             }
+            "wirelessbatterydevicealerts" => {
+                return serde_json::to_value(&settings.wireless_battery_device_alerts).ok();
+            }
             "wirelessbatterypollseconds" => {
                 return Some(Value::from(settings.wireless_battery_poll_seconds));
             }
