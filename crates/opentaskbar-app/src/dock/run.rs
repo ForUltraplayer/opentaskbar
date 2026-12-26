@@ -1934,6 +1934,22 @@ fn mask_consumed_win_combo() {
     }
 }
 
+const SHOW_DESKTOP_KEY: u32 = b'D' as u32;
+
+/// A software-generated release cannot end a physical shortcut press.
+fn release_win_shortcut(vk_code: u32, injected: bool) {
+    if injected {
+        return;
+    }
+    if vk_code == SHOW_DESKTOP_KEY {
+        SHOW_DESKTOP_KEY_LATCH.set(false);
+        SHOW_DESKTOP_KEY_SEEN.set(false);
+    } else {
+        WIN_SLOT_KEY_LATCH
+            .with(|latch| latch.set(latch.get() & !layout::win_slot_latch_bit(vk_code)));
+    }
+}
+
 /// Detects standalone Windows-key taps (debounced), `Win+1..9` dock slot shortcuts,
 /// and hardware volume keys (when Dynamic Island replaces Windows's volume OSD).
 pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1948,10 +1964,8 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         latency.note_event_time(info.time);
         let injected = is_injected_key_event(info.flags);
         let is_key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
-        if !is_key_down && !injected {
-            WIN_SLOT_KEY_LATCH.with(|latch| {
-                latch.set(latch.get() & !layout::win_slot_latch_bit(info.vk_code));
-            });
+        if !is_key_down {
+            release_win_shortcut(info.vk_code, injected);
         }
 
         // Read the previous tap state, then clear it unconditionally BEFORE the
@@ -2207,7 +2221,6 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         // chords with another modifier all pass through, so Windows keeps its
         // global Show Desktop. One press is latched until the D key-up so
         // auto-repeat toggles exactly once.
-        let d_vk = u32::from(b'D');
         let phase = if !is_key_down {
             ShowDesktopKeyPhase::Up
         } else if SHOW_DESKTOP_KEY_LATCH.with(std::cell::Cell::get) {
@@ -2218,40 +2231,35 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         let action = show_desktop_shortcut_decide(ShowDesktopShortcutEvent {
             mode: show_desktop_intercept_mode(),
             vk: info.vk_code,
-            d_vk,
+            d_vk: SHOW_DESKTOP_KEY,
             phase,
             injected,
             win_held: win_down || buffered_at_entry.is_some(),
             modifier: win_key_modifier_pressed(info.flags, ctrl_down, shift_down),
         });
-        if info.vk_code == d_vk && !is_key_down {
-            SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
-            SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
-        } else {
-            match action {
-                ShowDesktopShortcutAction::SwallowRepeat => return 1,
-                ShowDesktopShortcutAction::Dispatch => {
-                    let dispatched = show_desktop_shortcut_target(
-                        show_desktop_intercept_mode(),
-                        cursor_monitor_handle(),
-                        active_window_monitor_handle(),
-                    )
-                    .is_some_and(post_show_desktop_shortcut);
-                    if dispatched {
-                        SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(true));
-                        mask_consumed_win_combo();
-                        return 1;
-                    }
-                    // The event is not swallowed: Windows still performs its
-                    // native Show Desktop. Log once per press, not per repeat.
-                    if !SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.replace(true)) {
-                        opentaskbar_core::log::warn(
-                            "Win+D interception could not reach a dock; keeping native Show Desktop.",
-                        );
-                    }
+        match action {
+            ShowDesktopShortcutAction::SwallowRepeat => return 1,
+            ShowDesktopShortcutAction::Dispatch => {
+                let dispatched = show_desktop_shortcut_target(
+                    show_desktop_intercept_mode(),
+                    cursor_monitor_handle(),
+                    active_window_monitor_handle(),
+                )
+                .is_some_and(post_show_desktop_shortcut);
+                if dispatched {
+                    SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(true));
+                    mask_consumed_win_combo();
+                    return 1;
                 }
-                ShowDesktopShortcutAction::Pass => {}
+                // The event is not swallowed: Windows still performs its
+                // native Show Desktop. Log once per press, not per repeat.
+                if !SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.replace(true)) {
+                    opentaskbar_core::log::warn(
+                        "Win+D interception could not reach a dock; keeping native Show Desktop.",
+                    );
+                }
             }
+            ShowDesktopShortcutAction::Pass => {}
         }
 
         // Volume keys -> Dynamic Island Volume HUD (suppresses Windows OSD). Injected keys are
@@ -4074,6 +4082,31 @@ mod run_fix_tests {
         assert!(keyboard_hook_required(false, true, false, false));
         assert!(keyboard_hook_required(false, false, true, false));
         assert!(keyboard_hook_required(false, false, false, true));
+    }
+
+    #[test]
+    fn only_a_physical_release_clears_the_matching_win_shortcut() {
+        use super::{
+            SHOW_DESKTOP_KEY, SHOW_DESKTOP_KEY_LATCH, SHOW_DESKTOP_KEY_SEEN, WIN_SLOT_KEY_LATCH,
+            release_win_shortcut,
+        };
+
+        SHOW_DESKTOP_KEY_LATCH.set(true);
+        SHOW_DESKTOP_KEY_SEEN.set(true);
+        let digit = u32::from(b'1');
+        let bit = super::layout::win_slot_latch_bit(digit);
+        WIN_SLOT_KEY_LATCH.set(bit);
+        release_win_shortcut(SHOW_DESKTOP_KEY, true);
+        release_win_shortcut(digit, true);
+        assert_eq!(WIN_SLOT_KEY_LATCH.get(), bit);
+        release_win_shortcut(digit, false);
+        assert_eq!(WIN_SLOT_KEY_LATCH.get(), 0);
+        assert!(SHOW_DESKTOP_KEY_LATCH.get());
+        assert!(SHOW_DESKTOP_KEY_SEEN.get());
+
+        release_win_shortcut(SHOW_DESKTOP_KEY, false);
+        assert!(!SHOW_DESKTOP_KEY_LATCH.get());
+        assert!(!SHOW_DESKTOP_KEY_SEEN.get());
     }
 
     #[test]
