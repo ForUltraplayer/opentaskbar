@@ -1,6 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use opentaskbar_core::settings::AltTabStyle;
+use opentaskbar_ui::direction::{self, Direction};
 use windows_numerics::Matrix4x4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +108,8 @@ pub(super) struct Layout {
     pub slot: f32,
     pub strip_left: f32,
     pub strip_y: f32,
+    strip_count: usize,
+    strip_direction: Direction,
     pub dpi: f32,
     pub grid_cols: usize,
     pub grid_gap_x: f32,
@@ -170,6 +173,8 @@ impl Layout {
             slot,
             strip_left,
             strip_y,
+            strip_count: count,
+            strip_direction: direction::direction(),
             dpi,
             grid_cols,
             grid_gap_x,
@@ -196,17 +201,19 @@ impl Layout {
         (x, y, side, side)
     }
 
-    pub fn icon_at(self, count: usize, x: f32, y: f32) -> Option<usize> {
-        if count == 0 || !self.shows_bottom_strip() {
+    /// Cover Flow draws one icon per window, regardless of how many cards are loaded.
+    /// Mirroring maps both from a window to its slot and from a slot back to a window.
+    pub fn strip_column(self, index: usize) -> usize {
+        direction::grid_col(self.strip_direction, index, self.strip_count)
+    }
+
+    pub fn icon_at(self, x: f32, y: f32) -> Option<usize> {
+        if self.strip_count == 0 || !self.shows_bottom_strip() {
             return None;
         }
         let i = ((x - self.strip_left) / self.slot).floor();
-        if i >= 0.0 && i < count as f32 && (y - self.strip_y).abs() <= self.slot * 0.5 {
-            Some(opentaskbar_ui::direction::grid_col(
-                opentaskbar_ui::direction::direction(),
-                i as usize,
-                count,
-            ))
+        if i >= 0.0 && i < self.strip_count as f32 && (y - self.strip_y).abs() <= self.slot * 0.5 {
+            Some(self.strip_column(i as usize))
         } else {
             None
         }
@@ -689,16 +696,33 @@ mod tests {
     }
 
     #[test]
+    fn cover_flow_focus_and_hit_testing_use_the_entire_mirrored_strip() {
+        let count = 10;
+        let mut l = Layout::new(AltTabStyle::CoverFlow, 1920.0, 1080.0, 1.0, count);
+        assert_eq!(l.cards(count, 8, 0.0).len(), 7);
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            l.strip_direction = dir;
+            for i in 0..count {
+                let col = if dir.is_rtl() { count - 1 - i } else { i };
+                assert_eq!(l.strip_column(i), col);
+                let left = l.strip_left + col as f32 * l.slot;
+                assert_eq!(l.icon_at(left + l.slot * 0.5, l.strip_y), Some(i));
+            }
+        }
+    }
+
+    #[test]
     fn strip_and_visible_stack_are_bounded() {
         for count in [0, 1, 2, 6, 7, 200] {
-            let l = Layout::new(AltTabStyle::CoverFlow, 1280.0, 720.0, 1.5, count);
+            let mut l = Layout::new(AltTabStyle::CoverFlow, 1280.0, 720.0, 1.5, count);
+            l.strip_direction = Direction::Ltr;
             let cards = l.cards(count, 0, 0.0);
             assert_eq!(cards.len(), count.min(7));
             for i in 0..count {
                 let x = l.strip_left + (i as f32 + 0.5) * l.slot;
-                assert_eq!(l.icon_at(count, x, l.strip_y), Some(i));
+                assert_eq!(l.icon_at(x, l.strip_y), Some(i));
             }
-            assert_eq!(l.icon_at(count, 0.0, l.strip_y), None);
+            assert_eq!(l.icon_at(0.0, l.strip_y), None);
         }
     }
 

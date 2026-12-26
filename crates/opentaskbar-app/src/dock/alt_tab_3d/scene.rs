@@ -1230,10 +1230,8 @@ impl Scene {
                 },
             )?;
             highlight = Some(child(&engine, &engine.root, Some(&active))?);
-            let dir = opentaskbar_ui::direction::direction();
-            let count = icons.len();
             for (i, surface) in icons.iter().enumerate() {
-                let vis_i = opentaskbar_ui::direction::grid_col(dir, i, count);
+                let vis_i = l.strip_column(i);
                 let node = child(&engine, &engine.root, Some(surface))?;
                 place_icon(
                     &node,
@@ -1455,7 +1453,7 @@ impl Scene {
         match l.style {
             AltTabStyle::IconStrip => l.icon_strip_at(count, x, y),
             AltTabStyle::RadialWheel => l.radial_slice_at(count, selected, x, y),
-            _ => l.icon_at(count, x, y).or_else(|| {
+            _ => l.icon_at(x, y).or_else(|| {
                 self.stack
                     .iter()
                     .rev()
@@ -1582,11 +1580,7 @@ impl Scene {
         if l.shows_bottom_strip()
             && let Some(highlight) = &self.highlight
         {
-            let vis_i = opentaskbar_ui::direction::grid_col(
-                opentaskbar_ui::direction::direction(),
-                i,
-                self.cards.len(),
-            );
+            let vis_i = l.strip_column(i);
             highlight.set_transform(
                 1.0,
                 1.0,
