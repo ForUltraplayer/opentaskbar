@@ -634,6 +634,7 @@ pub fn session_ending() {
         )
     };
     state.record.trial_active = false;
+    state.live_attached = false;
     state.trial_started = None;
     state.frame_probe = None;
     match decision {
@@ -649,23 +650,34 @@ pub fn session_ending() {
     let _ = write_record_synced(&state.path, &state.record);
 }
 
-/// Clears an active trial marker on normal shutdown unless the compositor
-/// restarted during this session. The look stays unproven, so the next start runs
-/// a fresh trial.
+/// Check for a restart since the last poll, even after the trial passed.
+/// A normal exit clears only an unfinished trial so it can run again.
 pub fn shutdown() {
+    shutdown_with_pid(compositor_pid);
+}
+
+fn shutdown_with_pid(read_pid: impl FnOnce() -> u32) {
     let Some(mutex) = GUARD.get() else {
         return;
     };
     let mut state = mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.safe_mode || state.record.held || !state.record.trial_active {
+    if state.safe_mode || state.record.held || !state.live_attached {
         return;
     }
-    if state.live_attached && is_dwm_restart(state.record.dwm_pid, compositor_pid()) {
+    state.live_attached = false;
+    if is_dwm_restart(state.record.dwm_pid, read_pid()) {
         state.record.trial_active = false;
         state.record.held = true;
-        let _ = write_record_synced(&state.path, &state.record);
+        if let Err(err) = write_record_synced(&state.path, &state.record) {
+            opentaskbar_core::log::warn(format!(
+                "glass-guard.json could not record compositor restart at shutdown: {err}"
+            ));
+        }
+        return;
+    }
+    if !state.record.trial_active {
         return;
     }
     state.record.trial_active = false;
@@ -881,6 +893,55 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_checks_proven_glass_for_restarts() {
+        with_isolated_guard("shutdown_checks_proven_glass_for_restarts", |path| {
+            let proven = GuardRecord {
+                version: APP_VERSION.to_owned(),
+                look_hash: 7,
+                trial_active: false,
+                held: false,
+                dwm_pid: 100,
+                cut_trials: 0,
+            };
+            write_record_synced(path, &proven).unwrap();
+            init_at(path.to_owned(), APP_VERSION.to_owned(), 7, false);
+            shutdown_with_pid(|| panic!("no live glass yet"));
+            assert_eq!(read_record(path), Some(Ok(proven.clone())));
+            for pid in [0, 200, 300] {
+                {
+                    let mut state = GUARD.get().unwrap().lock().unwrap();
+                    assert!(state.proven_this_session);
+                    state.live_attached = true;
+                    state.record.dwm_pid = 200;
+                }
+                shutdown_with_pid(|| pid);
+                shutdown_with_pid(|| panic!("shutdown already sampled the compositor"));
+                let record = read_record(path).unwrap();
+                if pid == 300 {
+                    assert_eq!(
+                        evaluate_startup(Some(&record), APP_VERSION, 7),
+                        StartupDecision::HoldExisting
+                    );
+                } else {
+                    assert_eq!(record, Ok(proven.clone()));
+                }
+            }
+            fs::remove_file(path).unwrap();
+        });
+    }
+
+    #[test]
+    fn normal_exit_clears_an_unfinished_trial() {
+        with_isolated_guard("normal_exit_clears_an_unfinished_trial", |path| {
+            init_at(path.to_owned(), APP_VERSION.to_owned(), 7, false);
+            begin_trial();
+            assert!(read_record(path).unwrap().unwrap().trial_active);
+            shutdown_with_pid(|| 0);
+            assert!(!path.exists());
+        });
+    }
+
+    #[test]
     fn reused_host_starts_one_trial_per_look() {
         use crate::spatial_glass::SpatialGlassConfig;
 
@@ -1024,6 +1085,7 @@ mod tests {
             init_at(path.to_owned(), APP_VERSION.to_owned(), 1, true);
             update_look(2);
             on_host_reuse(true);
+            shutdown_with_pid(|| panic!("Safe Mode must not sample the compositor"));
             assert!(crate::spatial_glass::is_glass_disabled());
             assert!(!path.exists());
         });
