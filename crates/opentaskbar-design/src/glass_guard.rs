@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{AppTheme, DockSettings};
 
 const GUARD_FILE_NAME: &str = "glass-guard.json";
 const TRIAL_DURATION: Duration = Duration::from_secs(20);
@@ -47,6 +47,22 @@ struct GuardRecord {
 }
 
 impl GuardRecord {
+    fn matches_look(&self, look_hash: u64) -> bool {
+        if self.look_hash == look_hash {
+            return true;
+        }
+        // Old records cannot identify the theme or Smart Glass mode. Carry
+        // their crash evidence forward, but require a fresh trial for a pass.
+        (self.held || self.trial_active || self.cut_trials != 0)
+            && [AppTheme::System, AppTheme::Dark, AppTheme::Light]
+                .into_iter()
+                .any(|theme| {
+                    [false, true]
+                        .into_iter()
+                        .any(|smart| with_glass_modes(self.look_hash, smart, theme) == look_hash)
+                })
+    }
+
     // The DWM window may be unavailable at attach time. Keep the first known
     // PID even if a later lookup fails, so a restart is still detectable.
     fn remember_dwm_pid(&mut self, pid: u32) {
@@ -109,7 +125,7 @@ fn evaluate_startup(
         None => StartupDecision::Allow,
         Some(Err(())) => StartupDecision::HoldCorrupt,
         Some(Ok(record)) => {
-            if record.version != version || record.look_hash != look_hash {
+            if record.version != version || !record.matches_look(look_hash) {
                 StartupDecision::Allow
             } else if record.held {
                 StartupDecision::HoldExisting
@@ -216,6 +232,21 @@ impl FrameProbe {
     }
 }
 
+fn hash_byte(hash: u64, byte: u8) -> u64 {
+    (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+fn with_glass_modes(hash: u64, smart: bool, theme: AppTheme) -> u64 {
+    // Start with a byte that cannot occur in the preceding UTF-8 preset name.
+    let hash = hash_byte(hash, if smart { 0xff } else { 0xfe });
+    let mode = match theme {
+        AppTheme::Dark => b'D',
+        AppTheme::Light => b'L',
+        AppTheme::System | AppTheme::Unknown => b'S',
+    };
+    hash_byte(hash, mode)
+}
+
 /// Deterministic FNV-1a hash of the settings fields that govern live glass/backdrop trees.
 /// Unrelated edits (pins, clock format, widget layout) keep the same hash so a held
 /// crashing look stays paused across unrelated settings reloads.
@@ -223,8 +254,7 @@ pub fn look_hash(settings: &DockSettings) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let feed = |h: &mut u64, bytes: &[u8]| {
         for &byte in bytes {
-            *h ^= u64::from(byte);
-            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            *h = hash_byte(*h, byte);
         }
     };
     let feed_f64 = |h: &mut u64, value: f64| {
@@ -266,7 +296,7 @@ pub fn look_hash(settings: &DockSettings) -> u64 {
     if let Some(preset) = settings.active_shell_preset.as_deref() {
         feed(&mut hash, preset.as_bytes());
     }
-    hash
+    with_glass_modes(hash, settings.smart_glass, settings.theme)
 }
 
 fn read_record(path: &Path) -> Option<Result<GuardRecord, ()>> {
@@ -396,7 +426,7 @@ fn init_at(path: PathBuf, version: String, look_hash: u64, safe_mode: bool) {
                 crate::spatial_glass::set_glass_disabled(false);
                 if let Some(Ok(prev)) = existing
                     && prev.version == record.version
-                    && prev.look_hash == record.look_hash
+                    && prev.matches_look(record.look_hash)
                     && !prev.trial_active
                     && !prev.held
                 {
@@ -899,6 +929,96 @@ mod tests {
     }
 
     #[test]
+    fn smart_glass_and_theme_changes_rearm_the_guard() {
+        with_isolated_guard("smart_glass_and_theme_changes_rearm_the_guard", |path| {
+            let mut settings = DockSettings {
+                dock_background: SurfaceBackground::Glass,
+                dock_glass_material: DockGlassMaterial::LightFrost,
+                smart_glass: false,
+                theme: AppTheme::Dark,
+                ..DockSettings::default()
+            };
+            let proven = GuardRecord {
+                version: APP_VERSION.to_owned(),
+                look_hash: look_hash(&settings),
+                trial_active: false,
+                held: false,
+                dwm_pid: 0,
+                cut_trials: 0,
+            };
+            write_record_synced(path, &proven).unwrap();
+            init_at(
+                path.to_owned(),
+                proven.version.clone(),
+                proven.look_hash,
+                false,
+            );
+            begin_trial();
+            assert_eq!(read_record(path), Some(Ok(proven)));
+
+            settings.smart_glass = true;
+            let look = look_hash(&settings);
+            update_look(look);
+            on_host_reuse(true);
+            let record = read_record(path).unwrap().unwrap();
+            assert!(record.trial_active, "Smart Glass needs its own trial");
+            assert_eq!(record.look_hash, look);
+            fs::remove_file(path).unwrap();
+            settings.clock_show_seconds = !settings.clock_show_seconds;
+            update_look(look_hash(&settings));
+            on_host_reuse(true);
+            assert!(!path.exists());
+
+            settings.theme = AppTheme::Light;
+            let light = look_hash(&settings);
+            update_look(light);
+            on_host_reuse(true);
+            let record = read_record(path)
+                .expect("Light needs its own trial")
+                .unwrap();
+            assert!(record.trial_active);
+            assert_eq!(record.look_hash, light);
+            fs::remove_file(path).unwrap();
+        });
+    }
+
+    #[test]
+    fn legacy_glass_records_keep_crash_evidence_but_do_not_prove_new_modes() {
+        for (theme, smart_glass) in [AppTheme::System, AppTheme::Dark, AppTheme::Light]
+            .into_iter()
+            .flat_map(|theme| [(theme, false), (theme, true)])
+        {
+            let settings = DockSettings {
+                dock_background: SurfaceBackground::Glass,
+                dock_glass_material: DockGlassMaterial::LightFrost,
+                smart_glass,
+                theme,
+                ..DockSettings::default()
+            };
+            let look = look_hash(&settings);
+            let mut record = GuardRecord {
+                version: APP_VERSION.to_owned(),
+                // Light Frost with the default controls, recorded before modes were hashed.
+                look_hash: 1_958_644_741_018_516_894,
+                trial_active: false,
+                held: false,
+                dwm_pid: 0,
+                cut_trials: 0,
+            };
+            let startup = |r| evaluate_startup(Some(&Ok(r)), APP_VERSION, look);
+            assert!(!record.matches_look(look));
+            record.cut_trials = 1;
+            assert!(record.matches_look(look));
+            record.cut_trials = 0;
+            record.held = true;
+            assert_eq!(startup(record.clone()), StartupDecision::HoldExisting);
+            record.held = false;
+            record.trial_active = true;
+            assert_eq!(startup(record), StartupDecision::HoldInterruptedTrial);
+        }
+    }
+
+    #[test]
     fn safe_mode_never_rearms_reused_glass() {
         with_isolated_guard("safe_mode_never_rearms_reused_glass", |path| {
             init_at(path.to_owned(), APP_VERSION.to_owned(), 1, true);
@@ -921,6 +1041,20 @@ mod tests {
         b.dock_background = SurfaceBackground::Glass;
         b.dock_glass_material = DockGlassMaterial::Original;
         assert_ne!(look_hash(&a), look_hash(&b));
+
+        for mut settings in [a, b] {
+            let original = look_hash(&settings);
+            settings.smart_glass = !settings.smart_glass;
+            assert_ne!(look_hash(&settings), original);
+            settings.theme = AppTheme::Dark;
+            let dark = look_hash(&settings);
+            settings.theme = AppTheme::Light;
+            assert_ne!(look_hash(&settings), dark);
+            settings.theme = AppTheme::System;
+            let system = look_hash(&settings);
+            settings.theme = AppTheme::Unknown;
+            assert_eq!(look_hash(&settings), system);
+        }
     }
 
     #[test]
