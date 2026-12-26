@@ -412,6 +412,31 @@ mod tests {
     use opentaskbar_core::settings::DockSettings;
     use opentaskbar_settings::{AppearanceSample, ChipSample, appearance_samples};
 
+    // The island render matrix changes the process-wide language under this
+    // same lock. Keep each comparison in one locale, including both paints.
+    struct PreviewLocale {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        previous: &'static str,
+    }
+
+    impl PreviewLocale {
+        fn new(language: &str) -> Self {
+            let guard = opentaskbar_design::theme::theme_test_guard();
+            let previous = opentaskbar_core::i18n::language();
+            opentaskbar_core::i18n::set_language(language);
+            Self {
+                _guard: guard,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for PreviewLocale {
+        fn drop(&mut self) {
+            opentaskbar_core::i18n::set_language(self.previous);
+        }
+    }
+
     /// Smallest size the dock gives a chip while its widgets overflow by default.
     const NARROW: f32 = 0.84;
 
@@ -547,8 +572,8 @@ mod tests {
     /// roomy or crowded dock, and every card must show its whole design.
     #[test]
     fn every_look_keeps_a_design_of_its_own_at_every_size() {
+        let _locale = PreviewLocale::new("en-US");
         install();
-        opentaskbar_core::i18n::set_language("en-US");
         let renderer = DockChipPreviewRenderer::new();
         let settings = DockSettings::default();
         let mut nearest = Vec::new();
@@ -629,8 +654,8 @@ mod tests {
     /// used to lose their ends there.
     #[test]
     fn a_crowded_dock_scales_fixed_designs_instead_of_cutting_them() {
+        let _locale = PreviewLocale::new("en-US");
         install();
-        opentaskbar_core::i18n::set_language("en-US");
         let renderer = DockChipPreviewRenderer::new();
         // Original looks of the others keep the shorter readouts they always had.
         let every_look = ["powermode", "aiusage_opencode", "screentime"];
@@ -676,7 +701,7 @@ mod tests {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("create directory");
         let language = std::env::var("OPENTASKBAR_DUMP_LANGUAGE").unwrap_or("tr-TR".into());
-        opentaskbar_core::i18n::set_language(&language);
+        let _locale = PreviewLocale::new(&language);
         let dark = std::env::var_os("OPENTASKBAR_DUMP_LIGHT").is_none();
         let scale = std::env::var("OPENTASKBAR_DUMP_SCALE")
             .ok()
