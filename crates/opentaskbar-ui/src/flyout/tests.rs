@@ -1456,6 +1456,15 @@ fn brightness_slider_layout_keyboard_and_wheel_dispatch() {
     assert_eq!(targets.len(), 1);
     assert!(targets[0].is_slider);
     assert_eq!(targets[0].id, 100);
+    // BrightnessSlider uses the flush single-pill width spanning the content column.
+    let pad = (super::flyout_pad_dips(&spec) * dpi).round() as i32;
+    let width_px = (320.0 * dpi).round() as i32;
+    assert_eq!(targets[0].rect.left, pad);
+    assert_eq!(targets[0].rect.right, width_px - pad);
+    assert_eq!(
+        targets[0].rect.bottom - targets[0].rect.top,
+        (super::BRIGHTNESS_SLIDER_HEIGHT_DIPS * dpi).round() as i32
+    );
 
     // Keyboard Right arrow steps supported BrightnessSlider ratio by +0.05
     match keyboard_target_action(targets[0], super::VK_RIGHT, &spec, true) {

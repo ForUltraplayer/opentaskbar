@@ -801,3 +801,40 @@ fn cached_service_reconnects_only_after_a_failed_operation() {
     );
     assert_eq!(connects.get(), 2);
 }
+
+#[test]
+fn disambiguate_monitor_names_suffixes_duplicates_only() {
+    let mut monitors = vec![
+        mon(
+            "d1",
+            "Dell U2723QE",
+            r"\\.\DISPLAY1",
+            true,
+            false,
+            70,
+            BrightnessSource::ExternalDdcCi,
+        ),
+        mon(
+            "d2",
+            "Built-in Display",
+            r"\\.\DISPLAY2",
+            false,
+            true,
+            60,
+            BrightnessSource::InternalWmi,
+        ),
+        mon(
+            "d3",
+            "dell u2723qe",
+            r"\\.\DISPLAY3",
+            false,
+            false,
+            80,
+            BrightnessSource::ExternalDdcCi,
+        ),
+    ];
+    disambiguate_monitor_names(&mut monitors);
+    assert_eq!(monitors[0].name, "Dell U2723QE (1)");
+    assert_eq!(monitors[1].name, "Built-in Display");
+    assert_eq!(monitors[2].name, "dell u2723qe (2)");
+}

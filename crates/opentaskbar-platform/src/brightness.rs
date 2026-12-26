@@ -232,6 +232,29 @@ pub fn order_monitors(monitors: &mut [MonitorBrightness]) {
     });
 }
 
+/// Appends compact numeric suffixes (`(1)`, `(2)`, ...) when two or more monitors
+/// share the same trimmed display name (case-insensitive), keeping identical panels
+/// distinguishable in the brightness flyout.
+pub fn disambiguate_monitor_names(monitors: &mut [MonitorBrightness]) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for mon in monitors.iter() {
+        let key = mon.name.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            *counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for mon in monitors.iter_mut() {
+        let trimmed = mon.name.trim();
+        let key = trimmed.to_ascii_lowercase();
+        if counts.get(&key).copied().unwrap_or(0) >= 2 {
+            let idx = seen.entry(key).or_insert(0);
+            *idx += 1;
+            mon.name = format!("{trimmed} ({idx})");
+        }
+    }
+}
+
 /// Natural ASCII-case-insensitive comparator (`DISPLAY2` < `DISPLAY10`, `#2` < `#10`).
 fn cmp_natural_ascii(a: &str, b: &str) -> std::cmp::Ordering {
     let ab = a.as_bytes();
@@ -656,6 +679,7 @@ impl BrightnessBackend for Win32BrightnessBackend {
         self.enumerated.store(true, Ordering::Release);
 
         order_monitors(&mut out);
+        disambiguate_monitor_names(&mut out);
         out
     }
 

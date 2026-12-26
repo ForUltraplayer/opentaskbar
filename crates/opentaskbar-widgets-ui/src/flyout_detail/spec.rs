@@ -2320,21 +2320,27 @@ impl WidgetRuntime {
             }
         }
 
+        if !snap.monitors.is_empty() {
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::Spacer(8.0));
+        }
         if supported_count >= 2 {
-            blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
-                1,
-                loc::t(loc::Key::BrightnessLinkAll),
-                settings.brightness_unison(),
-            )]));
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(
+                    1,
+                    loc::t(loc::Key::BrightnessLinkAll),
+                    settings.brightness_unison(),
+                )
+                .with_full_width(true),
+            ]));
         }
         blocks.push(FlyoutBlock::ButtonBar(vec![
             FlyoutButton::new(2, loc::t(loc::Key::AiUsageRefresh), false).with_glyph(0xE72C),
-            FlyoutButton::new(3, loc::t(loc::Key::DisplayOpenSettings), false),
+            FlyoutButton::new(3, loc::t(loc::Key::DisplayOpenSettings), false).with_glyph(0xE7F4),
         ]));
 
         FlyoutSpec {
             atmosphere: None,
-
             title: Cow::Borrowed(""),
             subtitle: None,
             width_dips: 360.0,

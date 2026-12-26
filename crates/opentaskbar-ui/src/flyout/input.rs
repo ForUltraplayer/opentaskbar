@@ -468,10 +468,14 @@ impl FlyoutState<'_> {
             .dragging_slider
             .map_or((None, false), |(id, _, seek)| (Some(id), seek));
         let is_inline_pill = sid.is_some_and(|id| {
-            self.spec
-                .blocks
-                .iter()
-                .any(|b| matches!(b, FlyoutBlock::InlineSlider { id: bid, .. } if *bid == id))
+            self.spec.blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    FlyoutBlock::InlineSlider { id: bid, .. }
+                        | FlyoutBlock::BrightnessSlider { slider_id: bid, .. }
+                        if *bid == id
+                )
+            })
         });
         let policy = if is_seek {
             crate::direction::SliderDirectionPolicy::AlwaysLtr

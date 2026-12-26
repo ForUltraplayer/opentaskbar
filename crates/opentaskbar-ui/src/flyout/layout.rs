@@ -370,15 +370,55 @@ pub fn blend_rgb(from: u32, to: u32, t: f32) -> u32 {
 
 pub(crate) const PANEL_THUMB_RADIUS_DIPS: f32 = 12.0;
 pub(crate) const CONTROL_HEIGHT: f32 = 34.0;
+/// Single-pill flush slider height used by `BrightnessSlider` and V8 `AudioSliderSection`.
+pub(crate) const BRIGHTNESS_SLIDER_HEIGHT_DIPS: f32 = 26.0;
 /// Compact iOS-style filled pill slider height used by Quick Settings `InlineSlider`.
 pub(crate) const INLINE_SLIDER_HEIGHT_DIPS: f32 = 42.0;
 
-pub(crate) fn control_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32) {
-    let start = pad + (CONTROL_HEIGHT * dpi).round() as i32;
-    (
-        start,
-        (pad + content_w - (5.0 * dpi).round() as i32).max(start + 1),
-    )
+pub(crate) fn control_slider_bounds(pad: i32, content_w: i32, _dpi: f32) -> (i32, i32) {
+    (pad, (pad + content_w).max(pad + 1))
+}
+
+/// Edge-to-edge rounded pill slider without an outer double-pill container or a 0% dot.
+/// Matches the V8 `.v7-range` geometry and respects the active inline direction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_filled_pill_slider(
+    d2d: &DcD2d,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    ratio: f32,
+    fill: D2D1_COLOR_F,
+    track: D2D1_COLOR_F,
+    focus_ring: Option<D2D1_COLOR_F>,
+    focus_stroke: f32,
+) {
+    let w = width.max(1.0);
+    let h = height.max(2.0);
+    let r = h * 0.5;
+    let clamped = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if let Some(ring) = focus_ring {
+        d2d.fill_rrect_bordered(left, top, left + w, top + h, r, track, ring, focus_stroke);
+    } else {
+        d2d.fill_rrect(left, top, left + w, top + h, r, track);
+    }
+    if clamped > 0.002 {
+        let fw = (w * clamped).clamp(0.0, w);
+        if fw >= 1.0 {
+            let fr = r.min(fw * 0.5);
+            let (fl, fright) = if crate::direction::direction().is_rtl() {
+                (left + w - fw, left + w)
+            } else {
+                (left, left + fw)
+            };
+            d2d.fill_rrect(fl, top, fright, top + h, fr, fill);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1399,17 +1439,16 @@ pub fn quick_tile_origin(
     )
 }
 
-/// Vertical advance (physical px) of a `BrightnessSlider` card, shared by
+/// Vertical advance (physical px) of a `BrightnessSlider` row, shared by
 /// `layout_flyout`, `paint` and `block_height_px_for_width` so scrolled/culled
-/// cards stay pixel-exact with their `HitTarget` rects: a 64 DIP interactive card
-/// with a 6 DIP gap when supported, or a 54 DIP muted card with a 6 DIP gap when unsupported.
+/// rows stay pixel-exact with their `HitTarget` rects.
 #[must_use]
 pub fn brightness_slider_height_px(supported: bool, dpi: f32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     if supported {
-        s(32.0) + s(CONTROL_HEIGHT) + s(10.0)
+        s(28.0) + s(BRIGHTNESS_SLIDER_HEIGHT_DIPS) + s(12.0)
     } else {
-        s(54.0) + s(6.0)
+        s(50.0) + s(10.0)
     }
 }
 
@@ -2582,11 +2621,16 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ..
             } => {
                 if *supported {
-                    let row_top = y + s(32.0);
+                    let row_top = y + s(28.0);
                     let (slider_l, slider_r) = control_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
                         *slider_id,
-                        rect_i32(slider_l, row_top, slider_r, row_top + s(CONTROL_HEIGHT)),
+                        rect_i32(
+                            slider_l,
+                            row_top,
+                            slider_r,
+                            row_top + s(BRIGHTNESS_SLIDER_HEIGHT_DIPS),
+                        ),
                         false,
                     ));
                 }
@@ -3507,16 +3551,20 @@ mod height_parity_tests {
             assert_eq!(targets.len(), 2);
             assert_eq!((targets[0].id, targets[1].id), (1, 3));
             let (a, b) = (targets[0].rect, targets[1].rect);
-            assert!(a.left < b.left && a.right > b.right);
+            assert_eq!(a.left, b.left);
+            assert_eq!(a.right, b.right);
             assert!(a.bottom < b.top);
             assert_eq!(
                 a.bottom - a.top,
                 (INLINE_SLIDER_HEIGHT_DIPS * dpi).round() as i32
             );
-            assert_eq!(b.bottom - b.top, (CONTROL_HEIGHT * dpi).round() as i32);
+            assert_eq!(
+                b.bottom - b.top,
+                (BRIGHTNESS_SLIDER_HEIGHT_DIPS * dpi).round() as i32
+            );
             for rect in [a, b] {
                 let width = (rect.right - rect.left) as f32;
-                assert!((slider_ratio_at(width / 2.0, width, 12.0 * dpi) - 0.5).abs() < 0.001);
+                assert!((slider_ratio_at(width / 2.0, width, 0.0) - 0.5).abs() < 0.001);
             }
         }
     }

@@ -282,40 +282,6 @@ impl FlyoutState<'_> {
                     if is_dark { 0.11 } else { 0.065 } + 0.05 * hot,
                 )
             };
-            let draw_control =
-                |d2d: &mut DcD2d, top: f32, glyph: char, ratio: f32, enabled: bool, id: u32| {
-                    let h = sf(CONTROL_HEIGHT);
-                    let (l, r) = control_slider_bounds(pad, content_w, dpi);
-                    let ink = if enabled {
-                        interaction_accent
-                    } else {
-                        muted_fg
-                    };
-                    d2d.fill_rrect(
-                        pad_f,
-                        top,
-                        pad_f + content_wf,
-                        top + h,
-                        h * 0.5,
-                        control_bg(hover_t(id)),
-                    );
-                    d2d.draw_glyph(
-                        glyph,
-                        d2d_rect(pad_f, top, pad_f + h, top + h),
-                        sf(17.0),
-                        ink,
-                    );
-                    draw_panel_slider(
-                        d2d,
-                        l as f32,
-                        (r - l) as f32,
-                        top + h * 0.5,
-                        if enabled { ratio } else { 0.0 },
-                        dpi,
-                        ink,
-                        track_col,
-                    );
-                };
             let mut team_b_ctx = super::team_b::TeamBPaintCtx::new(
                 dpi,
                 is_dark,
@@ -1540,9 +1506,9 @@ impl FlyoutState<'_> {
                         supported,
                         unavailable_hint,
                     } => {
-                        let icon_sz = sf(20.0);
-                        let icon_l = pad_f + sf(10.0);
-                        let icon_t = yf + sf(7.0);
+                        let icon_l = pad_f;
+                        let icon_sz = sf(18.0);
+                        let icon_t = yf + sf(3.0);
                         let mon_glyph = if *is_internal { '\u{E7F8}' } else { '\u{E7F4}' };
                         d2d.draw_glyph(
                             mon_glyph,
@@ -1555,27 +1521,36 @@ impl FlyoutState<'_> {
                             },
                         );
 
-                        let val_l = pad_f + content_wf - sf(52.0);
-                        let val_r = pad_f + content_wf - sf(10.0);
+                        let val_w = sf(44.0);
+                        let val_r = pad_f + content_wf;
+                        let val_l = val_r - val_w;
                         d2d.draw_text(
                             value_text,
-                            d2d_rect(val_l, yf + sf(7.0), val_r, yf + sf(27.0)),
-                            sf(12.0),
+                            d2d_rect(val_l, yf + sf(2.0), val_r, yf + sf(22.0)),
+                            sf(12.5),
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             TextAlign::Right,
                             if *supported { text_fg } else { muted_fg },
                             true,
                         );
 
-                        let title_l = pad_f + sf(38.0);
-                        let mut title_r = val_l - sf(6.0);
+                        let title_l = pad_f + sf(26.0);
+                        let mut title_r = val_l - sf(8.0);
                         if let Some(badge_text) = badge.as_deref().filter(|b| !b.is_empty()) {
-                            let badge_w =
-                                action_row_badge_width(badge_text, content_wf, dpi).min(sf(68.0));
-                            let badge_r = val_l - sf(6.0);
-                            let badge_l = (badge_r - badge_w).max(title_l + sf(40.0));
+                            let badge_w = d2d
+                                .measure_text_width(
+                                    badge_text,
+                                    sf(10.0),
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    false,
+                                )
+                                .ceil()
+                                + sf(12.0);
+                            let badge_w = badge_w.min(sf(76.0));
+                            let badge_r = val_l - sf(8.0);
+                            let badge_l = (badge_r - badge_w).max(title_l + sf(64.0));
                             if badge_r - badge_l >= sf(28.0) {
-                                let badge_t = yf + sf(8.0);
+                                let badge_t = yf + sf(3.0);
                                 let badge_b = badge_t + sf(18.0);
                                 d2d.fill_rrect_bordered(
                                     badge_l,
@@ -1584,7 +1559,7 @@ impl FlyoutState<'_> {
                                     badge_b,
                                     sf(5.0),
                                     card_bg,
-                                    subtle_border,
+                                    border_col,
                                     1.0,
                                 );
                                 d2d.draw_text(
@@ -1593,17 +1568,17 @@ impl FlyoutState<'_> {
                                     sf(10.0),
                                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                     TextAlign::Center,
-                                    muted_fg,
+                                    text_fg,
                                     false,
                                 );
-                                title_r = badge_l - sf(6.0);
+                                title_r = badge_l - sf(8.0);
                             }
                         }
 
                         d2d.draw_text(
                             name,
-                            d2d_rect(title_l, yf + sf(7.0), title_r.max(title_l), yf + sf(27.0)),
-                            sf(12.0),
+                            d2d_rect(title_l, yf + sf(2.0), title_r.max(title_l), yf + sf(22.0)),
+                            sf(12.5),
                             DWRITE_FONT_WEIGHT_MEDIUM,
                             TextAlign::Start,
                             if *supported { text_fg } else { muted_fg },
@@ -1611,28 +1586,33 @@ impl FlyoutState<'_> {
                         );
 
                         if *supported {
-                            draw_control(d2d, yf + sf(32.0), '\u{E706}', *ratio, true, *slider_id);
-                        } else if let Some(hint) = unavailable_hint.as_deref() {
-                            d2d.draw_glyph(
-                                '\u{E706}',
-                                d2d_rect(
-                                    pad_f + sf(10.0),
-                                    yf + sf(30.0),
-                                    pad_f + sf(30.0),
-                                    yf + sf(48.0),
-                                ),
-                                sf(11.0),
-                                muted_fg,
+                            let (sl, sr) = control_slider_bounds(pad, content_w, dpi);
+                            let slider_top = yf + sf(28.0);
+                            let slider_h = sf(BRIGHTNESS_SLIDER_HEIGHT_DIPS);
+                            let hot = hover_t(*slider_id);
+                            let track = d2d_rgba(
+                                pal.text_primary,
+                                if is_dark { 0.11 } else { 0.08 } + 0.05 * hot,
                             );
+                            let focus_ring =
+                                (focused_id == Some(*slider_id)).then_some(interaction_accent);
+                            draw_filled_pill_slider(
+                                d2d,
+                                sl as f32,
+                                slider_top,
+                                (sr - sl) as f32,
+                                slider_h,
+                                *ratio,
+                                interaction_accent,
+                                track,
+                                focus_ring,
+                                sf(2.0).max(1.5),
+                            );
+                        } else if let Some(hint) = unavailable_hint.as_deref() {
                             d2d.draw_text(
                                 hint,
-                                d2d_rect(
-                                    title_l,
-                                    yf + sf(30.0),
-                                    pad_f + content_wf - sf(10.0),
-                                    yf + sf(48.0),
-                                ),
-                                sf(11.0),
+                                d2d_rect(title_l, yf + sf(26.0), val_r, yf + sf(46.0)),
+                                sf(11.5),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Start,
                                 muted_fg,
