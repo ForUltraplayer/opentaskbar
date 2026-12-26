@@ -333,9 +333,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 .map(|rem| ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32)?;
             out.used = used;
             out.label = loc::t(loc::Key::AiUsageMonthly).to_owned();
-            let raw_reset = full_str(&root, "quota_reset_date_utc")
-                .or_else(|| full_str(&root, "quota_reset_date"));
-            let ms = parse_reset_ms(raw_reset.as_deref());
+            let ms = super::ai::copilot_reset_ms(&root);
             out.reset_unix_ms = ms;
             out.reset_text = full_reset_from_ms(ms);
             out.plan = full_plan_label(full_str(&root, "copilot_plan"));

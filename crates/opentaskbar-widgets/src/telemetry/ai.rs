@@ -2093,14 +2093,31 @@ pub fn format_reset_from_ms_or_dash(ms: Option<i64>) -> String {
     countdown_from_unix(ms / 1000, now_secs).unwrap_or_else(|| "–".to_owned())
 }
 
+pub(super) fn copilot_reset_ms(root: &serde_json::Value) -> Option<i64> {
+    ["quota_reset_date_utc", "quota_reset_date"]
+        .into_iter()
+        .find_map(|key| parse_reset_ms(root.get(key)?.as_str()).filter(|&ms| ms > 0))
+}
+
 /// Formats Copilot's real quota reset timestamp (`quota_reset_date_utc` / `quota_reset_date`).
 /// Never fabricates a fallback duration when the provider omits reset data.
 pub fn copilot_reset_text(root: &serde_json::Value) -> String {
-    root.get("quota_reset_date_utc")
-        .or_else(|| root.get("quota_reset_date"))
-        .and_then(|v| v.as_str())
-        .map(format_reset_iso)
-        .unwrap_or_else(|| "–".to_owned())
+    format_reset_from_ms_or_dash(copilot_reset_ms(root))
+}
+
+pub(super) fn copilot_window(root: &serde_json::Value) -> Option<AiWindowData> {
+    let rem = root
+        .get("quota_snapshots")?
+        .get("premium_interactions")?
+        .get("percent_remaining")?
+        .as_f64()?;
+    let reset_unix_ms = copilot_reset_ms(root);
+    Some(AiWindowData {
+        label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
+        used: ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32,
+        reset_text: format_reset_from_ms_or_dash(reset_unix_ms),
+        reset_unix_ms,
+    })
 }
 
 /// A usage share from an API that always reports whole percent (0–100), such as
@@ -2413,20 +2430,9 @@ pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
             }
             if let Some((200, body)) = response
                 && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
-                && let Some(rem) = root
-                    .get("quota_snapshots")
-                    .and_then(|q| q.get("premium_interactions"))
-                    .and_then(|p| p.get("percent_remaining"))
-                    .and_then(|v| v.as_f64())
+                && let Some(window) = copilot_window(&root)
             {
-                let used = ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32;
-                let reset = copilot_reset_text(&root);
-                snap.windows.push(AiWindowData {
-                    label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
-                    used,
-                    reset_text: reset,
-                    reset_unix_ms: None,
-                });
+                snap.windows.push(window);
             }
         }
         "aiusage_cursor" => {

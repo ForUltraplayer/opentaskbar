@@ -700,7 +700,10 @@ impl WidgetRuntime {
                             ai_period_label(win.map_or(default_lbl, |w| w.label.as_str())),
                             used,
                             used.map_or(pal.text_secondary, bar_accent),
-                            win.map_or_else(|| "–".to_owned(), |w| w.reset_text.clone()),
+                            win.map_or_else(
+                                || "–".to_owned(),
+                                |w| w.live_reset_text(telemetry::unix_now_secs()),
+                            ),
                         )],
                         session_row: 0,
                         percent: telemetry::AiPercentMode::Off,
@@ -718,7 +721,7 @@ impl WidgetRuntime {
                                 (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0).round()
                                     as u32,
                             ),
-                            meta_text: w.reset_text.clone(),
+                            meta_text: w.live_reset_text(telemetry::unix_now_secs()),
                             used: Some(w.used),
                             bar_color: col,
                         }

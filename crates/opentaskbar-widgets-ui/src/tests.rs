@@ -1460,6 +1460,35 @@ fn audio_wheel_settings_default_on_and_clamp_the_step() {
 }
 
 #[test]
+fn cursor_and_copilot_chips_refresh_cached_countdowns() {
+    let runtime = WidgetRuntime::default();
+    let settings = DockSettings::default();
+    for (reset_unix_ms, expected) in [(None, "1h 42m"), (Some(1_000), loc::t(loc::Key::Expired))] {
+        let shown = ["aiusage_cursor", "aiusage_copilot"].map(|id| {
+            runtime.ai_usage.lock().unwrap().providers.insert(
+                id.to_owned(),
+                telemetry::AiUsageSnapshot {
+                    has_cred: true,
+                    windows: vec![telemetry::AiWindowData {
+                        label: "30d".to_owned(),
+                        used: 0.25,
+                        reset_text: "1h 42m".to_owned(),
+                        reset_unix_ms,
+                    }],
+                    ..Default::default()
+                },
+            );
+            match runtime.chip_spec(id, &settings, true) {
+                WidgetChipSpec::AiDual { rows, .. } => rows[0].3.clone(),
+                WidgetChipSpec::AiCopilot { meta_text, .. } => meta_text,
+                _ => panic!("unexpected chip for {id}"),
+            }
+        });
+        assert_eq!(shown, [expected, expected]);
+    }
+}
+
+#[test]
 fn ai_usage_ring_changes_ai_chip_spec_and_honors_per_provider_override() {
     let runtime = WidgetRuntime::default();
     {
