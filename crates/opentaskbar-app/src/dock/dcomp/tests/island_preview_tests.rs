@@ -1045,6 +1045,7 @@ fn render_locale_quick_settings_and_clock(
 ) -> (image::RgbaImage, image::RgbaImage) {
     use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
     use crate::widgets::WidgetRuntime;
+    use opentaskbar_core::i18n as loc;
 
     let prev = opentaskbar_core::i18n::language().to_owned();
     opentaskbar_core::i18n::init(Some(locale));
@@ -1084,7 +1085,17 @@ fn render_locale_quick_settings_and_clock(
         hovered_media_bar: false,
         clock: ClockDetailInputs::default(),
     };
-    let model = build_detail_model(&mut runtime, "clock", &inputs);
+    let mut model = build_detail_model(&mut runtime, "clock", &inputs);
+    // At midnight there is no fill to measure. Near day-end the two fill
+    // centers converge even when the bar is correctly mirrored.
+    let clock = model.clock.as_mut().expect("clock detail");
+    clock.time_text = "12:00".to_owned();
+    clock.day_progress = 0.5;
+    clock.day_progress_text = format!(
+        "{} · {}",
+        crate::widgets::day_progress_percent_text(clock.day_progress),
+        loc::t(loc::Key::DayProgressRemaining.args(&["12"])),
+    );
     let spec = model.shown_spec();
     let render = model.render(&spec, "", 1.0, true, None, None, None);
     let clock = engine
