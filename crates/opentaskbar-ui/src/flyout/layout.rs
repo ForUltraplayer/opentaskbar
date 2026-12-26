@@ -369,7 +369,6 @@ pub fn blend_rgb(from: u32, to: u32, t: f32) -> u32 {
 }
 
 pub(crate) const PANEL_THUMB_RADIUS_DIPS: f32 = 12.0;
-pub(crate) const CONTROL_HEIGHT: f32 = 34.0;
 /// Single-pill flush slider height used by `BrightnessSlider` and V8 `AudioSliderSection`.
 pub(crate) const BRIGHTNESS_SLIDER_HEIGHT_DIPS: f32 = 26.0;
 /// Compact iOS-style filled pill slider height used by Quick Settings `InlineSlider`.
@@ -419,34 +418,6 @@ pub(crate) fn draw_filled_pill_slider(
             d2d.fill_rrect(fl, top, fright, top + h, fr, fill);
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_panel_slider(
-    d2d: &DcD2d,
-    left: f32,
-    width: f32,
-    y: f32,
-    ratio: f32,
-    dpi: f32,
-    fill: D2D1_COLOR_F,
-    track: D2D1_COLOR_F,
-) {
-    let thumb = thumb_geometry(ratio, width, PANEL_THUMB_RADIUS_DIPS * dpi);
-    let rtl = crate::direction::direction().is_rtl();
-    let x = if rtl {
-        left + width - thumb.center
-    } else {
-        left + thumb.center
-    };
-    let r = PANEL_THUMB_RADIUS_DIPS * dpi;
-    let (l, right) = if rtl {
-        (x - r, left + width)
-    } else {
-        (left, x + r)
-    };
-    d2d.fill_rrect(left, y - r, left + width, y + r, r, track);
-    d2d.fill_rrect(l, y - r, right, y + r, r, fill);
 }
 
 /// Shared slider track + filled bar + halo + circular thumb painter (`AudioSliderSection` & `SeekSlider`).
@@ -826,10 +797,6 @@ pub fn is_single_pua_glyph(s: &str) -> Option<char> {
     } else {
         None
     }
-}
-
-pub fn is_audio_input_label(label: &str) -> bool {
-    label == loc::t(loc::Key::AudioInput) || label.eq_ignore_ascii_case("input")
 }
 
 /// Column count and per-tile width for `ToggleGrid`/`IconToggleGrid`.
@@ -1290,60 +1257,86 @@ pub fn block_height_px(block: &FlyoutBlock, dpi: f32) -> i32 {
     block_height_px_for_width(block, dpi, (320.0 * dpi).round() as i32)
 }
 
-/// Vertical advance (physical px) of an `AudioSliderSection` card, shared by
+/// Vertical advance (physical px) of an `AudioSliderSection` row, shared by
 /// `layout_flyout`, `paint` and `block_height_px_for_width` so scrolled/culled
-/// cards stay pixel-exact with their `HitTarget` rects:
-/// App rows are contiguous. A device includes a label, selector, control row and section spacing.
+/// rows stay pixel-exact with their `HitTarget` rects (V8 `.audio8` geometry).
 #[must_use]
 pub fn audio_slider_section_height_px(compact: bool, dpi: f32) -> i32 {
     let s = |v: f32| (v * dpi).round() as i32;
     if compact {
         s(AUDIO_COMPACT_ROW_DIPS)
     } else {
-        s(116.0)
+        s(AUDIO_DEVICE_SECTION_DIPS)
     }
 }
 
-/// Compact per-app mixer row height (DIP).
-pub const AUDIO_COMPACT_ROW_DIPS: f32 = 42.0;
-/// Compact per-app mute icon button size (DIP).
-pub const AUDIO_COMPACT_ICON_DIPS: f32 = 28.0;
+/// Full Output / Input device section height (DIP): 8 top + 24 head + 8 gap + 26 pill + 10 bottom.
+pub const AUDIO_DEVICE_SECTION_DIPS: f32 = 76.0;
+/// Device section mute button diameter (DIP), matching V8 `.audio8 .v7-mute`.
+pub const AUDIO_DEVICE_MUTE_DIPS: f32 = 24.0;
+/// Device section flush pill slider height (DIP), matching V8 `.audio8 .v7-range`.
+pub const AUDIO_DEVICE_SLIDER_DIPS: f32 = 26.0;
+/// Device section selector header top offset (DIP).
+pub const AUDIO_DEVICE_HEAD_TOP_DIPS: f32 = 8.0;
+/// Device section selector header height (DIP).
+pub const AUDIO_DEVICE_HEAD_H_DIPS: f32 = 24.0;
+/// Device section volume row top offset (DIP).
+pub const AUDIO_DEVICE_ROW_TOP_DIPS: f32 = 40.0;
+
+/// Compact per-app mixer row height (DIP), matching V8 `.v7-app`.
+pub const AUDIO_COMPACT_ROW_DIPS: f32 = 38.0;
+/// Compact per-app icon tile size (DIP), matching V8 `.v7-app-icon`.
+pub const AUDIO_COMPACT_ICON_DIPS: f32 = 25.0;
+/// Compact per-app inline mute button width (DIP).
+pub const AUDIO_COMPACT_MUTE_DIPS: f32 = 20.0;
+/// Compact per-app thin flush pill slider height (DIP), matching V8 `.audio8 .v7-app .v7-range`.
+pub const AUDIO_COMPACT_SLIDER_DIPS: f32 = 12.0;
 /// Gap between the compact row columns (DIP).
-pub const AUDIO_COMPACT_GAP_DIPS: f32 = 9.0;
+pub const AUDIO_COMPACT_GAP_DIPS: f32 = 8.0;
 /// Right-aligned value pocket width (DIP) shared by compact and device rows.
 /// Sized to hold `%100` and localized labels like `Sessiz` in tabular figures
 /// without ellipsis clipping or layout shift as percentages change.
-pub const AUDIO_OUTPUT_W_DIPS: f32 = 58.0;
+pub const AUDIO_OUTPUT_W_DIPS: f32 = 48.0;
 /// Minimum app-name column width (DIP) for the compact row.
-pub const AUDIO_APP_MIN_W_DIPS: f32 = 74.0;
+pub const AUDIO_APP_MIN_W_DIPS: f32 = 76.0;
 /// Fraction of content width given to the app-name column in the compact row.
-pub const AUDIO_APP_FRACTION: f32 = 1.0 / 2.1;
-/// Mute button size (DIP) for the full device section control row.
-pub const AUDIO_DEVICE_MUTE_DIPS: f32 = CONTROL_HEIGHT;
+pub const AUDIO_APP_FRACTION: f32 = 0.42;
 
 /// Compact per-app mixer row column bounds as physical px:
-/// `(mute_l, app_l, app_r, out_l)`. Shared by paint and hit-testing.
+/// `(icon_l, app_l, app_r, mute_l, out_l)`. Shared by paint and hit-testing.
 #[must_use]
 pub fn audio_compact_row_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32, i32, i32) {
     let s = |v: f32| (v * dpi).round() as i32;
-    let mute_l = pad;
+    let icon_l = pad;
     let app_l = pad + s(AUDIO_COMPACT_ICON_DIPS) + s(AUDIO_COMPACT_GAP_DIPS);
     let out_l = pad + content_w - s(AUDIO_OUTPUT_W_DIPS);
-    let app_w = (((out_l - app_l - s(2.0 * AUDIO_COMPACT_GAP_DIPS)) as f32 * AUDIO_APP_FRACTION)
-        as i32)
+    let mute_and_gap = s(AUDIO_COMPACT_MUTE_DIPS + 4.0);
+    let app_w = (((out_l - app_l - mute_and_gap - s(AUDIO_COMPACT_GAP_DIPS)) as f32
+        * AUDIO_APP_FRACTION) as i32)
         .max(s(AUDIO_APP_MIN_W_DIPS));
-    let app_r = (app_l + app_w).min(out_l - s(16.0)).max(app_l + s(40.0));
-    (mute_l, app_l, app_r, out_l)
+    let app_r = (app_l + app_w)
+        .min(out_l - mute_and_gap - s(40.0))
+        .max(app_l + s(40.0));
+    (icon_l, app_l, app_r, out_l)
+}
+
+/// Inline mute button bounds `(mute_l, mute_r)` for the compact app row.
+#[must_use]
+pub fn audio_compact_mute_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let (_, _, app_r, _) = audio_compact_row_bounds(pad, content_w, dpi);
+    let mute_l = app_r + s(AUDIO_COMPACT_GAP_DIPS);
+    (mute_l, mute_l + s(AUDIO_COMPACT_MUTE_DIPS))
 }
 
 /// Inline slider track bounds `(slider_l, slider_r)` for the compact row.
 #[must_use]
 pub fn audio_compact_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32) {
     let s = |v: f32| (v * dpi).round() as i32;
-    let (_, _, app_r, out_l) = audio_compact_row_bounds(pad, content_w, dpi);
-    let gap = s(AUDIO_COMPACT_GAP_DIPS);
-    let slider_l = app_r + gap;
-    let slider_r = (out_l - gap).max(slider_l + s(16.0));
+    let (_, _, _, out_l) = audio_compact_row_bounds(pad, content_w, dpi);
+    let (_, mute_r) = audio_compact_mute_bounds(pad, content_w, dpi);
+    let slider_l = mute_r + s(4.0);
+    let slider_r = (out_l - s(6.0)).max(slider_l + s(16.0));
     (slider_l, slider_r)
 }
 
@@ -1352,8 +1345,8 @@ pub fn audio_compact_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, 
 pub fn audio_device_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32) {
     let s = |v: f32| (v * dpi).round() as i32;
     let mute_sz = s(AUDIO_DEVICE_MUTE_DIPS);
-    let slider_l = pad + mute_sz + s(6.0);
-    let slider_r = (pad + content_w - s(AUDIO_OUTPUT_W_DIPS + 6.0)).max(slider_l + s(16.0));
+    let slider_l = pad + mute_sz + s(8.0);
+    let slider_r = (pad + content_w - s(AUDIO_OUTPUT_W_DIPS + 8.0)).max(slider_l + s(16.0));
     (slider_l, slider_r)
 }
 
@@ -2578,11 +2571,12 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 ..
             } => {
                 if *compact {
-                    let mute_sz = s(AUDIO_COMPACT_ICON_DIPS);
-                    let icon_top = y + (s(AUDIO_COMPACT_ROW_DIPS) - mute_sz) / 2;
+                    let (mute_l, mute_r) = audio_compact_mute_bounds(pad, content_w, dpi);
+                    let mute_h = s(24.0);
+                    let mute_top = y + (s(AUDIO_COMPACT_ROW_DIPS) - mute_h) / 2;
                     targets.push(HitTarget::click(
                         *mute_id,
-                        rect_i32(pad, icon_top, pad + mute_sz, icon_top + mute_sz),
+                        rect_i32(mute_l, mute_top, mute_r, mute_top + mute_h),
                     ));
                     let (slider_l, slider_r) = audio_compact_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
@@ -2593,15 +2587,17 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     y += audio_slider_section_height_px(true, dpi);
                 } else {
                     if audio_slider_has_picker(*mute_id) {
-                        let well_top = y + s(23.0);
+                        let head_top = y + s(AUDIO_DEVICE_HEAD_TOP_DIPS);
+                        let head_h = s(AUDIO_DEVICE_HEAD_H_DIPS);
                         targets.push(HitTarget::click(
                             if *mute_id == 1 { 6 } else { 7 },
-                            rect_i32(pad, well_top, pad + content_w, well_top + s(38.0)),
+                            rect_i32(pad, head_top, pad + content_w, head_top + head_h),
                         ));
                     }
-                    let row_top = y + s(70.0);
+                    let row_top = y + s(AUDIO_DEVICE_ROW_TOP_DIPS);
+                    let row_h = s(AUDIO_DEVICE_SLIDER_DIPS);
                     let mute_sz = s(AUDIO_DEVICE_MUTE_DIPS);
-                    let mute_top = row_top + (s(CONTROL_HEIGHT) - mute_sz) / 2;
+                    let mute_top = row_top + (row_h - mute_sz) / 2;
                     targets.push(HitTarget::click(
                         *mute_id,
                         rect_i32(pad, mute_top, pad + mute_sz, mute_top + mute_sz),
@@ -2609,7 +2605,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     let (slider_l, slider_r) = audio_device_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
                         *slider_id,
-                        rect_i32(slider_l, row_top, slider_r, row_top + s(CONTROL_HEIGHT)),
+                        rect_i32(slider_l, row_top, slider_r, row_top + row_h),
                         false,
                     ));
                     y += audio_slider_section_height_px(false, dpi);
@@ -3512,6 +3508,7 @@ mod height_parity_tests {
             mute_id: id_base,
             slider_id: id_base + 1,
             icon: None,
+            icon_glyph: 0,
             compact,
         }
     }
@@ -3574,7 +3571,11 @@ mod height_parity_tests {
         for dpi in [1.0_f32, 1.25, 1.5, 2.0] {
             let s = |v: f32| (v * dpi).round() as i32;
             for compact in [true, false] {
-                let expected = if compact { s(42.0) } else { s(116.0) };
+                let expected = if compact {
+                    s(AUDIO_COMPACT_ROW_DIPS)
+                } else {
+                    s(AUDIO_DEVICE_SECTION_DIPS)
+                };
                 assert_eq!(audio_slider_section_height_px(compact, dpi), expected);
                 let block = audio_block(10, compact);
                 let width_px = (314.0 * dpi).round() as i32;

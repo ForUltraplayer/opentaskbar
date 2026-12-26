@@ -473,6 +473,7 @@ impl FlyoutState<'_> {
                     b,
                     FlyoutBlock::InlineSlider { id: bid, .. }
                         | FlyoutBlock::BrightnessSlider { slider_id: bid, .. }
+                        | FlyoutBlock::AudioSliderSection { slider_id: bid, .. }
                         if *bid == id
                 )
             })

@@ -102,6 +102,7 @@ fn keyboard_actions_respect_target_type_and_live_slider_values() {
                 mute_id: 5,
                 slider_id: 3,
                 icon: None,
+                icon_glyph: 0,
                 compact: false,
             },
             FlyoutBlock::SeekSlider {
@@ -180,6 +181,7 @@ fn audio_slider_section_emits_draggable_slider_targets() {
         mute_id: slider_id - 1,
         slider_id,
         icon: None,
+        icon_glyph: 0,
         compact,
     };
     for (compact, slider_id) in [(true, 101u32), (false, 103u32)] {

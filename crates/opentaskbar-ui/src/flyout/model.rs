@@ -1741,6 +1741,7 @@ pub enum FlyoutBlock {
         mute_id: u32,
         slider_id: u32,
         icon: Option<FlyoutIcon>,
+        icon_glyph: u16,
         compact: bool,
     },
     /// Monitorian-style multi-monitor brightness card: monitor friendly name, optional Primary

@@ -1221,84 +1221,84 @@ impl FlyoutState<'_> {
                         mute_id,
                         slider_id,
                         icon,
+                        icon_glyph,
                         compact,
                     } => {
-                        let is_input = !*compact && is_audio_input_label(label);
+                        let is_input = !*compact && *mute_id == 3;
                         let mute_hov = hovered_id == Some(*mute_id) || focused_id == Some(*mute_id);
-
                         let slash_col = danger_fg;
+                        let slider_track = |hot: f32| {
+                            d2d_rgba(
+                                pal.text_primary,
+                                if is_dark { 0.11 } else { 0.08 } + 0.05 * hot,
+                            )
+                        };
+                        let focus_ring =
+                            (focused_id == Some(*slider_id)).then_some(interaction_accent);
 
                         if *compact {
-                            // Single-line 42 DIP app mixer row matching gallery `.mix`.
+                            // V8 `.v7-app` row: [25x25 icon tile] [name] [mute] [12px pill slider] [%].
                             let row_h = s(AUDIO_COMPACT_ROW_DIPS);
                             let row_hf = row_h as f32;
-                            let (mute_l_px, app_l_px, app_r_px, out_l_px) =
+                            let (icon_l_px, app_l_px, app_r_px, out_l_px) =
                                 audio_compact_row_bounds(pad, content_w, dpi);
+                            let (mute_l_px, mute_r_px) =
+                                audio_compact_mute_bounds(pad, content_w, dpi);
                             let (slider_l_px, slider_r_px) =
                                 audio_compact_slider_bounds(pad, content_w, dpi);
-                            let mute_sz = sf(AUDIO_COMPACT_ICON_DIPS);
-                            let mute_l = mute_l_px as f32;
-                            let mute_t = yf + (row_hf - mute_sz) * 0.5;
-                            if mute_hov {
-                                d2d.fill_rrect(
-                                    mute_l,
-                                    mute_t,
-                                    mute_l + mute_sz,
-                                    mute_t + mute_sz,
-                                    sf(6.0),
-                                    hover_bg,
-                                );
-                            }
-                            let icon_sz = sf(23.0);
-                            let icon_l = mute_l + (mute_sz - icon_sz) * 0.5;
-                            let icon_t = mute_t + (mute_sz - icon_sz) * 0.5;
+                            let tile_sz = sf(AUDIO_COMPACT_ICON_DIPS);
+                            let tile_l = icon_l_px as f32;
+                            let tile_t = yf + (row_hf - tile_sz) * 0.5;
+                            d2d.fill_rrect(
+                                tile_l,
+                                tile_t,
+                                tile_l + tile_sz,
+                                tile_t + tile_sz,
+                                sf(6.0),
+                                control_bg(0.0),
+                            );
+                            let icon_sz = sf(18.0);
+                            let icon_x = tile_l + (tile_sz - icon_sz) * 0.5;
+                            let icon_y = tile_t + (tile_sz - icon_sz) * 0.5;
                             if let Some(ic) = icon {
                                 icon_bitmaps.draw_revision_icon(
                                     d2d,
                                     ic.width,
                                     ic.height,
                                     &ic.bgra,
-                                    d2d_rect(icon_l, icon_t, icon_l + icon_sz, icon_t + icon_sz),
+                                    d2d_rect(icon_x, icon_y, icon_x + icon_sz, icon_y + icon_sz),
                                 );
                             } else {
+                                let glyph_ch = if *icon_glyph != 0 {
+                                    char::from_u32(u32::from(*icon_glyph)).unwrap_or('\u{E7F5}')
+                                } else {
+                                    '\u{E7F5}'
+                                };
                                 d2d.draw_glyph(
-                                    '\u{E7F5}',
-                                    d2d_rect(mute_l, mute_t, mute_l + mute_sz, mute_t + mute_sz),
-                                    sf(16.0),
+                                    glyph_ch,
+                                    d2d_rect(tile_l, tile_t, tile_l + tile_sz, tile_t + tile_sz),
+                                    sf(13.5),
                                     if *muted { muted_fg } else { text_fg },
                                 );
                             }
-                            if *muted {
-                                let inset = sf(3.0);
-                                // Shadow under-stroke then crisp diagonal slash (gallery -45deg).
-                                d2d.draw_line(
-                                    mute_l + inset,
-                                    mute_t + mute_sz - inset + sf(1.0),
-                                    mute_l + mute_sz - inset,
-                                    mute_t + inset + sf(1.0),
-                                    d2d_rgba(pal.surface, 0.85),
-                                    sf(2.2).max(2.0),
-                                );
-                                d2d.draw_line(
-                                    mute_l + inset,
-                                    mute_t + mute_sz - inset,
-                                    mute_l + mute_sz - inset,
-                                    mute_t + inset,
-                                    slash_col,
-                                    sf(2.0).max(1.8),
-                                );
-                            }
+
                             let title_text = if device_name.is_empty() {
                                 label.as_str()
                             } else {
                                 device_name.as_str()
                             };
                             let app_avail_w = (app_r_px - app_l_px).max(1) as f32;
-                            if mute_hov
+                            let name_hovered = hover_pt.is_some_and(|(hx, hy)| {
+                                hx >= app_l_px as f32
+                                    && hx <= app_r_px as f32
+                                    && hy >= yf
+                                    && hy <= yf + row_hf
+                            });
+                            if name_hovered
                                 && !title_text.is_empty()
                                 && d2d.measure_text_width(
                                     title_text,
-                                    sf(14.0),
+                                    sf(12.5),
                                     DWRITE_FONT_WEIGHT_NORMAL,
                                     false,
                                 ) > app_avail_w + 0.5
@@ -1313,28 +1313,52 @@ impl FlyoutState<'_> {
                             d2d.draw_text(
                                 title_text,
                                 d2d_rect(app_l_px as f32, yf, app_r_px as f32, yf + row_hf),
-                                sf(14.0),
+                                sf(12.5),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Start,
-                                text_fg,
+                                if *muted { muted_fg } else { text_fg },
                                 false,
                             );
-                            let slider_l = slider_l_px as f32;
-                            let slider_w = (slider_r_px - slider_l_px).max(1) as f32;
-                            draw_panel_slider(
+
+                            let mute_l = mute_l_px as f32;
+                            let mute_w = (mute_r_px - mute_l_px).max(1) as f32;
+                            let mute_h = sf(22.0);
+                            let mute_t = yf + (row_hf - mute_h) * 0.5;
+                            if mute_hov {
+                                d2d.fill_rrect(
+                                    mute_l,
+                                    mute_t,
+                                    mute_l + mute_w,
+                                    mute_t + mute_h,
+                                    sf(5.0),
+                                    hover_bg,
+                                );
+                            }
+                            d2d.draw_glyph(
+                                if *muted { '\u{E74F}' } else { '\u{E767}' },
+                                d2d_rect(mute_l, mute_t, mute_l + mute_w, mute_t + mute_h),
+                                sf(12.5),
+                                if *muted { slash_col } else { muted_fg },
+                            );
+
+                            let slider_h = sf(AUDIO_COMPACT_SLIDER_DIPS);
+                            let slider_top = yf + (row_hf - slider_h) * 0.5;
+                            draw_filled_pill_slider(
                                 d2d,
-                                slider_l,
-                                slider_w,
-                                yf + row_hf * 0.5,
-                                *ratio,
-                                dpi,
+                                slider_l_px as f32,
+                                slider_top,
+                                (slider_r_px - slider_l_px).max(1) as f32,
+                                slider_h,
+                                if *muted { 0.0 } else { *ratio },
                                 interaction_accent,
-                                track_col,
+                                slider_track(hover_t(*slider_id)),
+                                focus_ring,
+                                sf(1.5).max(1.2),
                             );
                             d2d.draw_text(
                                 value_text,
                                 d2d_rect(out_l_px as f32, yf, pad_f + content_wf, yf + row_hf),
-                                sf(12.6),
+                                sf(12.0),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Right,
                                 muted_fg,
@@ -1342,93 +1366,20 @@ impl FlyoutState<'_> {
                             );
                             y += audio_slider_section_height_px(true, dpi);
                         } else {
-                            // Full Output / Microphone device section matching gallery `.devices`.
-                            d2d.draw_text(
-                                label,
-                                d2d_rect(pad_f, yf, pad_f + content_wf, yf + sf(16.0)),
-                                sf(12.6),
-                                DWRITE_FONT_WEIGHT_NORMAL,
-                                TextAlign::Start,
-                                muted_fg,
-                                false,
-                            );
-                            let well_t = yf + sf(23.0);
-                            let well_h = sf(38.0);
+                            // V8 `.audio-device8`: compact header with transparent right-aligned
+                            // selector + 24px circular mute + 26px flush single-pill slider.
+                            let head_t = yf + sf(AUDIO_DEVICE_HEAD_TOP_DIPS);
+                            let head_h = sf(AUDIO_DEVICE_HEAD_H_DIPS);
                             let picker_id = if *mute_id == 1 { 6 } else { 7 };
                             let has_picker = audio_slider_has_picker(*mute_id);
                             let picker_hot = has_picker
                                 && (hovered_id == Some(picker_id) || focused_id == Some(picker_id));
-                            d2d.fill_rrect(
-                                pad_f,
-                                well_t,
-                                pad_f + content_wf,
-                                well_t + well_h,
-                                well_h * 0.5,
-                                control_bg(if picker_hot { 1.0 } else { 0.0 }),
-                            );
-                            let text_r = if has_picker {
-                                pad_f + content_wf - sf(28.0)
-                            } else {
-                                pad_f + content_wf - sf(10.0)
-                            };
-                            let dev_avail_w = (text_r - (pad_f + sf(11.0))).max(1.0);
-                            if picker_hot
-                                && !device_name.is_empty()
-                                && d2d.measure_text_width(
-                                    device_name,
-                                    sf(14.0),
-                                    DWRITE_FONT_WEIGHT_NORMAL,
-                                    false,
-                                ) > dev_avail_w + 0.5
-                            {
-                                pending_audio_tooltip = Some((
-                                    device_name.clone(),
-                                    pad_f + content_wf * 0.5,
-                                    well_t,
-                                    well_t + well_h,
-                                ));
-                            }
-                            d2d.draw_text(
-                                device_name,
-                                d2d_rect(pad_f + sf(11.0), well_t, text_r, well_t + well_h),
-                                sf(14.0),
-                                DWRITE_FONT_WEIGHT_NORMAL,
-                                TextAlign::Start,
-                                text_fg,
-                                false,
-                            );
-                            if has_picker {
-                                d2d.draw_glyph(
-                                    '\u{E70D}',
-                                    d2d_rect(
-                                        pad_f + content_wf - sf(26.0),
-                                        well_t,
-                                        pad_f + content_wf - sf(8.0),
-                                        well_t + well_h,
-                                    ),
-                                    sf(10.5),
-                                    muted_fg,
-                                );
-                            }
-
-                            let row_t = yf + sf(70.0);
-                            let row_h = sf(CONTROL_HEIGHT);
-                            d2d.fill_rrect(
-                                pad_f,
-                                row_t,
-                                pad_f + content_wf - sf(AUDIO_OUTPUT_W_DIPS),
-                                row_t + row_h,
-                                row_h * 0.5,
-                                control_bg(hover_t(*slider_id)),
-                            );
-                            let mute_sz = sf(AUDIO_DEVICE_MUTE_DIPS);
-                            let mute_t = row_t + (row_h - mute_sz) * 0.5;
-                            if mute_hov {
+                            if picker_hot {
                                 d2d.fill_rrect(
-                                    pad_f,
-                                    mute_t,
-                                    pad_f + mute_sz,
-                                    mute_t + mute_sz,
+                                    pad_f - sf(4.0),
+                                    head_t,
+                                    pad_f + content_wf + sf(4.0),
+                                    head_t + head_h,
                                     sf(6.0),
                                     hover_bg,
                                 );
@@ -1446,48 +1397,122 @@ impl FlyoutState<'_> {
                             };
                             d2d.draw_glyph(
                                 dev_glyph,
-                                d2d_rect(pad_f, mute_t, pad_f + mute_sz, mute_t + mute_sz),
-                                sf(18.0),
-                                if *muted { muted_fg } else { interaction_accent },
+                                d2d_rect(pad_f, head_t, pad_f + sf(18.0), head_t + head_h),
+                                sf(14.5),
+                                muted_fg,
                             );
-                            if *muted {
-                                let inset = sf(3.0);
-                                d2d.draw_line(
-                                    pad_f + inset,
-                                    mute_t + mute_sz - inset + sf(1.0),
-                                    pad_f + mute_sz - inset,
-                                    mute_t + inset + sf(1.0),
-                                    d2d_rgba(pal.surface, 0.85),
-                                    sf(2.2).max(2.0),
-                                );
-                                d2d.draw_line(
-                                    pad_f + inset,
-                                    mute_t + mute_sz - inset,
-                                    pad_f + mute_sz - inset,
-                                    mute_t + inset,
-                                    slash_col,
-                                    sf(2.0).max(1.8),
+                            let label_l = pad_f + sf(23.0);
+                            let label_w = d2d
+                                .measure_text_width(
+                                    label,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    false,
+                                )
+                                .ceil()
+                                .min(content_wf * 0.35);
+                            d2d.draw_text(
+                                label,
+                                d2d_rect(
+                                    label_l,
+                                    head_t,
+                                    label_l + label_w + sf(4.0),
+                                    head_t + head_h,
+                                ),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                TextAlign::Start,
+                                text_fg,
+                                false,
+                            );
+                            let dev_l =
+                                (label_l + label_w + sf(12.0)).min(pad_f + content_wf - sf(40.0));
+                            let dev_r = if has_picker {
+                                pad_f + content_wf - sf(18.0)
+                            } else {
+                                pad_f + content_wf
+                            };
+                            let dev_avail_w = (dev_r - dev_l).max(1.0);
+                            if picker_hot
+                                && !device_name.is_empty()
+                                && d2d.measure_text_width(
+                                    device_name,
+                                    sf(12.0),
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    false,
+                                ) > dev_avail_w + 0.5
+                            {
+                                pending_audio_tooltip = Some((
+                                    device_name.clone(),
+                                    (dev_l + dev_r) * 0.5,
+                                    head_t,
+                                    head_t + head_h,
+                                ));
+                            }
+                            d2d.draw_text(
+                                device_name,
+                                d2d_rect(dev_l, head_t, dev_r, head_t + head_h),
+                                sf(12.0),
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                TextAlign::Right,
+                                if picker_hot { text_fg } else { muted_fg },
+                                false,
+                            );
+                            if has_picker {
+                                d2d.draw_glyph(
+                                    '\u{E70D}',
+                                    d2d_rect(
+                                        pad_f + content_wf - sf(14.0),
+                                        head_t,
+                                        pad_f + content_wf,
+                                        head_t + head_h,
+                                    ),
+                                    sf(9.5),
+                                    if picker_hot { text_fg } else { muted_fg },
                                 );
                             }
+
+                            let row_t = yf + sf(AUDIO_DEVICE_ROW_TOP_DIPS);
+                            let row_h = sf(AUDIO_DEVICE_SLIDER_DIPS);
+                            let mute_sz = sf(AUDIO_DEVICE_MUTE_DIPS);
+                            let mute_t = row_t + (row_h - mute_sz) * 0.5;
+                            d2d.fill_rrect(
+                                pad_f,
+                                mute_t,
+                                pad_f + mute_sz,
+                                mute_t + mute_sz,
+                                mute_sz * 0.5,
+                                control_bg(if mute_hov { 1.0 } else { 0.0 }),
+                            );
+                            d2d.draw_glyph(
+                                if *muted {
+                                    if is_input { '\u{F781}' } else { '\u{E74F}' }
+                                } else {
+                                    dev_glyph
+                                },
+                                d2d_rect(pad_f, mute_t, pad_f + mute_sz, mute_t + mute_sz),
+                                sf(13.0),
+                                if *muted { slash_col } else { text_fg },
+                            );
                             let (slider_l_px, slider_r_px) =
                                 audio_device_slider_bounds(pad, content_w, dpi);
-                            let slider_l = slider_l_px as f32;
-                            let slider_w = (slider_r_px - slider_l_px).max(1) as f32;
-                            draw_panel_slider(
+                            draw_filled_pill_slider(
                                 d2d,
-                                slider_l,
-                                slider_w,
-                                row_t + row_h * 0.5,
-                                *ratio,
-                                dpi,
+                                slider_l_px as f32,
+                                row_t,
+                                (slider_r_px - slider_l_px).max(1) as f32,
+                                row_h,
+                                if *muted { 0.0 } else { *ratio },
                                 interaction_accent,
-                                track_col,
+                                slider_track(hover_t(*slider_id)),
+                                focus_ring,
+                                sf(2.0).max(1.5),
                             );
                             let out_l = pad_f + content_wf - sf(AUDIO_OUTPUT_W_DIPS);
                             d2d.draw_text(
                                 value_text,
                                 d2d_rect(out_l, row_t, pad_f + content_wf, row_t + row_h),
-                                sf(14.0),
+                                sf(12.5),
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 TextAlign::Right,
                                 text_fg,

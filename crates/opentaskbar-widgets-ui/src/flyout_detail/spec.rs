@@ -1543,6 +1543,7 @@ impl WidgetRuntime {
                 mute_id: 1,
                 slider_id: 2,
                 icon: None,
+                icon_glyph: 0,
                 compact: false,
             },
         ];
@@ -1557,6 +1558,7 @@ impl WidgetRuntime {
                 }
             }));
         }
+        blocks.push(FlyoutBlock::Separator);
         blocks.push(FlyoutBlock::AudioSliderSection {
             label: loc::t(loc::Key::AudioInput).to_owned(),
             device_name: in_name.clone(),
@@ -1576,6 +1578,7 @@ impl WidgetRuntime {
             mute_id: 3,
             slider_id: 4,
             icon: None,
+            icon_glyph: 0,
             compact: false,
         });
         if picker == Some(true) {
@@ -1590,15 +1593,15 @@ impl WidgetRuntime {
             }));
         }
         // Per-app rows are deduplicated in `diagnostics` and rendered as compact single-line
-        // mixer rows with real process icons under the Applications heading.
+        // mixer rows with real process icons (or session glyph fallbacks) under the Applications heading.
         if !sessions.is_empty() {
             blocks.push(FlyoutBlock::Separator);
-            blocks.push(FlyoutBlock::Spacer(6.0));
+            blocks.push(FlyoutBlock::Spacer(4.0));
             blocks.push(FlyoutBlock::StatRow {
                 label: Cow::Borrowed(loc::t(loc::Key::AudioApps)),
                 value: String::new(),
             });
-            blocks.push(FlyoutBlock::Spacer(14.0));
+            blocks.push(FlyoutBlock::Spacer(4.0));
             for (index, session) in sessions.iter().take(6).enumerate() {
                 let icon = session.exe_path.as_deref().and_then(|exe| {
                     opentaskbar_platform::icon_cache::cached_process_icon(exe).map(|raw| {
@@ -1622,6 +1625,7 @@ impl WidgetRuntime {
                     mute_id: 100 + index as u32 * 2,
                     slider_id: 101 + index as u32 * 2,
                     icon,
+                    icon_glyph: session.icon_glyph,
                     compact: true,
                 });
             }

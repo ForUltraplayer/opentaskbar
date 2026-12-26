@@ -525,6 +525,7 @@ fn audio_fixture() -> FlyoutSpec {
                 mute_id: 1,
                 slider_id: 2,
                 icon: None,
+                icon_glyph: 0,
                 compact: false,
             },
             FlyoutBlock::AudioSliderSection {
@@ -536,6 +537,7 @@ fn audio_fixture() -> FlyoutSpec {
                 mute_id: 3,
                 slider_id: 4,
                 icon: None,
+                icon_glyph: 0,
                 compact: false,
             },
             FlyoutBlock::Separator,
@@ -554,6 +556,7 @@ fn audio_fixture() -> FlyoutSpec {
                 mute_id: 100,
                 slider_id: 101,
                 icon: icons.next(),
+                icon_glyph: 0xE774,
                 compact: true,
             },
             FlyoutBlock::AudioSliderSection {
@@ -565,6 +568,7 @@ fn audio_fixture() -> FlyoutSpec {
                 mute_id: 102,
                 slider_id: 103,
                 icon: icons.next(),
+                icon_glyph: 0xE774,
                 compact: true,
             },
             FlyoutBlock::AudioSliderSection {
@@ -576,6 +580,7 @@ fn audio_fixture() -> FlyoutSpec {
                 mute_id: 104,
                 slider_id: 105,
                 icon: icons.next(),
+                icon_glyph: 0xE774,
                 compact: true,
             },
             FlyoutBlock::AudioSliderSection {
@@ -587,6 +592,7 @@ fn audio_fixture() -> FlyoutSpec {
                 mute_id: 106,
                 slider_id: 107,
                 icon: icons.next(),
+                icon_glyph: 0xE774,
                 compact: true,
             },
         ],
