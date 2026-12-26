@@ -11,17 +11,27 @@
 //! window, if the marker cannot be parsed, or if `dwm.exe` restarts while live
 //! glass is attached, live glass is held off and surfaces fall back to plain
 //! rendering until the user changes appearance or upgrades OpenTaskbar.
+//!
+//! A frozen compositor keeps its process id, so a trial only passes once the
+//! compositor presents a frame. Signing out or shutting down during a trial never
+//! counts as a pass either: a black screen is usually left through the power button.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::settings::DockSettings;
 
 const GUARD_FILE_NAME: &str = "glass-guard.json";
 const TRIAL_DURATION: Duration = Duration::from_secs(20);
+/// How long the compositor may take to present the frame that ends a trial before
+/// a session end counts it as frozen.
+const FROZEN_AFTER: Duration = Duration::from_secs(5);
+/// Session ends inside the trial window, in a row, that pause the look.
+const MAX_CUT_TRIALS: u32 = 2;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Persisted state shared across launches under `%LOCALAPPDATA%\OpenTaskbar\glass-guard.json`.
@@ -32,6 +42,8 @@ struct GuardRecord {
     trial_active: bool,
     held: bool,
     dwm_pid: u32,
+    /// Trials in a row that a sign-out or shutdown cut short.
+    cut_trials: u32,
 }
 
 impl GuardRecord {
@@ -51,12 +63,18 @@ impl GuardRecord {
         let trial_active = obj.get("trial_active")?.as_bool()?;
         let held = obj.get("held")?.as_bool()?;
         let dwm_pid = u32::try_from(obj.get("dwm_pid")?.as_u64()?).ok()?;
+        // Absent in files written before this field existed.
+        let cut_trials = match obj.get("cut_trials") {
+            Some(value) => u32::try_from(value.as_u64()?).ok()?,
+            None => 0,
+        };
         Some(Self {
             version,
             look_hash,
             trial_active,
             held,
             dwm_pid,
+            cut_trials,
         })
     }
 
@@ -67,6 +85,7 @@ impl GuardRecord {
             "trial_active": self.trial_active,
             "held": self.held,
             "dwm_pid": self.dwm_pid,
+            "cut_trials": self.cut_trials,
         })
         .to_string()
         .into_bytes()
@@ -94,7 +113,7 @@ fn evaluate_startup(
                 StartupDecision::Allow
             } else if record.held {
                 StartupDecision::HoldExisting
-            } else if record.trial_active {
+            } else if record.trial_active || record.cut_trials >= MAX_CUT_TRIALS {
                 StartupDecision::HoldInterruptedTrial
             } else {
                 StartupDecision::Allow
@@ -130,6 +149,71 @@ fn evaluate_poll(
         return PollDecision::Prove;
     }
     PollDecision::Continue
+}
+
+/// What a sign-out or shutdown during an unfinished trial says about the look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionEndDecision {
+    /// Nothing learned: the next start runs a fresh trial.
+    Forget,
+    /// The session ended inside the trial window; suspicious when it repeats.
+    CountCutTrial,
+    /// The compositor stopped presenting frames.
+    Hold,
+}
+
+/// `frame_wait` is how long the closing frame of the trial has been awaited, `None`
+/// while it was not requested yet.
+fn evaluate_session_end(
+    trial_elapsed: Duration,
+    frame_wait: Option<Duration>,
+) -> SessionEndDecision {
+    match frame_wait {
+        Some(wait) if wait >= FROZEN_AFTER => SessionEndDecision::Hold,
+        None if trial_elapsed < TRIAL_DURATION => SessionEndDecision::CountCutTrial,
+        _ => SessionEndDecision::Forget,
+    }
+}
+
+/// One wait for a presented compositor frame. It runs on its own short-lived
+/// thread because the wait never returns while the compositor is frozen.
+struct FrameProbe {
+    started: Instant,
+    presented: Arc<AtomicBool>,
+}
+
+impl FrameProbe {
+    fn start() -> Self {
+        let presented = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&presented);
+        let spawned = std::thread::Builder::new()
+            .name("otb-glass-probe".to_owned())
+            .spawn(move || {
+                wait_for_compositor_frame();
+                signal.store(true, Ordering::Release);
+            });
+        if spawned.is_err() {
+            // Without a thread the process id check alone decides.
+            presented.store(true, Ordering::Release);
+        }
+        Self {
+            started: Instant::now(),
+            presented,
+        }
+    }
+
+    fn presented(&self) -> bool {
+        self.presented.load(Ordering::Acquire)
+    }
+
+    /// Time spent waiting so far, zero once the frame was presented.
+    fn waited(&self) -> Duration {
+        if self.presented() {
+            Duration::ZERO
+        } else {
+            self.started.elapsed()
+        }
+    }
 }
 
 /// Deterministic FNV-1a hash of the settings fields that govern live glass/backdrop trees.
@@ -232,6 +316,19 @@ fn compositor_pid() -> u32 {
     0
 }
 
+/// Returns after the next presented frame, or at once when the compositor reports
+/// an error. A crashed compositor is caught by its new process id instead.
+#[cfg(windows)]
+fn wait_for_compositor_frame() {
+    // SAFETY: `DwmFlush` takes no arguments and only blocks the calling thread.
+    unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmFlush();
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_compositor_frame() {}
+
 struct GuardState {
     path: PathBuf,
     safe_mode: bool,
@@ -239,6 +336,8 @@ struct GuardState {
     live_attached: bool,
     proven_this_session: bool,
     trial_started: Option<Instant>,
+    /// Requested once the trial time is over; the trial passes when it presents.
+    frame_probe: Option<FrameProbe>,
 }
 
 static GUARD: OnceLock<Mutex<GuardState>> = OnceLock::new();
@@ -267,10 +366,12 @@ fn init_at(path: PathBuf, version: String, look_hash: u64, safe_mode: bool) {
                     trial_active: false,
                     held: false,
                     dwm_pid: 0,
+                    cut_trials: 0,
                 },
                 live_attached: false,
                 proven_this_session: false,
                 trial_started: None,
+                frame_probe: None,
             });
         }
 
@@ -282,6 +383,7 @@ fn init_at(path: PathBuf, version: String, look_hash: u64, safe_mode: bool) {
             trial_active: false,
             held: false,
             dwm_pid: 0,
+            cut_trials: 0,
         };
         let mut proven_this_session = false;
 
@@ -294,7 +396,8 @@ fn init_at(path: PathBuf, version: String, look_hash: u64, safe_mode: bool) {
                     && !prev.trial_active
                     && !prev.held
                 {
-                    proven_this_session = true;
+                    record.cut_trials = prev.cut_trials;
+                    proven_this_session = prev.cut_trials == 0;
                 }
             }
             StartupDecision::HoldCorrupt => {
@@ -333,6 +436,7 @@ fn init_at(path: PathBuf, version: String, look_hash: u64, safe_mode: bool) {
             live_attached: false,
             proven_this_session,
             trial_started: None,
+            frame_probe: None,
         })
     });
     let _ = state;
@@ -388,6 +492,15 @@ pub fn poll() -> bool {
     match decision {
         PollDecision::Continue => false,
         PollDecision::Prove => {
+            if !state
+                .frame_probe
+                .get_or_insert_with(FrameProbe::start)
+                .presented()
+            {
+                return false;
+            }
+            state.frame_probe = None;
+            state.record.cut_trials = 0;
             state.record.trial_active = false;
             state.proven_this_session = true;
             state.trial_started = None;
@@ -404,6 +517,7 @@ pub fn poll() -> bool {
             state.live_attached = false;
             state.proven_this_session = false;
             state.trial_started = None;
+            state.frame_probe = None;
             crate::spatial_glass::set_glass_disabled(true);
             if let Err(err) = write_record_synced(&state.path, &state.record) {
                 opentaskbar_core::log::warn(format!(
@@ -438,10 +552,12 @@ pub fn update_look(look_hash: u64) {
         trial_active: false,
         held: false,
         dwm_pid: 0,
+        cut_trials: 0,
     };
     state.live_attached = false;
     state.proven_this_session = false;
     state.trial_started = None;
+    state.frame_probe = None;
     remove_record(&state.path);
     drop(state);
     crate::spatial_glass::set_glass_disabled(false);
@@ -450,8 +566,47 @@ pub fn update_look(look_hash: u64) {
     );
 }
 
+/// Settles an unfinished trial when the user signs out or shuts the PC down. Must
+/// run before [`shutdown`], which then has nothing left to do.
+pub fn session_ending() {
+    let Some(mutex) = GUARD.get() else {
+        return;
+    };
+    let mut state = mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.safe_mode || state.record.held || !state.record.trial_active {
+        return;
+    }
+    let decision = if is_dwm_restart(state.record.dwm_pid, compositor_pid()) {
+        SessionEndDecision::Hold
+    } else {
+        evaluate_session_end(
+            state
+                .trial_started
+                .map_or(Duration::ZERO, |start| start.elapsed()),
+            state.frame_probe.as_ref().map(FrameProbe::waited),
+        )
+    };
+    state.record.trial_active = false;
+    state.trial_started = None;
+    state.frame_probe = None;
+    match decision {
+        SessionEndDecision::Forget => {
+            remove_record(&state.path);
+            return;
+        }
+        SessionEndDecision::CountCutTrial => {
+            state.record.cut_trials = state.record.cut_trials.saturating_add(1);
+        }
+        SessionEndDecision::Hold => state.record.held = true,
+    }
+    let _ = write_record_synced(&state.path, &state.record);
+}
+
 /// Clears an active trial marker on normal shutdown unless the compositor
-/// restarted during this session.
+/// restarted during this session. The look stays unproven, so the next start runs
+/// a fresh trial.
 pub fn shutdown() {
     let Some(mutex) = GUARD.get() else {
         return;
@@ -470,7 +625,8 @@ pub fn shutdown() {
     }
     state.record.trial_active = false;
     state.trial_started = None;
-    let _ = write_record_synced(&state.path, &state.record);
+    state.frame_probe = None;
+    remove_record(&state.path);
 }
 
 #[cfg(test)]
@@ -486,6 +642,7 @@ mod tests {
             trial_active: true,
             held: false,
             dwm_pid: 100,
+            cut_trials: 0,
         };
         let held = GuardRecord {
             trial_active: false,
@@ -542,6 +699,7 @@ mod tests {
             trial_active: true,
             held: false,
             dwm_pid: 500,
+            cut_trials: 0,
         };
         let start = Instant::now();
         assert_eq!(
@@ -583,6 +741,7 @@ mod tests {
                 trial_active,
                 held: false,
                 dwm_pid: 0,
+                cut_trials: 0,
             };
             let mut poll = |elapsed, pid| {
                 evaluate_poll(
@@ -597,6 +756,59 @@ mod tests {
             assert_eq!(poll(Duration::from_secs(6), 0), PollDecision::Continue);
             assert_eq!(poll(TRIAL_DURATION, 456), PollDecision::StopGlass);
         }
+    }
+
+    #[test]
+    fn repeated_session_ends_inside_the_trial_pause_the_look() {
+        let cut = |cut_trials| {
+            Ok(GuardRecord {
+                version: APP_VERSION.to_owned(),
+                look_hash: 7,
+                trial_active: false,
+                held: false,
+                dwm_pid: 500,
+                cut_trials,
+            })
+        };
+        assert_eq!(
+            evaluate_startup(Some(&cut(1)), APP_VERSION, 7),
+            StartupDecision::Allow
+        );
+        assert_eq!(
+            evaluate_startup(Some(&cut(MAX_CUT_TRIALS)), APP_VERSION, 7),
+            StartupDecision::HoldInterruptedTrial
+        );
+        assert_eq!(
+            evaluate_startup(Some(&cut(MAX_CUT_TRIALS)), APP_VERSION, 8),
+            StartupDecision::Allow
+        );
+    }
+
+    #[test]
+    fn session_end_holds_a_frozen_compositor_and_counts_a_cut_trial() {
+        let late = TRIAL_DURATION + Duration::from_secs(30);
+        assert_eq!(
+            evaluate_session_end(Duration::from_secs(8), None),
+            SessionEndDecision::CountCutTrial
+        );
+        assert_eq!(
+            evaluate_session_end(late, Some(FROZEN_AFTER)),
+            SessionEndDecision::Hold
+        );
+        // A frame that is only just being awaited, or never was, proves nothing.
+        assert_eq!(
+            evaluate_session_end(late, Some(Duration::from_millis(10))),
+            SessionEndDecision::Forget
+        );
+        assert_eq!(evaluate_session_end(late, None), SessionEndDecision::Forget);
+    }
+
+    #[test]
+    fn records_without_a_cut_trial_count_still_load() {
+        let raw = r#"{"version":"0.3.8-stable","look_hash":1,"trial_active":false,"held":true,"dwm_pid":9}"#;
+        let record = GuardRecord::from_json(raw).unwrap();
+        assert!(record.held);
+        assert_eq!(record.cut_trials, 0);
     }
 
     #[test]
@@ -629,6 +841,7 @@ mod tests {
             trial_active: true,
             held: false,
             dwm_pid: 4242,
+            cut_trials: 0,
         };
         write_record_synced(&path, &record).unwrap();
         assert_eq!(read_record(&path), Some(Ok(record)));

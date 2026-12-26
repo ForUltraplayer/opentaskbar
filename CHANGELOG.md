@@ -17,6 +17,8 @@ gated against it by `cargo xtask gate version`.
 
 ### Glass stability
 
+- The Light Frost, Thin Clear and Lens Edge dock looks no longer stack blurred copies of the desktop at the rim, which could crash the desktop compositor in 0.3.7 and 0.3.8.
+- Shutting down from a frozen or black screen no longer marks a new glass look as safe. The dock starts plain the next time instead of repeating the freeze.
 - With energy saver on or transparency effects off, glass keeps a solid enough body for its text. The dock, island and Settings follow the change while they run.
 - The original glass blurs the backdrop once instead of twice, which halves its blur work on the GPU.
 - Dragging a glass slider no longer makes the dock rebuild its glass effect up to 30 times a second.

@@ -274,6 +274,7 @@ unsafe extern "system" fn dock_wnd_proc(
         crate::ui::flyout::dismiss_active_flyout();
         crate::ui::menu::dismiss_active_menu();
         crate::dock::run::prepare_shutdown(ShutdownReason::SystemShutdown);
+        design::glass_guard::session_ending();
         crate::dock::run::end_replacement_for_shutdown();
         unsafe { PostQuitMessage(0) };
         return 0;
