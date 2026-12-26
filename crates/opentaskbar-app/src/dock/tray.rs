@@ -676,6 +676,7 @@ fn is_own_process_name(exe_path: &str) -> bool {
         file_lower(exe_path).as_str(),
         "opentaskbar.exe"
             | "opentaskbar-x64.exe"
+            | "opentaskbar-x86.exe"
             | "opentaskbar-arm64.exe"
             | "opentaskbar-app.exe"
             | "opentaskbarwatchdog.exe"

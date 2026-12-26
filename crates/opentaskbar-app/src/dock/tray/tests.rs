@@ -888,6 +888,7 @@ fn opentaskbar_helper_processes_are_not_background_apps() {
     assert!(super::is_own_process(
         r"D:\projects\OpenTaskbar\artifacts\release\OpenTaskbar-x64.exe"
     ));
+    assert!(super::is_own_process(r"D:\Portable\OpenTaskbar-x86.exe"));
     assert!(super::is_own_process(
         r"C:\Program Files\OpenTaskbar\OpenTaskbar-arm64.exe"
     ));
@@ -904,6 +905,7 @@ fn opentaskbar_helper_processes_are_not_background_apps() {
         r"C:\Program Files\Other\OpenTaskbarHelper.exe"
     ));
     assert!(!super::is_own_process(r"C:\Program Files\Other\notes.exe"));
+    assert!(!super::is_own_process(r"C:\Apps\Other-x86.exe"));
 }
 
 #[test]
