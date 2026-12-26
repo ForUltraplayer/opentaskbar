@@ -688,7 +688,7 @@ pub fn show_desktop_strip_rect(
 /// True when a cursor (physical pixels) lies in the auto-hide edge-trigger strip.
 pub fn is_at_edge_trigger(edge: DockEdge, monitor: &MonitorInfo, x: i32, y: i32, dpi: f32) -> bool {
     let in_monitor =
-        x >= monitor.left && x <= monitor.right && y >= monitor.top && y <= monitor.bottom;
+        x >= monitor.left && x < monitor.right && y >= monitor.top && y < monitor.bottom;
     if !in_monitor {
         return false;
     }

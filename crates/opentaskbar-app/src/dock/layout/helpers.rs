@@ -290,14 +290,20 @@ pub fn notification_badge_count(current: u32, increment: u32) -> u32 {
     current.saturating_add(increment.max(1)).min(99)
 }
 
-/// Packs a physical cursor point into `LPARAM` for the coordinate-only wheel
-/// route. The hook never calls `WindowFromPoint`; the UI thread unpacks and
-/// hit-tests against its own dock rects.
+/// Packs the wheel and edge-reveal point for hit testing on the UI thread.
+/// A 32-bit `LPARAM` fits two signed Win32 mouse coordinates. On 64-bit
+/// builds retain the full width of each coordinate.
 pub fn pack_cursor_point(x: i32, y: i32) -> isize {
+    if cfg!(target_pointer_width = "32") {
+        return ((u32::from(y as u16) << 16) | u32::from(x as u16)) as isize;
+    }
     (((y as i64) << 32) | (x as u32 as i64)) as isize
 }
 
 pub fn unpack_cursor_point(packed: isize) -> (i32, i32) {
+    if cfg!(target_pointer_width = "32") {
+        return (i32::from(packed as i16), i32::from((packed >> 16) as i16));
+    }
     let bits = packed as u64;
     (bits as u32 as i32, (bits >> 32) as u32 as i32)
 }

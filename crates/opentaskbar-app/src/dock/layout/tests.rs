@@ -254,6 +254,30 @@ fn show_desktop_strip_and_edge_trigger_follow_edge() {
 }
 
 #[test]
+fn edge_reveal_excludes_the_first_pixel_of_an_adjacent_monitor() {
+    let primary = monitor();
+    let left = MonitorInfo {
+        left: -1920,
+        right: 0,
+        ..monitor()
+    };
+    let above = MonitorInfo {
+        top: -1080,
+        bottom: 0,
+        ..monitor()
+    };
+    for dpi in [1.0, 1.5, 2.0] {
+        assert!(is_at_edge_trigger(DockEdge::Right, &left, -1, 500, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Right, &left, 0, 500, dpi));
+        assert!(is_at_edge_trigger(DockEdge::Left, &primary, 0, 500, dpi));
+        assert!(is_at_edge_trigger(DockEdge::Bottom, &above, 900, -1, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Bottom, &above, 900, 0, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Bottom, &left, 0, 1079, dpi));
+        assert!(!is_at_edge_trigger(DockEdge::Left, &primary, 0, 1080, dpi));
+    }
+}
+
+#[test]
 fn side_dock_height_clamps_to_available_space() {
     let h = side_dock_height_dips(5, 38.0, 12.0, true, 900.0);
     assert!(h > 38.0 * 5.0);
@@ -1760,7 +1784,16 @@ fn notification_badges_saturate_at_99() {
 
 #[test]
 fn cursor_point_survives_lparam_round_trip() {
-    for &(x, y) in &[(0, 0), (120, 40), (-1920, 1080), (3839, -12)] {
+    for &(x, y) in &[
+        (0, 0),
+        (120, 40),
+        (-1920, 1080),
+        (3839, -12),
+        (-32768, 32767),
+        (32767, -32768),
+        #[cfg(target_pointer_width = "64")]
+        (i32::MAX, i32::MIN),
+    ] {
         assert_eq!(unpack_cursor_point(pack_cursor_point(x, y)), (x, y));
     }
 }
