@@ -259,6 +259,33 @@ fn settle_recheck_needs_two_consecutive_reveal_free_passes() {
 }
 
 #[test]
+fn settle_needs_two_clean_samples_of_the_remaining_displays() {
+    use std::time::{Duration, Instant};
+
+    let settles = |samples: [(usize, i32); 3]| {
+        let mut samples = samples.into_iter();
+        verify_settled(
+            RESTORE_SETTLE_ATTEMPTS,
+            Duration::ZERO,
+            Instant::now() + Duration::from_secs(5),
+            || {
+                let (presented, displays) = samples.next().unwrap();
+                Some(presented >= required_secondary_trays(1, displays))
+            },
+        )
+    };
+    // The primary is always healthy. A secondary disappearing between
+    // observations must break the streak unless its monitor went away.
+    assert!(!settles([(1, 2), (0, 2), (1, 2)]));
+    assert!(settles([(0, 2), (1, 2), (1, 2)]));
+    assert!(settles([(1, 2), (0, 1), (0, 1)]));
+    assert!(!settles([(0, 0); 3]));
+    assert!(settles([(1, 0); 3]));
+    assert_eq!(required_secondary_trays(0, 3), 0);
+    assert_eq!(required_secondary_trays(3, 2), 1);
+}
+
+#[test]
 fn settle_recheck_is_bounded_by_attempts_and_budget() {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(60);

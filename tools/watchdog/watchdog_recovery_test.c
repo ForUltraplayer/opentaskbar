@@ -12,8 +12,11 @@
 #include <stdio.h>
 
 static HWND testTray;
+static HWND testSecondary;
+static int testDisplays = 1;
 static BOOL testVisible;
 static DWORD testCloaked;
+static DWORD secondaryCloaked;
 static RECT testBounds = {0, 0, 1920, 1080};
 static RECT testBar;
 static WCHAR testProfile[MAX_PATH];
@@ -25,6 +28,7 @@ static int checks;
 static int stateWrites;
 
 static LPCWSTR test_class(HWND hwnd) {
+    if (hwnd == testSecondary) return L"Shell_SecondaryTrayWnd";
     if (hwnd == testStart) return L"Start";
     if (hwnd == testList) return L"MSTaskListWClass";
     return L"Shell_TrayWnd";
@@ -48,7 +52,7 @@ static UINT_PTR test_appbar_message(DWORD message, const APPBARDATA *data) {
     return 1;
 }
 
-// Model a single Explorer tray and monitor. Keep the watchdog's own discovery,
+// Model Explorer trays and display count. Keep the watchdog's own discovery,
 // presentation checks and file reads in the test.
 #define GetShellWindow() ((HWND)1)
 #define GetWindowThreadProcessId(hwnd, pid) ((hwnd) ? (*(pid) = 1) : 0)
@@ -58,7 +62,7 @@ static UINT_PTR test_appbar_message(DWORD message, const APPBARDATA *data) {
 #define IsWindowVisible(hwnd) ((hwnd) == testStart ? startVisible : testVisible)
 #define IsChild(parent, hwnd) ((parent) == testTray && ((hwnd) == testStart || (hwnd) == testList))
 #define EnumChildWindows(parent, proc, arg) ((proc)(testStart, arg) && (proc)(testList, arg))
-#define EnumWindows(proc, arg) ((proc)(testTray, arg))
+#define EnumWindows(proc, arg) ((proc)(testTray, arg) && (!testSecondary || (proc)(testSecondary, arg)))
 #define ShowWindow(hwnd, cmd) test_show(hwnd)
 #define SetWindowPos(...) TRUE
 #define GetPropW(hwnd, name) NULL
@@ -66,11 +70,12 @@ static UINT_PTR test_appbar_message(DWORD message, const APPBARDATA *data) {
 #define OpenDesktopW(...) NULL
 #define SendMessageTimeoutW(...) 1
 #define SHAppBarMessage(message, data) test_appbar_message(message, data)
-#define GetSystemMetrics(index) 1
+#define GetSystemMetrics(index) testDisplays
 #define RegisterWindowMessageW(name) 0
 #define Sleep(ms) ((void)0)
 #define GetWindowRect(hwnd, rect) (*(rect) = testBar, TRUE)
-#define DwmGetWindowAttribute(hwnd, attr, out, size) (*(DWORD *)(out) = testCloaked, S_OK)
+#define DwmGetWindowAttribute(hwnd, attr, out, size) \
+    (*(DWORD *)(out) = (hwnd) == testSecondary ? secondaryCloaked : testCloaked, S_OK)
 #define MonitorFromWindow(hwnd, flags) ((HMONITOR)1)
 #define GetMonitorInfoW(monitor, info) ((info)->rcMonitor = testBounds, TRUE)
 #define SHGetFolderPathW(hwnd, id, token, flags, path) (wcscpy_s(path, MAX_PATH, testProfile) ? E_FAIL : S_OK)
@@ -95,7 +100,7 @@ static void save_state(const WCHAR *path, const char *value) {
     }
 }
 
-static void check_restore(unsigned rehide, BOOL expected, int expectedChecks, const char *label) {
+static void check_restore(unsigned rehide, int secondaries, BOOL expected, int expectedChecks, const char *label) {
     WCHAR state[WATCHDOG_PATH_CAPACITY], content[WATCHDOG_PATH_CAPACITY];
     if (!GetJournalPath(L"taskbar-state.txt", state, WATCHDOG_PATH_CAPACITY) ||
         !GetJournalPath(L"taskbar-content.txt", content, WATCHDOG_PATH_CAPACITY)) exit(2);
@@ -104,7 +109,7 @@ static void check_restore(unsigned rehide, BOOL expected, int expectedChecks, co
     startVisible = FALSE;
     rehideChecks = rehide;
     checks = 0;
-    BOOL restored = RestoreNativeTaskbars(42, 0);
+    BOOL restored = RestoreNativeTaskbars(42, secondaries);
     BOOL hasState = GetFileAttributesW(state) != INVALID_FILE_ATTRIBUTES;
     BOOL hasContent = GetFileAttributesW(content) != INVALID_FILE_ATTRIBUTES;
     if (restored != expected || checks != expectedChecks || hasState != !expected || hasContent != !expected) {
@@ -113,6 +118,18 @@ static void check_restore(unsigned rehide, BOOL expected, int expectedChecks, co
         failures++;
     }
     if ((hasState && !DeleteFileW(state)) || (hasContent && !DeleteFileW(content))) exit(2);
+}
+
+static void check_secondary(int displays, BOOL expected, const char *label) {
+    testDisplays = displays;
+    check_restore(0, 1, expected, expected ? 2 : 3, label);
+    // With no journal and an already visible primary, keep the user's preferences.
+    stateWrites = 0;
+    if (RestoreNativeTaskbars(42, 1) != expected || stateWrites) {
+        fprintf(stderr, "FAIL: %s without a journal (writes=%d)\n", label, stateWrites);
+        failures++;
+    }
+    testDisplays = 1;
 }
 
 static void check_damaged_journal(const char *stateText, const char *contentText,
@@ -217,10 +234,21 @@ int main(void) {
 
     if (!DeleteFileW(path)) return 2;
     testCloaked = 0;
-    check_restore(0, TRUE, 2, "stable after initial reveal");
-    check_restore(1, TRUE, 3, "two clean checks after a single re-hide");
-    check_restore(2, FALSE, 3, "a re-hide breaks the clean streak");
-    check_restore(7, FALSE, 3, "persistent re-hides retain both journals");
+    check_restore(0, 0, TRUE, 2, "stable after initial reveal");
+    check_restore(1, 0, TRUE, 3, "two clean checks after a single re-hide");
+    check_restore(2, 0, FALSE, 3, "a re-hide breaks the clean streak");
+    check_restore(7, 0, FALSE, 3, "persistent re-hides retain both journals");
+
+    check_secondary(2, FALSE, "missing secondary on connected display");
+    check_secondary(0, FALSE, "unknown display count keeps the original expectation");
+    check_secondary(1, TRUE, "secondary display disconnected");
+    testSecondary = (HWND)5;
+    check_secondary(2, TRUE, "secondary returned");
+    check_secondary(0, TRUE, "secondary returned despite unknown display count");
+    secondaryCloaked = 1;
+    check_secondary(2, FALSE, "cloaked secondary cannot count as restored");
+    secondaryCloaked = 0;
+    testSecondary = NULL;
 
     check_damaged_journal("5", "3", TRUE, "unknown state bits");
     check_damaged_journal("0bad", "3", TRUE, "trailing state data");

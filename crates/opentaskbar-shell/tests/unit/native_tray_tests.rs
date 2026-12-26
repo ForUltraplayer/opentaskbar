@@ -113,12 +113,18 @@ fn tray_class_identity_rejects_recycled_windows() {
     assert!(!is_tray_class("Progman"));
     assert!(!is_tray_class("Shell_TrayWnd2"));
     assert!(!is_tray_class(""));
+    // A secondary HWND reused for the primary is still a tray, but it
+    // cannot satisfy both roles in the same recovery observation.
+    let secondary = Some(SECONDARY_TRAY_WINDOW_CLASS);
+    assert!(matches_tray_class("shell_secondarytraywnd", secondary));
+    assert!(!matches_tray_class("Shell_TrayWnd", secondary));
     // A bogus lease never validates as the primary tray either.
     let bogus = TaskbarLease {
         hwnd: 0xDEAD,
         pid: 999_999,
     };
     assert!(!bogus.is_valid_primary());
+    assert!(!bogus.is_valid_secondary());
 }
 
 #[test]
@@ -142,6 +148,7 @@ fn discovery_cache_reuses_entries_that_still_validate() {
     let shell_pid = 4242;
     for _ in 0..3 {
         let entries = cache.resolve(
+            0,
             |entry| entry.hwnd != 0 && entry.pid == shell_pid,
             || {
                 discoveries += 1;
@@ -155,12 +162,29 @@ fn discovery_cache_reuses_entries_that_still_validate() {
 }
 
 #[test]
+fn restore_rediscovers_secondary_trays_that_return_in_stages() {
+    let mut cache = ValidatedCache::<TaskbarLease>::default();
+    let mut discoveries = [vec![lease(10, 42)], vec![lease(10, 42), lease(20, 42)]].into_iter();
+    // The first tray remains valid as Explorer creates the second one.
+    // Once both are back, the next sample can reuse the complete result.
+    for count in [1, 2, 2] {
+        let trays = cache.resolve(
+            2,
+            |entry| entry.pid == 42,
+            || discoveries.next().expect("unexpected extra enumeration"),
+        );
+        assert_eq!(trays.len(), count);
+    }
+}
+
+#[test]
 fn discovery_cache_rediscovers_after_explorer_restart() {
     let mut cache = ValidatedCache::<TaskbarLease>::default();
     let mut discoveries = 0;
     let first_shell = 1000;
     let restarted_shell = 2000;
     let first = cache.resolve(
+        0,
         |entry| entry.pid == first_shell,
         || {
             discoveries += 1;
@@ -171,6 +195,7 @@ fn discovery_cache_rediscovers_after_explorer_restart() {
     // Explorer restarted: the cached HWND now belongs to the old shell (or is
     // gone), so the cache must not be served and the new instance is queried.
     let second = cache.resolve(
+        0,
         |entry| entry.pid == restarted_shell,
         || {
             discoveries += 1;
@@ -190,6 +215,7 @@ fn discovery_cache_rediscovers_when_a_cached_handle_dies() {
     let mut cache = ValidatedCache::<TaskbarLease>::default();
     let resolve = |cache: &mut ValidatedCache<TaskbarLease>| {
         cache.resolve(
+            0,
             |entry| entry.hwnd == alive.get(),
             || {
                 discoveries.set(discoveries.get() + 1);
@@ -247,6 +273,7 @@ fn discovery_cache_retries_an_empty_shell() {
     let mut discoveries = 0;
     for _ in 0..2 {
         let found = cache.resolve(
+            0,
             |_| false,
             || {
                 discoveries += 1;
@@ -263,6 +290,7 @@ fn discovery_cache_invalidation_forces_rediscovery() {
     fn resolve(cache: &mut ValidatedCache<TaskbarLease>, discoveries: &mut u32) -> usize {
         cache
             .resolve(
+                0,
                 |_| true,
                 || {
                     *discoveries += 1;

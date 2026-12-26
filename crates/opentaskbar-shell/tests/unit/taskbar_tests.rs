@@ -270,6 +270,10 @@ fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
     assert!(gate.contains("tray_is_presented(&lease)"));
     assert!(gate.contains("content_is_restored(content, Some(bits))"));
     assert!(
+        gate.contains("session::secondary_trays_presented()"),
+        "every clean sample must still account for secondary taskbars"
+    );
+    assert!(
         !gate.contains("ShowWindow") && !gate.contains("SetWindowPos"),
         "the settle gate must only observe, never reveal"
     );

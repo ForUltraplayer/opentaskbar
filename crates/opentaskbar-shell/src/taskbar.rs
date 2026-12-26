@@ -827,6 +827,10 @@ pub(crate) fn restore_from_journal_owned() {
                     cause = "content-mismatch";
                     return Some(false);
                 }
+                if !session::secondary_trays_presented() {
+                    cause = "secondary-not-presented";
+                    return Some(false);
+                }
                 Some(true)
             },
         )

@@ -153,6 +153,15 @@ static TrayObservation ObserveSecondaryTrays(HWND primary, BOOL show) {
     return observation;
 }
 
+static BOOL SecondaryTraysRestored(TrayObservation trays, int expected) {
+    if (!trays.presented) return FALSE;
+    if (trays.count >= expected) return TRUE;
+    // A disconnected monitor no longer needs a tray. A failed display query
+    // (zero) is not evidence that a monitor was disconnected.
+    int displays = GetSystemMetrics(SM_CMONITORS);
+    return displays > 0 && trays.count >= displays - 1;
+}
+
 typedef struct {
     HWND tray;
     DWORD pid;
@@ -502,7 +511,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
             }
             DWORD visibleContent = PrimaryContent(hPrimary, content);
             if ((!pending || contentLoaded) && flyoutStatus == FLYOUT_JOURNAL_CLEAN && bandRestored &&
-                IsTaskbarPresented(hPrimary) && trays.presented && trays.count >= expectedSecondary &&
+                IsTaskbarPresented(hPrimary) && SecondaryTraysRestored(trays, expectedSecondary) &&
                 ContentIsRestored(content, visibleContent))
                 return TRUE;
             return FALSE;
@@ -544,8 +553,6 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
     int cleanPasses = 0;
     for (int attempt = 0; attempt < 3; attempt++) {
         TrayObservation trays = ObserveSecondaryTrays(hPrimary, FALSE);
-        int available = GetSystemMetrics(SM_CMONITORS) - 1;
-        int required = expectedSecondary < available ? expectedSecondary : available;
         APPBARDATA query = {0};
         query.cbSize = sizeof(query);
         query.hWnd = hPrimary;
@@ -553,7 +560,7 @@ static BOOL RestoreNativeTaskbars(DWORD dockPid, int expectedSecondary) {
         BOOL stateObserved = TaskbarMessage(hPrimary, ABM_GETSTATE, &query, &observed);
         bandRestored = RestoreTaskbandProperty(hPrimary, dockPid);
         if (stateObserved && bandRestored && hPrimary == FindPrimaryTray() && IsTaskbarPresented(hPrimary) &&
-            trays.presented && trays.count >= required &&
+            SecondaryTraysRestored(trays, expectedSecondary) &&
             ContentIsRestored(content, PrimaryContent(hPrimary, 0)) &&
             (observed & (ABS_AUTOHIDE | ABS_ALWAYSONTOP)) == state) {
             cleanPasses++;

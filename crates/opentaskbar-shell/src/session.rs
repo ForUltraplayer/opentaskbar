@@ -248,6 +248,37 @@ pub fn compute_side_reservation(edge: i32, screen_width: i32, dock_width: i32) -
     }
 }
 
+fn required_secondary_trays(recorded: usize, displays: i32) -> usize {
+    // A disconnected display cannot present a tray. A failed display query
+    // does not prove that a display went away.
+    if displays > 0 {
+        recorded.min(displays as usize - 1)
+    } else {
+        recorded
+    }
+}
+
+fn secondary_tray_target() -> usize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
+    let recorded = SECONDARY_TRAYS_AT_BEGIN.load(Ordering::SeqCst);
+    if recorded == 0 {
+        return 0;
+    }
+    // SAFETY: read-only system metric with no pointer arguments.
+    required_secondary_trays(recorded, unsafe { GetSystemMetrics(SM_CMONITORS) })
+}
+
+/// Recheck without revealing. A secondary can disappear after the last show.
+pub(crate) fn secondary_trays_presented() -> bool {
+    let expected = secondary_tray_target();
+    expected == 0
+        || native_tray::find_secondary_leases_for_restore(expected)
+            .iter()
+            .filter(|tray| native_tray::secondary_tray_is_presented(tray))
+            .count()
+            >= expected
+}
+
 /// Pure restore-streak update. `RestoreWithVerification` only declares
 /// success after two consecutive clean passes (a transient re-hide resets it).
 #[must_use]
@@ -373,9 +404,10 @@ pub(crate) fn verify_restored_content_with(
                 RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
             );
         }
+        let expected = secondary_tray_target();
         let mut presented_secondaries = 0usize;
-        for secondary in native_tray::find_secondary_leases() {
-            if !secondary.is_valid() {
+        for secondary in native_tray::find_secondary_leases_for_restore(expected) {
+            if !secondary.is_valid_secondary() {
                 continue;
             }
             // SAFETY: secondary tray was lease-validated immediately above.
@@ -383,21 +415,12 @@ pub(crate) fn verify_restored_content_with(
                 ShowWindow(secondary.hwnd as HWND, SW_SHOW);
             }
             // Visible and actually on its monitor, not merely WS_VISIBLE.
-            if native_tray::tray_is_presented(&secondary) {
+            if native_tray::secondary_tray_is_presented(&secondary) {
                 presented_secondaries += 1;
             }
         }
         // Every secondary seen at takeover must be back. Comparing only against
         // the trays that exist now would accept a missing one.
-        // A disconnected display cannot present a tray. Keep the original
-        // expectation if Windows cannot currently report the display count.
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
-        // SAFETY: read-only system metric with no pointer arguments.
-        let displays = unsafe { GetSystemMetrics(SM_CMONITORS) };
-        let mut expected = SECONDARY_TRAYS_AT_BEGIN.load(Ordering::SeqCst);
-        if displays > 0 {
-            expected = expected.min(displays as usize - 1);
-        }
         let secondaries_ok = presented_secondaries >= expected;
         // SAFETY: checking the window we just revealed; `tray_is_presented`
         // also rejects a cloaked or off-monitor taskbar.
