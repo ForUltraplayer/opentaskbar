@@ -509,3 +509,70 @@ fn missing_empty_or_malformed_tokens_stay_unconfigured() {
     assert!(pick_developer_credential(None, || Some("bad token".to_owned())).is_none());
     assert!(pick_developer_credential(Some("bad\ntoken".to_owned()), || None).is_none());
 }
+
+#[test]
+fn resend_pages_bucket_1d_7d_30d_and_report_truncation() {
+    let now = parse_utc_timestamp("2026-12-26T12:00:00Z").expect("now");
+    let page = EmailPage {
+        data: vec![
+            Email {
+                id: "1".to_owned(),
+                created_at: "2026-12-26T10:00:00Z".to_owned(),
+                last_event: "delivered".to_owned(),
+            },
+            Email {
+                id: "2".to_owned(),
+                created_at: "2026-12-22T10:00:00Z".to_owned(),
+                last_event: "bounced".to_owned(),
+            },
+            Email {
+                id: "3".to_owned(),
+                created_at: "2026-12-05T10:00:00Z".to_owned(),
+                last_event: "opened".to_owned(),
+            },
+            Email {
+                id: "4".to_owned(),
+                created_at: "2026-12-26T09:00:00Z".to_owned(),
+                last_event: "failed".to_owned(),
+            },
+        ],
+        has_more: true,
+    };
+    let w = bucket_resend_pages(&[page], now, true).expect("bucket");
+    assert_eq!((w.day_1.sent, w.day_1.delivered), (1, 1));
+    assert_eq!((w.day_7.sent, w.day_7.delivered), (2, 1));
+    assert_eq!((w.day_30.sent, w.day_30.delivered), (3, 2));
+    assert!(w.truncated);
+}
+
+#[test]
+fn supabase_api_counts_preserve_service_breakdown_and_timestamps() {
+    let payload = json!({
+        "result": [
+            {
+                "timestamp": "2026-12-26T10:00:00Z",
+                "total_auth_requests": 10,
+                "total_realtime_requests": 5,
+                "total_rest_requests": 100,
+                "total_storage_requests": 3
+            },
+            {
+                "timestamp": "2026-12-26T11:00:00Z",
+                "total_auth_requests": 2,
+                "total_realtime_requests": 0,
+                "total_rest_requests": 20,
+                "total_storage_requests": 1
+            }
+        ]
+    });
+    let b = parse_supabase_api_breakdown(&payload).expect("breakdown");
+    assert_eq!((b.auth, b.realtime, b.rest, b.storage), (12, 5, 120, 4));
+    assert_eq!(b.total(), 141);
+    assert_eq!(
+        b.buckets,
+        vec![
+            ("2026-12-26T10:00:00Z".to_owned(), 118),
+            ("2026-12-26T11:00:00Z".to_owned(), 23),
+        ]
+    );
+}

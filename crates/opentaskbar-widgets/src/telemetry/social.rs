@@ -106,6 +106,54 @@ impl SocialFollowerPlatform {
     }
 }
 
+/// Validates an external avatar URL: must be non-empty `https://`, at most 512 bytes,
+/// and free of ASCII control characters or whitespace.
+#[must_use]
+pub fn sanitize_https_avatar_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 512
+        || !trimmed.starts_with("https://")
+        || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7F)
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Records a timestamped follower count in a bounded ring (`max 192` samples, ~32 h at
+/// 10-min cadence) and returns a signed 24-hour delta ONLY when a real baseline sample
+/// exists between 23 h and 26 h earlier. Never fabricates a 24 h delta from a 10-min poll.
+#[must_use]
+pub fn record_follower_delta_24h(
+    samples: &mut Vec<(u64, u64)>,
+    now_unix: u64,
+    followers: u64,
+) -> Option<i64> {
+    const MIN_AGE_SECS: u64 = 23 * 3600;
+    const MAX_AGE_SECS: u64 = 26 * 3600;
+    const MAX_SAMPLES: usize = 192;
+
+    samples.retain(|(ts, _)| now_unix.saturating_sub(*ts) <= MAX_AGE_SECS);
+    if samples.last().is_none_or(|(ts, _)| *ts < now_unix) {
+        samples.push((now_unix, followers));
+        if samples.len() > MAX_SAMPLES {
+            let drain = samples.len() - MAX_SAMPLES;
+            samples.drain(0..drain);
+        }
+    }
+    let baseline = samples
+        .iter()
+        .filter(|(ts, _)| {
+            let age = now_unix.saturating_sub(*ts);
+            (MIN_AGE_SECS..=MAX_AGE_SECS).contains(&age)
+        })
+        .min_by_key(|(ts, _)| now_unix.saturating_sub(*ts).abs_diff(24 * 3600))?;
+    let now_i = i64::try_from(followers).ok()?;
+    let before_i = i64::try_from(baseline.1).ok()?;
+    Some(now_i.saturating_sub(before_i))
+}
+
 /// Cached follower/following metrics for minimal social follower counter widgets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SocialFollowerStats {
@@ -114,6 +162,7 @@ pub struct SocialFollowerStats {
     pub followers: u64,
     pub following: Option<u64>,
     pub delta_24h: Option<i64>,
+    pub avatar_url: Option<String>,
 }
 
 /// Default automatic polling cadence for social widgets (10 minutes).
@@ -166,6 +215,7 @@ pub struct YouTubeStats {
     pub view_count: u64,
     pub video_count: u64,
     pub hidden_subscriber_count: bool,
+    pub avatar_url: Option<String>,
 }
 
 /// Per-widget cached telemetry and backoff state.
@@ -460,12 +510,25 @@ pub fn parse_youtube_channels_response(body: &str) -> Result<YouTubeStats, Socia
     };
     let view_count = parse_u64_value(stats.get("viewCount")).unwrap_or(0);
     let video_count = parse_u64_value(stats.get("videoCount")).unwrap_or(0);
+    let thumbs = first
+        .get("snippet")
+        .and_then(|snippet| snippet.get("thumbnails"));
+    let avatar_url = thumbs.and_then(|t| {
+        ["medium", "high", "default"].iter().find_map(|size| {
+            sanitize_https_avatar_url(
+                t.get(*size)
+                    .and_then(|entry| entry.get("url"))
+                    .and_then(Value::as_str),
+            )
+        })
+    });
     Ok(YouTubeStats {
         title,
         subscriber_count,
         view_count,
         video_count,
         hidden_subscriber_count,
+        avatar_url,
     })
 }
 
@@ -814,6 +877,7 @@ pub fn parse_x_user_metrics_response(body: &str) -> Result<SocialFollowerStats, 
         followers,
         following,
         delta_24h: None,
+        avatar_url: None,
     })
 }
 
@@ -852,6 +916,7 @@ pub fn parse_instagram_metrics_response(
         followers,
         following,
         delta_24h: None,
+        avatar_url: None,
     })
 }
 
@@ -868,6 +933,7 @@ fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, So
             followers,
             following: None,
             delta_24h: None,
+            avatar_url: None,
         });
     }
     let body_req = crate::telemetry::twitch::build_twitch_gql_body(std::slice::from_ref(&login));
@@ -897,6 +963,7 @@ fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, So
             followers,
             following: None,
             delta_24h: None,
+            avatar_url: ch.avatar_url,
         })
     })
 }
@@ -917,6 +984,7 @@ fn fetch_social_kick_followers(handle: &str) -> Result<SocialFollowerStats, Soci
             followers,
             following: None,
             delta_24h: None,
+            avatar_url: channel.avatar_url,
         });
     }
     let path = format!("/api/v2/channels/{}", percent_encode_query(&slug));
@@ -940,6 +1008,7 @@ fn fetch_social_kick_followers(handle: &str) -> Result<SocialFollowerStats, Soci
             followers,
             following: None,
             delta_24h: None,
+            avatar_url: ch.avatar_url,
         })
     })
 }
@@ -998,25 +1067,9 @@ fn apply_follower_result(
     result: Result<SocialFollowerStats, SocialError>,
     now: Instant,
 ) {
-    let prev_followers = slot.data.as_ref().map(|d| d.followers);
-    let enriched = result.map(|mut stats| {
-        if stats.delta_24h.is_none()
-            && let Some(prev) = prev_followers
-        {
-            // A signed difference so a loss is recorded too, not just a gain;
-            // `saturating_sub` on the raw u64 would silently drop every drop.
-            let diff = i64::try_from(stats.followers).ok().and_then(|now| {
-                i64::try_from(prev)
-                    .ok()
-                    .map(|before| now.saturating_sub(before))
-            });
-            if diff.is_some_and(|d| d != 0) {
-                stats.delta_24h = diff;
-            }
-        }
-        stats
-    });
-    apply_refresh_result(slot, generation, enriched, now);
+    // Only preserve a real 24h delta returned by the provider or a true 24h-old sample;
+    // never mislabel a 10-minute poll diff as `delta_24h`.
+    apply_refresh_result(slot, generation, result, now);
 }
 
 /// Refreshes a minimal social follower counter widget off the UI thread (10-minute cadence).

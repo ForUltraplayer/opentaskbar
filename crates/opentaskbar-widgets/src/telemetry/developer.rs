@@ -501,6 +501,24 @@ struct EmailMetrics {
     statuses: BTreeMap<String, u64>,
 }
 
+/// Client-side Resend delivery metrics bucketed for a single lookback window (1d / 7d / 30d).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResendWindowMetrics {
+    pub sent: u64,
+    pub delivered: u64,
+    pub statuses: BTreeMap<String, u64>,
+}
+
+/// Multi-window Resend rollup produced from a single 30-day cursor fetch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResendWindows {
+    pub day_1: ResendWindowMetrics,
+    pub day_7: ResendWindowMetrics,
+    pub day_30: ResendWindowMetrics,
+    /// True when the page cap was hit before reaching 30 days ago.
+    pub truncated: bool,
+}
+
 impl EmailMetrics {
     fn add_page(&mut self, page: &EmailPage, now: i64) -> Result<bool> {
         let cutoff = now - 7 * SECONDS_PER_DAY;
@@ -525,6 +543,55 @@ impl EmailMetrics {
         }
         Ok(reached_cutoff)
     }
+}
+
+/// Buckets pre-fetched Resend email pages into exact 1d, 7d, and 30d windows without extra
+/// network calls. Marks `truncated = true` when the caller stopped before hitting the 30d cutoff.
+#[cfg(test)]
+fn bucket_resend_pages(
+    pages: &[EmailPage],
+    now: i64,
+    has_more_at_end: bool,
+) -> Result<ResendWindows> {
+    let mut windows = ResendWindows::default();
+    let mut reached_30d = false;
+    let c1 = now - SECONDS_PER_DAY;
+    let c7 = now - 7 * SECONDS_PER_DAY;
+    let c30 = now - 30 * SECONDS_PER_DAY;
+    for page in pages {
+        for email in &page.data {
+            let ts = parse_utc_timestamp(&email.created_at).ok_or(Error::InvalidResponse)?;
+            if ts < c30 {
+                reached_30d = true;
+                continue;
+            }
+            if ts > now
+                || matches!(
+                    email.last_event.as_str(),
+                    "scheduled" | "canceled" | "failed"
+                )
+            {
+                continue;
+            }
+            let is_del = u64::from(matches!(
+                email.last_event.as_str(),
+                "delivered" | "opened" | "clicked" | "complained"
+            ));
+            for (cutoff, bucket) in [
+                (c1, &mut windows.day_1),
+                (c7, &mut windows.day_7),
+                (c30, &mut windows.day_30),
+            ] {
+                if ts >= cutoff {
+                    bucket.sent += 1;
+                    bucket.delivered += is_del;
+                    *bucket.statuses.entry(email.last_event.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    windows.truncated = has_more_at_end && !reached_30d;
+    Ok(windows)
 }
 
 fn fetch_resend(client: &Client<'_>, now: i64) -> Result<DeveloperData> {
@@ -633,23 +700,60 @@ fn fetch_linear(client: &Client<'_>) -> Result<DeveloperData> {
     Err(Error::Unavailable)
 }
 
-fn supabase_requests(response: &Value) -> Result<u64> {
+/// Parsed per-service totals and timestamped buckets from Supabase `usage.api-counts`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SupabaseApiBreakdown {
+    pub auth: u64,
+    pub realtime: u64,
+    pub rest: u64,
+    pub storage: u64,
+    pub buckets: Vec<(String, u64)>,
+}
+
+impl SupabaseApiBreakdown {
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.auth
+            .saturating_add(self.realtime)
+            .saturating_add(self.rest)
+            .saturating_add(self.storage)
+    }
+}
+
+pub(crate) fn parse_supabase_api_breakdown(response: &Value) -> Result<SupabaseApiBreakdown> {
     let rows = response["result"]
         .as_array()
         .ok_or(Error::InvalidResponse)?;
-    let mut total = 0u64;
+    let mut out = SupabaseApiBreakdown::default();
     for row in rows {
-        for field in [
-            "total_auth_requests",
-            "total_realtime_requests",
-            "total_rest_requests",
-            "total_storage_requests",
-        ] {
-            let count: u64 = parse(&row[field])?;
-            total = total.checked_add(count).ok_or(Error::InvalidResponse)?;
+        let auth: u64 = parse(&row["total_auth_requests"])?;
+        let realtime: u64 = parse(&row["total_realtime_requests"])?;
+        let rest: u64 = parse(&row["total_rest_requests"])?;
+        let storage: u64 = parse(&row["total_storage_requests"])?;
+        let row_total = auth
+            .checked_add(realtime)
+            .and_then(|s| s.checked_add(rest))
+            .and_then(|s| s.checked_add(storage))
+            .ok_or(Error::InvalidResponse)?;
+        out.auth = out.auth.checked_add(auth).ok_or(Error::InvalidResponse)?;
+        out.realtime = out
+            .realtime
+            .checked_add(realtime)
+            .ok_or(Error::InvalidResponse)?;
+        out.rest = out.rest.checked_add(rest).ok_or(Error::InvalidResponse)?;
+        out.storage = out
+            .storage
+            .checked_add(storage)
+            .ok_or(Error::InvalidResponse)?;
+        if let Some(ts) = row.get("timestamp").and_then(Value::as_str) {
+            out.buckets.push((ts.to_owned(), row_total));
         }
     }
-    Ok(total)
+    Ok(out)
+}
+
+fn supabase_requests(response: &Value) -> Result<u64> {
+    Ok(parse_supabase_api_breakdown(response)?.total())
 }
 
 fn supabase_project(

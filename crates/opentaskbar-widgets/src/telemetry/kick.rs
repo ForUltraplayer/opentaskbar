@@ -33,6 +33,8 @@ pub struct KickChannelStatus {
     /// UTC Unix seconds the current livestream started (`start_time`, else `created_at`);
     /// `None` while offline or when the field is missing or malformed.
     pub started_at_unix: Option<i64>,
+    /// Validated HTTPS profile avatar URL (`user.profile_pic`), when provided.
+    pub avatar_url: Option<String>,
 }
 
 /// Normalizes a user-entered channel slug or URL to Kick rules `[a-z0-9_-]{1,32}`.
@@ -168,6 +170,11 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
             .filter_map(|key| stream.get(*key).and_then(serde_json::Value::as_str))
             .find_map(parse_iso8601_unix_secs)
     });
+    let avatar_url = crate::telemetry::social::sanitize_https_avatar_url(
+        obj.get("user")
+            .and_then(|user| user.get("profile_pic"))
+            .and_then(serde_json::Value::as_str),
+    );
 
     Some(KickChannelStatus {
         slug,
@@ -179,6 +186,7 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         viewers_unknown: is_live && viewers.is_none(),
         followers,
         started_at_unix,
+        avatar_url,
     })
 }
 
@@ -457,6 +465,7 @@ pub(crate) fn refresh_kick_with_spawner_and_fetcher<S, F, N>(
                             viewers_unknown: false,
                             followers: None,
                             started_at_unix: None,
+                            avatar_url: None,
                         });
                     }
                     Some((429, _, retry)) => {

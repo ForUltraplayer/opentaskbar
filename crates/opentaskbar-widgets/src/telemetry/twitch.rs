@@ -17,7 +17,7 @@ pub const TWITCH_MAX_CHANNELS: usize = 12;
 
 /// Single-operation GraphQL query fetching live stream state and follower counts for all
 /// configured channel logins in one request.
-const TWITCH_GQL_QUERY: &str = "query($logins:[String!]!){users(logins:$logins){login displayName followers{totalCount} stream{id title viewersCount createdAt game{name}}}}";
+const TWITCH_GQL_QUERY: &str = "query($logins:[String!]!){users(logins:$logins){login displayName profileImageURL(width:300) followers{totalCount} stream{id title viewersCount createdAt game{name}}}}";
 
 /// Parsed live state for one configured Twitch channel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub struct TwitchChannelStatus {
     /// UTC Unix seconds the current broadcast started (`stream.createdAt`); `None` while
     /// offline or when the field is missing or malformed.
     pub started_at_unix: Option<i64>,
+    /// Validated HTTPS channel avatar URL (`profileImageURL(width: 300)`), when provided.
+    pub avatar_url: Option<String>,
 }
 
 /// Validates a bare lowercase Twitch channel login against `[a-z0-9_]{1,25}`.
@@ -207,6 +209,10 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
             .and_then(|stream| stream.get("createdAt"))
             .and_then(serde_json::Value::as_str)
             .and_then(parse_iso8601_unix_secs);
+        let avatar_url = crate::telemetry::social::sanitize_https_avatar_url(
+            user.get("profileImageURL")
+                .and_then(serde_json::Value::as_str),
+        );
         out.push(TwitchChannelStatus {
             login,
             display_name,
@@ -217,6 +223,7 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
             viewers_unknown: is_live && viewers.is_none(),
             followers,
             started_at_unix,
+            avatar_url,
         });
     }
     sort_twitch_live_first(&mut out);

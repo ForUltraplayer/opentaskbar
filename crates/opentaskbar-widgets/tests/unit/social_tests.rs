@@ -206,6 +206,7 @@ fn refresh_gate_enforces_ten_minute_poll_backoff_and_config_requirement() {
             view_count: 500_000,
             video_count: 40,
             hidden_subscriber_count: false,
+            avatar_url: None,
         }),
         t0,
     );
@@ -384,10 +385,38 @@ fn parses_x_and_instagram_follower_responses() {
 }
 
 #[test]
-fn follower_deltas_record_gains_and_losses() {
-    // Regression: `saturating_sub` on the raw u64 dropped every loss, so a
-    // channel that lost followers showed no delta and read as "unchanged".
-    let t0 = Instant::now();
+fn follower_deltas_record_gains_and_losses_only_across_24h_window() {
+    let t0 = 1_760_000_000_u64;
+    let mut samples = Vec::new();
+    // Initial reading and a 10-minute poll never fabricate a 24h delta.
+    assert_eq!(record_follower_delta_24h(&mut samples, t0, 1000), None);
+    assert_eq!(record_follower_delta_24h(&mut samples, t0 + 600, 800), None);
+
+    // 24 hours later a drop of 200 is recorded as a signed negative delta.
+    assert_eq!(
+        record_follower_delta_24h(&mut samples, t0 + 24 * 3600, 800),
+        Some(-200)
+    );
+    // 24 hours + 10 min later compares against the t0+600 sample (800 -> 850 = +50).
+    assert_eq!(
+        record_follower_delta_24h(&mut samples, t0 + 24 * 3600 + 600, 850),
+        Some(50)
+    );
+
+    // Avatar URL sanitizer accepts only clean https:// URLs.
+    assert_eq!(
+        sanitize_https_avatar_url(Some("https://cdn.example.org/a.png")).as_deref(),
+        Some("https://cdn.example.org/a.png")
+    );
+    assert_eq!(
+        sanitize_https_avatar_url(Some("http://cdn.example.org/a.png")),
+        None
+    );
+    assert_eq!(sanitize_https_avatar_url(Some("javascript:alert(1)")), None);
+    assert_eq!(sanitize_https_avatar_url(Some("https://bad\nurl")), None);
+
+    // apply_follower_result does not mislabel a 1-second diff as delta_24h.
+    let now = Instant::now();
     let mut slot = SocialWidgetSnapshot::<SocialFollowerStats>::default();
     let stats = |followers: u64| SocialFollowerStats {
         handle: "@chan".to_owned(),
@@ -395,31 +424,17 @@ fn follower_deltas_record_gains_and_losses() {
         followers,
         following: None,
         delta_24h: None,
+        avatar_url: None,
     };
-
-    // The first reading seeds the baseline and carries no delta.
     let generation = slot.generation;
-    apply_follower_result(&mut slot, generation, Ok(stats(1000)), t0);
-    assert_eq!(slot.data.as_ref().map(|d| d.followers), Some(1000));
-    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), None);
-
-    // A drop of 200 is recorded as a negative delta.
+    apply_follower_result(&mut slot, generation, Ok(stats(1000)), now);
     apply_follower_result(
         &mut slot,
         generation,
         Ok(stats(800)),
-        t0 + Duration::from_secs(1),
+        now + Duration::from_secs(1),
     );
-    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), Some(-200));
-
-    // A gain of 50 is recorded as a positive delta.
-    apply_follower_result(
-        &mut slot,
-        generation,
-        Ok(stats(850)),
-        t0 + Duration::from_secs(2),
-    );
-    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), Some(50));
+    assert_eq!(slot.data.as_ref().and_then(|d| d.delta_24h), None);
 }
 
 #[test]
