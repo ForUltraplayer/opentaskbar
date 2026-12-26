@@ -49,6 +49,11 @@ impl SettingsView {
     /// Imports a theme pack. The file picker is a blocking Win32 modal, so it runs on the
     /// background executor and only the result is applied here (see [`run_modal_then`]).
     pub(crate) fn import_theme(&mut self, cx: &mut Context<Self>) {
+        if self.isolated_preview {
+            loc::t(loc::Key::WidgetPreviewSampleData).clone_into(&mut self.theme_status);
+            cx.notify();
+            return;
+        }
         let title = loc::t(loc::Key::ThemePackChooseFile);
         let filter_name = loc::t(loc::Key::ThemePack);
         run_modal_then(
@@ -78,6 +83,11 @@ impl SettingsView {
 
     /// Exports a theme pack. Same background-modal rule as [`Self::import_theme`].
     pub(crate) fn export_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.isolated_preview {
+            loc::t(loc::Key::WidgetPreviewSampleData).clone_into(&mut self.theme_status);
+            cx.notify();
+            return;
+        }
         let title = loc::t(loc::Key::ThemePackSaveFile);
         let filter_name = loc::t(loc::Key::ThemePack);
         let default_name = format!("{id}.ottheme");
@@ -105,6 +115,11 @@ impl SettingsView {
         window: Option<&Window>,
         cx: &mut Context<Self>,
     ) {
+        if self.isolated_preview {
+            loc::t(loc::Key::WidgetPreviewSampleData).clone_into(&mut self.theme_status);
+            cx.notify();
+            return;
+        }
         if theme_packs::is_built_in(id) {
             return;
         }

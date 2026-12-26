@@ -282,3 +282,74 @@ fn shared_f32_easing_curves_clamp_and_handle_nan() {
     assert_eq!(ease_in_out_f32(f32::NAN), 0.0);
     assert!((ease_in_out_f32(0.5) - 0.5).abs() < 1e-6);
 }
+
+#[test]
+fn best_foreground_guarantees_wcag_aa_across_accent_matrix_and_rgb_gamut() {
+    let white = Rgba::from_rgb(255, 255, 255);
+    let black = Rgba::from_rgb(0, 0, 0);
+    let accents = [
+        ("white", Rgba::from_rgb(255, 255, 255)),
+        ("black", Rgba::from_rgb(0, 0, 0)),
+        ("light_gray", Rgba::from_rgb(209, 213, 219)),
+        ("dark_gray", Rgba::from_rgb(55, 65, 81)),
+        ("pink", Rgba::from_rgb(236, 72, 153)),
+        ("purple", Rgba::from_rgb(139, 92, 246)),
+        ("blue", Rgba::from_rgb(59, 130, 246)),
+        ("red", Rgba::from_rgb(239, 68, 68)),
+        ("orange", Rgba::from_rgb(249, 115, 22)),
+        ("yellow", Rgba::from_rgb(250, 204, 21)),
+        ("green", Rgba::from_rgb(34, 197, 94)),
+        ("cyan", Rgba::from_rgb(6, 182, 212)),
+        ("low_sat_lavender", Rgba::from_rgb(186, 184, 204)),
+        ("high_sat_lime", Rgba::from_rgb(83, 252, 24)),
+        ("boundary_mid", Rgba::from_rgb(118, 118, 118)),
+        ("boundary_warm", Rgba::from_rgb(160, 110, 60)),
+    ];
+    let backdrops = [
+        ("dark", Rgba::from_rgb(0x18, 0x18, 0x1c)),
+        ("light", Rgba::from_rgb(0xfa, 0xfa, 0xfa)),
+    ];
+
+    for (name, bg) in accents {
+        let fg_text = bg.best_foreground(Some(white), 4.5);
+        assert!(
+            bg.contrast_ratio(fg_text) >= 4.5,
+            "{name} text contrast too low: bg={bg:?} fg={fg_text:?} ratio={:.3}",
+            bg.contrast_ratio(fg_text)
+        );
+        let fg_icon = bg.best_foreground(Some(black), 3.0);
+        assert!(
+            bg.contrast_ratio(fg_icon) >= 3.0,
+            "{name} icon contrast too low: bg={bg:?} fg={fg_icon:?} ratio={:.3}",
+            bg.contrast_ratio(fg_icon)
+        );
+        for (bd_name, backdrop) in backdrops {
+            for alpha in [255_u8, 217, 160, 128] {
+                let fill = Rgba::new(bg.r, bg.g, bg.b, alpha);
+                let composited = fill.composite_over(backdrop);
+                let fg = fill.best_foreground_over(backdrop, Some(white), 4.5);
+                assert!(
+                    composited.contrast_ratio(fg) >= 4.5,
+                    "{name}@{alpha} over {bd_name} contrast too low: comp={composited:?} fg={fg:?} ratio={:.3}",
+                    composited.contrast_ratio(fg)
+                );
+            }
+        }
+    }
+
+    // Broad 17x17x17 RGB gamut property sweep (4,913 colors).
+    let steps = (0..=16_u16).map(|i| (i * 16).min(255) as u8);
+    for r in steps.clone() {
+        for g in steps.clone() {
+            for b in steps.clone() {
+                let bg = Rgba::from_rgb(r, g, b);
+                let fg = bg.best_foreground(None, 4.5);
+                assert!(
+                    bg.contrast_ratio(fg) >= 4.5,
+                    "gamut failure at ({r},{g},{b}): fg={fg:?} ratio={:.3}",
+                    bg.contrast_ratio(fg)
+                );
+            }
+        }
+    }
+}

@@ -2035,6 +2035,23 @@ pub fn sync_from_settings(settings: &DockSettings) {
     sync_snapshot(settings, false);
 }
 
+/// Isolated preview variant of [`sync_from_settings`]: uses an explicit theme
+/// polarity, empty Windows accent palette (no HKCU registry read), empty theme
+/// pack overrides (no `%LOCALAPPDATA%\Themes` I/O), and no animated transition.
+pub fn sync_from_settings_isolated(settings: &DockSettings, is_dark: bool) {
+    let windows = windows_palette::WindowsPalette::default();
+    let effective = if is_dark {
+        AppTheme::Dark
+    } else {
+        AppTheme::Light
+    };
+    let pack = TokenMap::new();
+    let overrides = TokenMap::new();
+    commit_snapshot(
+        settings, is_dark, effective, &windows, pack, overrides, false,
+    );
+}
+
 /// Like [`sync_from_settings`] but eases a colour-source change from the
 /// value currently on screen to the new snapshot (VIS-05).
 ///
@@ -2062,6 +2079,20 @@ fn sync_snapshot(settings: &DockSettings, animate: bool) {
         .and_then(Value::as_object)
         .map(token_overrides_from_json)
         .unwrap_or_default();
+    commit_snapshot(
+        settings, dark, effective, &windows, pack, overrides, animate,
+    );
+}
+
+fn commit_snapshot(
+    settings: &DockSettings,
+    dark: bool,
+    effective: AppTheme,
+    windows: &windows_palette::WindowsPalette,
+    pack: TokenMap,
+    overrides: TokenMap,
+    animate: bool,
+) {
     // Reduced motion (app toggle, Focus Mode or the OS preference) applies the
     // new snapshot instantly; the OS preference is only consulted when a
     // transition was actually requested.

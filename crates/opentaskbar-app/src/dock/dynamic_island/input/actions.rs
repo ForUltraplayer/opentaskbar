@@ -16,13 +16,12 @@ pub(crate) fn make_brightness_hud_event(pct: u8, settings: &DockSettings) -> Hud
     crate::platform::hud_monitor::brightness_event(pct.min(100), settings.hud_duration_ms())
 }
 
-fn morph_pose(morph: &mut Option<(Instant, bool)>, now: Instant) -> (f32, f32, f32) {
-    let Some((start, expanding)) = *morph else {
+pub(crate) fn morph_pose_peek(morph: Option<(Instant, bool)>, now: Instant) -> (f32, f32, f32) {
+    let Some((start, expanding)) = morph else {
         return (1.0, 1.0, 1.0);
     };
     let t = (now.saturating_duration_since(start).as_secs_f32() / MORPH_DURATION_SECS).min(1.0);
     if t >= 1.0 {
-        *morph = None;
         return (1.0, 1.0, 1.0);
     }
     let ease = cubic_ease_out(t);
@@ -32,6 +31,17 @@ fn morph_pose(morph: &mut Option<(Instant, bool)>, now: Instant) -> (f32, f32, f
     } else {
         (1.10 - 0.10 * ease, 1.24 - 0.24 * ease, 0.72 + 0.28 * ease)
     }
+}
+
+fn morph_pose(morph: &mut Option<(Instant, bool)>, now: Instant) -> (f32, f32, f32) {
+    let Some((start, _)) = *morph else {
+        return (1.0, 1.0, 1.0);
+    };
+    let pose = morph_pose_peek(*morph, now);
+    if now.saturating_duration_since(start).as_secs_f32() >= MORPH_DURATION_SECS {
+        *morph = None;
+    }
+    pose
 }
 
 #[test]
@@ -878,13 +888,36 @@ impl DynamicIslandWindow {
         }
     }
 
+    pub(crate) fn sync_glass_morph(&self, sx: f32, sy: f32, opacity: f32) {
+        if let Some(ref glass) = self.spatial_glass {
+            let dpi = self.dpi();
+            let (ox, oy) = self.origin_dips();
+            let hide_y = -(self.hide_progress * self.hide_slide_px()).round();
+            let tf = design::attached_island::glass_morph_transform(
+                ox * dpi,
+                oy * dpi,
+                self.capsule_width() * dpi,
+                sx,
+                sy,
+                hide_y,
+                opacity.clamp(0.0, 1.0),
+            );
+            glass.set_morph_transform(tf.sx, tf.sy, tf.tx, tf.ty, tf.opacity);
+            glass.commit_if_dirty();
+        }
+    }
+
     pub(crate) fn apply_capsule_transform(&self, sx: f32, sy: f32, opacity: f32, now: Instant) {
         let dpi = self.dpi();
         let tx = self.capsule_width() * dpi * (1.0 - sx) * 0.5;
         let ty = 0.0;
         let alpha = opacity.clamp(0.0, 1.0);
-        self.chrome_node.set_transform(sx, sy, tx, ty);
+        // Attached chrome surfaces include both concave shoulder ears, so shift
+        // left by `shoulder_radius * sx` to stay aligned with body children.
+        let ear_shift = self.attached_shoulder_dips() * dpi * sx;
+        self.chrome_node.set_transform(sx, sy, tx - ear_shift, ty);
         self.chrome_node.set_opacity(alpha);
+        self.sync_glass_morph(sx, sy, alpha);
         match self.presentation {
             Presentation::Full => {
                 if self.unified_detail_expanded() {

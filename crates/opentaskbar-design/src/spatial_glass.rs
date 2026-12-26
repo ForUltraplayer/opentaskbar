@@ -152,6 +152,7 @@ fn graph_wait(
 #[cfg(any(windows, test))]
 fn surfaces_changed(previous: &SpatialGlassConfig, next: &SpatialGlassConfig) -> bool {
     previous.top_flush != next.top_flush
+        || previous.attached_edge != next.attached_edge
         || previous.is_dark != next.is_dark
         || previous.rim_style != next.rim_style
         || previous.edge_glow != next.edge_glow
@@ -382,6 +383,9 @@ pub struct SpatialGlassConfig {
     /// When true (Dynamic Island), top corners are square/flush at `y = 0` while bottom
     /// corners are rounded with `radius_px`.
     pub top_flush: bool,
+    /// When `Some(edge)`, masks blur, rim, and sheen to the concave-shoulder
+    /// Attached Dynamic Island silhouette along `edge`.
+    pub attached_edge: Option<crate::attached_island::AttachedEdge>,
     /// Optional theme-pack glass body tint (`None` keeps Clear Crystal neutral slate).
     pub tint_rgb: Option<crate::Rgb>,
     /// Optional theme-pack rim & cursor-light accent (`None` keeps pure specular white).
@@ -410,6 +414,7 @@ impl SpatialGlassConfig {
             edge_glow: 0.88,
             pointer_light: true,
             top_flush: false,
+            attached_edge: None,
             tint_rgb: None,
             rim_rgb: None,
             rim_style: GlassRimStyle::Sheen,
@@ -432,6 +437,7 @@ impl SpatialGlassConfig {
             edge_glow: 0.0,
             pointer_light: false,
             top_flush: false,
+            attached_edge: None,
             tint_rgb: None,
             rim_rgb: None,
             rim_style: GlassRimStyle::Sheen,
@@ -483,6 +489,7 @@ impl SpatialGlassConfig {
             edge_glow,
             pointer_light,
             top_flush,
+            attached_edge: None,
             tint_rgb: None,
             rim_rgb: None,
             rim_style: settings.glass_rim_style,
@@ -619,8 +626,8 @@ mod imp {
         CompositionBackdropBrush, CompositionBrush, CompositionColorBrush,
         CompositionDrawingSurface, CompositionEffectBrush, CompositionEffectFactory,
         CompositionEffectSourceParameter, CompositionGeometricClip, CompositionGraphicsDevice,
-        CompositionRoundedRectangleGeometry, CompositionStretch, CompositionSurfaceBrush,
-        Compositor, ContainerVisual, DropShadow, PointLight, SpriteVisual,
+        CompositionMaskBrush, CompositionRoundedRectangleGeometry, CompositionStretch,
+        CompositionSurfaceBrush, Compositor, ContainerVisual, DropShadow, PointLight, SpriteVisual,
     };
     use windows::Win32::Foundation::{HWND as WinHwnd, POINT as WinPoint};
     use windows::Win32::Graphics::Direct2D::Common::{
@@ -1424,6 +1431,7 @@ mod imp {
         radius_px: u32,
         dpi_pct: u32,
         top_flush: bool,
+        attached: Option<(crate::attached_island::AttachedEdge, u32)>,
     }
 
     /// Scope guard that runs a cleanup closure on early `?` returns unless disarmed.
@@ -1793,6 +1801,10 @@ mod imp {
         last_dpi: f32,
         /// Last successfully committed root slide offset (`&self` setter → `Cell`).
         last_root_offset: Cell<Option<(f32, f32)>>,
+        /// Last successfully committed root morph scale (`&self` setter → `Cell`).
+        last_root_scale: Cell<Option<(f32, f32)>>,
+        /// Last successfully committed root morph opacity (`&self` setter → `Cell`).
+        last_root_opacity: Cell<f32>,
         /// Last successfully committed point-light offset (pointer glow dedupe).
         last_pointer: Option<(f32, f32, f32)>,
         /// Last successfully committed point-light intensity.
@@ -1950,6 +1962,8 @@ mod imp {
                 brush_dirty: true,
                 last_dpi: 1.0,
                 last_root_offset: Cell::new(None),
+                last_root_scale: Cell::new(None),
+                last_root_opacity: Cell::new(1.0),
                 last_pointer: Some((-1000.0, -1000.0, 58.0)),
                 last_light_intensity: 1.0,
                 last_opacity: 1.0,
@@ -2129,6 +2143,19 @@ mod imp {
                 false
             }
         }
+        /// Sets the concave shoulder radius (physical pixels) for Attached Dynamic Island mode.
+        pub fn set_attached_shoulder_px(&mut self, shoulder_px: f32) {
+            let sr = if shoulder_px.is_finite() {
+                shoulder_px.max(0.0)
+            } else {
+                0.0
+            };
+            self.primary.attached_shoulder_px = sr;
+            if let Some(segment) = &mut self.secondary {
+                segment.attached_shoulder_px = sr;
+            }
+        }
+
         pub fn set_root_offset(&self, x: f32, y: f32) {
             if x.is_finite()
                 && y.is_finite()
@@ -2136,6 +2163,54 @@ mod imp {
                 && self.root.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 }).is_ok()
             {
                 self.last_root_offset.set(Some((x, y)));
+                self.dirty.set(true);
+            }
+        }
+
+        /// Synchronizes `SpatialGlassHost::root` scale, offset, and opacity with a
+        /// sibling DirectComposition morph animation without allocating any resource.
+        pub fn set_morph_transform(&self, sx: f32, sy: f32, tx: f32, ty: f32, opacity: f32) {
+            if !sx.is_finite()
+                || !sy.is_finite()
+                || !tx.is_finite()
+                || !ty.is_finite()
+                || !opacity.is_finite()
+            {
+                return;
+            }
+            let sx = sx.clamp(0.05, 1.25);
+            let sy = sy.clamp(0.05, 1.25);
+            let alpha = opacity.clamp(0.0, 1.0);
+            if self.last_root_offset.get() != Some((tx, ty))
+                && self
+                    .root
+                    .SetOffset(Vector3 {
+                        X: tx,
+                        Y: ty,
+                        Z: 0.0,
+                    })
+                    .is_ok()
+            {
+                self.last_root_offset.set(Some((tx, ty)));
+                self.dirty.set(true);
+            }
+            if self.last_root_scale.get() != Some((sx, sy))
+                && self
+                    .root
+                    .SetScale(Vector3 {
+                        X: sx,
+                        Y: sy,
+                        Z: 1.0,
+                    })
+                    .is_ok()
+            {
+                self.last_root_scale.set(Some((sx, sy)));
+                self.dirty.set(true);
+            }
+            if (self.last_root_opacity.get() - alpha).abs() >= 0.0005
+                && self.root.SetOpacity(alpha).is_ok()
+            {
+                self.last_root_opacity.set(alpha);
                 self.dirty.set(true);
             }
         }
@@ -2548,6 +2623,9 @@ mod imp {
         rim_mask_brush: Option<CompositionSurfaceBrush>,
         pill_brush: Option<CompositionSurfaceBrush>,
         overlay_brush: Option<CompositionSurfaceBrush>,
+        source_brush: std::cell::RefCell<Option<CompositionBrush>>,
+        masked_brush: std::cell::RefCell<Option<CompositionMaskBrush>>,
+        attached_shoulder_px: f32,
         pill_mask_surface: Option<CompositionDrawingSurface>,
         rim_mask_surface: Option<CompositionDrawingSurface>,
         rim_overlay_surface: Option<CompositionDrawingSurface>,
@@ -2598,6 +2676,12 @@ mod imp {
             let _ = self.drop_shadow_contact.SetMask(None);
             let _ = self.clip.SetGeometry(None);
 
+            if let Some(brush) = self.masked_brush.borrow_mut().take() {
+                let _ = brush.SetSource(None);
+                let _ = brush.SetMask(None);
+                let _ = brush.Close();
+            }
+            let _ = self.source_brush.borrow_mut().take();
             if let Some(brush) = self.pill_brush.take() {
                 let _ = brush.SetSurface(None);
                 let _ = brush.Close();
@@ -2674,6 +2758,9 @@ mod imp {
                 rim_mask_brush: None,
                 pill_brush: None,
                 overlay_brush: None,
+                source_brush: std::cell::RefCell::new(None),
+                masked_brush: std::cell::RefCell::new(None),
+                attached_shoulder_px: 0.0,
                 pill_mask_surface: None,
                 rim_mask_surface: None,
                 rim_overlay_surface: None,
@@ -2753,9 +2840,43 @@ mod imp {
             self.retry = SurfaceRetry::new();
         }
 
+        fn attached_spec(&self) -> Option<(crate::attached_island::AttachedEdge, f32)> {
+            self.config
+                .attached_edge
+                .map(|edge| (edge, self.attached_shoulder_px.max(0.0)))
+        }
+
+        fn apply_glass_brush(&self, compositor: Option<&Compositor>) -> WinResult<()> {
+            let source = self.source_brush.borrow().clone();
+            let Some(source) = source else {
+                if let Some(masked) = self.masked_brush.borrow().as_ref() {
+                    let _ = masked.SetSource(None);
+                }
+                return self.glass_visual.SetBrush(None);
+            };
+            if self.config.attached_edge.is_some()
+                && let Some(pill) = self.pill_brush.as_ref()
+            {
+                let mut masked_slot = self.masked_brush.borrow_mut();
+                if masked_slot.is_none()
+                    && let Some(comp) = compositor
+                {
+                    *masked_slot = Some(comp.CreateMaskBrush()?);
+                }
+                if let Some(masked) = masked_slot.as_ref() {
+                    masked.SetSource(&source)?;
+                    masked.SetMask(pill)?;
+                    return self.glass_visual.SetBrush(masked);
+                }
+                return self.glass_visual.SetBrush(None);
+            }
+            self.glass_visual.SetBrush(&source)
+        }
+
         fn bind<B: Interface>(&self, brush: Option<&B>) -> WinResult<()> {
             let brush = brush.map(Interface::cast::<CompositionBrush>).transpose()?;
-            self.glass_visual.SetBrush(brush.as_ref())
+            *self.source_brush.borrow_mut() = brush;
+            self.apply_glass_brush(None)
         }
 
         fn overlay_padding(&self, dpi: f32) -> f32 {
@@ -2803,12 +2924,14 @@ mod imp {
                 Z: 0.0,
             };
 
+            let attached = self.attached_spec();
             let key = SurfaceKey {
                 w_px: rw as u32,
                 h_px: rh as u32,
                 radius_px: rr.to_bits(),
                 dpi_pct: (dpi * 100.0).round() as u32,
                 top_flush: self.config.top_flush,
+                attached: attached.map(|(edge, sr)| (edge, sr.to_bits())),
             };
 
             let pad = self.overlay_padding(dpi);
@@ -2879,6 +3002,15 @@ mod imp {
                 return Ok(());
             }
             self.last_geom = None;
+            if self.config.attached_edge.is_some() {
+                // Full bounding rect clip: `CompositionMaskBrush` handles the
+                // concave shoulder and outer corner silhouette pixel accurately.
+                self.geom.SetOffset(Vector2 { X: 0.0, Y: 0.0 })?;
+                self.geom.SetSize(Vector2 { X: w_px, Y: h_px })?;
+                self.geom.SetCornerRadius(Vector2 { X: 0.0, Y: 0.0 })?;
+                self.last_geom = Some(key);
+                return Ok(());
+            }
             if self.config.top_flush {
                 // Top-flush capsule (Dynamic Island): shift the rounded rect upward by `radius_px`
                 // so the top edge is crisp & flat against the monitor bezel while bottom corners curve.
@@ -2936,7 +3068,15 @@ mod imp {
                     let _ = s.Close();
                 })
             };
-            upload_pill_mask(&pill_surf, w_px, h_px, radius_px, self.config.top_flush)?;
+            let attached = self.attached_spec();
+            upload_pill_mask(
+                &pill_surf,
+                w_px,
+                h_px,
+                radius_px,
+                self.config.top_flush,
+                attached,
+            )?;
             let pill_brush = compositor.CreateSurfaceBrushWithSurface(&pill_surf)?;
             let pill_brush_guard = {
                 let b = pill_brush.clone();
@@ -2984,6 +3124,9 @@ mod imp {
             }
             if let Some(old_surf) = self.pill_mask_surface.replace(pill_surf) {
                 let _ = old_surf.Close();
+            }
+            if self.config.attached_edge.is_some() {
+                let _ = self.apply_glass_brush(Some(compositor));
             }
 
             let pad = self.overlay_padding(dpi);
@@ -3076,7 +3219,15 @@ mod imp {
                     let _ = s.Close();
                 })
             };
-            upload_razor_rim_mask(&rim_surf, w_px, h_px, radius_px, dpi, self.config.top_flush)?;
+            upload_razor_rim_mask(
+                &rim_surf,
+                w_px,
+                h_px,
+                radius_px,
+                dpi,
+                self.config.top_flush,
+                self.attached_spec(),
+            )?;
             let mask = compositor.CreateSurfaceBrushWithSurface(&rim_surf)?;
             let mask_guard = {
                 let b = mask.clone();
@@ -3156,6 +3307,7 @@ mod imp {
             let frosted_rim = self.config.frosted.and_then(|body| body.rim);
             let is_dark = self.config.is_dark;
             let top_flush = self.config.top_flush;
+            let attached = self.attached_spec();
             let edge_scale = (self.config.edge_glow / 0.88).clamp(0.0, 1.35);
             let (rim_r, rim_g, rim_b) = match self.config.rim_rgb {
                 Some(rim) => blend_with_white(rim, 0.65),
@@ -3228,7 +3380,19 @@ mod imp {
                             radiusX: r,
                             radiusY: r,
                         };
-                        if r == 0.0 {
+                        if let Some((edge, sr_px)) = attached {
+                            let shape = attached_shape_for_surface(edge, w, h, sr_px, r);
+                            let factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1 =
+                                dc.GetFactory()?.cast()?;
+                            let fill_geo = crate::attached_island::build_attached_geometry(
+                                &factory,
+                                shape,
+                                0.0,
+                                (ox, oy),
+                                true,
+                            )?;
+                            dc.FillGeometry(&fill_geo, &sheen_brush, None);
+                        } else if r == 0.0 {
                             dc.FillRectangle(&body_rr.rect, &sheen_brush);
                         } else {
                             dc.FillRoundedRectangle(&body_rr, &sheen_brush);
@@ -3342,7 +3506,19 @@ mod imp {
                             radiusX: (r - inset).max(0.0),
                             radiusY: (r - inset).max(0.0),
                         };
-                        if r == 0.0 {
+                        if let Some((edge, sr_px)) = attached {
+                            let shape = attached_shape_for_surface(edge, w, h, sr_px, r);
+                            let factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1 =
+                                dc.GetFactory()?.cast()?;
+                            let border_geo = crate::attached_island::build_attached_geometry(
+                                &factory,
+                                shape,
+                                inset,
+                                (ox, oy),
+                                false,
+                            )?;
+                            dc.DrawGeometry(&border_geo, &rim_brush, stroke_w, None);
+                        } else if r == 0.0 {
                             dc.DrawRectangle(&rim_rr.rect, &rim_brush, stroke_w, None);
                         } else {
                             dc.DrawRoundedRectangle(&rim_rr, &rim_brush, stroke_w, None);
@@ -3454,12 +3630,35 @@ mod imp {
         Ok(())
     }
 
+    fn attached_shape_for_surface(
+        edge: crate::attached_island::AttachedEdge,
+        w_px: f32,
+        h_px: f32,
+        shoulder_px: f32,
+        radius_px: f32,
+    ) -> crate::attached_island::AttachedIslandShape {
+        let (span, depth) = if edge.is_vertical() {
+            (h_px, w_px)
+        } else {
+            (w_px, h_px)
+        };
+        let sr = shoulder_px.max(0.0).min((span - 2.0).max(0.0) * 0.5);
+        crate::attached_island::AttachedIslandShape::new(
+            edge,
+            (span - sr * 2.0).max(2.0),
+            depth.max(2.0),
+            sr,
+            radius_px,
+        )
+    }
+
     fn upload_pill_mask(
         surface: &CompositionDrawingSurface,
         w_px: f32,
         h_px: f32,
         radius_px: f32,
         top_flush: bool,
+        attached: Option<(crate::attached_island::AttachedEdge, f32)>,
     ) -> WinResult<()> {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = WinPoint::default();
@@ -3473,6 +3672,20 @@ mod imp {
                 dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 dc.Clear(Some(&rgba_f(0, 0, 0, 0.0)));
                 let white = dc.CreateSolidColorBrush(&rgba_f(255, 255, 255, 1.0), None)?;
+                if let Some((edge, sr_px)) = attached {
+                    let shape = attached_shape_for_surface(edge, w_px, h_px, sr_px, radius_px);
+                    let factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1 =
+                        dc.GetFactory()?.cast()?;
+                    let geo = crate::attached_island::build_attached_geometry(
+                        &factory,
+                        shape,
+                        0.0,
+                        (ox, oy),
+                        true,
+                    )?;
+                    dc.FillGeometry(&geo, &white, None);
+                    return Ok(());
+                }
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: ox,
@@ -3501,6 +3714,7 @@ mod imp {
         radius_px: f32,
         dpi: f32,
         top_flush: bool,
+        attached: Option<(crate::attached_island::AttachedEdge, f32)>,
     ) -> WinResult<()> {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = WinPoint::default();
@@ -3516,6 +3730,20 @@ mod imp {
                 dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 dc.Clear(Some(&rgba_f(0, 0, 0, 0.0)));
                 let white = dc.CreateSolidColorBrush(&rgba_f(255, 255, 255, 1.0), None)?;
+                if let Some((edge, sr_px)) = attached {
+                    let shape = attached_shape_for_surface(edge, w_px, h_px, sr_px, radius_px);
+                    let factory: windows::Win32::Graphics::Direct2D::ID2D1Factory1 =
+                        dc.GetFactory()?.cast()?;
+                    let geo = crate::attached_island::build_attached_geometry(
+                        &factory,
+                        shape,
+                        inset,
+                        (ox, oy),
+                        false,
+                    )?;
+                    dc.DrawGeometry(&geo, &white, stroke_w, None);
+                    return Ok(());
+                }
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: ox + inset,
@@ -3889,7 +4117,9 @@ mod imp {
         pub fn set_pointer_light_intensity(&mut self, _alpha: f32) -> bool {
             false
         }
+        pub fn set_attached_shoulder_px(&mut self, _shoulder_px: f32) {}
         pub fn set_root_offset(&self, _offset_x_px: f32, _offset_y_px: f32) {}
+        pub fn set_morph_transform(&self, _sx: f32, _sy: f32, _tx: f32, _ty: f32, _opacity: f32) {}
         #[allow(clippy::too_many_arguments)]
         pub fn sync_rect(
             &mut self,

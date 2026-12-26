@@ -441,7 +441,7 @@ impl WidgetRuntime {
                 .map(|cache| cache.snapshot(analytics.id))
                 .unwrap_or_default();
             let value_text = match snap.primary_count {
-                Some(count) => telemetry::format_compact_count(count),
+                Some(count) => crate::format::compact_count(count),
                 None if snap.loading => "…".to_owned(),
                 None => "–".to_owned(),
             };
@@ -522,14 +522,37 @@ impl WidgetRuntime {
     /// Shared per-refresh wall clock: every world-clock chip and tooltip in one refresh
     /// reuses one `GetLocalTime`/`GetSystemTime` pair instead of re-querying per widget.
     pub(crate) fn live_city_time(&self, city: telemetry::WorldCity) -> telemetry::WorldCityTime {
-        self.clock_sample
-            .get_or_sample(telemetry::ClockSample::now)
-            .city_time(city)
+        self.clock_sample_now().city_time(city)
     }
 
     /// Shared per-refresh battery reading for the chip, its tooltip and `tick`.
     pub(crate) fn battery_info(&self) -> telemetry::BatteryInfo {
+        if self.is_preview() {
+            if let Ok(guard) = self.preview_battery.lock()
+                && let Some(override_info) = *guard
+            {
+                return override_info;
+            }
+            return telemetry::BatteryInfo {
+                has_battery: false,
+                percent: 100,
+                on_ac: true,
+                charging: false,
+                saver_enabled: None,
+                life_secs: None,
+            };
+        }
         self.battery_sample.get_or_sample(telemetry::sample_battery)
+    }
+
+    /// Sets a synthetic battery override for isolated preview runtimes only.
+    pub fn set_preview_battery(&self, info: Option<telemetry::BatteryInfo>) {
+        if !self.is_preview() {
+            return;
+        }
+        if let Ok(mut guard) = self.preview_battery.lock() {
+            *guard = info;
+        }
     }
 
     /// Chip of a widget without its opt-in dock look.
@@ -599,7 +622,7 @@ impl WidgetRuntime {
                 .map(|cache| cache.snapshot(analytics.id))
                 .unwrap_or_default();
             let value_text = match snap.primary_count {
-                Some(count) => telemetry::format_compact_count(count),
+                Some(count) => crate::format::compact_count(count),
                 None if snap.loading => "…".to_owned(),
                 None => "–".to_owned(),
             };
@@ -643,9 +666,7 @@ impl WidgetRuntime {
                     let w_win = snap.windows.iter().find(|w| w.label == "7d");
                     let s_used = s_win.map(|w| w.used);
                     let w_used = w_win.map(|w| w.used);
-                    let now_secs = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |since| since.as_secs());
+                    let now_secs = self.unix_secs_now();
                     let reset = |win: Option<&telemetry::AiWindowData>| {
                         win.map_or_else(|| "–".to_owned(), |w| w.live_reset_text(now_secs))
                     };
@@ -784,7 +805,7 @@ impl WidgetRuntime {
                     hour_bucket: now.hour,
                 }
             }
-            "clock" => clock_chip_spec(settings),
+            "clock" => clock_chip_spec_at(settings, self.local_clock_info()),
             "weather" => {
                 // Opt-in styled appearances read cached metrics already fetched for the flyout.
                 let cache = self.weather_cache_for_widget(raw_id, settings);
@@ -877,7 +898,7 @@ impl WidgetRuntime {
                 }
             }
             "dayprogress" => {
-                let (day, _, _, left) = day_progress_metrics();
+                let (day, _, _, left) = self.day_progress_metrics();
                 let left_suffix = loc::t(loc::Key::WidgetDurationHour.arg(&left.to_string()));
                 WidgetChipSpec::DayProgress {
                     ratio: day,
@@ -887,7 +908,7 @@ impl WidgetRuntime {
                 }
             }
             "weekprogress" | "monthprogress" | "yearprogress" => {
-                let detail = telemetry::day_progress_detail();
+                let detail = self.day_progress_detail();
                 let (ratio, unit_key, left_days) = match id {
                     "weekprogress" => (
                         detail.week_ratio,
@@ -1500,6 +1521,9 @@ impl WidgetRuntime {
                             .map(|(_, _, d)| d.clone())
                     })
                     .unwrap_or_else(|| {
+                        if self.is_preview() {
+                            return code.clone();
+                        }
                         telemetry::installed_keyboard_layouts()
                             .into_iter()
                             .find(|(_, c, _)| c == &code)
@@ -1508,7 +1532,7 @@ impl WidgetRuntime {
                 WidgetChipSpec::Keyboard { code, display_name }
             }
             "awake" => {
-                let snapshot = self.awake.snapshot(settings, Instant::now());
+                let snapshot = self.awake.snapshot(settings, self.now_instant());
                 WidgetChipSpec::Awake {
                     mood: snapshot.mood,
                     label: loc::t(loc::Key::AwakeChipLabel),
@@ -1517,7 +1541,10 @@ impl WidgetRuntime {
                 }
             }
             "screentime" => {
-                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let today = self.preview_clock.map_or_else(
+                    || opentaskbar_widgets::screen_time::local_now().0,
+                    crate::PreviewClock::civil_date,
+                );
                 let icon_rev = self.screen_time_icon_rev.load(Ordering::Relaxed);
                 let guard = self
                     .screen_time
@@ -1937,7 +1964,7 @@ impl WidgetRuntime {
                 .map(|cache| cache.snapshot(analytics.id))
                 .unwrap_or_default();
             if let Some(count) = snap.primary_count {
-                let count_text = telemetry::format_compact_count(count);
+                let count_text = crate::format::compact_count(count);
                 let metric = loc::t(analytics.primary_metric_key);
                 if let Some(trend) = snap.trend_pct.and_then(telemetry::format_trend_pct) {
                     return format!("{} · {count_text} {metric} ({trend})", analytics.name);
@@ -2027,7 +2054,7 @@ impl WidgetRuntime {
             }
         }
         match id {
-            "clock" => telemetry::local_clock_info().full_date,
+            "clock" => self.local_clock_info().full_date,
             "media" => {
                 let has_media = self.has_media_title();
                 if !has_media {
@@ -2098,10 +2125,14 @@ impl WidgetRuntime {
                 },
             ),
             "audio" => {
-                let dev = telemetry::audio_snapshot(telemetry::AudioFetch::Detail, None)
-                    .out_name
-                    .clone()
-                    .unwrap_or_else(|| loc::t(loc::Key::AudioOutput).to_owned());
+                let dev = if self.is_preview() {
+                    loc::t(loc::Key::AudioOutput).to_owned()
+                } else {
+                    telemetry::audio_snapshot(telemetry::AudioFetch::Detail, None)
+                        .out_name
+                        .clone()
+                        .unwrap_or_else(|| loc::t(loc::Key::AudioOutput).to_owned())
+                };
                 if self.audio_muted {
                     loc::t(loc::Key::AudioDeviceMuted.arg(&dev))
                 } else {
@@ -2211,7 +2242,7 @@ impl WidgetRuntime {
                 lines.join("\n")
             }
             "dayprogress" => {
-                let (day, _, _, left) = day_progress_metrics();
+                let (day, _, _, left) = self.day_progress_metrics();
                 format!(
                     "{} · {}",
                     loc::t(loc::Key::DayProgressUnit),
@@ -2222,7 +2253,7 @@ impl WidgetRuntime {
                 )
             }
             "weekprogress" | "monthprogress" | "yearprogress" => {
-                let detail = telemetry::day_progress_detail();
+                let detail = self.day_progress_detail();
                 let (ratio, unit_key, left_days) = match id {
                     "weekprogress" => (
                         detail.week_ratio,
@@ -2258,7 +2289,7 @@ impl WidgetRuntime {
                 format!("{} · {}", loc::t(label), format_mm_secs(seconds))
             }
             "awake" => {
-                let snapshot = self.awake.snapshot(settings, Instant::now());
+                let snapshot = self.awake.snapshot(settings, self.now_instant());
                 format!(
                     "{} · {}",
                     loc::t(loc::Key::WidgetAwake),
@@ -2266,7 +2297,10 @@ impl WidgetRuntime {
                 )
             }
             "screentime" => {
-                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let today = self.preview_clock.map_or_else(
+                    || opentaskbar_widgets::screen_time::local_now().0,
+                    crate::PreviewClock::civil_date,
+                );
                 let total_secs = self
                     .screen_time
                     .lock()
@@ -2905,6 +2939,31 @@ impl WidgetRuntime {
     /// or jump directly to the system tool). Returns `true` when the widget handled the click.
     pub fn handle_middle_click(&mut self, widget_id: &str, settings: &DockSettings) -> bool {
         let id = canonical_widget_id(widget_id);
+        if self.is_preview() {
+            // Fail-closed allowlist for preview middle-click: pure in-memory edits only.
+            return match id {
+                "audio" => {
+                    self.audio_muted = !self.audio_muted;
+                    self.tooltip_text = None;
+                    true
+                }
+                "stopwatch" => {
+                    if self.stopwatch_running {
+                        crate::model::push_stopwatch_lap(
+                            &mut self.stopwatch_laps,
+                            self.stopwatch_secs,
+                            self.stopwatch_cs,
+                        );
+                    } else {
+                        self.stopwatch_secs = 0;
+                        self.stopwatch_cs = 0;
+                        self.stopwatch_laps.clear();
+                    }
+                    true
+                }
+                _ => false,
+            };
+        }
         if let Some(ai) = telemetry::ai_provider_meta(id) {
             telemetry::refresh_ai_provider(&self.ai_usage, ai.id, true);
             self.refresh_ai_full(ai.id);
@@ -2930,7 +2989,9 @@ impl WidgetRuntime {
             }
             "audio" => {
                 toggle_audio_mute();
-                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                if !self.is_preview() {
+                    (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                }
                 self.tooltip_text = None;
                 true
             }
@@ -3177,7 +3238,14 @@ fn gregorian_weekday(year: i32, month: u32, day: u32) -> u32 {
 /// The Clock chip, which needs nothing but the settings and the local time, so
 /// the dock can repaint it while a widget flyout holds the widget runtime.
 pub fn clock_chip_spec(settings: &DockSettings) -> WidgetChipSpec {
-    let info = telemetry::local_clock_info();
+    clock_chip_spec_at(settings, telemetry::local_clock_info())
+}
+
+/// Deterministic Clock chip builder using an injected [`telemetry::LocalClockInfo`].
+pub fn clock_chip_spec_at(
+    settings: &DockSettings,
+    info: telemetry::LocalClockInfo,
+) -> WidgetChipSpec {
     let (time, date) = telemetry::format_clock(&info, settings);
     let weekday = if matches!(
         settings.date_style,

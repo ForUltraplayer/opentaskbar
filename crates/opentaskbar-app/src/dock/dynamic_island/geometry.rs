@@ -955,7 +955,12 @@ pub(crate) fn weather_forecast_columns(
 ) -> WeatherForecastColumns {
     let width = (row.2 - row.0).max(0.0);
     let scale = (width / 146.0).min(1.0);
-    let day_r = row.0 + 38.0 * scale;
+    let extra = (width - 146.0).max(0.0);
+    // Give surplus row width to the day label first so labels like "Tomorrow"
+    // or "Morgen" are not ellipsized into "Tom..." / "Mor..." while keeping
+    // the thermal track readable.
+    let day_w = (38.0 * scale + extra.min(26.0)).min(64.0);
+    let day_r = row.0 + day_w;
     let icon_l = day_r + 2.0 * scale;
     let icon_r = icon_l + 20.0 * scale;
     let low_l = icon_r + 4.0 * scale;
@@ -2765,13 +2770,23 @@ pub(crate) fn island_weather_detail_layout_for_direction(
     let right_l = (divider_x + 12.0).min(inner_r - 20.0);
     let right_r = inner_r;
     let hdr_b = (inner_t + 22.0).min(inner_b);
+    let right_w = (right_r - right_l).max(40.0);
+    let hdr_gap = 6.0;
+    let range_w = (right_w * 0.48)
+        .clamp(72.0, 112.0)
+        .min((right_w - 46.0).max(40.0));
+    let forecast_today_range = (
+        (right_r - range_w).max(right_l),
+        inner_t + 4.0,
+        right_r,
+        hdr_b,
+    );
     let forecast_title = (
         right_l,
         inner_t + 4.0,
-        (right_r - 68.0).max(right_l + 40.0),
+        (forecast_today_range.0 - hdr_gap).max(right_l + 24.0),
         hdr_b,
     );
-    let forecast_today_range = ((right_r - 72.0).max(right_l), inner_t + 4.0, right_r, hdr_b);
     let forecast_sep_y = hdr_b + 3.0;
 
     let rows_top = forecast_sep_y + 8.0;

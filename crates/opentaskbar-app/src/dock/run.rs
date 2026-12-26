@@ -3049,6 +3049,7 @@ impl Drop for DockUiComGuard {
     fn drop(&mut self) {
         crate::ui::menu::finish_closing_menu();
         crate::design::d2d::release_thread_resources();
+        crate::dock::dcomp::release_thread_resources();
         crate::widgets::media_ext::release_audio_meter_cache();
         opentaskbar_shell::tracker::release_thread_resources();
         crate::design::spatial_glass::release_thread_resources();

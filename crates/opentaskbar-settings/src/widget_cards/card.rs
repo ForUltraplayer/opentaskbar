@@ -264,6 +264,9 @@ impl SettingsView {
                     action.button_variant(),
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        if this.isolated_preview {
+                            return;
+                        }
                         let succeeded = run_custom_widget_action_with(
                             &wid,
                             action,

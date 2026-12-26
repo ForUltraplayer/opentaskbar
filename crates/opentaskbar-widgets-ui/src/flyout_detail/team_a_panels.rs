@@ -258,10 +258,18 @@ impl WidgetRuntime {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default();
-        let (_, used_gib, total_gib) = telemetry::sample_ram_info();
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get() as u64)
-            .unwrap_or(1);
+        let (_, used_gib, total_gib) = if self.is_preview() {
+            (self.ram_pct, 8.0, 16.0)
+        } else {
+            telemetry::sample_ram_info()
+        };
+        let cores = if self.is_preview() {
+            8
+        } else {
+            std::thread::available_parallelism()
+                .map(|n| n.get() as u64)
+                .unwrap_or(1)
+        };
         let temp_unit = weather_unit(settings);
         let gpu_visible = gpu_metrics_visible(self.gpu_samples, self.gpu_misses);
         let active_tab = if session.active_tab == StatsMetricTab::Gpu && !gpu_visible {

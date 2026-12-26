@@ -75,6 +75,9 @@ thread_local! {
     static CACHED_RENDER_ENDPOINT: std::cell::RefCell<
         Option<(std::time::Instant, IAudioEndpointVolume)>,
     > = const { std::cell::RefCell::new(None) };
+    static CACHED_CAPTURE_ENDPOINT: std::cell::RefCell<
+        Option<(std::time::Instant, IAudioEndpointVolume)>,
+    > = const { std::cell::RefCell::new(None) };
     static CACHED_AUDIO_STATE: TtlMemo<(u32, bool)> = const { TtlMemo::new(STATE_CACHE_TTL) };
 }
 
@@ -82,7 +85,24 @@ fn invalidate_cached_render_endpoint() {
     CACHED_RENDER_ENDPOINT.with(|cell| {
         *cell.borrow_mut() = None;
     });
+    CACHED_CAPTURE_ENDPOINT.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
     CACHED_AUDIO_STATE.with(TtlMemo::invalidate);
+}
+
+fn cached_capture_endpoint() -> Option<IAudioEndpointVolume> {
+    CACHED_CAPTURE_ENDPOINT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((at, ep)) = slot.as_ref()
+            && at.elapsed() < ENDPOINT_CACHE_TTL
+        {
+            return Some(ep.clone());
+        }
+        let ep = endpoint_volume_for(eCapture)?;
+        *slot = Some((std::time::Instant::now(), ep.clone()));
+        Some(ep)
+    })
 }
 
 fn cached_render_endpoint() -> Option<IAudioEndpointVolume> {
@@ -126,7 +146,7 @@ pub fn get_mic_state() -> Option<(u32, bool)> {
 
 pub(crate) fn read_mic_state() -> Option<(u32, bool)> {
     let _com = AudioComGuard::new();
-    let ep = endpoint_volume_for(eCapture)?;
+    let ep = cached_capture_endpoint()?;
     unsafe {
         let vol = ep
             .GetMasterVolumeLevelScalar()
@@ -207,9 +227,29 @@ fn remember_audio_state(state: (u32, bool)) {
     super::audio_cache::note_audio_state(state);
 }
 
+/// Immediately updates the cached output volume/mute so slider UIs repaint
+/// optimistically while the Core Audio write completes off the UI thread.
+pub fn note_audio_volume_optimistic(pct: u32) {
+    let clamped = pct.min(100);
+    let (_, prev_muted) = super::audio_cache::audio_snapshot_peek().audio;
+    let next_muted = if clamped > 0 { false } else { prev_muted };
+    remember_audio_state((clamped, next_muted));
+}
+
+/// Immediately updates the cached mic volume/mute so slider UIs repaint
+/// optimistically while the Core Audio write completes off the UI thread.
+pub fn note_mic_volume_optimistic(pct: u32) {
+    let clamped = pct.min(100);
+    let prev_muted = super::audio_cache::audio_snapshot_peek()
+        .mic
+        .is_some_and(|(_, muted)| muted);
+    let next_muted = if clamped > 0 { false } else { prev_muted };
+    super::audio_cache::note_mic_state(Some((clamped, next_muted)));
+}
+
 pub fn set_mic_volume(pct: u32) {
     let _com = AudioComGuard::new();
-    let Some(ep) = endpoint_volume_for(eCapture) else {
+    let Some(ep) = cached_capture_endpoint() else {
         return;
     };
     let clamped = pct.min(100);
@@ -228,7 +268,7 @@ pub fn set_mic_volume(pct: u32) {
 
 pub fn toggle_mic_mute() {
     let _com = AudioComGuard::new();
-    let Some(ep) = endpoint_volume_for(eCapture) else {
+    let Some(ep) = cached_capture_endpoint() else {
         return;
     };
     let (vol, next_muted) = unsafe {

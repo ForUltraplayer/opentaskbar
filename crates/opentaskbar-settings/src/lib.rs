@@ -52,8 +52,8 @@ use opentaskbar_design::spatial_glass::{
     FrostedSurface, SpatialGlassConfig, SpatialGlassHost, configure_host_backdrop_window,
 };
 use opentaskbar_design::theme::{
-    SurfaceKind, ThemeManager, apply_token_overrides, sync_from_settings, theme_surface_tint,
-    token_overrides_from_json,
+    SurfaceKind, ThemeManager, apply_token_overrides, sync_from_settings,
+    sync_from_settings_isolated, theme_surface_tint, token_overrides_from_json,
 };
 use opentaskbar_design::theme_packs::{self, ThemePackManifest, ThemePreviewSwatches};
 use opentaskbar_design::tokens::Rgba as TokenRgba;
@@ -167,6 +167,53 @@ pub trait PreviewStudioRenderer {
         scale: f32,
         is_dark: bool,
     ) -> windows::core::Result<image::RgbaImage>;
+
+    /// Renders a Dynamic Island pill with an explicit synthetic battery state
+    /// (isolated preview runtimes only).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_island_pill_with_battery(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+        _battery: opentaskbar_widgets_ui::BatteryPreviewState,
+    ) -> windows::core::Result<image::RgbaImage> {
+        self.paint_island_pill(id, settings, width, height, scale, is_dark)
+    }
+
+    /// Renders a Dynamic Island card with an explicit synthetic battery state
+    /// (isolated preview runtimes only).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_island_card_with_battery(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+        _battery: opentaskbar_widgets_ui::BatteryPreviewState,
+    ) -> windows::core::Result<image::RgbaImage> {
+        self.paint_island_card(id, settings, width, height, scale, is_dark)
+    }
+
+    /// Renders a real Dynamic Island chrome silhouette (`Attached` concave
+    /// shoulders, `Floating` detached pill, or `Notch` flat top) offscreen
+    /// for Preview Studio comparison.
+    fn paint_island_style_frame(
+        &self,
+        _style: DynamicIslandStyle,
+        _settings: &DockSettings,
+        _width: f32,
+        _height: f32,
+        _scale: f32,
+        _is_dark: bool,
+    ) -> Option<windows::core::Result<image::RgbaImage>> {
+        None
+    }
 
     /// Opens a real interactive Dynamic Island preview window on an isolated
     /// UI thread (no dock mutex, no taskbar hide, no hooks, no settings save).
@@ -595,6 +642,9 @@ pub fn run_settings_window(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod preview_isolation_gpui_tests;
 
 #[cfg(test)]
 mod close_tests {

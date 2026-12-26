@@ -1506,10 +1506,9 @@ pub(crate) fn paint_team_b_block(
             let bd = if active_buf.is_some() {
                 ctx.accent_color(ctx.blue, 1.0)
             } else {
-                D2D1_COLOR_F {
-                    a: ctx.line_col.a * alpha_mul,
-                    ..ctx.line_col
-                }
+                // Keep a subtle >= 3:1 outline while idle so the input boundary stays
+                // discoverable on both light and dark surfaces (WCAG 1.4.11).
+                d2d_rgba(ctx.palette.switch_off, alpha_mul)
             };
             d2d.fill_rrect_bordered(
                 box_l,
@@ -1522,7 +1521,7 @@ pub(crate) fn paint_team_b_block(
                     ..ctx.well_bg
                 },
                 bd,
-                if active_buf.is_some() { 1.5 } else { 0.0 },
+                if active_buf.is_some() { 1.5 } else { 1.0 },
             );
             let display = match active_buf {
                 Some(buf) => format!("{buf}|"),

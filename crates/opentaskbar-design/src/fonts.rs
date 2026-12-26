@@ -465,6 +465,15 @@ pub fn apply_settings(settings: &DockSettings) {
     set_font_size(settings.ui_font_size);
 }
 
+/// Isolated preview variant of [`apply_settings`]: disables bundled TTF disk
+/// installs for the process and updates only in-memory font selection and size.
+pub fn apply_settings_isolated(settings: &DockSettings) {
+    #[cfg(windows)]
+    FONT_INSTALL_DISABLED.store(true, Ordering::Release);
+    set_selected_family(&settings.ui_font_family);
+    set_font_size(settings.ui_font_size);
+}
+
 /// Font references this process added to the session-wide font table.
 ///
 /// `AddFontResourceW` registers a font for the whole session, so the entries
@@ -504,6 +513,9 @@ impl FontRegistry {
 
 #[cfg(windows)]
 static REGISTERED_FONTS: FontRegistry = FontRegistry::new();
+#[cfg(windows)]
+static FONT_INSTALL_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Makes the bundled Inter faces available to Win32/DirectWrite text (dock DComp,
 /// flyouts and menus). GPUI registers the same bytes through `load_bundled_fonts`.
@@ -513,6 +525,9 @@ static REGISTERED_FONTS: FontRegistry = FontRegistry::new();
 #[cfg(windows)]
 pub fn ensure_inter_fonts() {
     use std::sync::Once;
+    if FONT_INSTALL_DISABLED.load(Ordering::Acquire) {
+        return;
+    }
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         use windows_sys::Win32::Graphics::Gdi::AddFontResourceW;

@@ -911,7 +911,7 @@ impl WidgetRuntime {
         self.youtube_panel(settings, configured)
     }
 
-    pub(super) fn youtube_panel(&self, settings: &DockSettings, configured: bool) -> FlyoutSpec {
+    pub(crate) fn youtube_panel(&self, settings: &DockSettings, configured: bool) -> FlyoutSpec {
         let grouped = |count| telemetry::format_grouped_count_for_locale(count, loc::language());
         let snap = self
             .social
@@ -926,11 +926,6 @@ impl WidgetRuntime {
             } else {
                 telemetry::format_social_compact_count(stats.subscriber_count)
             };
-            let subs_full = if stats.hidden_subscriber_count {
-                "–".to_owned()
-            } else {
-                grouped(stats.subscriber_count)
-            };
             blocks.push(FlyoutBlock::Hero {
                 value: subs_compact,
                 caption: Some(loc::t(loc::Key::SocialSubscribers).to_owned()),
@@ -939,20 +934,15 @@ impl WidgetRuntime {
                 large: true,
             });
             blocks.push(FlyoutBlock::MetricTiles(vec![
-                (loc::t(loc::Key::SocialSubscribers).to_owned(), subs_full),
                 (
                     loc::t(loc::Key::SocialTotalViews).to_owned(),
-                    telemetry::format_social_compact_count(stats.view_count),
+                    grouped(stats.view_count),
                 ),
                 (
                     loc::t(loc::Key::SocialVideos).to_owned(),
                     grouped(stats.video_count),
                 ),
             ]));
-            blocks.push(FlyoutBlock::StatRow {
-                label: Cow::Borrowed(loc::t(loc::Key::SocialTotalViews)),
-                value: grouped(stats.view_count),
-            });
             if let Some(err) = snap.error {
                 blocks.push(FlyoutBlock::Note(loc::t(err.status_key().cow())));
             }
@@ -1020,7 +1010,7 @@ impl WidgetRuntime {
         self.follower_panel(platform, raw_handle, configured)
     }
 
-    pub(super) fn follower_panel(
+    pub(crate) fn follower_panel(
         &self,
         platform: telemetry::SocialFollowerPlatform,
         raw_handle: &str,
@@ -1184,7 +1174,7 @@ impl WidgetRuntime {
         } else {
             (0x15u8, 0x80, 0x3d)
         };
-        let offline_color = (0x8bu8, 0x8b, 0x93);
+        let offline_color = opentaskbar_design::active_palette(is_dark).text_secondary;
         let to_row = |channel: &telemetry::KickChannelStatus| StreamFlyoutChannel {
             login: channel.slug.clone(),
             display_name: channel.display_name.clone(),
@@ -1449,7 +1439,18 @@ impl WidgetRuntime {
     }
 
     pub fn build_audio_mixer_spec(&self, is_dark: bool) -> FlyoutSpec {
+        if self.is_preview() {
+            return self.build_audio_mixer_spec_preview(is_dark);
+        }
         self.build_audio_mixer_spec_with_picker(is_dark, None)
+    }
+
+    /// Fail-closed preview variant of [`Self::build_audio_mixer_spec`] that reads
+    /// only in-memory `audio_vol`/`audio_muted` and never hits COM or OS audio.
+    pub fn build_audio_mixer_spec_preview(&self, is_dark: bool) -> FlyoutSpec {
+        let mut audio = telemetry::AudioTelemetry::default();
+        audio.audio = (self.audio_vol, self.audio_muted);
+        Self::audio_panel(is_dark, None, &[], &audio)
     }
 
     pub fn build_audio_mixer_spec_with_picker(
@@ -1457,6 +1458,9 @@ impl WidgetRuntime {
         is_dark: bool,
         picker: Option<bool>,
     ) -> FlyoutSpec {
+        if self.is_preview() {
+            return self.build_audio_mixer_spec_preview(is_dark);
+        }
         let audio = telemetry::audio_snapshot(telemetry::AudioFetch::Full, None);
         self.build_audio_mixer_spec_with_sessions(is_dark, picker, &audio.sessions)
     }
@@ -1469,6 +1473,11 @@ impl WidgetRuntime {
         picker: Option<bool>,
         sessions: &[media_ext::AudioAppSession],
     ) -> FlyoutSpec {
+        if self.is_preview() {
+            let mut audio = telemetry::AudioTelemetry::default();
+            audio.audio = (self.audio_vol, self.audio_muted);
+            return Self::audio_panel(is_dark, picker, sessions, &audio);
+        }
         let audio = telemetry::audio_snapshot(telemetry::AudioFetch::Detail, None);
         Self::audio_panel(is_dark, picker, sessions, &audio)
     }
@@ -1608,7 +1617,7 @@ impl WidgetRuntime {
             atmosphere: None,
             title: Cow::Borrowed(""),
             subtitle: None,
-            width_dips: 380.0,
+            width_dips: 432.0,
             blocks,
         }
     }

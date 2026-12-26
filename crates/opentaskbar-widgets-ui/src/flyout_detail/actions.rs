@@ -15,6 +15,122 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Latest-wins audio write operation dispatched off the UI thread so rapid
+/// slider drags never stall on Core Audio / WASAPI COM IPC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AudioWriteOp {
+    Master(u32),
+    Mic(u32),
+    App { session_id: String, pct: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum AudioWriteKey {
+    Master,
+    Mic,
+    App(String),
+}
+
+#[derive(Default)]
+struct AudioWriteQueueState {
+    pending: std::collections::HashMap<AudioWriteKey, AudioWriteOp>,
+}
+
+impl AudioWriteQueueState {
+    fn push(&mut self, op: AudioWriteOp) {
+        let key = match &op {
+            AudioWriteOp::Master(_) => AudioWriteKey::Master,
+            AudioWriteOp::Mic(_) => AudioWriteKey::Mic,
+            AudioWriteOp::App { session_id, .. } => AudioWriteKey::App(session_id.clone()),
+        };
+        self.pending.insert(key, op);
+    }
+
+    fn drain(&mut self) -> Vec<AudioWriteOp> {
+        self.pending.drain().map(|(_, op)| op).collect()
+    }
+}
+
+fn enqueue_audio_write(op: AudioWriteOp) {
+    static QUEUE: OnceLock<Arc<(Mutex<AudioWriteQueueState>, std::sync::Condvar)>> =
+        OnceLock::new();
+    let shared = QUEUE.get_or_init(|| {
+        let pair = Arc::new((
+            Mutex::new(AudioWriteQueueState::default()),
+            std::sync::Condvar::new(),
+        ));
+        let worker = Arc::clone(&pair);
+        let _ = std::thread::Builder::new()
+            .name("opentaskbar-audio-write".to_owned())
+            .spawn(move || {
+                loop {
+                    let batch = {
+                        let Ok(mut state) = worker.0.lock() else {
+                            return;
+                        };
+                        while state.pending.is_empty() {
+                            match worker.1.wait(state) {
+                                Ok(next) => state = next,
+                                Err(_) => return,
+                            }
+                        }
+                        state.drain()
+                    };
+                    for item in batch {
+                        match item {
+                            AudioWriteOp::Master(pct) => set_audio_volume(pct),
+                            AudioWriteOp::Mic(pct) => telemetry::set_mic_volume(pct),
+                            AudioWriteOp::App { session_id, pct } => {
+                                let _ = media_ext::set_app_volume(&session_id, pct);
+                            }
+                        }
+                    }
+                }
+            });
+        pair
+    });
+    if let Ok(mut state) = shared.0.lock() {
+        state.push(op);
+        shared.1.notify_one();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn audio_write_queue_coalesces_bursts_and_preserves_final_value() {
+    let mut q = AudioWriteQueueState::default();
+    for pct in [10, 25, 48, 72, 100] {
+        q.push(AudioWriteOp::Master(pct));
+    }
+    q.push(AudioWriteOp::Mic(20));
+    q.push(AudioWriteOp::Mic(65));
+    q.push(AudioWriteOp::App {
+        session_id: "sess-a".to_owned(),
+        pct: 15,
+    });
+    q.push(AudioWriteOp::App {
+        session_id: "sess-a".to_owned(),
+        pct: 80,
+    });
+    q.push(AudioWriteOp::App {
+        session_id: "sess-b".to_owned(),
+        pct: 40,
+    });
+    let ops = q.drain();
+    assert_eq!(ops.len(), 4);
+    assert!(ops.contains(&AudioWriteOp::Master(100)));
+    assert!(ops.contains(&AudioWriteOp::Mic(65)));
+    assert!(ops.contains(&AudioWriteOp::App {
+        session_id: "sess-a".to_owned(),
+        pct: 80,
+    }));
+    assert!(ops.contains(&AudioWriteOp::App {
+        session_id: "sess-b".to_owned(),
+        pct: 40,
+    }));
+    assert_eq!(q.drain(), []);
+}
+
 /// `MessageBeep` type for the "Default Beep" system sound (`MB_OK`).
 const VOLUME_FEEDBACK_BEEP: u32 = 0;
 
@@ -1307,6 +1423,9 @@ impl WidgetRuntime {
         refresh_chip: &mut dyn FnMut(&WidgetChipSpec),
         refresh_all: &mut dyn FnMut(&crate::ChipSpecSource<'_>),
     ) -> bool {
+        if self.is_preview() {
+            return false;
+        }
         let background_id = id;
         let canonical = canonical_widget_id(id);
         match resolve_widget_flyout_route(canonical, settings) {
@@ -1386,9 +1505,11 @@ impl WidgetRuntime {
         let set_app_vol = |idx: usize, ratio: f32| {
             let audio = telemetry::audio_snapshot(telemetry::AudioFetch::Full, None);
             if let Some(session) = audio.sessions.get(idx) {
-                let _ =
-                    media_ext::set_app_volume(&session.session_id, (ratio * 100.0).round() as u32);
-                telemetry::invalidate_audio_cache();
+                let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                enqueue_audio_write(AudioWriteOp::App {
+                    session_id: session.session_id.clone(),
+                    pct,
+                });
             }
         };
 
@@ -3218,6 +3339,7 @@ impl WidgetRuntime {
                 )
                 .sessions
                 .clone();
+                let mut active_drag_id: Option<u32> = None;
                 let init = self.build_audio_mixer_spec_with_sessions(is_dark, None, &sessions);
                 let audio_options = options.with_wheel_any_slider(0.05).with_background_events();
                 flyout::show_flyout_live_with_options(
@@ -3250,7 +3372,15 @@ impl WidgetRuntime {
                             }};
                         }
                         match ev {
-                            LiveEvent::Update => refresh_mixer!(),
+                            LiveEvent::Update => {
+                                if active_drag_id.is_some() {
+                                    // Preserve optimistic in-flight slider state during drag;
+                                    // the final snapshot refreshes cleanly on SliderEnd.
+                                    LiveOutcome::Unchanged
+                                } else {
+                                    refresh_mixer!()
+                                }
+                            }
                             LiveEvent::Background => {
                                 self.background_refresh(
                                     background_id,
@@ -3268,11 +3398,15 @@ impl WidgetRuntime {
                             }
                             LiveEvent::Slider { id: 2, ratio } => {
                                 let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
-                                set_audio_volume(pct);
+                                active_drag_id = Some(2);
                                 self.audio_vol = pct;
+                                self.audio_muted = if pct > 0 { false } else { self.audio_muted };
+                                telemetry::note_audio_volume_optimistic(pct);
+                                enqueue_audio_write(AudioWriteOp::Master(pct));
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::SliderEnd { id: 2 } => {
+                                active_drag_id = None;
                                 play_volume_feedback();
                                 refresh_mixer!()
                             }
@@ -3281,7 +3415,10 @@ impl WidgetRuntime {
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::Slider { id: 4, ratio } => {
-                                telemetry::set_mic_volume((ratio * 100.0).round() as u32);
+                                let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                active_drag_id = Some(4);
+                                telemetry::note_mic_volume_optimistic(pct);
+                                enqueue_audio_write(AudioWriteOp::Mic(pct));
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::Wheel { id, step, delta } => {
@@ -3292,9 +3429,10 @@ impl WidgetRuntime {
                                         step,
                                         delta,
                                     ) {
-                                        set_audio_volume((next * 100.0).round() as u32);
-                                        (self.audio_vol, self.audio_muted) =
-                                            telemetry::audio_snapshot_peek().audio;
+                                        let pct = (next.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                        self.audio_vol = pct;
+                                        enqueue_audio_write(AudioWriteOp::Master(pct));
+                                        return LiveOutcome::Update(mixer!());
                                     }
                                 } else if id == 4 {
                                     if let Some((volume, _)) = telemetry::audio_snapshot_peek().mic
@@ -3304,7 +3442,10 @@ impl WidgetRuntime {
                                             delta,
                                         )
                                     {
-                                        telemetry::set_mic_volume((next * 100.0).round() as u32);
+                                        enqueue_audio_write(AudioWriteOp::Mic(
+                                            (next.clamp(0.0, 1.0) * 100.0).round() as u32,
+                                        ));
+                                        return LiveOutcome::Update(mixer!());
                                     }
                                 } else if is_app_slider(id, 101..200) {
                                     let idx = ((id - 101) / 2) as usize;
@@ -3315,11 +3456,16 @@ impl WidgetRuntime {
                                             delta,
                                         )
                                     {
-                                        let _ = media_ext::apply_app_volume(
-                                            session,
-                                            next,
-                                            media_ext::set_app_volume,
-                                        );
+                                        let pct = (next.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                        session.volume = pct;
+                                        if pct > 0 {
+                                            session.muted = false;
+                                        }
+                                        enqueue_audio_write(AudioWriteOp::App {
+                                            session_id: session.session_id.clone(),
+                                            pct,
+                                        });
+                                        return LiveOutcome::Update(mixer!());
                                     }
                                 }
                                 refresh_mixer!()
@@ -3344,18 +3490,24 @@ impl WidgetRuntime {
                             }
                             LiveEvent::Slider { id, ratio } if is_app_slider(id, 101..200) => {
                                 let idx = ((id - 101) / 2) as usize;
+                                active_drag_id = Some(id);
                                 if let Some(session) = sessions.get_mut(idx) {
-                                    let _ = media_ext::apply_app_volume(
-                                        session,
-                                        ratio,
-                                        media_ext::set_app_volume,
-                                    );
+                                    let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                    session.volume = pct;
+                                    if pct > 0 {
+                                        session.muted = false;
+                                    }
+                                    enqueue_audio_write(AudioWriteOp::App {
+                                        session_id: session.session_id.clone(),
+                                        pct,
+                                    });
                                 }
                                 LiveOutcome::Update(mixer!())
                             }
                             LiveEvent::SliderEnd { id }
                                 if id == 4 || is_app_slider(id, 101..200) =>
                             {
+                                active_drag_id = None;
                                 // Schedule a background refresh once the drag ends
                                 // so the rows settle on the exact written values.
                                 telemetry::invalidate_audio_cache();
@@ -4986,7 +5138,11 @@ impl WidgetRuntime {
                             )
                         }
                         (QsView::Audio, LiveEvent::Slider { id: 2, ratio }) => {
-                            set_audio_volume((ratio * 100.0).round() as u32);
+                            let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                            self.audio_vol = pct;
+                            self.audio_muted = if pct > 0 { false } else { self.audio_muted };
+                            telemetry::note_audio_volume_optimistic(pct);
+                            enqueue_audio_write(AudioWriteOp::Master(pct));
                             LiveOutcome::Update(
                                 self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
@@ -5004,7 +5160,54 @@ impl WidgetRuntime {
                             )
                         }
                         (QsView::Audio, LiveEvent::Slider { id: 4, ratio }) => {
-                            telemetry::set_mic_volume((ratio * 100.0).round() as u32);
+                            let pct = (ratio.clamp(0.0, 1.0) * 100.0).round() as u32;
+                            telemetry::note_mic_volume_optimistic(pct);
+                            enqueue_audio_write(AudioWriteOp::Mic(pct));
+                            LiveOutcome::Update(
+                                self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
+                            )
+                        }
+                        (QsView::Audio, LiveEvent::Wheel { id, step, delta }) => {
+                            if id == 2 {
+                                let (volume, _) = telemetry::audio_snapshot_peek().audio;
+                                if let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                    volume as f32 / 100.0,
+                                    step,
+                                    delta,
+                                ) {
+                                    let pct = (next.clamp(0.0, 1.0) * 100.0).round() as u32;
+                                    self.audio_vol = pct;
+                                    enqueue_audio_write(AudioWriteOp::Master(pct));
+                                }
+                            } else if id == 4 {
+                                if let Some((volume, _)) = telemetry::audio_snapshot_peek().mic
+                                    && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                        volume as f32 / 100.0,
+                                        step,
+                                        delta,
+                                    )
+                                {
+                                    enqueue_audio_write(AudioWriteOp::Mic(
+                                        (next.clamp(0.0, 1.0) * 100.0).round() as u32,
+                                    ));
+                                }
+                            } else if is_app_slider(id, 101..200) {
+                                let idx = ((id - 101) / 2) as usize;
+                                let audio =
+                                    telemetry::audio_snapshot(telemetry::AudioFetch::Full, None);
+                                if let Some(session) = audio.sessions.get(idx)
+                                    && let Some(next) = opentaskbar_ui::flyout::wheel_next_ratio(
+                                        session.volume as f32 / 100.0,
+                                        step,
+                                        delta,
+                                    )
+                                {
+                                    enqueue_audio_write(AudioWriteOp::App {
+                                        session_id: session.session_id.clone(),
+                                        pct: (next.clamp(0.0, 1.0) * 100.0).round() as u32,
+                                    });
+                                }
+                            }
                             LiveOutcome::Update(
                                 self.build_audio_mixer_spec_with_picker(is_dark, audio_picker),
                             )
@@ -5039,6 +5242,7 @@ impl WidgetRuntime {
                         (QsView::Audio, LiveEvent::SliderEnd { id })
                             if id == 4 || is_app_slider(id, 101..200) =>
                         {
+                            telemetry::invalidate_audio_cache();
                             LiveOutcome::KeepOpen
                         }
                         (QsView::Audio, LiveEvent::Click(id @ 200..=399)) => {
@@ -5063,6 +5267,17 @@ impl WidgetRuntime {
             _ => {}
         }
         false
+    }
+
+    /// Pure in-memory Quick Settings flyout spec for Preview Studio.
+    /// Does not query audio endpoints, start brightness refreshes, or call OS radio APIs.
+    #[must_use]
+    pub fn quick_settings_preview_spec(
+        &self,
+        settings: &DockSettings,
+        is_dark: bool,
+    ) -> FlyoutSpec {
+        quick_settings_panel(self, settings, is_dark, false)
     }
 }
 
@@ -5562,6 +5777,43 @@ mod quick_bluetooth_tests {
                 WidgetFlyoutRoute::OpenFlyout,
                 "configured {id} should open its flyout"
             );
+        }
+    }
+
+    #[test]
+    fn battery_preview_states_cover_all_8_required_modes_and_island_saver_label() {
+        let settings = DockSettings::default();
+        let mut runtime = WidgetRuntime::for_preview(&settings);
+        // Default isolated preview runtime stays fail-closed AC (no host probe).
+        assert!(!runtime.battery_info().has_battery);
+        assert_eq!(BatteryPreviewState::ALL.len(), 8);
+        for state in BatteryPreviewState::ALL {
+            let info = state.to_battery_info();
+            runtime.set_preview_battery(Some(info));
+            let chip = runtime.original_chip_spec("battery", &settings, true);
+            match state {
+                BatteryPreviewState::Ac => {
+                    assert!(matches!(
+                        chip,
+                        WidgetChipSpec::BatteryLiquid { present: false, .. }
+                    ));
+                }
+                _ => {
+                    assert!(matches!(
+                        chip,
+                        WidgetChipSpec::BatteryLiquid {
+                            present: true,
+                            percent,
+                            charging,
+                            ..
+                        } if percent == info.percent && charging == info.charging
+                    ));
+                }
+            }
+            let detail = runtime.island_detail_spec("battery", &settings);
+            if state == BatteryPreviewState::Saver {
+                assert_eq!(detail.subtitle, loc::t(loc::Key::BatterySaver));
+            }
         }
     }
 }

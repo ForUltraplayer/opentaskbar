@@ -79,9 +79,11 @@ pub trait JsonDocument: Default {
 }
 
 /// A JSON document read on first use and written back on [`JsonFile::save`].
+/// When `path` is `None`, the document is strictly in-memory (fail-closed: no
+/// disk reads, no disk writes, and no background writer thread).
 #[derive(Debug)]
 pub struct JsonFile<T> {
-    path: PathBuf,
+    path: Option<PathBuf>,
     doc: Option<T>,
     queue: Arc<WriteQueue>,
     writer: Option<JoinHandle<()>>,
@@ -149,11 +151,29 @@ fn run_writer(path: &Path, queue: &WriteQueue) {
 impl<T: JsonDocument> JsonFile<T> {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            path,
+            path: Some(path),
             doc: None,
             queue: Arc::new(WriteQueue::default()),
             writer: None,
         }
+    }
+
+    /// Creates an isolated in-memory document with no backing file path.
+    /// Edits stay strictly in memory (ephemeral for the session) with no disk
+    /// reads, disk writes, or background writer thread.
+    pub fn in_memory(doc: T) -> Self {
+        Self {
+            path: None,
+            doc: Some(doc),
+            queue: Arc::new(WriteQueue::default()),
+            writer: None,
+        }
+    }
+
+    /// True when this document is strictly in-memory with no backing file path.
+    #[must_use]
+    pub const fn is_in_memory(&self) -> bool {
+        self.path.is_none()
     }
 
     /// The document if already loaded, without performing disk I/O.
@@ -164,8 +184,11 @@ impl<T: JsonDocument> JsonFile<T> {
     /// The document, read on first use. A file that is not this kind of
     /// document is set aside and the document starts empty.
     pub fn get(&mut self) -> &mut T {
-        let path = &self.path;
+        let path = self.path.as_deref();
         self.doc.get_or_insert_with(|| {
+            let Some(path) = path else {
+                return T::default();
+            };
             let Some(text) = read(path) else {
                 return T::default();
             };
@@ -177,7 +200,11 @@ impl<T: JsonDocument> JsonFile<T> {
     }
 
     /// Writes the document synchronously; a failure is logged and leaves it changed in memory.
+    /// Isolated in-memory documents keep edits ephemeral without touching disk.
     pub fn save(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.clone() else {
+            return Ok(());
+        };
         let text = self.get().to_json();
         // Queued text predates `text`, and waiting for the in-flight write
         // before writing keeps this save the last word on disk.
@@ -190,10 +217,10 @@ impl<T: JsonDocument> JsonFile<T> {
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        let saved = write(&self.path, &text);
+        let saved = write(&path, &text);
         drop(state);
         if let Err(error) = &saved {
-            log::warn(format!("Saving {} failed: {error}", self.path.display()));
+            log::warn(format!("Saving {} failed: {error}", path.display()));
         }
         saved
     }
@@ -202,9 +229,12 @@ impl<T: JsonDocument> JsonFile<T> {
     /// block on `sync_all()`. Only the newest queued text is written after the one in
     /// flight, so a slower older save can never overwrite a newer one.
     pub fn save_background(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
         let text = self.get().to_json();
         if self.writer.is_none() {
-            self.writer = self.spawn_writer();
+            self.writer = self.spawn_writer(&path);
         }
         let mut state = self.queue.lock();
         if self.writer.is_some() {
@@ -213,16 +243,16 @@ impl<T: JsonDocument> JsonFile<T> {
             self.queue.changed.notify_one();
         } else {
             // Thread creation failed: persist on this thread instead of dropping the change.
-            let saved = write(&self.path, &text);
+            let saved = write(&path, &text);
             drop(state);
             if let Err(error) = saved {
-                log::warn(format!("Saving {} failed: {error}", self.path.display()));
+                log::warn(format!("Saving {} failed: {error}", path.display()));
             }
         }
     }
 
-    fn spawn_writer(&self) -> Option<JoinHandle<()>> {
-        let path = self.path.clone();
+    fn spawn_writer(&self, path: &Path) -> Option<JoinHandle<()>> {
+        let path = path.to_path_buf();
         let queue = Arc::clone(&self.queue);
         std::thread::Builder::new()
             .name("otb-local-store-save".to_owned())
@@ -242,10 +272,11 @@ impl<T> Drop for JsonFile<T> {
             && writer.join().is_err()
         {
             // The writer panicked: don't leave the newest queued text unwritten.
-            if let Some(text) = self.queue.lock().pending.take()
-                && let Err(error) = write(&self.path, &text)
+            if let Some(path) = &self.path
+                && let Some(text) = self.queue.lock().pending.take()
+                && let Err(error) = write(path, &text)
             {
-                log::warn(format!("Saving {} failed: {error}", self.path.display()));
+                log::warn(format!("Saving {} failed: {error}", path.display()));
             }
         }
     }

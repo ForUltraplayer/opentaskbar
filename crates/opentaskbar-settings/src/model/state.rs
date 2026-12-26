@@ -171,8 +171,13 @@ impl SettingsView {
         isolated_preview: bool,
         forced_page: Option<SettingsPage>,
     ) -> Self {
-        fonts::apply_settings(&settings);
-        sync_from_settings(&settings);
+        if isolated_preview {
+            fonts::apply_settings_isolated(&settings);
+            sync_from_settings_isolated(&settings, !matches!(settings.theme, AppTheme::Light));
+        } else {
+            fonts::apply_settings(&settings);
+            sync_from_settings(&settings);
+        }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut disabled_hint_focus = HashMap::new();
@@ -225,7 +230,11 @@ impl SettingsView {
             AppTheme::Dark => true,
             AppTheme::Light => false,
             AppTheme::System | AppTheme::Unknown => {
-                opentaskbar_design::windows_palette::system_is_dark()
+                if isolated_preview {
+                    true
+                } else {
+                    opentaskbar_design::windows_palette::system_is_dark()
+                }
             }
         };
         let glass_cfg = crate::settings_glass_config(&settings, is_dark);
@@ -271,14 +280,24 @@ impl SettingsView {
             let radius_px = (settings_corner_radius(window_chrome::is_windows_11()) * dpi).round();
             g.sync_rect(0.0, 0.0, w_px, h_px, radius_px, dpi, 0.0, 0.0);
         }
-        let installed_fonts = fonts::installed_fonts().to_vec();
+        let installed_fonts = if isolated_preview {
+            Vec::new()
+        } else {
+            fonts::installed_fonts().to_vec()
+        };
         let (weather_country, weather_cities, weather_city_index) =
             weather_picker_selection(&settings);
         let accent = opentaskbar_design::active_palette(is_dark).accent;
         let brush_color = opentaskbar_design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2);
-        let (startup_enabled, startup_error) = startup_registration::read();
-        let startup_elevated = startup_enabled && startup_registration::elevated();
-        let uri_protocol_registered = opentaskbar_platform::uri_protocol::is_registered();
+        let (startup_enabled, startup_error) = if isolated_preview {
+            (false, None)
+        } else {
+            startup_registration::read()
+        };
+        let startup_elevated =
+            !isolated_preview && startup_enabled && startup_registration::elevated();
+        let uri_protocol_registered =
+            !isolated_preview && opentaskbar_platform::uri_protocol::is_registered();
         let mut widget_input_focus = HashMap::new();
         for meta in widgets::telemetry::AI_PROVIDERS {
             widget_input_focus.insert(meta.id, cx.focus_handle());
@@ -301,12 +320,13 @@ impl SettingsView {
         }
         let stock_market_secret_focus = cx.focus_handle();
         let github_activity_secret_focus = cx.focus_handle();
-        let email_credentials_present = widgets::telemetry::outlook_credentials_present()
-            || widgets::telemetry::gmail_credentials_present();
+        let email_credentials_present = !isolated_preview
+            && (widgets::telemetry::outlook_credentials_present()
+                || widgets::telemetry::gmail_credentials_present());
         let email_client_id = settings.email_client_id();
         let google_client_id = settings.google_email_client_id();
-        let (email_accounts, email_client_id_changed, email_status) = if email_client_id.is_empty()
-            && google_client_id.is_empty()
+        let (email_accounts, email_client_id_changed, email_status) = if isolated_preview
+            || (email_client_id.is_empty() && google_client_id.is_empty())
         {
             (
                 Vec::new(),
@@ -374,7 +394,8 @@ impl SettingsView {
                 social_secret_focus.insert(wid, cx.focus_handle());
             }
         }
-        let initial_theme_name = if !settings.theme_pack.trim().is_empty()
+        let initial_theme_name = if !isolated_preview
+            && !settings.theme_pack.trim().is_empty()
             && !theme_packs::is_built_in(&settings.theme_pack)
         {
             theme_packs::ThemePack::load(&Self::themes_root().join(&settings.theme_pack))
@@ -387,7 +408,11 @@ impl SettingsView {
         // `--settings-widget <id>` opens Settings straight on the Widgets page with that card
         // (and only that card) expanded, instead of dropping the user on the Dock page.
         // `--settings-section <slug>` opens Settings straight on the requested section page.
-        let cli_args: Vec<String> = std::env::args().skip(1).collect();
+        let cli_args: Vec<String> = if isolated_preview {
+            Vec::new()
+        } else {
+            std::env::args().skip(1).collect()
+        };
         let deep_link_widget = settings_widget_deep_link(cli_args.iter().cloned());
         let deep_link_section =
             opentaskbar_core::external_command::parse_settings_section_arg(cli_args.iter());
@@ -412,7 +437,11 @@ impl SettingsView {
             theme_surface_tab: ThemeSurfaceTab::Dock,
             theme_packs_cache: None,
             last_glass_sync: None,
-            system_is_dark: opentaskbar_design::windows_palette::system_is_dark(),
+            system_is_dark: if isolated_preview {
+                is_dark
+            } else {
+                opentaskbar_design::windows_palette::system_is_dark()
+            },
             theme_studio_open: false,
             theme_studio_focus: cx.focus_handle(),
             theme_studio_scroll: ScrollHandle::new(),
@@ -492,16 +521,24 @@ impl SettingsView {
             social_testing: HashSet::new(),
             ai_revealed_emails: HashSet::new(),
             ai_identity_cache: HashMap::new(),
-            ai_auth_probe_cache: widgets::telemetry::AI_PROVIDERS
-                .iter()
-                .map(|meta| (meta.id, widgets::telemetry::ai_auth_probe(meta.id)))
-                .collect(),
+            ai_auth_probe_cache: if isolated_preview {
+                HashMap::new()
+            } else {
+                widgets::telemetry::AI_PROVIDERS
+                    .iter()
+                    .map(|meta| (meta.id, widgets::telemetry::ai_auth_probe(meta.id)))
+                    .collect()
+            },
             ai_identity_dirty: widgets::telemetry::AI_PROVIDERS
                 .iter()
                 .map(|meta| meta.id)
                 .collect(),
             ai_identity_page_visible: false,
-            ai_refresh_records: widgets::telemetry::ai_provider_refresh_records(),
+            ai_refresh_records: if isolated_preview {
+                HashMap::new()
+            } else {
+                widgets::telemetry::ai_provider_refresh_records()
+            },
             holiday_reports: Vec::new(),
             holiday_busy: false,
             ai_state_poll_task: None,
@@ -547,6 +584,8 @@ impl SettingsView {
             appearance_share: crate::pages::themes::AppearanceShare::default(),
             close_confirm_pending: false,
             isolated_preview,
+            #[cfg(test)]
+            test_settings_path: None,
             stepper_repeat_generation: 0,
             stepper_repeat_task: None,
             stepper_repeat_dirty: false,
@@ -604,14 +643,22 @@ impl SettingsView {
             brush_hex_selection: 0..0,
             spatial_glass,
             last_glass_hwnd_state: initial_glass_hwnd_state,
-            ai_status: loc::t(if cursor_auth::has_session() {
+            ai_status: loc::t(if !isolated_preview && cursor_auth::has_session() {
                 "AiCursorSignedIn"
             } else {
                 "AiCursorNotSignedIn"
             })
             .to_owned(),
-            display_monitors: win32::enumerate_display_monitors(),
-            display_friendly_names: win32::friendly_monitor_names(),
+            display_monitors: if isolated_preview {
+                Vec::new()
+            } else {
+                win32::enumerate_display_monitors()
+            },
+            display_friendly_names: if isolated_preview {
+                HashMap::new()
+            } else {
+                win32::friendly_monitor_names()
+            },
             selected_display: None,
             island_drag_grab_offset: None,
             dock_drag_grab_offset: None,
@@ -854,9 +901,18 @@ impl SettingsView {
 
     fn apply_reloaded_settings(&mut self) {
         self.sync_text_buffers_from_settings();
-        fonts::apply_settings(&self.settings);
-        loc::set_language(&self.settings.language);
-        sync_from_settings(&self.settings);
+        if self.isolated_preview {
+            fonts::apply_settings_isolated(&self.settings);
+            loc::set_language(&self.settings.language);
+            sync_from_settings_isolated(
+                &self.settings,
+                !matches!(self.settings.theme, AppTheme::Light),
+            );
+        } else {
+            fonts::apply_settings(&self.settings);
+            loc::set_language(&self.settings.language);
+            sync_from_settings(&self.settings);
+        }
         self.widget_runtime.tick_timers(&self.settings);
     }
 
@@ -2055,9 +2111,20 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn effective_settings_path(&self) -> std::path::PathBuf {
+        #[cfg(test)]
+        if let Some(path) = &self.test_settings_path {
+            return path.clone();
+        }
+        settings::settings_path()
+    }
+
     pub(crate) fn settings_for_export(&self) -> DockSettings {
+        if self.isolated_preview {
+            return self.settings.clone();
+        }
         settings_for_save(
-            &settings::settings_path(),
+            &self.effective_settings_path(),
             &self.saved_settings,
             &self.settings,
             SaveMode::Merge,
@@ -2088,7 +2155,7 @@ impl SettingsView {
             return;
         };
         let result = write_settings_change(
-            &settings::settings_path(),
+            &self.effective_settings_path(),
             &self.saved_settings,
             &self.settings,
             SaveMode::Merge,
@@ -2242,6 +2309,11 @@ impl SettingsView {
         backup: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.isolated_preview {
+            self.save_error = Some(loc::t(loc::Key::WidgetPreviewSampleData).to_owned());
+            cx.notify();
+            return false;
+        }
         if let Some(reason) = self.settings_unreadable {
             self.save_error = Some(loc::t(
                 loc::Key::SettingsFileUnreadableReason.arg(reason.kind()),
@@ -2250,7 +2322,7 @@ impl SettingsView {
             return false;
         }
         match write_settings_change_with_backup(
-            &settings::settings_path(),
+            &self.effective_settings_path(),
             &self.saved_settings,
             &replacement,
             SaveMode::Replace,
@@ -2274,7 +2346,12 @@ impl SettingsView {
     /// copied to a timestamped backup first, then the in-memory defaults replace it
     /// and normal saving resumes.
     pub(crate) fn overwrite_rejected_settings(&mut self, cx: &mut Context<Self>) {
-        let path = settings::settings_path();
+        if self.isolated_preview {
+            self.save_error = Some(loc::t(loc::Key::WidgetPreviewSampleData).to_owned());
+            cx.notify();
+            return;
+        }
+        let path = self.effective_settings_path();
         match settings::overwrite_rejected_settings(&path, &self.settings) {
             Ok(()) => {
                 self.settings_unreadable = None;

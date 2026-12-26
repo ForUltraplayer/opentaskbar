@@ -3596,7 +3596,7 @@ fn analytics_widgets_render_chips_island_details_and_flyouts_from_cached_data() 
 
     for (id, expected_val, expected_trend) in [
         ("dev_plausible", "8.2K", "+16%"),
-        ("dev_datafast", "4.0K", "+32%"),
+        ("dev_datafast", "4K", "+32%"),
         ("dev_dub", "3.9K", "+9%"),
     ] {
         assert!(widget_has_flyout(id), "{id} must expose a flyout");
@@ -4070,6 +4070,17 @@ fn social_youtube_widget_builds_chip_island_detail_and_flyout_from_cached_stats(
         b,
         FlyoutBlock::Hero { value, .. } if value == "12.4K"
     )));
+    assert!(yt_flyout.blocks.iter().any(|b| matches!(
+        b,
+        FlyoutBlock::MetricTiles(tiles) if tiles.len() == 2
+    )));
+    assert!(
+        !yt_flyout
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::StatRow { .. })),
+        "Total views must not be duplicated below MetricTiles"
+    );
 
     let yt_island = runtime.island_detail_spec("social_youtube", &settings);
     assert_eq!(yt_island.subtitle, "OpenTaskbar Channel");
@@ -6167,11 +6178,11 @@ fn ai_styles_wrap_the_original_spec_and_leave_defaults_untouched() {
         ("aiusage_claude", 168.0),
         ("aiusage_codex", 168.0),
         ("aiusage_copilot", 152.0),
-        ("aiusage_cursor", 152.0),
-        ("aiusage_openrouter", 128.0),
-        ("aiusage_ollama", 128.0),
-        ("aiusage_deepseek", 128.0),
-        ("aiusage_kimi", 128.0),
+        ("aiusage_cursor", 166.0),
+        ("aiusage_openrouter", 154.0),
+        ("aiusage_ollama", 154.0),
+        ("aiusage_deepseek", 154.0),
+        ("aiusage_kimi", 154.0),
     ] {
         let original = runtime.chip_spec(id, &defaults, true);
         assert!(!matches!(original, WidgetChipSpec::AiStyled { .. }), "{id}");
@@ -6272,4 +6283,48 @@ fn bluetooth_chip_devices_reuse_the_cached_rows_until_inputs_change() {
         .ignored_wireless_devices
         .push("hid:046D:C547:1".to_owned());
     assert_eq!(runtime.bluetooth_chip_devices(&ignoring), []);
+}
+
+#[test]
+fn wp1_island_semantic_and_duplication_regressions() {
+    let settings = DockSettings {
+        wireless_battery_low_threshold: 0,
+        ..DockSettings::default()
+    };
+    let mut runtime = WidgetRuntime::for_preview(&settings);
+
+    let bt = runtime.island_detail_spec("bluetoothbattery", &settings);
+    let poll_secs = wireless_poll_secs(&settings).to_string();
+    assert_eq!(
+        bt.subtitle,
+        loc::t(loc::Key::WirelessBatteryPollInterval.arg(&poll_secs))
+    );
+    assert!(!bt.subtitle.contains('≤'));
+
+    let notes = runtime.island_detail_spec("quicknotes", &settings);
+    assert_eq!(notes.subtitle, "");
+    assert_ne!(notes.rows, [] as [IslandDetailRow; 0]);
+
+    let qs = runtime.island_detail_spec("quicksettings", &settings);
+    assert_eq!(qs.subtitle, "");
+
+    // Single fixed drive keeps its usage bar row without repeating the capacity pair.
+    *runtime.poll_snapshot.lock().expect("poll snapshot") = WidgetPollSnapshot::with_samples(
+        vec![telemetry::DriveSpace {
+            letter: 'C',
+            free_gb: 200.0,
+            total_gb: 500.0,
+        }],
+        "EN".to_owned(),
+        Instant::now(),
+    );
+    let storage = runtime.island_detail_spec("storage", &settings);
+    assert_eq!(storage.rows.len(), 1);
+    assert_eq!(storage.rows[0].label, "C:");
+    assert_eq!(storage.rows[0].value, crate::format::format_percent(60));
+    assert_eq!(storage.rows[0].progress, Some(0.6));
+    assert_ne!(storage.rows[0].value, storage.headline);
+
+    let pm = runtime.island_detail_spec("powermode", &settings);
+    assert!(pm.rows.iter().all(|r| r.value != pm.headline));
 }

@@ -209,7 +209,7 @@ fn clock_detail(
     note_ids: &mut Vec<u64>,
 ) -> IslandClockDetail {
     let clock = inputs.clock;
-    let info = widgets::telemetry::local_clock_info();
+    let info = runtime.local_clock_info();
     let (time_text, _) = widgets::telemetry::format_clock(&info, inputs.settings);
     let weekday_text = widgets::telemetry::weekday_name(widgets::telemetry::weekday_of(
         info.year, info.month, info.day,
@@ -217,7 +217,7 @@ fn clock_detail(
     let culture = loc::language();
     let date_text = widgets::telemetry::format_long_date(culture, info.year, info.month, info.day);
     let month_year_label = widgets::telemetry::format_month_year(culture, info.year, info.month);
-    let (day_ratio, _, _, left_hrs) = widgets::telemetry::day_progress_metrics();
+    let (day_ratio, _, _, left_hrs) = runtime.day_progress_metrics();
     let day_progress_text = format!(
         "{} · {}",
         widgets::day_progress_percent_text(day_ratio),

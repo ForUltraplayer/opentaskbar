@@ -41,6 +41,7 @@ const STUDIO_MIN_H: f32 = 640.0;
 const STUDIO_DEFAULT_W: f32 = 1360.0;
 const STUDIO_DEFAULT_H: f32 = 880.0;
 const SIDEBAR_W: f32 = 212.0;
+const ISLAND_PILL_W: f32 = 216.0;
 const ISLAND_PILL_H: f32 = 38.0;
 const ISLAND_CARD_W: f32 = 420.0;
 const ISLAND_CARD_H: f32 = 320.0;
@@ -64,50 +65,9 @@ const PREVIEW_SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 const DARK_STAGE_BG: u32 = 0x0f11_16ff;
 const LIGHT_STAGE_BG: u32 = 0xf2f3_f7ff;
 
-const ISLAND_PREVIEW_IDS: [&str; 42] = [
-    "clock",
-    "worldclock",
-    "media",
-    "weather",
-    "prayer",
-    "quicksettings",
-    "stats",
-    "netspeed",
-    "storage",
-    "battery",
-    "bluetoothbattery",
-    "powermode",
-    "audio",
-    "brightness",
-    "keyboard",
-    "screenshot",
-    "focus",
-    "awake",
-    "stopwatch",
-    "countdown",
-    "screentime",
-    "dayprogress",
-    "weekprogress",
-    "monthprogress",
-    "yearprogress",
-    "twitch",
-    "kick",
-    "social_youtube",
-    "social_twitch",
-    "social_kick",
-    "social_instagram",
-    "social_x",
-    "gitstatus",
-    "githubactivity",
-    "dev_plausible",
-    "dev_datafast",
-    "dev_dub",
-    "quicknotes",
-    "todo",
-    "filedrop",
-    "clipboardhistory",
-    "email",
-];
+fn island_preview_ids() -> Vec<&'static str> {
+    widgets::registry::builtin_catalog_ids().collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PreviewTab {
@@ -166,7 +126,7 @@ impl PreviewTab {
     fn label(self) -> String {
         match self {
             Self::Widgets => loc::t("SurfaceWidget").to_owned(),
-            Self::Flyouts => "Flyouts".to_owned(),
+            Self::Flyouts => loc::t("SurfaceFlyout").to_owned(),
             Self::DynamicIsland => loc::t("DynamicIslandTitle").to_owned(),
             Self::Settings => loc::t("Settings").to_owned(),
             Self::ContextMenus => loc::t("SurfaceMenu").to_owned(),
@@ -315,6 +275,24 @@ fn format_display_label(raw: &str) -> String {
         "stockmarket" => "Stock Market".to_owned(),
         "githubactivity" => "GitHub Activity".to_owned(),
         "gitstatus" => "Git Status".to_owned(),
+        "dev_github_notifications" => "GitHub Notifications".to_owned(),
+        "dev_github_activity" => "GitHub Activity".to_owned(),
+        "dev_github_overview" => "GitHub Overview".to_owned(),
+        "dev_datafast" => "DataFast".to_owned(),
+        "dev_leetcode" => "LeetCode".to_owned(),
+        "dev_plausible" => "Plausible".to_owned(),
+        "dev_dub" => "Dub".to_owned(),
+        "dev_resend" => "Resend".to_owned(),
+        "dev_linear" => "Linear".to_owned(),
+        "dev_supabase" => "Supabase".to_owned(),
+        "social_youtube" => "YouTube".to_owned(),
+        "social_twitch" => "Twitch".to_owned(),
+        "social_kick" => "Kick".to_owned(),
+        "social_instagram" => "Instagram".to_owned(),
+        "social_x" => "X".to_owned(),
+        "aiusage_opencode" => "AI OpenCode".to_owned(),
+        "aiusage_openrouter" => "AI OpenRouter".to_owned(),
+        "aiusage_deepseek" => "AI DeepSeek".to_owned(),
         "custom:preview-test" => "Custom Widget".to_owned(),
         _ => raw
             .replace("aiusage_", "AI ")
@@ -503,30 +481,30 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
     };
     let power_session = widgets::power_mode::PowerModeFlyoutSession::default();
 
-    vec![
+    let mut items = vec![
         FlyoutPreviewItem {
             id: "calendar",
-            title: "Calendar".to_owned(),
+            title: loc::t(loc::Key::WidgetClock).to_owned(),
             spec: calendar_spec,
         },
         FlyoutPreviewItem {
             id: "weather",
-            title: "Weather".to_owned(),
+            title: loc::t(loc::Key::WidgetWeather).to_owned(),
             spec: widgets::WidgetRuntime::weather_spec(&weather_cache, &preview_settings, is_dark),
         },
         FlyoutPreviewItem {
             id: "prayer",
-            title: "Prayer".to_owned(),
+            title: loc::t(loc::Key::WidgetPrayer).to_owned(),
             spec: runtime.prayer_flyout_spec(&preview_settings, is_dark),
         },
         FlyoutPreviewItem {
             id: "twitch",
-            title: "Twitch".to_owned(),
+            title: loc::t(loc::Key::WidgetTwitch).to_owned(),
             spec: runtime.twitch_flyout_with_logins(&preview_settings).0,
         },
         FlyoutPreviewItem {
             id: "kick",
-            title: "Kick".to_owned(),
+            title: loc::t(loc::Key::WidgetKick).to_owned(),
             spec: runtime
                 .kick_flyout_with_logins(&preview_settings, is_dark)
                 .0,
@@ -548,72 +526,77 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
         },
         FlyoutPreviewItem {
             id: "stats",
-            title: "System Stats".to_owned(),
+            title: widgets::widget_name("stats"),
             spec: runtime.build_stats_spec(&preview_settings, is_dark),
         },
         FlyoutPreviewItem {
             id: "netspeed",
-            title: "Net Speed".to_owned(),
+            title: loc::t(loc::Key::WidgetNetSpeed).to_owned(),
             spec: runtime.build_netspeed_gallery_spec(&preview_settings, is_dark),
         },
         FlyoutPreviewItem {
             id: "brightness",
-            title: "Brightness".to_owned(),
+            title: loc::t(loc::Key::WidgetBrightness).to_owned(),
             spec: runtime.build_brightness_spec(&preview_settings, is_dark, &mut Vec::new()),
         },
         FlyoutPreviewItem {
             id: "storage",
-            title: "Storage".to_owned(),
+            title: loc::t(loc::Key::WidgetStorage).to_owned(),
             spec: widgets::WidgetRuntime::build_storage_spec(&drives),
         },
         FlyoutPreviewItem {
             id: "audio",
-            title: "Audio Mixer".to_owned(),
-            spec: runtime.build_audio_mixer_spec(is_dark),
+            title: loc::t(loc::Key::WidgetAudio).to_owned(),
+            spec: runtime.build_audio_mixer_spec_preview(is_dark),
+        },
+        FlyoutPreviewItem {
+            id: "quicksettings",
+            title: loc::t(loc::Key::WidgetQuickSettings).to_owned(),
+            spec: runtime.quick_settings_preview_spec(&preview_settings, is_dark),
         },
         FlyoutPreviewItem {
             id: "stopwatch",
-            title: "Stopwatch".to_owned(),
+            title: loc::t(loc::Key::WidgetStopwatch).to_owned(),
             spec: runtime.build_stopwatch_spec(is_dark),
         },
         FlyoutPreviewItem {
             id: "countdown",
-            title: "Countdown".to_owned(),
+            title: loc::t(loc::Key::WidgetCountdown).to_owned(),
             spec: runtime.build_countdown_spec(is_dark),
         },
         FlyoutPreviewItem {
             id: "focus",
-            title: "Focus".to_owned(),
+            title: loc::t(loc::Key::WidgetFocus).to_owned(),
             spec: widgets::focus_break::build_focus_flyout(&focus_session, is_dark),
         },
         FlyoutPreviewItem {
             id: "awake",
-            title: "Awake".to_owned(),
+            title: loc::t(loc::Key::WidgetAwake).to_owned(),
             spec: widgets::awake::build_awake_flyout(&awake_snapshot, false, is_dark),
         },
         FlyoutPreviewItem {
             id: "powermode",
-            title: "Power Mode".to_owned(),
+            title: loc::t(loc::Key::WidgetPowerMode).to_owned(),
             spec: widgets::power_mode::build_power_mode_flyout(&power_snapshot, &power_session),
         },
         FlyoutPreviewItem {
             id: "screentime",
-            title: "Screen Time".to_owned(),
+            title: loc::t(loc::Key::WidgetScreenTime).to_owned(),
             spec: widgets::screen_time::sample_screen_time_flyout_spec(0),
         },
         FlyoutPreviewItem {
             id: "bluetooth-grid",
-            title: "Wireless Battery (Grid)".to_owned(),
+            title: loc::t(loc::Key::WidgetBluetoothBattery).to_owned(),
             spec: widgets::wireless_battery_flyout::sample_wireless_flyout_grid(4),
         },
         FlyoutPreviewItem {
             id: "bluetooth-detail",
-            title: "Wireless Battery (Detail)".to_owned(),
+            title: loc::t(loc::Key::WidgetBluetoothBattery).to_owned(),
             spec: widgets::wireless_battery_flyout::sample_wireless_flyout_detail_hover(),
         },
         FlyoutPreviewItem {
             id: "dayprogress",
-            title: "Day Progress".to_owned(),
+            title: loc::t(loc::Key::WidgetDayProgress).to_owned(),
             spec: widgets::WidgetRuntime::build_period_progress_spec_at(
                 "dayprogress",
                 2026,
@@ -626,7 +609,7 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
         },
         FlyoutPreviewItem {
             id: "weekprogress",
-            title: "Week Progress".to_owned(),
+            title: loc::t(loc::Key::WidgetWeekProgress).to_owned(),
             spec: widgets::WidgetRuntime::build_period_progress_spec_at(
                 "weekprogress",
                 2026,
@@ -639,7 +622,7 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
         },
         FlyoutPreviewItem {
             id: "monthprogress",
-            title: "Month Progress".to_owned(),
+            title: loc::t(loc::Key::WidgetMonthProgress).to_owned(),
             spec: widgets::WidgetRuntime::build_period_progress_spec_at(
                 "monthprogress",
                 2026,
@@ -652,7 +635,7 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
         },
         FlyoutPreviewItem {
             id: "yearprogress",
-            title: "Year Progress".to_owned(),
+            title: loc::t(loc::Key::WidgetYearProgress).to_owned(),
             spec: widgets::WidgetRuntime::build_period_progress_spec_at(
                 "yearprogress",
                 2026,
@@ -663,7 +646,15 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
                 is_dark,
             ),
         },
-    ]
+    ];
+    for (id, title, spec) in widgets::preview_fixtures::preview_studio_extra_flyouts(
+        &runtime,
+        &preview_settings,
+        is_dark,
+    ) {
+        items.push(FlyoutPreviewItem { id, title, spec });
+    }
+    items
 }
 
 fn context_menu_catalog() -> Vec<ContextMenuPreviewItem> {
@@ -724,7 +715,12 @@ fn context_menu_catalog() -> Vec<ContextMenuPreviewItem> {
                 MenuEntry::item(3, MenuIcon::Shield, loc::t("OpenTerminalAdmin")),
                 MenuEntry::Separator,
                 MenuEntry::item(4, MenuIcon::Folder, loc::t("OpenFileExplorer")),
-                MenuEntry::with_shortcut(5, MenuIcon::Search, "Search", "Win+S"),
+                MenuEntry::with_shortcut(
+                    5,
+                    MenuIcon::Search,
+                    loc::t(loc::Key::SearchApps),
+                    "Win+S",
+                ),
                 MenuEntry::item(6, MenuIcon::Settings, loc::t("Settings")),
                 MenuEntry::Separator,
                 MenuEntry::submenu(
@@ -786,6 +782,7 @@ fn context_menu_catalog() -> Vec<ContextMenuPreviewItem> {
 
 struct DualWidgetSamples {
     locale: String,
+    battery_state: opentaskbar_widgets_ui::BatteryPreviewState,
     dark: Vec<crate::AppearanceSample>,
     light: Vec<crate::AppearanceSample>,
 }
@@ -815,11 +812,25 @@ fn group_widget_samples(samples: &[crate::AppearanceSample]) -> Vec<WidgetGroup>
     groups
 }
 
-fn estimate_widget_card_height(variant_count: usize) -> f32 {
-    let variant_rows = variant_count.max(1).div_ceil(4) as f32;
+const WIDE_VARIANT_THRESHOLD_W: f32 = 160.0;
+
+/// Uses a 2-column thumbnail grid for wide chips (for example `AI OpenCode`
+/// and multi-device `Bluetooth Battery`) so each Dark/Light stage stays legible.
+fn variant_columns_for_width(max_live_width: f32) -> usize {
+    if max_live_width > WIDE_VARIANT_THRESHOLD_W {
+        2
+    } else {
+        4
+    }
+}
+
+fn estimate_widget_card_height(variant_count: usize, cols: usize) -> f32 {
+    let cols = cols.max(1);
+    let variant_rows = variant_count.max(1).div_ceil(cols) as f32;
+    let chrome_rows = CHROME_OPTIONS.len().div_ceil(cols) as f32;
     let variants_h = 18.0 + variant_rows * 68.0 + (variant_rows - 1.0).max(0.0) * 8.0;
     let header_h = 22.0;
-    let chrome_h = 28.0 + 70.0;
+    let chrome_h = 28.0 + chrome_rows * 70.0 + (chrome_rows - 1.0).max(0.0) * 8.0;
     let scales_h = 28.0 + (48.0 + 68.0 + 88.0) + 12.0;
     let chrome_padding_and_gaps = 28.0 + 3.0 * 10.0 + 18.0;
     header_h + variants_h + chrome_h + scales_h + chrome_padding_and_gaps
@@ -838,33 +849,33 @@ fn flyout_group_meta(item: &FlyoutPreviewItem) -> (&str, String, String) {
         "analytics-dub" => ("analytics", "Analytics".to_owned(), "Dub".to_owned()),
         "bluetooth-grid" => (
             "wireless-battery",
-            "Wireless Battery".to_owned(),
+            loc::t(loc::Key::WidgetBluetoothBattery).to_owned(),
             "Grid".to_owned(),
         ),
         "bluetooth-detail" => (
             "wireless-battery",
-            "Wireless Battery".to_owned(),
+            loc::t(loc::Key::WidgetBluetoothBattery).to_owned(),
             "Detail".to_owned(),
         ),
         "dayprogress" => (
             "period-progress",
             "Period Progress".to_owned(),
-            "Day".to_owned(),
+            loc::t(loc::Key::WidgetDayProgress).to_owned(),
         ),
         "weekprogress" => (
             "period-progress",
             "Period Progress".to_owned(),
-            "Week".to_owned(),
+            loc::t(loc::Key::WidgetWeekProgress).to_owned(),
         ),
         "monthprogress" => (
             "period-progress",
             "Period Progress".to_owned(),
-            "Month".to_owned(),
+            loc::t(loc::Key::WidgetMonthProgress).to_owned(),
         ),
         "yearprogress" => (
             "period-progress",
             "Period Progress".to_owned(),
-            "Year".to_owned(),
+            loc::t(loc::Key::WidgetYearProgress).to_owned(),
         ),
         _ => (item.id, item.title.clone(), item.title.clone()),
     }
@@ -924,6 +935,8 @@ struct PreviewStudioView {
     hovered_widget_card: Option<String>,
     pressed_widget_card: Option<String>,
     live_island_active: Option<String>,
+    preview_island_style: opentaskbar_core::settings::DynamicIslandStyle,
+    preview_battery_state: opentaskbar_widgets_ui::BatteryPreviewState,
 }
 
 impl PreviewStudioView {
@@ -938,10 +951,7 @@ impl PreviewStudioView {
             Some("dark") => true,
             _ => match settings.theme {
                 AppTheme::Light => false,
-                AppTheme::Dark => true,
-                AppTheme::System | AppTheme::Unknown => {
-                    opentaskbar_design::windows_palette::system_is_dark()
-                }
+                AppTheme::Dark | AppTheme::System | AppTheme::Unknown => true,
             },
         };
         let locale = options
@@ -985,19 +995,32 @@ impl PreviewStudioView {
             hovered_widget_card: None,
             pressed_widget_card: None,
             live_island_active: None,
+            preview_island_style: opentaskbar_core::settings::DynamicIslandStyle::Attached,
+            preview_battery_state: opentaskbar_widgets_ui::BatteryPreviewState::Normal75,
         }
     }
 
     fn ensure_widget_samples(&mut self) {
         let stale = !matches!(
             &self.widget_samples_cache,
-            Some(cached) if cached.locale == self.locale
+            Some(cached)
+                if cached.locale == self.locale
+                    && cached.battery_state == self.preview_battery_state
         );
         if stale {
-            let dark = crate::appearance_samples(&self.settings, true);
-            let light = crate::appearance_samples(&self.settings, false);
+            let dark = crate::appearance_samples_with_battery(
+                &self.settings,
+                true,
+                self.preview_battery_state,
+            );
+            let light = crate::appearance_samples_with_battery(
+                &self.settings,
+                false,
+                self.preview_battery_state,
+            );
             self.widget_samples_cache = Some(DualWidgetSamples {
                 locale: self.locale.clone(),
+                battery_state: self.preview_battery_state,
                 dark,
                 light,
             });
@@ -1104,12 +1127,16 @@ impl PreviewStudioView {
         let look_title = loc::t(sample.look);
         let display_title = format_display_label(&sample.widget);
         let category_label = WidgetCategory::for_widget(&sample.widget).label();
+        let descriptor = widgets::registry::widget_descriptor(&sample.widget);
+        let english_name = descriptor.as_ref().map_or("", |d| d.name.as_ref());
+        // Never match against raw internal localization keys like `ClockAppearanceOriginal`,
+        // which are shared across unrelated widgets and pollute searches such as `"clock"`.
         matches_filter(
             &self.filter,
             &[
                 &sample.widget,
                 &display_title,
-                sample.look,
+                english_name,
                 look_title,
                 category_label,
             ],
@@ -1164,8 +1191,8 @@ impl PreviewStudioView {
                     })
                     .count()
             }
-            PreviewTab::DynamicIsland => ISLAND_PREVIEW_IDS
-                .iter()
+            PreviewTab::DynamicIsland => island_preview_ids()
+                .into_iter()
                 .filter(|id| {
                     let display = format_display_label(id);
                     matches_filter(&self.filter, &[id, &display])
@@ -1283,10 +1310,15 @@ impl PreviewStudioView {
         chrome: ChipChrome,
         interaction: u8,
     ) -> RenderCacheKey {
+        let variant = if id == "battery" {
+            format!("{variant}@{}", self.preview_battery_state.short_label())
+        } else {
+            variant.to_owned()
+        };
         RenderCacheKey {
             surface: self.tab,
             id: id.to_owned(),
-            variant: variant.to_owned(),
+            variant,
             is_dark,
             scale_bits: scale.to_bits(),
             locale: self.locale.clone(),
@@ -1357,7 +1389,9 @@ impl PreviewStudioView {
             cx.notify();
             return;
         };
-        match renderer.open_live_island(id, &self.settings, is_dark) {
+        let mut isolated = self.settings.clone();
+        isolated.set_dynamic_island_style(self.preview_island_style);
+        match renderer.open_live_island(id, &isolated, is_dark) {
             Ok(()) => {
                 self.live_island_active = Some(id.to_owned());
                 self.status.clear();
@@ -1411,7 +1445,7 @@ impl PreviewStudioView {
             );
         }
         *raster_remaining -= 1;
-        let image = renderer.and_then(|r| {
+        let rendered = renderer.and_then(|r| {
             r.paint_widget_chip_with_state(
                 &chip.spec,
                 &chip.data,
@@ -1425,16 +1459,29 @@ impl PreviewStudioView {
                 chrome,
             )
             .ok()
-            .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+            .map(|pixels| {
+                let width = pixels.width() as f32;
+                let height = pixels.height() as f32;
+                (
+                    width,
+                    height,
+                    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
+                )
+            })
         });
-        cache.insert(
-            key.clone(),
-            CachedSurface {
+        let entry = match rendered {
+            Some((width, height, image)) => CachedSurface {
+                width,
+                height,
+                image: Some(image),
+            },
+            None => CachedSurface {
                 width: chip.width * scale,
                 height: chip.height * scale,
-                image,
+                image: None,
             },
-        );
+        };
+        cache.insert(key.clone(), entry);
         match cache.get(&key) {
             Some(surface) => surface_image_element(surface, max_w, max_h, theme),
             None => loading_surface_element(
@@ -1513,7 +1560,17 @@ impl PreviewStudioView {
                 let mut cards = Vec::new();
                 y_cursor += WIDGET_SECTION_HEADER_H + 12.0;
                 for group in groups {
-                    let card_h = estimate_widget_card_height(group.sample_indices.len());
+                    let max_live_width = group
+                        .sample_indices
+                        .iter()
+                        .map(|&idx| bundle.dark[idx].live.width)
+                        .fold(0.0_f32, f32::max);
+                    let variant_cols = variant_columns_for_width(max_live_width);
+                    let tile_max_w = if variant_cols == 2 { 248.0 } else { 118.0 };
+                    let tile_max_h = if variant_cols == 2 { 46.0 } else { 40.0 };
+                    let fx_max_h = if variant_cols == 2 { 46.0 } else { 44.0 };
+                    let card_h =
+                        estimate_widget_card_height(group.sample_indices.len(), variant_cols);
                     let card_top = y_cursor;
                     let visible = row_is_visible(card_top, card_h, view_top, view_bottom);
                     if visible {
@@ -1534,12 +1591,14 @@ impl PreviewStudioView {
                         };
                         let selected_look_title = loc::t(selected_dark.look);
 
-                        // 1. Variants strip (all appearances at 1.0x Card, 4 columns flush)
+                        // 1. Variants strip (adaptive 2 or 4 columns at 1.0x Card)
                         let mut variant_rows = Vec::new();
-                        for (row_idx, chunk) in group.sample_indices.chunks(4).enumerate() {
+                        for (row_idx, chunk) in
+                            group.sample_indices.chunks(variant_cols).enumerate()
+                        {
                             let mut row_items = Vec::new();
                             for (offset, &sample_idx) in chunk.iter().enumerate() {
-                                let pos = row_idx * 4 + offset;
+                                let pos = row_idx * variant_cols + offset;
                                 let dark_sample = &bundle.dark[sample_idx];
                                 let Some(light_sample) = bundle.light.get(sample_idx) else {
                                     continue;
@@ -1585,8 +1644,8 @@ impl PreviewStudioView {
                                     border_color,
                                     border_thickness,
                                     ChipChrome::Card,
-                                    118.0,
-                                    40.0,
+                                    tile_max_w,
+                                    tile_max_h,
                                     &mut raster_remaining,
                                     &mut needs_more,
                                     theme,
@@ -1602,8 +1661,8 @@ impl PreviewStudioView {
                                     border_color,
                                     border_thickness,
                                     ChipChrome::Card,
-                                    118.0,
-                                    40.0,
+                                    tile_max_w,
+                                    tile_max_h,
                                     &mut raster_remaining,
                                     &mut needs_more,
                                     theme,
@@ -1714,7 +1773,7 @@ impl PreviewStudioView {
                                         .into_any_element(),
                                 );
                             }
-                            while row_items.len() < 4 {
+                            while row_items.len() < variant_cols {
                                 row_items.push(div().flex_1().min_w_0().into_any_element());
                             }
                             variant_rows.push(
@@ -1727,73 +1786,91 @@ impl PreviewStudioView {
                             );
                         }
 
-                        // 2. Effects / chromes strip (single 4-column row flush with variants)
-                        let mut chrome_items = Vec::new();
-                        for &chrome in &CHROME_OPTIONS {
-                            let dark_key = self.cache_key_with(
-                                &selected_dark.widget,
-                                selected_dark.look,
-                                true,
-                                1.0,
-                                chrome,
-                                self.interaction as u8,
-                            );
-                            let light_key = self.cache_key_with(
-                                &selected_light.widget,
-                                selected_light.look,
-                                false,
-                                1.0,
-                                chrome,
-                                self.interaction as u8,
-                            );
-                            let dark_el = Self::render_widget_stage_image(
-                                &mut self.cache,
-                                renderer.as_ref(),
-                                dark_key,
-                                &selected_dark.live,
-                                1.0,
-                                true,
-                                self.interaction,
-                                border_color,
-                                border_thickness,
-                                chrome,
-                                118.0,
-                                44.0,
-                                &mut raster_remaining,
-                                &mut needs_more,
-                                theme,
-                            );
-                            let light_el = Self::render_widget_stage_image(
-                                &mut self.cache,
-                                renderer.as_ref(),
-                                light_key,
-                                &selected_light.live,
-                                1.0,
-                                false,
-                                self.interaction,
-                                border_color,
-                                border_thickness,
-                                chrome,
-                                118.0,
-                                44.0,
-                                &mut raster_remaining,
-                                &mut needs_more,
-                                theme,
-                            );
-                            chrome_items.push(
+                        // 2. Effects / chromes strip (adaptive 2x2 or 4-column row flush with variants)
+                        let mut chrome_rows = Vec::new();
+                        for chunk in CHROME_OPTIONS.chunks(variant_cols) {
+                            let mut chrome_items = Vec::new();
+                            for &chrome in chunk {
+                                let dark_key = self.cache_key_with(
+                                    &selected_dark.widget,
+                                    selected_dark.look,
+                                    true,
+                                    1.0,
+                                    chrome,
+                                    self.interaction as u8,
+                                );
+                                let light_key = self.cache_key_with(
+                                    &selected_light.widget,
+                                    selected_light.look,
+                                    false,
+                                    1.0,
+                                    chrome,
+                                    self.interaction as u8,
+                                );
+                                let dark_el = Self::render_widget_stage_image(
+                                    &mut self.cache,
+                                    renderer.as_ref(),
+                                    dark_key,
+                                    &selected_dark.live,
+                                    1.0,
+                                    true,
+                                    self.interaction,
+                                    border_color,
+                                    border_thickness,
+                                    chrome,
+                                    tile_max_w,
+                                    fx_max_h,
+                                    &mut raster_remaining,
+                                    &mut needs_more,
+                                    theme,
+                                );
+                                let light_el = Self::render_widget_stage_image(
+                                    &mut self.cache,
+                                    renderer.as_ref(),
+                                    light_key,
+                                    &selected_light.live,
+                                    1.0,
+                                    false,
+                                    self.interaction,
+                                    border_color,
+                                    border_thickness,
+                                    chrome,
+                                    tile_max_w,
+                                    fx_max_h,
+                                    &mut raster_remaining,
+                                    &mut needs_more,
+                                    theme,
+                                );
+                                chrome_items.push(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(compact_stage_pair(
+                                            dark_el,
+                                            light_el,
+                                            CHROME_STAGE_H,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgba(theme.text_secondary))
+                                                .child(chrome_label(chrome)),
+                                        )
+                                        .into_any_element(),
+                                );
+                            }
+                            while chrome_items.len() < variant_cols {
+                                chrome_items.push(div().flex_1().min_w_0().into_any_element());
+                            }
+                            chrome_rows.push(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(compact_stage_pair(dark_el, light_el, CHROME_STAGE_H))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(rgba(theme.text_secondary))
-                                            .child(chrome_label(chrome)),
-                                    )
+                                    .items_start()
+                                    .gap(px(8.0))
+                                    .children(chrome_items)
                                     .into_any_element(),
                             );
                         }
@@ -1923,6 +2000,40 @@ impl PreviewStudioView {
                                                 .child(selected_look_title),
                                         ),
                                 )
+                                .children((widget_id == "battery").then(|| {
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .children(
+                                            opentaskbar_widgets_ui::BatteryPreviewState::ALL
+                                                .into_iter()
+                                                .map(|state| {
+                                                    let active =
+                                                        self.preview_battery_state == state;
+                                                    button(
+                                                        SharedString::from(format!(
+                                                            "battery-state-w-{}",
+                                                            state.short_label()
+                                                        )),
+                                                        theme,
+                                                        state.short_label(),
+                                                        if active {
+                                                            ButtonVariant::Primary
+                                                        } else {
+                                                            ButtonVariant::Secondary
+                                                        },
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.preview_battery_state = state;
+                                                            this.widget_samples_cache = None;
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                }),
+                                        )
+                                        .into_any_element()
+                                }))
                                 .child(
                                     div()
                                         .flex()
@@ -1952,9 +2063,9 @@ impl PreviewStudioView {
                                         .child(
                                             div()
                                                 .flex()
-                                                .items_start()
+                                                .flex_col()
                                                 .gap(px(8.0))
-                                                .children(chrome_items),
+                                                .children(chrome_rows),
                                         ),
                                 )
                                 .child(
@@ -2444,6 +2555,7 @@ impl PreviewStudioView {
         scale: f32,
         max_w: f32,
         max_h: f32,
+        battery_state: opentaskbar_widgets_ui::BatteryPreviewState,
         raster_remaining: &mut usize,
         needs_more: &mut bool,
         theme: &UiTheme,
@@ -2451,7 +2563,7 @@ impl PreviewStudioView {
         let (logical_w, logical_h) = if is_card {
             (ISLAND_CARD_W, ISLAND_CARD_H)
         } else {
-            (180.0, ISLAND_PILL_H)
+            (ISLAND_PILL_W, ISLAND_PILL_H)
         };
         if let Some(existing) = cache.get(&key) {
             return surface_image_element(existing, max_w, max_h, theme);
@@ -2465,24 +2577,116 @@ impl PreviewStudioView {
             );
         }
         *raster_remaining -= 1;
-        let image = renderer.and_then(|r| {
+        let rendered = renderer.and_then(|r| {
             let result = if is_card {
-                r.paint_island_card(id, settings, logical_w, logical_h, scale, is_dark)
+                r.paint_island_card_with_battery(
+                    id,
+                    settings,
+                    logical_w,
+                    logical_h,
+                    scale,
+                    is_dark,
+                    battery_state,
+                )
             } else {
-                r.paint_island_pill(id, settings, logical_w, logical_h, scale, is_dark)
+                r.paint_island_pill_with_battery(
+                    id,
+                    settings,
+                    logical_w,
+                    logical_h,
+                    scale,
+                    is_dark,
+                    battery_state,
+                )
             };
-            result
-                .ok()
-                .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+            result.ok().map(|pixels| {
+                let width = pixels.width() as f32;
+                let height = pixels.height() as f32;
+                (
+                    width,
+                    height,
+                    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
+                )
+            })
         });
-        cache.insert(
-            key.clone(),
-            CachedSurface {
+        let entry = match rendered {
+            Some((width, height, image)) => CachedSurface {
+                width,
+                height,
+                image: Some(image),
+            },
+            None => CachedSurface {
                 width: logical_w * scale,
                 height: logical_h * scale,
-                image,
+                image: None,
             },
-        );
+        };
+        cache.insert(key.clone(), entry);
+        match cache.get(&key) {
+            Some(surface) => surface_image_element(surface, max_w, max_h, theme),
+            None => loading_surface_element(
+                (logical_w * scale).clamp(96.0, max_w),
+                (logical_h * scale).clamp(28.0, max_h),
+                is_dark,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_style_frame_surface(
+        cache: &mut SurfaceCache,
+        renderer: Option<&std::sync::Arc<dyn crate::PreviewStudioRenderer>>,
+        key: RenderCacheKey,
+        style: opentaskbar_core::settings::DynamicIslandStyle,
+        settings: &DockSettings,
+        logical_w: f32,
+        logical_h: f32,
+        is_dark: bool,
+        scale: f32,
+        max_w: f32,
+        max_h: f32,
+        raster_remaining: &mut usize,
+        needs_more: &mut bool,
+        theme: &UiTheme,
+    ) -> AnyElement {
+        if let Some(existing) = cache.get(&key) {
+            return surface_image_element(existing, max_w, max_h, theme);
+        }
+        if *raster_remaining == 0 {
+            *needs_more = true;
+            return loading_surface_element(
+                (logical_w * scale).clamp(96.0, max_w),
+                (logical_h * scale).clamp(28.0, max_h),
+                is_dark,
+            );
+        }
+        *raster_remaining -= 1;
+        let rendered = renderer.and_then(|r| {
+            r.paint_island_style_frame(style, settings, logical_w, logical_h, scale, is_dark)?
+                .ok()
+                .map(|pixels| {
+                    let width = pixels.width() as f32;
+                    let height = pixels.height() as f32;
+                    (
+                        width,
+                        height,
+                        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
+                    )
+                })
+        });
+        let entry = match rendered {
+            Some((width, height, image)) => CachedSurface {
+                width,
+                height,
+                image: Some(image),
+            },
+            None => CachedSurface {
+                width: logical_w * scale,
+                height: logical_h * scale,
+                image: None,
+            },
+        };
+        cache.insert(key.clone(), entry);
         match cache.get(&key) {
             Some(surface) => surface_image_element(surface, max_w, max_h, theme),
             None => loading_surface_element(
@@ -2494,11 +2698,188 @@ impl PreviewStudioView {
     }
 
     fn render_island_tab(&mut self, theme: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
+        use opentaskbar_core::settings::DynamicIslandStyle;
         let renderer = crate::preview_studio_renderer();
         let mut raster_remaining = LARGE_FRAME_RASTER_BUDGET;
         let mut needs_more = false;
         let mut cards = Vec::new();
-        for id in ISLAND_PREVIEW_IDS {
+        // Isolated style comparison banner: renders the actual Attached vs Floating
+        // Direct2D chrome silhouettes in Dark & Light without mutating user settings.
+        let mut isolated_settings = self.settings.clone();
+        isolated_settings.set_dynamic_island_style(self.preview_island_style);
+        let style_choices = [
+            (
+                "island-style-attached",
+                loc::t(loc::Key::DynamicIslandStyleAttached),
+                DynamicIslandStyle::Attached,
+                "attached",
+            ),
+            (
+                "island-style-floating",
+                loc::t(loc::Key::DynamicIslandStyleFloating),
+                DynamicIslandStyle::Floating,
+                "floating",
+            ),
+        ];
+        let mut style_rows = Vec::new();
+        for (_id, label, style, tag) in style_choices {
+            let cd_key = self.cache_key_with(tag, "style-compact", true, 1.0, ChipChrome::Card, 0);
+            let cl_key = self.cache_key_with(tag, "style-compact", false, 1.0, ChipChrome::Card, 0);
+            let ed_key = self.cache_key_with(tag, "style-expanded", true, 1.0, ChipChrome::Card, 0);
+            let el_key =
+                self.cache_key_with(tag, "style-expanded", false, 1.0, ChipChrome::Card, 0);
+            let compact_dark = Self::render_style_frame_surface(
+                &mut self.cache,
+                renderer.as_ref(),
+                cd_key,
+                style,
+                &isolated_settings,
+                200.0,
+                40.0,
+                true,
+                1.0,
+                260.0,
+                52.0,
+                &mut raster_remaining,
+                &mut needs_more,
+                theme,
+            );
+            let compact_light = Self::render_style_frame_surface(
+                &mut self.cache,
+                renderer.as_ref(),
+                cl_key,
+                style,
+                &isolated_settings,
+                200.0,
+                40.0,
+                false,
+                1.0,
+                260.0,
+                52.0,
+                &mut raster_remaining,
+                &mut needs_more,
+                theme,
+            );
+            let expanded_dark = Self::render_style_frame_surface(
+                &mut self.cache,
+                renderer.as_ref(),
+                ed_key,
+                style,
+                &isolated_settings,
+                260.0,
+                110.0,
+                true,
+                1.0,
+                320.0,
+                124.0,
+                &mut raster_remaining,
+                &mut needs_more,
+                theme,
+            );
+            let expanded_light = Self::render_style_frame_surface(
+                &mut self.cache,
+                renderer.as_ref(),
+                el_key,
+                style,
+                &isolated_settings,
+                260.0,
+                110.0,
+                false,
+                1.0,
+                320.0,
+                124.0,
+                &mut raster_remaining,
+                &mut needs_more,
+                theme,
+            );
+            style_rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgba(theme.text_primary))
+                            .child(label),
+                    )
+                    .child(if style == DynamicIslandStyle::Attached {
+                        top_stage_pair(compact_dark, compact_light, 50.0)
+                    } else {
+                        compact_stage_pair(compact_dark, compact_light, 58.0)
+                    })
+                    .child(if style == DynamicIslandStyle::Attached {
+                        top_stage_pair(expanded_dark, expanded_light, 120.0)
+                    } else {
+                        compact_stage_pair(expanded_dark, expanded_light, 128.0)
+                    }),
+            );
+        }
+        cards.push(
+            div()
+                .id("island-style-comparison")
+                .w_full()
+                .p(px(14.0))
+                .rounded(px(10.0))
+                .bg(rgba(theme.surface))
+                .border_1()
+                .border_color(rgba(theme.border))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgba(theme.text_primary))
+                                .child(loc::t(loc::Key::DynamicIslandStyleLabel)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(button(
+                                    "toggle-preview-attached",
+                                    theme,
+                                    loc::t(loc::Key::DynamicIslandStyleAttached),
+                                    if self.preview_island_style == DynamicIslandStyle::Attached {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    cx.listener(|this, _, _, cx| {
+                                        this.preview_island_style = DynamicIslandStyle::Attached;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(button(
+                                    "toggle-preview-floating",
+                                    theme,
+                                    loc::t(loc::Key::DynamicIslandStyleFloating),
+                                    if self.preview_island_style == DynamicIslandStyle::Floating {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    },
+                                    cx.listener(|this, _, _, cx| {
+                                        this.preview_island_style = DynamicIslandStyle::Floating;
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                )
+                .children(style_rows)
+                .into_any_element(),
+        );
+        for id in island_preview_ids() {
             let display_title = format_display_label(id);
             if !matches_filter(&self.filter, &[id, &display_title]) {
                 continue;
@@ -2510,12 +2891,13 @@ impl PreviewStudioView {
                 renderer.as_ref(),
                 card_dark_key,
                 id,
-                &self.settings,
+                &isolated_settings,
                 true,
                 true,
                 1.0,
                 440.0,
                 320.0,
+                self.preview_battery_state,
                 &mut raster_remaining,
                 &mut needs_more,
                 theme,
@@ -2525,12 +2907,13 @@ impl PreviewStudioView {
                 renderer.as_ref(),
                 card_light_key,
                 id,
-                &self.settings,
+                &isolated_settings,
                 true,
                 false,
                 1.0,
                 440.0,
                 320.0,
+                self.preview_battery_state,
                 &mut raster_remaining,
                 &mut needs_more,
                 theme,
@@ -2539,7 +2922,7 @@ impl PreviewStudioView {
             let mut scale_rows = Vec::new();
             for scale in PREVIEW_SCALES {
                 let row_h = (ISLAND_PILL_H * scale + 10.0).max(46.0);
-                let max_w = (180.0 * scale).max(240.0);
+                let max_w = (ISLAND_PILL_W * scale).max(240.0);
                 let max_h = (ISLAND_PILL_H * scale).max(38.0);
                 let pill_dark_key =
                     self.cache_key_with(id, "pill", true, scale, ChipChrome::Card, 0);
@@ -2550,12 +2933,13 @@ impl PreviewStudioView {
                     renderer.as_ref(),
                     pill_dark_key,
                     id,
-                    &self.settings,
+                    &isolated_settings,
                     false,
                     true,
                     scale,
                     max_w,
                     max_h,
+                    self.preview_battery_state,
                     &mut raster_remaining,
                     &mut needs_more,
                     theme,
@@ -2565,12 +2949,13 @@ impl PreviewStudioView {
                     renderer.as_ref(),
                     pill_light_key,
                     id,
-                    &self.settings,
+                    &isolated_settings,
                     false,
                     false,
                     scale,
                     max_w,
                     max_h,
+                    self.preview_battery_state,
                     &mut raster_remaining,
                     &mut needs_more,
                     theme,
@@ -2673,6 +3058,39 @@ impl PreviewStudioView {
                             )
                             .child(actions),
                     )
+                    .children((id == "battery").then(|| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.0))
+                            .children(
+                                opentaskbar_widgets_ui::BatteryPreviewState::ALL
+                                    .into_iter()
+                                    .map(|state| {
+                                        let active = self.preview_battery_state == state;
+                                        button(
+                                            SharedString::from(format!(
+                                                "battery-state-i-{}",
+                                                state.short_label()
+                                            )),
+                                            theme,
+                                            state.short_label(),
+                                            if active {
+                                                ButtonVariant::Primary
+                                            } else {
+                                                ButtonVariant::Secondary
+                                            },
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.preview_battery_state = state;
+                                                this.widget_samples_cache = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    }))
                     .child(
                         div()
                             .flex()
@@ -3489,6 +3907,34 @@ fn compact_stage_pair(
         .into_any_element()
 }
 
+fn top_stage_pair(dark_content: AnyElement, light_content: AnyElement, height: f32) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(2.0))
+        .rounded(px(6.0))
+        .overflow_hidden()
+        .child(top_stage_cell(DARK_STAGE_BG, height, 6.0, dark_content))
+        .child(top_stage_cell(LIGHT_STAGE_BG, height, 6.0, light_content))
+        .into_any_element()
+}
+
+fn top_stage_cell(bg: u32, height: f32, pad: f32, content: AnyElement) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(height))
+        .px(px(pad))
+        .bg(rgba(bg))
+        .flex()
+        .items_start()
+        .justify_center()
+        .overflow_hidden()
+        .child(content)
+        .into_any_element()
+}
+
 fn spec_strip_label(label: &'static str, theme: &UiTheme) -> AnyElement {
     div()
         .text_size(px(11.0))
@@ -3650,6 +4096,17 @@ fn empty_filter_state(theme: &UiTheme) -> AnyElement {
         .into_any_element()
 }
 
+/// Uniformly fits a `(src_w, src_h)` raster buffer inside `(max_w, max_h)` without
+/// upscaling or distorting its aspect ratio (`scaleX == scaleY`).
+fn fit_size_uniform(src_w: f32, src_h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let sw = src_w.max(1.0);
+    let sh = src_h.max(1.0);
+    let mw = max_w.max(1.0);
+    let mh = max_h.max(1.0);
+    let fit = (mw / sw).min(mh / sh).min(1.0);
+    ((sw * fit).max(1.0), (sh * fit).max(1.0))
+}
+
 fn surface_image_element(
     cached: &CachedSurface,
     max_w: f32,
@@ -3658,16 +4115,22 @@ fn surface_image_element(
 ) -> AnyElement {
     match &cached.image {
         Some(image) => {
-            let fit = (max_w / cached.width.max(1.0))
-                .min(max_h / cached.height.max(1.0))
-                .min(1.0);
-            let w = (cached.width * fit).max(1.0);
-            let h = (cached.height * fit).max(1.0);
+            let (w, h) = fit_size_uniform(cached.width, cached.height, max_w, max_h);
+            let src_w = cached.width;
+            let src_h = cached.height;
             let img = image.clone();
             gpui::canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    let rect = Bounds::centered_at(bounds.center(), size(px(w), px(h)));
+                    // Also clamp uniformly to laid-out bounds so wide 2.0x chips
+                    // (such as OpenCode) shrink proportionally instead of clipping.
+                    let (pw, ph) = fit_size_uniform(
+                        src_w,
+                        src_h,
+                        f32::from(bounds.size.width).min(w),
+                        f32::from(bounds.size.height).min(h),
+                    );
+                    let rect = Bounds::centered_at(bounds.center(), size(px(pw), px(ph)));
                     let _ = window.paint_image(
                         rect,
                         rect,
@@ -3679,7 +4142,9 @@ fn surface_image_element(
                 },
             )
             .w(px(w))
+            .max_w_full()
             .h(px(h))
+            .max_h_full()
             .into_any_element()
         }
         None => div()
@@ -3924,6 +4389,58 @@ mod tests {
     }
 
     #[test]
+    fn display_labels_preserve_official_brand_casing() {
+        assert_eq!(format_display_label("social_youtube"), "YouTube");
+        assert_eq!(format_display_label("dev_datafast"), "DataFast");
+        assert_eq!(format_display_label("dev_leetcode"), "LeetCode");
+        assert_eq!(
+            format_display_label("dev_github_notifications"),
+            "GitHub Notifications"
+        );
+        assert_eq!(
+            format_display_label("dev_github_overview"),
+            "GitHub Overview"
+        );
+        assert_eq!(format_display_label("aiusage_opencode"), "AI OpenCode");
+        assert_eq!(format_display_label("aiusage_openrouter"), "AI OpenRouter");
+        assert_eq!(format_display_label("aiusage_deepseek"), "AI DeepSeek");
+    }
+
+    #[test]
+    fn island_preview_catalog_matches_builtin_registry() {
+        let preview_ids = island_preview_ids();
+        let registry_ids: Vec<&'static str> = widgets::registry::builtin_catalog_ids().collect();
+        assert_eq!(preview_ids, registry_ids);
+        assert_eq!(preview_ids.len(), 62);
+    }
+
+    #[test]
+    fn fit_size_uniform_preserves_aspect_ratio_and_prevents_clipping() {
+        let cases = [
+            ("horizontal_card", 420.0, 180.0, 440.0, 320.0),
+            ("vertical_card", 220.0, 480.0, 440.0, 320.0),
+            ("square_card", 260.0, 260.0, 200.0, 150.0),
+            ("wide_pill", 320.0, 38.0, 180.0, 44.0),
+            ("narrow_widget", 44.0, 38.0, 240.0, 40.0),
+            ("opencode_2x_in_narrow_cell", 432.0, 76.0, 360.0, 90.0),
+            ("scaled_1_5x", 270.0, 57.0, 240.0, 80.0),
+        ];
+        for (name, sw, sh, mw, mh) in cases {
+            let (fw, fh) = fit_size_uniform(sw, sh, mw, mh);
+            assert!(fw <= mw + 0.001, "{name}: width {fw} exceeds {mw}");
+            assert!(fh <= mh + 0.001, "{name}: height {fh} exceeds {mh}");
+            let src_ratio = sw / sh;
+            let dst_ratio = fw / fh;
+            assert!(
+                (src_ratio - dst_ratio).abs() < 0.01,
+                "{name}: aspect ratio distorted ({src_ratio} vs {dst_ratio})"
+            );
+        }
+        // Small surfaces must never be upscaled.
+        assert_eq!(fit_size_uniform(120.0, 38.0, 400.0, 200.0), (120.0, 38.0));
+    }
+
+    #[test]
     fn surface_cache_evicts_oldest_entries_beyond_capacity() {
         let mut cache = SurfaceCache::new(2);
         let make_key = |id: &str| RenderCacheKey {
@@ -3984,19 +4501,49 @@ mod tests {
 
     #[test]
     fn estimate_widget_card_height_grows_with_variant_rows() {
-        let h1 = estimate_widget_card_height(1);
-        let h4 = estimate_widget_card_height(4);
-        let h5 = estimate_widget_card_height(5);
-        let h9 = estimate_widget_card_height(9);
+        let h1 = estimate_widget_card_height(1, 4);
+        let h4 = estimate_widget_card_height(4, 4);
+        let h5 = estimate_widget_card_height(5, 4);
+        let h9 = estimate_widget_card_height(9, 4);
         assert!((h1 - h4).abs() < f32::EPSILON);
         assert!(h5 > h4);
         assert!(h9 > h5);
+        assert_eq!(variant_columns_for_width(120.0), 4);
+        assert_eq!(variant_columns_for_width(160.0), 4);
+        assert_eq!(variant_columns_for_width(161.0), 2);
+        assert!(estimate_widget_card_height(4, 2) > estimate_widget_card_height(4, 4));
     }
 
     #[test]
     fn group_flyout_items_groups_related_variants_and_preserves_order() {
         let settings = DockSettings::default();
         let items = deterministic_flyout_catalog(&settings, true);
+        assert_eq!(items.len(), 50);
+        for required in [
+            "quicksettings",
+            "currency",
+            "crypto",
+            "stockmarket",
+            "keyboard",
+            "quicknotes",
+            "todo",
+            "filedrop",
+            "clipboardhistory",
+            "stickynotes",
+            "gitstatus",
+            "githubactivity",
+            "email",
+            "social_youtube",
+            "dev_linear",
+            "dev_github_activity",
+            "dev_github_overview",
+            "dev_leetcode",
+        ] {
+            assert!(
+                items.iter().any(|item| item.id == required),
+                "missing flyout preview {required}"
+            );
+        }
         let groups = group_flyout_items(&items);
         assert!(groups.len() < items.len());
         let total: usize = groups.iter().map(|g| g.items.len()).sum();
@@ -4011,5 +4558,40 @@ mod tests {
             .find(|g| g.id == "period-progress")
             .expect("period progress group");
         assert_eq!(period.items.len(), 4);
+    }
+
+    #[test]
+    fn clock_filter_excludes_unrelated_widgets() {
+        let settings = DockSettings::default();
+        let samples = crate::appearance_samples(&settings, true);
+        let matching_widgets: std::collections::BTreeSet<&str> = samples
+            .iter()
+            .filter(|sample| {
+                let look_title = loc::t(sample.look);
+                let display_title = format_display_label(&sample.widget);
+                let category_label = WidgetCategory::for_widget(&sample.widget).label();
+                let descriptor = widgets::registry::widget_descriptor(&sample.widget);
+                let english_name = descriptor.as_ref().map_or("", |d| d.name.as_ref());
+                matches_filter(
+                    "clock",
+                    &[
+                        &sample.widget,
+                        &display_title,
+                        english_name,
+                        look_title,
+                        category_label,
+                    ],
+                )
+            })
+            .map(|s| s.widget.as_str())
+            .collect();
+        assert!(matching_widgets.contains("clock"));
+        assert!(!matching_widgets.contains("crypto"));
+        assert!(!matching_widgets.contains("aiusage_opencode"));
+        assert!(!matching_widgets.contains("dev_linear"));
+        assert!(
+            matching_widgets.len() <= 3,
+            "clock filter over-matched: {matching_widgets:?}"
+        );
     }
 }

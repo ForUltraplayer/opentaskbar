@@ -231,7 +231,7 @@ impl SurfaceAtmosphere {
             Self::Caffeine(mood) => return caffeine_ambient_palette(mood, dark),
             Self::Developer(kind) => return developer_ambient_palette(kind, dark),
             Self::Analytics(kind) => return analytics_ambient_palette(kind, dark),
-            Self::KickLive { live_count } => return kick_ambient_palette(live_count, dark),
+            Self::KickLive { live_count } => kick_ambient_palette(live_count, dark),
             Self::Clock(time) => clock_sky_palette(time.minutes()),
             Self::Weather(kind, time) => {
                 let mut sky = weather_ambient_palette(kind, time.minutes());

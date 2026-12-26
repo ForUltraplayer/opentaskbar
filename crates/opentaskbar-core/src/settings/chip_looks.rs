@@ -190,6 +190,45 @@ impl ChipLookFamily {
         }
     }
 
+    /// Looks offered in Settings, in display order, for the widget behind `id`.
+    #[must_use]
+    pub fn looks_for_widget(id: &str) -> &'static [ChipLook] {
+        if custom_look_key(id).is_some() {
+            return Self::Custom.looks();
+        }
+        Self::looks_for_key(look_widget_id(id))
+    }
+
+    /// Default dock chip look for the widget behind `id`.
+    #[must_use]
+    pub fn default_look_for_widget(id: &str) -> ChipLook {
+        if custom_look_key(id).is_some() {
+            return ChipLook::Original;
+        }
+        Self::default_look_for_key(look_widget_id(id))
+    }
+
+    pub(super) fn looks_for_key(key: &str) -> &'static [ChipLook] {
+        use ChipLook as Look;
+        match key {
+            "SocialKick" | "SocialTwitch" => &[
+                Look::Stacked,
+                Look::Labels,
+                Look::Stripe,
+                Look::Badge,
+                Look::Minimal,
+            ],
+            _ => Self::for_key(key).map_or(&[Look::Original], Self::looks),
+        }
+    }
+
+    pub(super) fn default_look_for_key(key: &str) -> ChipLook {
+        match key {
+            "SocialKick" | "SocialTwitch" => ChipLook::Stacked,
+            _ => ChipLook::Original,
+        }
+    }
+
     /// Looks offered in Settings, in display order.
     #[must_use]
     pub const fn looks(self) -> &'static [ChipLook] {
@@ -272,7 +311,6 @@ impl ChipLookFamily {
                 Look::Dot,
                 Look::Count,
                 Look::Joined,
-                Look::Active,
                 Look::Labels,
             ],
             Self::Keyboard => &[Look::Original, Look::Keycap, Look::Name, Look::Stacked],
@@ -315,7 +353,6 @@ impl ChipLookFamily {
                 Look::Stacked,
                 Look::Stripe,
                 Look::Capsule,
-                Look::Minimal,
             ],
             Self::Repo => &[
                 Look::Original,
@@ -325,17 +362,18 @@ impl ChipLookFamily {
                 Look::Stripe,
                 Look::Minimal,
             ],
-            Self::Delivery
-            | Self::Issues
-            | Self::Project
-            | Self::Notes
-            | Self::Tasks
-            | Self::Files
-            | Self::Mail => &[
+            Self::Delivery | Self::Issues | Self::Project => &[
                 Look::Original,
                 Look::Badge,
                 Look::Stacked,
                 Look::Stripe,
+                Look::Capsule,
+                Look::Minimal,
+            ],
+            Self::Notes | Self::Tasks | Self::Files | Self::Mail => &[
+                Look::Original,
+                Look::Badge,
+                Look::Stacked,
                 Look::Capsule,
                 Look::Minimal,
             ],
@@ -384,7 +422,6 @@ impl ChipLookFamily {
                 Look::Labels,
                 Look::Badge,
                 Look::Stacked,
-                Look::Stripe,
                 Look::Icon,
             ],
             Self::Custom => &[
@@ -699,20 +736,22 @@ impl DockSettings {
     /// or account uses its own look when it has one and the widget's look otherwise.
     #[must_use]
     pub fn chip_look(&self, id: &str) -> ChipLook {
-        if self.chip_looks.is_empty() {
-            return ChipLook::Original;
-        }
         if let Some(key) = custom_look_key(id) {
-            return self
-                .stored_chip_look(ChipLookFamily::Custom, &key)
-                .unwrap_or_default();
+            if self.chip_looks.is_empty() {
+                return ChipLook::Original;
+            }
+            return self.stored_chip_look(&key).unwrap_or_default();
         }
         // Every chip is resolved on each dock pass, so the ID is looked up once and an
         // instance key is only built for a widget with a look of its own on some chip.
         let key = look_widget_id(id);
-        let Some(family) = ChipLookFamily::for_key(key) else {
+        let default = ChipLookFamily::default_look_for_key(key);
+        if self.chip_looks.is_empty() {
+            return default;
+        }
+        if ChipLookFamily::for_key(key).is_none() {
             return ChipLook::Original;
-        };
+        }
         let from_key = (Bound::Included(key), Bound::Unbounded);
         let has_instance_look = self
             .chip_looks
@@ -722,9 +761,9 @@ impl DockSettings {
         has_instance_look
             .then(|| self.chip_look_instance_key(key, id))
             .flatten()
-            .and_then(|instance| self.stored_chip_look(family, &instance))
-            .or_else(|| self.stored_chip_look(family, key))
-            .unwrap_or_default()
+            .and_then(|instance| self.stored_chip_look_for_key(key, &instance))
+            .or_else(|| self.stored_chip_look_for_key(key, key))
+            .unwrap_or(default)
     }
 
     /// Look shared by every chip of a widget without its own look.
@@ -734,16 +773,24 @@ impl DockSettings {
             return self.chip_look(id);
         }
         let key = look_widget_id(id);
+        let default = ChipLookFamily::default_look_for_key(key);
         ChipLookFamily::for_key(key)
-            .and_then(|family| self.stored_chip_look(family, key))
-            .unwrap_or_default()
+            .and_then(|_| self.stored_chip_look_for_key(key, key))
+            .unwrap_or(default)
     }
 
-    fn stored_chip_look(&self, family: ChipLookFamily, key: &str) -> Option<ChipLook> {
+    fn stored_chip_look(&self, key: &str) -> Option<ChipLook> {
         self.chip_looks
             .get(key)
             .copied()
-            .filter(|look| family.looks().contains(look))
+            .filter(|look| ChipLookFamily::Custom.looks().contains(look))
+    }
+
+    fn stored_chip_look_for_key(&self, widget_key: &str, stored_key: &str) -> Option<ChipLook> {
+        self.chip_looks
+            .get(stored_key)
+            .copied()
+            .filter(|look| ChipLookFamily::looks_for_key(widget_key).contains(look))
     }
 
     /// ID that names the primary prayer location on its own. Its dock chip keeps the
@@ -761,14 +808,10 @@ impl DockSettings {
     /// repository or account. `custom:<slug>` is a widget of its own, and `email:<n>` stands
     /// for the whole Email widget.
     pub fn set_chip_look(&mut self, id: &str, look: ChipLook) {
-        let Some(family) = ChipLookFamily::for_widget(id) else {
-            return;
-        };
-        let key = look_widget_id(id);
-        if !family.looks().contains(&look) {
-            return;
-        }
         if let Some(key) = custom_look_key(id) {
+            if !ChipLookFamily::Custom.looks().contains(&look) {
+                return;
+            }
             if look.is_original() {
                 self.chip_looks.remove(key.as_ref());
             } else {
@@ -776,11 +819,19 @@ impl DockSettings {
             }
             return;
         }
+        if ChipLookFamily::for_widget(id).is_none() {
+            return;
+        }
+        let key = look_widget_id(id);
+        if !ChipLookFamily::looks_for_key(key).contains(&look) {
+            return;
+        }
+        let default = ChipLookFamily::default_look_for_key(key);
         if instance_base(id).is_some() && !is_numbered_email(id) {
             let Some(instance) = self.chip_look_instance_key(key, id) else {
                 return;
             };
-            if self.chip_looks.get(key).copied().unwrap_or_default() == look {
+            if self.chip_looks.get(key).copied().unwrap_or(default) == look {
                 self.chip_looks.remove(&instance);
             } else {
                 self.chip_looks.insert(instance, look);
@@ -789,7 +840,7 @@ impl DockSettings {
         }
         self.chip_looks
             .retain(|stored, _| instance_base(stored).is_none_or(|base| base != key));
-        if look.is_original() {
+        if look == default {
             self.chip_looks.remove(key);
         } else {
             self.chip_looks.insert(key.to_owned(), look);

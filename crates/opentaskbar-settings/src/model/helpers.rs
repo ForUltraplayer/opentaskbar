@@ -1247,6 +1247,8 @@ pub struct SettingsView {
     /// write `settings.json`, touch DPAPI secrets, register as the real
     /// Settings single-instance window, or start background telemetry.
     pub(crate) isolated_preview: bool,
+    #[cfg(test)]
+    pub(crate) test_settings_path: Option<std::path::PathBuf>,
     /// Generation guard and task for a held +/- stepper. No timer exists while idle.
     pub stepper_repeat_generation: u64,
     pub stepper_repeat_task: Option<gpui::Task<()>>,

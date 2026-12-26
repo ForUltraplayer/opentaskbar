@@ -207,7 +207,7 @@ fn issues_look(assigned: u64, started: u64, urgent: bool, stale: bool) -> ChipLo
         caption: loc::t(if urgent {
             loc::Key::DeveloperHighPriority
         } else {
-            loc::Key::DeveloperAssigned
+            loc::Key::DeveloperOpen
         })
         .to_owned(),
         badge: Some(progress),
@@ -341,7 +341,27 @@ fn changes_text(clean: bool, changed: usize) -> String {
 
 /// Fills a source code chip without data with sample values for a settings preview, the
 /// original chip included. Reported values, zeros among them, are left alone.
+/// Live Settings previews keep error states (`"–"`) visible.
 pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSettings) {
+    fill_sample_inner(spec, id, settings, false);
+}
+
+/// Fills a source code chip for isolated Preview Studio and appearance catalogs where no
+/// credentials are available, so every look renders its populated sample layout.
+pub(super) fn fill_sample_for_preview(
+    spec: &mut WidgetChipSpec,
+    id: &str,
+    settings: &DockSettings,
+) {
+    fill_sample_inner(spec, id, settings, true);
+}
+
+fn fill_sample_inner(
+    spec: &mut WidgetChipSpec,
+    id: &str,
+    settings: &DockSettings,
+    include_unconfigured: bool,
+) {
     const PULLS: (u64, u64) = (4, 7);
     const MONTH: [u64; 10] = [0, 2, 3, 8, 11, 12, 19, 23, 26, 34];
     let id = canonical_widget_id(id);
@@ -350,7 +370,7 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSe
             let ChipLookData::Waiting { placeholder, .. } = &*data else {
                 return;
             };
-            if *placeholder != "…" {
+            if *placeholder != "…" && !(include_unconfigured && *placeholder == "–") {
                 return;
             }
             data

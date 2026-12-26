@@ -62,7 +62,7 @@ fn traffic_look(
         icon: icon(provider),
         name: provider.short.to_owned(),
         period: loc::t(provider.period_key).to_owned(),
-        count: telemetry::format_compact_count(count),
+        count: crate::format::compact_count(count),
         change,
         movement,
         trend: trend_points(snap.daily.iter().map(|day| day.count as f64)),
@@ -85,9 +85,22 @@ fn period_shares(change: f64) -> Option<(u16, u16)> {
     })
 }
 
+/// Shared deterministic sample metrics `(primary_count, trend_pct, daily_counts)` for
+/// web analytics previews across original pills, styled looks, and Preview Studio.
+#[must_use]
+pub fn sample_metrics(id: &str) -> (u64, f64, &'static [u64]) {
+    const DATAFAST_DAILY: [u64; 7] = [420, 510, 490, 610, 622, 660, 700];
+    const DUB_DAILY: [u64; 7] = [480, 520, 540, 580, 560, 610, 620];
+    match canonical_widget_id(id) {
+        // Plausible's aggregate query reports no daily values in chip looks.
+        "dev_plausible" => (8_240, 16.0, &[]),
+        "dev_datafast" => (4_012, 32.0, &DATAFAST_DAILY),
+        _ => (3_910, 9.0, &DUB_DAILY),
+    }
+}
+
 /// Fills an analytics chip without a count with sample values for a settings preview.
 pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str) {
-    const DAILY: [u64; 7] = [420, 510, 480, 560, 530, 640, 770];
     let WidgetChipSpec::Styled {
         data: data @ ChipLookData::Waiting { .. },
         ..
@@ -98,12 +111,7 @@ pub(super) fn fill_sample(spec: &mut WidgetChipSpec, id: &str) {
     let Some(provider) = telemetry::analytics_provider_meta(canonical_widget_id(id)) else {
         return;
     };
-    let (count, trend, daily) = match provider.id {
-        // Its aggregate query reports no daily values.
-        "dev_plausible" => (8_240, 16.0, &[][..]),
-        "dev_datafast" => (4_012, 32.0, &DAILY[..]),
-        _ => (3_910, 9.0, &DAILY[..]),
-    };
+    let (count, trend, daily) = sample_metrics(provider.id);
     let sample = AnalyticsSnapshot {
         primary_count: Some(count),
         trend_pct: Some(trend),

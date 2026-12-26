@@ -145,7 +145,11 @@ fn settings_matrix_round_trips_every_field_without_error() {
         "Özel-Tema_İstanbul-2026",
     ];
     let border_colors = [None, Some("#38BDF8"), Some("#CC1E1E2E"), Some("#FF00AA55")];
-    let island_styles = [DynamicIslandStyle::Notch, DynamicIslandStyle::Floating];
+    let island_styles = [
+        DynamicIslandStyle::Notch,
+        DynamicIslandStyle::Floating,
+        DynamicIslandStyle::Attached,
+    ];
     let island_layouts = [DynamicIslandLayout::Paged, DynamicIslandLayout::Strip];
     let shrink_biases = [-10, 0, 10];
     let countdown_mins = [1u32, 15, 180];

@@ -516,16 +516,16 @@ impl Pen<'_> {
                 self.lead();
                 for (index, window) in windows.iter().take(2).enumerate() {
                     if index > 0 {
-                        self.x += 10.0;
+                        self.x += 14.0;
                     }
                     self.marks.push(ChipMark::Column {
                         left: self.x,
-                        width: 5.0,
+                        width: 5.5,
                         height: self.graphic - 4.0,
                         ratio: window.ratio,
                         ink: MarkInk::Level(window.color),
                     });
-                    self.x += 10.0;
+                    self.x += 11.0;
                     let width = self.percent_width(&window.percent, 12.0);
                     self.stack(&window.percent, width, &window.label, 12.0);
                 }

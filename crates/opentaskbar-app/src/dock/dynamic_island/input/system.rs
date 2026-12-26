@@ -178,11 +178,19 @@ impl DynamicIslandWindow {
     pub(crate) fn apply_system_slider(&mut self, kind: SystemSlider, ratio: f32) {
         let percent = slider_percent(kind, ratio);
         match kind {
-            SystemSlider::Volume => self.runtime.get().set_island_volume(u32::from(percent)),
+            SystemSlider::Volume => {
+                if self.preview_mode {
+                    self.runtime.get().audio_vol = u32::from(percent);
+                } else {
+                    self.runtime.get().set_island_volume(u32::from(percent));
+                }
+            }
             SystemSlider::Brightness => {
-                self.runtime
-                    .get()
-                    .set_island_brightness(percent, &self.settings);
+                if !self.preview_mode {
+                    self.runtime
+                        .get()
+                        .set_island_brightness(percent, &self.settings);
+                }
             }
             SystemSlider::Opacity => {
                 let opacity = island_system::opacity_from_percent(percent);
@@ -243,6 +251,9 @@ impl DynamicIslandWindow {
 
     /// Default output device picker for the expanded Audio card.
     fn show_output_device_menu(&mut self) {
+        if self.preview_mode {
+            return;
+        }
         let devices = widgets::audio_output_devices();
         if devices.is_empty() {
             return;

@@ -994,7 +994,7 @@ pub fn ai_dual_row_geometry_with_label(
     let rx = 38.0_f32;
     let right_edge = (width_dips - 7.0).max(rx + 4.0);
     let avail = (right_edge - rx).max(4.0);
-    let lbl_w = label_w_dips.max(21.0).min(avail * 0.35);
+    let lbl_w = label_w_dips.max(21.0).min(avail * 0.45);
     let bar_l = rx + lbl_w + 3.0;
     let rem = (right_edge - bar_l).max(0.0);
     let want_reset = (avail * 0.42).clamp(26.0, 56.0);

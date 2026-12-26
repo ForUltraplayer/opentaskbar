@@ -1077,15 +1077,15 @@ impl Pen<'_> {
         ink: MarkInk,
         detail: Detail,
     ) {
-        const CELL: f32 = 4.0;
+        const CELL: f32 = 5.0;
         const GAP: f32 = 2.0;
         if detail == Detail::Tiny {
             let width = self.percent_width(value, 10.5);
             return self.value_only(value, 10.5, width);
         }
-        let height = 18.0 * self.scale;
+        let height = 20.0 * self.scale;
         let cells = f32::from(BATTERY_CELLS);
-        let right = self.x + cells * CELL + (cells - 1.0) * GAP + 6.0;
+        let right = self.x + cells * CELL + (cells - 1.0) * GAP + 7.0;
         self.marks.push(ChipMark::Pill {
             left: self.x,
             right,
@@ -1096,21 +1096,21 @@ impl Pen<'_> {
         let lit = share.map_or(0, |share| (share * cells).ceil() as u8);
         for cell in 0..BATTERY_CELLS {
             self.marks.push(ChipMark::Column {
-                left: self.x + 3.0 + f32::from(cell) * (CELL + GAP),
+                left: self.x + 3.5 + f32::from(cell) * (CELL + GAP),
                 width: CELL,
-                height: height - 6.0,
+                height: (height - 6.0).max(6.0),
                 ratio: (cell < lit).then_some(1.0),
                 ink,
             });
         }
         self.marks.push(ChipMark::Column {
-            left: right + 1.0,
-            width: 2.0,
-            height: height * 0.4,
+            left: right + 1.5,
+            width: 2.5,
+            height: height * 0.42,
             ratio: Some(1.0),
             ink: MarkInk::Tone(MarkTone::Muted),
         });
-        self.x = right + 9.0;
+        self.x = right + 10.0;
         let size = if detail == Detail::Full { 13.0 } else { 12.0 };
         let width = self.percent_width(value, size);
         self.value_only(value, size, width);

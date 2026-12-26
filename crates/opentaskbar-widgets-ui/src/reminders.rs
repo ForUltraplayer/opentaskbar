@@ -394,6 +394,15 @@ impl ReminderService {
         }
     }
 
+    /// Creates an isolated in-memory reminder service with no disk backing.
+    #[must_use]
+    pub fn in_memory(book: ReminderBook) -> Self {
+        Self {
+            file: JsonFile::in_memory(book),
+            wake: Wake::Never,
+        }
+    }
+
     /// The book, read from disk on first use.
     pub fn book(&mut self) -> &ReminderBook {
         self.file.get()
@@ -401,7 +410,12 @@ impl ReminderService {
 
     /// Saves the book and looks at the clock again on the next poll. A failed
     /// save keeps the change in memory, so the reminder still shows this session.
+    /// Isolated in-memory services keep `Wake::Never` and never touch disk.
     fn save(&mut self) -> std::io::Result<()> {
+        if self.file.is_in_memory() {
+            self.wake = Wake::Never;
+            return Ok(());
+        }
         self.wake = Wake::Now;
         self.file.save()
     }

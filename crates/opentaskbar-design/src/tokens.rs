@@ -156,6 +156,18 @@ impl Rgba {
         self.contrast_foreground()
     }
 
+    /// Selects a readable foreground for a potentially translucent fill `self`
+    /// composited over `backdrop` using Porter-Duff source-over.
+    pub fn best_foreground_over(
+        self,
+        backdrop: Self,
+        preferred: Option<Self>,
+        min_ratio: f64,
+    ) -> Self {
+        self.composite_over(backdrop)
+            .best_foreground(preferred, min_ratio)
+    }
+
     pub fn mix(self, other: Self, amount: f64) -> Self {
         let t = amount.clamp(0.0, 1.0);
         let mix = |a: u8, b: u8| {

@@ -79,13 +79,13 @@ const GOLDEN: &[Fingerprint] = &[
     (
         "01-quicksettings-dark",
         0x0af3_e1dd_5bea_4344,
-        (570, 665),
+        (570, 713),
         &[(1, 1, 1), (3, 3, 3), (3, 11, 15)],
     ),
     (
         "01-quicksettings-light",
         0x69f5_10dd_3422_44e4,
-        (570, 665),
+        (570, 713),
         &[(15, 15, 15), (0, 6, 10)],
     ),
     (
@@ -133,7 +133,7 @@ const GOLDEN: &[Fingerprint] = &[
     (
         "06-filedrop-dark",
         0x1a86_ace3_1f10_b4f3,
-        (570, 472),
+        (570, 486),
         &[(1, 1, 1), (1, 1, 2)],
     ),
 ];

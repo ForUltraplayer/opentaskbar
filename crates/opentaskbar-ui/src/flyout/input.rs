@@ -38,7 +38,7 @@ fn advance_slider(
 /// Minimum interval between consecutive non-seek slider dispatches during
 /// pointer dragging so high-polling-rate mice (1000–4000 Hz) never flood
 /// synchronous audio/brightness COM backends.
-const SLIDER_DRAG_MIN_INTERVAL: Duration = Duration::from_millis(12);
+const SLIDER_DRAG_MIN_INTERVAL: Duration = Duration::from_millis(6);
 const SEEK_DRAG_MIN_INTERVAL: Duration = Duration::from_millis(16);
 /// Exponential decay speed (1/s) for smooth flyout wheel scrolling.
 const SMOOTH_SCROLL_LAMBDA: f32 = 18.0;
@@ -464,23 +464,30 @@ pub fn wheel_slider_dispatch(
 impl FlyoutState<'_> {
     /// Pointer x → slider ratio using the same thumb inset and direction policy as the painter.
     fn slider_ratio(&self, x: i32, rect: RECT) -> f32 {
-        let is_seek = self.dragging_slider.is_some_and(|(_, _, seek)| seek);
+        let (sid, is_seek) = self
+            .dragging_slider
+            .map_or((None, false), |(id, _, seek)| (Some(id), seek));
+        let is_inline_pill = sid.is_some_and(|id| {
+            self.spec
+                .blocks
+                .iter()
+                .any(|b| matches!(b, FlyoutBlock::InlineSlider { id: bid, .. } if *bid == id))
+        });
         let policy = if is_seek {
             crate::direction::SliderDirectionPolicy::AlwaysLtr
         } else {
             crate::direction::SliderDirectionPolicy::LocaleInline
         };
         let width = (rect.right - rect.left).max(1) as f32;
-        slider_ratio_at_with_policy(
-            (x - rect.left) as f32,
-            width,
-            if is_seek {
-                hover_radius_px(self.dpi)
-            } else {
-                PANEL_THUMB_RADIUS_DIPS * self.dpi
-            },
-            policy,
-        )
+        let inset = if is_seek {
+            hover_radius_px(self.dpi)
+        } else if is_inline_pill {
+            // `InlineSlider` fills edge-to-edge across the pill width.
+            0.0
+        } else {
+            PANEL_THUMB_RADIUS_DIPS * self.dpi
+        };
+        slider_ratio_at_with_policy((x - rect.left) as f32, width, inset, policy)
     }
 
     fn step_hover_animation(&mut self, now: Instant, snap: bool) {
@@ -3002,14 +3009,30 @@ pub unsafe extern "system" fn flyout_wnd_proc(
                     InvalidateRect(hwnd, std::ptr::null(), 0);
                 }
             }
-            if let Some((id, _, is_seek)) = state.dragging_slider.take() {
-                state.last_slider_dispatch = None;
+            if let Some((id, rect, is_seek)) = state.dragging_slider.take() {
+                let last_dispatched = state.last_slider_dispatch.take();
+                let mut pt = POINT::default();
+                let ratio = if unsafe { GetCursorPos(&mut pt) } != 0
+                    && unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt) }
+                        != 0
+                {
+                    state.slider_ratio(pt.x, rect)
+                } else {
+                    last_dispatched.map_or(0.0, |(_, step, _)| step as f32 / 100.0)
+                };
                 state.sync_dismiss_timer();
                 state.sync_hover_animation();
                 if is_seek {
                     // Capture lost without a matching LBUTTONUP: keep the last pointer
                     // position the widget already owns instead of inventing a new one.
                     state.dispatch_live(LiveEvent::SeekEnd { id, ratio: None });
+                } else {
+                    if last_dispatched.is_some()
+                        && should_flush_slider_on_release(last_dispatched, id, ratio)
+                    {
+                        state.dispatch_live(LiveEvent::Slider { id, ratio });
+                    }
+                    state.dispatch_live(LiveEvent::SliderEnd { id });
                 }
             }
             0

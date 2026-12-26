@@ -200,6 +200,11 @@ impl SettingsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.isolated_preview {
+            loc::t(loc::Key::WidgetPreviewSampleData).clone_into(&mut self.theme_status);
+            cx.notify();
+            return;
+        }
         let active_id = self.settings.theme_pack.trim().to_owned();
         let copy_source = self.theme_studio_copy_source().map(str::to_owned);
         // A duplicated theme is still a draft: "Update custom" must never
@@ -271,6 +276,11 @@ impl SettingsView {
             author: metadata(|m| &m.author),
             description: metadata(|m| &m.description),
         };
+        if self.isolated_preview {
+            loc::t(loc::Key::WidgetPreviewSampleData).clone_into(&mut self.theme_status);
+            cx.notify();
+            return;
+        }
         match theme_packs::save_custom_theme_from(
             &Self::themes_root(),
             source_pack.as_ref().map(|pack| pack.id.as_str()),

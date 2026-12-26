@@ -524,27 +524,178 @@ impl SettingsView {
                                 Some("\u{E8A1}"),
                                 loc::t(loc::Key::DynamicIslandStyleLabel),
                                 None,
-                                self.enum_dropdown_with_state(
-                                    "di-style",
-                                    t,
-                                    enabled,
-                                    vec![
+                                {
+                                    let current = self.settings.dynamic_island_style();
+                                    let choices = [
                                         (
-                                            loc::t(loc::Key::DynamicIslandStyleNotch),
-                                            DynamicIslandStyle::Notch,
+                                            "di-style-attached",
+                                            loc::t(loc::Key::DynamicIslandStyleAttached),
+                                            DynamicIslandStyle::Attached,
                                         ),
                                         (
+                                            "di-style-floating",
                                             loc::t(loc::Key::DynamicIslandStyleFloating),
                                             DynamicIslandStyle::Floating,
                                         ),
-                                    ],
-                                    self.settings.dynamic_island_style(),
-                                    |this, value, cx| {
-                                        this.settings.set_dynamic_island_style(value);
-                                        this.auto_save(cx);
-                                    },
-                                    cx,
-                                ),
+                                        (
+                                            "di-style-notch",
+                                            loc::t(loc::Key::DynamicIslandStyleNotch),
+                                            DynamicIslandStyle::Notch,
+                                        ),
+                                    ];
+                                    let mut row = div().flex().items_center().gap(px(6.0));
+                                    for (id, label, value) in choices {
+                                        let active = current == value;
+                                        let preview = match value {
+                                            DynamicIslandStyle::Attached => div()
+                                                .w(px(34.0))
+                                                .h(px(18.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgba(t.surface_muted))
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_start()
+                                                .child(div().w_full().h(px(3.0)).bg(rgba(t.border)))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_start()
+                                                        .child(
+                                                            div()
+                                                                .w(px(4.0))
+                                                                .h(px(4.0))
+                                                                .bg(rgba(if active {
+                                                                    t.accent
+                                                                } else {
+                                                                    t.text_secondary
+                                                                }))
+                                                                .child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .h_full()
+                                                                        .rounded_tr(px(4.0))
+                                                                        .bg(rgba(t.surface_muted)),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(18.0))
+                                                                .h(px(9.0))
+                                                                .rounded_b(px(5.0))
+                                                                .bg(rgba(if active {
+                                                                    t.accent
+                                                                } else {
+                                                                    t.text_secondary
+                                                                })),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(4.0))
+                                                                .h(px(4.0))
+                                                                .bg(rgba(if active {
+                                                                    t.accent
+                                                                } else {
+                                                                    t.text_secondary
+                                                                }))
+                                                                .child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .h_full()
+                                                                        .rounded_tl(px(4.0))
+                                                                        .bg(rgba(t.surface_muted)),
+                                                                ),
+                                                        ),
+                                                ),
+                                            DynamicIslandStyle::Floating => div()
+                                                .w(px(34.0))
+                                                .h(px(18.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgba(t.surface_muted))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    div()
+                                                        .w(px(20.0))
+                                                        .h(px(9.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(rgba(if active {
+                                                            t.accent
+                                                        } else {
+                                                            t.text_secondary
+                                                        })),
+                                                ),
+                                            DynamicIslandStyle::Notch => div()
+                                                .w(px(34.0))
+                                                .h(px(18.0))
+                                                .rounded(px(4.0))
+                                                .bg(rgba(t.surface_muted))
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_start()
+                                                .child(div().w_full().h(px(3.0)).bg(rgba(t.border)))
+                                                .child(
+                                                    div()
+                                                        .w(px(20.0))
+                                                        .h(px(9.0))
+                                                        .rounded_b(px(5.0))
+                                                        .bg(rgba(if active {
+                                                            t.accent
+                                                        } else {
+                                                            t.text_secondary
+                                                        })),
+                                                ),
+                                        };
+                                        row = row.child(
+                                            div()
+                                                .id(SharedString::from(id))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .px(px(8.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .border_1()
+                                                .border_color(rgba(if active {
+                                                    t.accent
+                                                } else {
+                                                    t.border
+                                                }))
+                                                .bg(rgba(if active {
+                                                    t.accent_soft
+                                                } else {
+                                                    t.surface
+                                                }))
+                                                .when(enabled, gpui::Styled::cursor_pointer)
+                                                .when(!enabled, |el| el.opacity(0.5))
+                                                .when(enabled, |el| {
+                                                    el.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.settings
+                                                                .set_dynamic_island_style(value);
+                                                            this.auto_save(cx);
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                })
+                                                .child(preview)
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(if active {
+                                                            gpui::FontWeight::SEMIBOLD
+                                                        } else {
+                                                            gpui::FontWeight::MEDIUM
+                                                        })
+                                                        .text_color(rgba(t.text_primary))
+                                                        .child(label),
+                                                ),
+                                        );
+                                    }
+                                    row.into_any_element()
+                                },
                                 SettingRowLayout::Inline,
                             )
                         },

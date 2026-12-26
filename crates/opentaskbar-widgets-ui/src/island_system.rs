@@ -711,7 +711,7 @@ impl WidgetRuntime {
                 )
             }
             _ => {
-                let detail = telemetry::day_progress_detail();
+                let detail = self.day_progress_detail();
                 let metric = |ratio: f32, key: &str| {
                     (day_progress_percent_text(ratio), loc::t(key).to_owned())
                 };
@@ -877,7 +877,7 @@ impl WidgetRuntime {
                 focus: false,
             },
             "dayprogress" => {
-                let (day, _, _, _) = day_progress_metrics();
+                let (day, _, _, _) = self.day_progress_metrics();
                 SystemPill::Day {
                     label: loc::t(loc::Key::DayProgressDay).to_owned(),
                     percent: day_progress_percent_text(day),
@@ -886,7 +886,7 @@ impl WidgetRuntime {
                 }
             }
             "weekprogress" | "monthprogress" | "yearprogress" => {
-                let detail = telemetry::day_progress_detail();
+                let detail = self.day_progress_detail();
                 let (label_key, ratio) = match id {
                     "weekprogress" => ("DayProgressWeek", detail.week_ratio),
                     "monthprogress" => ("DayProgressMonth", detail.month_ratio),

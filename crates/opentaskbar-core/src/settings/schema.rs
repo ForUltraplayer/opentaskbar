@@ -588,6 +588,15 @@ fn normalize_legacy_value(raw: &str) -> Option<Value> {
         root.remove("DockBottomGap");
     }
 
+    // Fresh empty configs (`{}`) use `Attached`; existing non-empty configs
+    // omitting `DynamicIslandStyle` fall back via serde to legacy `Notch`.
+    if root.is_empty() {
+        root.insert(
+            "DynamicIslandStyle".to_owned(),
+            Value::String("Attached".to_owned()),
+        );
+    }
+
     migrate_widget_lists(&mut root);
     // Sanitize first so the AiUsage migration reads only live provider bits/names.
     sanitize_ai_provider_flags(&mut root);
@@ -877,9 +886,77 @@ impl DockSettings {
         });
     }
 
+    /// Migrates the 19 pruned/merged widget-specific appearance options to their
+    /// nearest surviving alternative. Idempotent and safe for both direct JSON
+    /// loads and `.otbackup` imports because both route through `parse_settings_json`.
+    fn migrate_pruned_widget_appearances(&mut self) {
+        if self.storage_appearance == StorageAppearance::CompactBadge {
+            self.storage_appearance = StorageAppearance::DriveBar;
+        }
+        if matches!(
+            self.power_mode_appearance,
+            PowerModeAppearance::AccentCapsule | PowerModeAppearance::SegmentedTier
+        ) {
+            self.power_mode_appearance = PowerModeAppearance::StepBars;
+        }
+        if self.wireless_battery_appearance == WirelessBatteryAppearance::Ring {
+            self.wireless_battery_appearance = WirelessBatteryAppearance::RingPercent;
+        }
+        if self.net_speed_appearance == NetSpeedAppearance::SingleFocus {
+            self.net_speed_appearance = NetSpeedAppearance::DirectionBars;
+        }
+
+        for id in [
+            "AiUsageDeepSeek",
+            "AiUsageKimi",
+            "AiUsageOllama",
+            "AiUsageOpenRouter",
+        ] {
+            if let Some(style) = self.ai_widget_styles.get_mut(id)
+                && style.appearance == AiChipAppearance::Split
+            {
+                style.appearance = AiChipAppearance::Headline;
+            }
+        }
+
+        if self.chip_looks.is_empty() {
+            return;
+        }
+        let mut remove_keys = Vec::new();
+        for (stored_key, look) in &mut self.chip_looks {
+            let base = stored_key
+                .split_once(':')
+                .or_else(|| stored_key.split_once('@'))
+                .map_or(stored_key.as_str(), |(prefix, _)| prefix);
+            match (base, *look) {
+                (
+                    "Email" | "ClipboardHistory" | "FileDrop" | "QuickNotes" | "StickyNotes"
+                    | "Todo",
+                    ChipLook::Stripe,
+                ) => {
+                    *look = ChipLook::Badge;
+                }
+                ("QuickSettings", ChipLook::Active) => {
+                    *look = ChipLook::Count;
+                }
+                ("DevGitHubOverview", ChipLook::Minimal) => {
+                    remove_keys.push(stored_key.clone());
+                }
+                ("SocialKick" | "SocialTwitch", ChipLook::Original) => {
+                    remove_keys.push(stored_key.clone());
+                }
+                _ => {}
+            }
+        }
+        for key in remove_keys {
+            self.chip_looks.remove(&key);
+        }
+    }
+
     /// Re-applies the legacy migrations to already-deserialized settings (no raw JSON needed).
     pub fn migrate_legacy(&mut self) {
         self.normalize_period_progress_fields();
+        self.migrate_pruned_widget_appearances();
         // The onboarding flow has been removed, so discard its persisted progress when an
         // older settings file is loaded instead of carrying it forward as an unknown key.
         self.extra.remove("OpenTaskbarGettingStarted");

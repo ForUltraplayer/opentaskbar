@@ -133,13 +133,11 @@ pub enum PowerModeAppearance {
 
 impl PowerModeAppearance {
     /// Ordered user-selectable appearances shown in the Settings drawer picker.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 4] = [
         Self::GaugeLabel,
         Self::IconOnly,
         Self::StepBars,
-        Self::SegmentedTier,
         Self::DualStack,
-        Self::AccentCapsule,
     ];
 
     /// Resolves `Unknown` to [`Self::GaugeLabel`].

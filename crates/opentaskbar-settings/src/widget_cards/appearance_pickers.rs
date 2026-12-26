@@ -656,7 +656,7 @@ impl SettingsView {
             Some(0) => (wid.to_owned(), locations[0].0.clone()),
             Some(index) => (locations[index].0.clone(), locations[index].0.clone()),
         };
-        let looks = family.looks();
+        let looks = ChipLookFamily::looks_for_widget(wid);
         let active = if scope.is_some() {
             self.settings.chip_look(&target)
         } else {

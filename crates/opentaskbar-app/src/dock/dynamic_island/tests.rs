@@ -1604,8 +1604,37 @@ fn weather_detail_layout_and_atmospheric_palettes_cover_all_modes() {
     assert!(weather.city_rect.3 < weather.cond_rect.1);
     assert!(weather.hero_temp.2 < weather.divider_x);
     assert!(weather.divider_x < weather.forecast_title.0);
+    assert!(
+        weather.forecast_title.2 <= weather.forecast_today_range.0 - 5.9,
+        "forecast title and today range must not overlap"
+    );
+    assert!(
+        weather.forecast_today_range.2 - weather.forecast_today_range.0 >= 90.0,
+        "today range header must fit negative temperatures without clipping"
+    );
     assert!(weather.forecast_rows[0].3 <= weather.forecast_rows[1].1 + 0.5);
     assert!(weather.forecast_rows[2].3 <= layout.panel.3);
+    let forecast_cols = weather_forecast_columns(
+        weather.forecast_rows[0],
+        opentaskbar_ui::direction::Direction::Ltr,
+    );
+    assert!(
+        forecast_cols.day.2 - forecast_cols.day.0 >= 60.0,
+        "forecast day label column must fit full names like Tomorrow/Morgen: {:?}",
+        forecast_cols.day
+    );
+    assert!(
+        forecast_cols.track.2 - forecast_cols.track.0 >= 36.0,
+        "forecast thermal track must stay readable: {:?}",
+        forecast_cols.track
+    );
+    assert!(
+        forecast_cols.day.2 <= forecast_cols.icon.0
+            && forecast_cols.icon.2 <= forecast_cols.low.0
+            && forecast_cols.low.2 <= forecast_cols.track.0
+            && forecast_cols.track.2 <= forecast_cols.high.0,
+        "forecast row columns must not overlap: {forecast_cols:?}"
+    );
 
     // Clear weather switches cleanly between daylight azure and clear-night indigo.
     let clear_day = weather_ambient_palette(crate::widgets::WeatherKind::Clear, 12 * 60);
@@ -2893,6 +2922,13 @@ fn converter_result_stays_inside_the_card_at_every_width() {
             assert!(result.2 - result.0 >= 24.0, "{width}: {result:?}");
             assert!(result.0 >= layout.buttons[1].2 && result.2 <= viewport.2);
             assert!(layout.buttons[0].2 < layout.buttons[1].0);
+            if width >= 320.0 {
+                let unit_w = layout.buttons[1].2 - layout.buttons[1].0;
+                assert!(
+                    unit_w >= 72.0,
+                    "{width}: unit button too narrow ({unit_w}) for 3-letter currency code + caret"
+                );
+            }
         }
     }
 }
@@ -3613,8 +3649,8 @@ fn forced_colours_disable_only_the_island_glass_host() {
         dynamic_island_opacity: 0.5,
         ..DockSettings::default()
     };
-    let normal = super::render::island_glass_config(&settings, true, true, false);
-    let forced = super::render::island_glass_config(&settings, true, true, true);
+    let normal = super::render::island_glass_config(&settings, true, true, None, false);
+    let forced = super::render::island_glass_config(&settings, true, true, None, true);
     assert!(normal.enabled);
     assert!(!forced.enabled);
     assert_eq!(forced.tint_rgb, None);
@@ -3622,7 +3658,7 @@ fn forced_colours_disable_only_the_island_glass_host() {
     assert_eq!(settings.dynamic_island_background, SurfaceBackground::Glass);
     assert_eq!(settings.dynamic_island_opacity, 0.5);
     assert_eq!(
-        super::render::island_glass_config(&settings, true, true, false),
+        super::render::island_glass_config(&settings, true, true, None, false),
         normal
     );
 }

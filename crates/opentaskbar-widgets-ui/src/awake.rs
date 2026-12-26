@@ -202,6 +202,8 @@ pub struct AwakeController {
     request: Option<KeepAwakeRequest>,
     /// Set once the rejected-request warning was logged by this dock.
     warned_rejection: bool,
+    /// True in isolated preview runtimes: never calls `SetThreadExecutionState`.
+    os_disabled: bool,
 }
 
 impl AwakeController {
@@ -211,6 +213,18 @@ impl AwakeController {
             session,
             request: None,
             warned_rejection: false,
+            os_disabled: false,
+        }
+    }
+
+    /// Creates an isolated in-memory controller that updates `session` without
+    /// acquiring or releasing Windows `SetThreadExecutionState` power requests.
+    pub fn in_memory(session: Arc<Mutex<AwakeSession>>) -> Self {
+        Self {
+            session,
+            request: None,
+            warned_rejection: false,
+            os_disabled: true,
         }
     }
 
@@ -222,6 +236,9 @@ impl AwakeController {
 
     /// Applies `keep_display` to this thread's request, acquiring one when needed.
     fn hold_request(&mut self, keep_display: bool) -> bool {
+        if self.os_disabled {
+            return true;
+        }
         let scope = KeepAwakeScope::from_keep_display(keep_display);
         let held = if let Some(request) = self.request.as_mut() {
             request.set_scope(scope)

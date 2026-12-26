@@ -800,6 +800,12 @@ impl SettingsView {
                                             // The file picker is a blocking Win32 modal; see `run_modal_then`.
                                             .on_click(move |_, _, app| {
                                                 let _ = entity.update(app, |this, cx| {
+                                                    if this.isolated_preview {
+                                                        loc::t(loc::Key::WidgetPreviewSampleData)
+                                                            .clone_into(&mut this.backup_status);
+                                                        cx.notify();
+                                                        return;
+                                                    }
                                                     let exported = this.settings_for_export();
                                                     let filter = loc::t(loc::Key::SettingsBackup);
                                                     run_modal_then(
@@ -840,7 +846,13 @@ impl SettingsView {
                                                 crate::plainui_theme::secondary_button_override(t),
                                             )
                                             .on_click(move |_, _, app| {
-                                                let _ = entity.update(app, |_this, cx| {
+                                                let _ = entity.update(app, |this, cx| {
+                                                    if this.isolated_preview {
+                                                        loc::t(loc::Key::WidgetPreviewSampleData)
+                                                            .clone_into(&mut this.backup_status);
+                                                        cx.notify();
+                                                        return;
+                                                    }
                                                     let filter = loc::t(loc::Key::SettingsBackup);
                                                     run_modal_then(
                                                         cx,

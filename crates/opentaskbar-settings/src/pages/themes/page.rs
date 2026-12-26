@@ -364,9 +364,13 @@ impl SettingsView {
     /// avoiding synchronous filesystem discovery and JSON parsing on every scroll frame.
     pub(crate) fn ensure_theme_packs_cache(&mut self, is_dark: bool) {
         let generation = opentaskbar_design::theme::ThemeManager::generation();
-        let root_stamp = std::fs::metadata(Self::themes_root())
-            .and_then(|meta| meta.modified())
-            .ok();
+        let root_stamp = if self.isolated_preview {
+            None
+        } else {
+            std::fs::metadata(Self::themes_root())
+                .and_then(|meta| meta.modified())
+                .ok()
+        };
         if self.theme_packs_cache.as_ref().is_some_and(
             |(cached_dark, cached_generation, cached_stamp, _)| {
                 *cached_dark == is_dark
@@ -381,7 +385,11 @@ impl SettingsView {
         } else {
             AppTheme::Light
         };
-        let all_packs = theme_packs::discover(&Self::themes_root());
+        let all_packs = if self.isolated_preview {
+            Vec::new()
+        } else {
+            theme_packs::discover(&Self::themes_root())
+        };
         let (built_in_packs, custom_packs): (Vec<_>, Vec<_>) = all_packs
             .into_iter()
             .partition(|pack| theme_packs::is_built_in(&pack.id));
@@ -511,7 +519,10 @@ impl SettingsView {
                             t,
                             loc::t(loc::Key::ThemePackOpenFolder),
                             ButtonVariant::Secondary,
-                            cx.listener(|_, _, _, _| {
+                            cx.listener(|this, _, _, _| {
+                                if this.isolated_preview {
+                                    return;
+                                }
                                 pins::launch(Self::themes_root().to_string_lossy().into_owned());
                             }),
                         )),
@@ -1856,7 +1867,11 @@ impl SettingsView {
                                 let next = (9.0 + i as f32).clamp(9.0, 24.0);
                                 if (this.settings.ui_font_size - next).abs() > 0.01 {
                                     this.settings.ui_font_size = next;
-                                    fonts::apply_settings(&this.settings);
+                                    if this.isolated_preview {
+                                        fonts::apply_settings_isolated(&this.settings);
+                                    } else {
+                                        fonts::apply_settings(&this.settings);
+                                    }
                                     this.auto_save(cx);
                                 }
                             },

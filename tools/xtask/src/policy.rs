@@ -68,10 +68,10 @@ fn check_source_rules(sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
             continue;
         }
         let normalized = file.to_string_lossy().replace('\\', "/");
-        let is_gpui_ui = normalized.contains("/crates/opentaskbar-app/src/ui/");
+        let is_gpui_ui = normalized.contains("/crates/opentaskbar-settings/src/");
         let is_focus_module =
-            normalized.ends_with("/crates/opentaskbar-app/src/ui/components/focus.rs");
-        let is_ui_components = normalized.contains("/crates/opentaskbar-app/src/ui/components/");
+            normalized.ends_with("/crates/opentaskbar-settings/src/components/focus.rs");
+        let is_ui_components = normalized.contains("/crates/opentaskbar-settings/src/components/");
         for (index, line) in text.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.starts_with("//") {
@@ -265,7 +265,7 @@ const PARITY_LIFECYCLE_GATED_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
     "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-platform/src/update.rs",
-    "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
+    "crates/opentaskbar-settings/src/pages/preferences.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
     "crates/opentaskbar-shell/build.rs",
     "crates/opentaskbar-shell/src/watchdog.rs",
@@ -290,10 +290,10 @@ const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/lib.rs",
     "crates/opentaskbar-platform/src/update.rs",
     "crates/opentaskbar-platform/src/uri_protocol.rs",
-    "crates/opentaskbar-app/src/ui/settings/model/actions.rs",
-    "crates/opentaskbar-app/src/ui/settings/model/state.rs",
-    "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
-    "crates/opentaskbar-app/src/ui/settings_search.rs",
+    "crates/opentaskbar-settings/src/model/actions.rs",
+    "crates/opentaskbar-settings/src/model/state.rs",
+    "crates/opentaskbar-settings/src/pages/preferences.rs",
+    "crates/opentaskbar-ui/src/settings_search.rs",
     "crates/opentaskbar-platform/src/app_identity.rs",
     "crates/opentaskbar-platform/src/notification_listener.rs",
     "crates/opentaskbar-platform/src/startup_registration.rs",
@@ -309,7 +309,7 @@ const PARITY_CFG_FEATURE_FILES: &[&str] = &[
     "crates/opentaskbar-platform/src/update.rs",
     "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
-    "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
+    "crates/opentaskbar-settings/src/pages/preferences.rs",
     "crates/opentaskbar-shell/build.rs",
     "crates/opentaskbar-shell/src/watchdog.rs",
     "crates/opentaskbar-widgets/src/telemetry/developer.rs",
@@ -344,10 +344,7 @@ const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     // the manifest size bound, so its `not(feature = "store")` gate was removed.
     // No updater transport code became reachable in Store builds.
     ("crates/opentaskbar-platform/src/update.rs", 32),
-    (
-        "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
-        1,
-    ),
+    ("crates/opentaskbar-settings/src/pages/preferences.rs", 1),
     ("crates/opentaskbar-app/src/uninstall_cleanup.rs", 1),
     ("crates/opentaskbar-shell/build.rs", 3),
     ("crates/opentaskbar-shell/src/watchdog.rs", 10),
@@ -364,18 +361,15 @@ const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/src/lib.rs", 1),
     ("crates/opentaskbar-platform/src/update.rs", 2),
     ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
-    ("crates/opentaskbar-app/src/ui/settings/model/actions.rs", 1),
+    ("crates/opentaskbar-settings/src/model/actions.rs", 1),
     // URI registration sync on save: the HKCU Url *mechanism* is unpackaged-only,
     // while the preference itself applies in both channels (packaged installs
     // are gated by the manifest protocol). Reviewed with the Save/Cancel model.
-    ("crates/opentaskbar-app/src/ui/settings/model/state.rs", 1),
-    (
-        "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
-        2,
-    ),
+    ("crates/opentaskbar-settings/src/model/state.rs", 1),
+    ("crates/opentaskbar-settings/src/pages/preferences.rs", 2),
     // Second site: the URI-registration search row is catalogued only on the
     // channel that renders it (unpackaged), matching the preferences toggle.
-    ("crates/opentaskbar-app/src/ui/settings_search.rs", 2),
+    ("crates/opentaskbar-ui/src/settings_search.rs", 2),
     // The diagnostics package reports the install channel through the same
     // package identity (one deliberate added site).
     ("crates/opentaskbar-platform/src/app_identity.rs", 7),
@@ -498,7 +492,7 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/dock/run.rs",
     "crates/opentaskbar-app/src/dock/tray.rs",
     "crates/opentaskbar-app/src/platform/win32.rs",
-    "crates/opentaskbar-app/src/ui/settings/window_chrome.rs",
+    "crates/opentaskbar-settings/src/window_chrome.rs",
     "crates/opentaskbar-platform/src/core_audio.rs",
     "crates/opentaskbar-platform/src/diagnostics/collect.rs",
     "crates/opentaskbar-platform/src/explorer_tray.rs",
@@ -736,7 +730,7 @@ const PENDING_APPROVAL_FILES: &[&str] = &[
     "crates/opentaskbar-platform/src/live_tray/spy.rs (live tray observer)",
     "crates/opentaskbar-platform/src/taskbar_overlay.rs (TaskbandHWND tap)",
     "crates/opentaskbar-platform/src/core_audio.rs (PolicyConfigClient default-audio switch)",
-    "crates/opentaskbar-app/src/widgets/custom_widgets.rs (sidecar execution, Policy 10.2.2 interpretation)",
+    "crates/opentaskbar-widgets-ui/src/custom_widgets.rs (sidecar execution, Policy 10.2.2 interpretation)",
     "crates/opentaskbar-platform/src/net_monitor/setup.rs (elevated helper architecture)",
 ];
 

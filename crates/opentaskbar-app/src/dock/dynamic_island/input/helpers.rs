@@ -85,9 +85,9 @@ impl DynamicIslandWindow {
             let scale = 1.0 - 0.14 * self.hide_progress;
             let alpha = (1.0 - self.hide_progress * 1.15).clamp(0.0, 1.0);
             self.apply_capsule_transform(scale, scale, alpha, Instant::now());
-        }
-        if let Some(ref glass) = self.spatial_glass {
-            glass.set_root_offset(0.0, offset_y);
+        } else {
+            let (sx, sy, alpha) = super::morph_pose_peek(self.morph_anim, Instant::now());
+            self.sync_glass_morph(sx, sy, alpha);
         }
         // The accessible children are separate HWNDs and cannot follow the
         // DirectComposition slide, so they hide while the capsule animates.

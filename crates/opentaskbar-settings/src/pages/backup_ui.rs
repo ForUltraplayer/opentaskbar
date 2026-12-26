@@ -19,6 +19,12 @@ impl SettingsView {
                 loc::t(loc::Key::ThemePackExport),
                 ButtonVariant::Secondary,
                 cx.listener(|this, _, _, cx| {
+                    if this.isolated_preview {
+                        loc::t(loc::Key::WidgetPreviewSampleData)
+                            .clone_into(&mut this.backup_status);
+                        cx.notify();
+                        return;
+                    }
                     let data = match try_build_backup(&this.settings_for_export()) {
                         Ok(data) => data,
                         Err(err) => {
@@ -58,7 +64,13 @@ impl SettingsView {
                 t,
                 loc::t(loc::Key::FullBackupInspect),
                 ButtonVariant::Secondary,
-                cx.listener(|_this, _, _, cx| {
+                cx.listener(|this, _, _, cx| {
+                    if this.isolated_preview {
+                        loc::t(loc::Key::WidgetPreviewSampleData)
+                            .clone_into(&mut this.backup_status);
+                        cx.notify();
+                        return;
+                    }
                     let filter = loc::t(loc::Key::BackupArchiveName);
                     run_modal_then(
                         cx,
@@ -96,7 +108,13 @@ impl SettingsView {
                 t,
                 loc::t(loc::Key::ThemePackImport),
                 ButtonVariant::Secondary,
-                cx.listener(|_this, _, _, cx| {
+                cx.listener(|this, _, _, cx| {
+                    if this.isolated_preview {
+                        loc::t(loc::Key::WidgetPreviewSampleData)
+                            .clone_into(&mut this.backup_status);
+                        cx.notify();
+                        return;
+                    }
                     let filter = loc::t(loc::Key::BackupArchiveName);
                     run_modal_then(
                         cx,

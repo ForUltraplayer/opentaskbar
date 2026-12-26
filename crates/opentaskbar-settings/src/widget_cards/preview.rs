@@ -304,12 +304,11 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
             text,
         } if widgets::registry::canonical_widget_id(id) != "stopwatch" => {
             *running = true;
-            if *is_focus {
-                FOCUS_SAMPLE
+            *text = widgets::format_mm_secs(if *is_focus {
+                widgets::preview_fixtures::SAMPLE_FOCUS_REMAINING_SECS
             } else {
-                COUNTDOWN_SAMPLE
-            }
-            .clone_into(text);
+                widgets::preview_fixtures::SAMPLE_COUNTDOWN_REMAINING_SECS
+            });
         }
         WidgetChipSpec::Awake {
             mood: mood @ CaffeineMood::Off,
@@ -317,17 +316,17 @@ fn fill_card_sample(spec: &mut WidgetChipSpec, id: &str) {
             ..
         } => {
             *mood = CaffeineMood::ActiveTimed;
-            *remaining = Some(widgets::awake::duration_label(AWAKE_SAMPLE_MINUTES));
+            *remaining = Some(widgets::awake::duration_label(u64::from(
+                widgets::preview_fixtures::SAMPLE_AWAKE_MINUTES,
+            )));
         }
         _ => {}
     }
 }
 
 /// Time left on the samples of a running countdown and focus round, and of a Keep Awake
-/// session that started with two hours.
-const COUNTDOWN_SAMPLE: &str = "09:18";
-const FOCUS_SAMPLE: &str = "18:45";
-const AWAKE_SAMPLE_MINUTES: u64 = 90;
+/// session, sourced from `widgets::preview_fixtures`.
+const AWAKE_SAMPLE_MINUTES: u64 = widgets::preview_fixtures::SAMPLE_AWAKE_MINUTES as u64;
 
 #[cfg(test)]
 fn git_status_preview_needs_fixture(display: &opentaskbar_widgets_ui::GitStatusDisplay) -> bool {
@@ -346,12 +345,18 @@ fn github_activity_preview_needs_fixture(
 /// The settings runtime never polls CPU or GPU sensors. Seed it before the dock
 /// builds its column layout so a missing sample is distinct from a measured zero.
 pub(crate) fn preview_runtime(settings: &DockSettings) -> widgets::WidgetRuntime {
-    let mut runtime = widgets::WidgetRuntime::with_settings(settings);
+    let mut runtime = widgets::WidgetRuntime::for_preview(settings);
     runtime.cpu_pct = 24;
     runtime.ram_pct = 50;
     runtime.gpu_pct = 37;
     runtime.gpu_temp_c = Some(68);
     runtime.gpu_samples = 2;
+    runtime.radio_loading = false;
+    runtime.wifi_on = true;
+    runtime.bluetooth_on = true;
+    runtime.set_preview_battery(Some(
+        widgets::BatteryPreviewState::Normal75.to_battery_info(),
+    ));
     if let Some((open, post_genie, notify)) = crate::preview_host_callbacks() {
         runtime.install_host_callbacks(open, post_genie, notify);
     }
@@ -562,36 +567,15 @@ impl WidgetPreviews {
         };
         let profile = opentaskbar_ui::layout::size_profile(settings);
         let (mut spec, data) = preview_spec(runtime, id, settings, self.dark);
-        // Keep the actual reading in the gallery without running the liquid animation.
-        if matches!(key, PreviewKey::Widget(_, _))
-            && let WidgetChipSpec::BatteryLiquid {
-                present: true,
-                percent,
-                charging,
-                ..
-            } = &spec
-        {
-            let palette = opentaskbar_design::active_palette(self.dark);
-            spec = WidgetChipSpec::Simple {
-                icon: opentaskbar_ui::chip_spec::WidgetIcon::Glyph(if *charging {
-                    0xE945
-                } else {
-                    0xE83F
-                }),
-                icon_color: palette.text_secondary,
-                top: widgets::format_percent(*percent),
-                bottom: loc::t(if *charging {
-                    loc::Key::Charging
-                } else {
-                    loc::Key::WidgetDetailOnBattery
-                })
-                .to_owned(),
-            };
-        }
         match (key, &mut spec) {
             // The original card compares with samples, not with a loading text.
+            // Isolated preview runtimes also populate unconfigured developer cards.
             (PreviewKey::ChipLook(_, _), spec) => {
-                widgets::fill_look_sample(spec, id, settings);
+                if runtime.is_preview() {
+                    widgets::fill_preview_look_sample(spec, id, settings);
+                } else {
+                    widgets::fill_look_sample(spec, id, settings);
+                }
                 fill_card_sample(spec, id);
             }
             (
@@ -1190,6 +1174,18 @@ const AI_STYLE_WIDGETS: [&str; 8] = [
 #[doc(hidden)]
 #[must_use]
 pub fn appearance_samples(settings: &DockSettings, dark: bool) -> Vec<AppearanceSample> {
+    appearance_samples_with_battery(settings, dark, widgets::BatteryPreviewState::Normal75)
+}
+
+/// Same as [`appearance_samples`], overriding the synthetic battery state inside the
+/// isolated preview runtime.
+#[doc(hidden)]
+#[must_use]
+pub fn appearance_samples_with_battery(
+    settings: &DockSettings,
+    dark: bool,
+    battery: widgets::BatteryPreviewState,
+) -> Vec<AppearanceSample> {
     use opentaskbar_core::settings::{
         AiWidgetFamily, AiWidgetStyle, ChipLookFamily, ClockAppearance, MediaChipStyle,
         NetSpeedAppearance, OpenCodeAppearance, PowerModeAppearance, StorageAppearance,
@@ -1197,6 +1193,7 @@ pub fn appearance_samples(settings: &DockSettings, dark: bool) -> Vec<Appearance
     };
     let cards = WidgetPreviews::new(settings, dark, 0, 1.0, Arc::default());
     let runtime = preview_runtime(settings);
+    runtime.set_preview_battery(Some(battery.to_battery_info()));
     let mut samples = Vec::new();
     let mut push = |widget: &str,
                     look: &'static str,
@@ -1306,7 +1303,7 @@ pub fn appearance_samples(settings: &DockSettings, dark: bool) -> Vec<Appearance
         let Some(family) = ChipLookFamily::for_widget(widget) else {
             continue;
         };
-        for &look in family.looks() {
+        for &look in ChipLookFamily::looks_for_widget(widget) {
             let key = PreviewKey::ChipLook(widget.to_owned(), look);
             push(widget, look.text_keys(family).0, Some(key), &|s| {
                 s.set_chip_look(widget, look);
@@ -1333,7 +1330,7 @@ pub(crate) fn media_preview_spec_for_style(
     (
         WidgetChipSpec::Media {
             title: "Midnight Drive".into(),
-            artist: loc::t(loc::Key::WidgetPreviewSampleData).to_owned(),
+            artist: "Neon Harbor".into(),
             position_text: "1:24".into(),
             duration_text: "3:42".into(),
             progress,
@@ -1491,16 +1488,35 @@ fn chip_look_sample(
         ) => {
             let running = || loc::t(loc::Key::StopwatchStateRunning).to_owned();
             let (time, total, share, label) = match kind {
-                TimerKind::Stopwatch => ("02:34.56", None, Some(576), running()),
-                TimerKind::Countdown => (COUNTDOWN_SAMPLE, Some("15:00"), Some(620), running()),
-                TimerKind::Focus => (FOCUS_SAMPLE, Some("25:00"), Some(750), label),
-                TimerKind::Break => ("03:45", Some("05:00"), Some(750), label),
+                TimerKind::Stopwatch => ("02:34.56".to_owned(), None, Some(576), running()),
+                TimerKind::Countdown => (
+                    widgets::format_mm_secs(
+                        widgets::preview_fixtures::SAMPLE_COUNTDOWN_REMAINING_SECS,
+                    ),
+                    Some(widgets::format_mm_secs(
+                        widgets::preview_fixtures::SAMPLE_COUNTDOWN_TOTAL_SECS,
+                    )),
+                    Some(620),
+                    running(),
+                ),
+                TimerKind::Focus => (
+                    widgets::format_mm_secs(widgets::preview_fixtures::SAMPLE_FOCUS_REMAINING_SECS),
+                    Some("25:00".to_owned()),
+                    Some(750),
+                    label,
+                ),
+                TimerKind::Break => (
+                    "03:45".to_owned(),
+                    Some("05:00".to_owned()),
+                    Some(750),
+                    label,
+                ),
             };
             ChipLookData::Timer {
                 kind,
                 state: TimerState::Running,
-                time: time.to_owned(),
-                total: total.map(str::to_owned),
+                time,
+                total,
                 share,
                 label,
                 laps: if kind == TimerKind::Stopwatch {
@@ -1574,7 +1590,11 @@ fn with_preview_fixtures(
             base: Box::new(base),
             look,
         };
-        widgets::fill_look_sample(&mut spec, id, settings);
+        if runtime.is_preview() {
+            widgets::fill_preview_look_sample(&mut spec, id, settings);
+        } else {
+            widgets::fill_look_sample(&mut spec, id, settings);
+        }
         return (spec, paint);
     }
     let pal = opentaskbar_design::active_palette(is_dark);
@@ -1589,7 +1609,8 @@ fn with_preview_fixtures(
             ..
         } => {
             let needs_sample = matches!(primary.as_str(), "–" | "…")
-                || secondary.as_deref().is_some_and(|s| matches!(s, "–" | "…"));
+                || secondary.as_deref().is_some_and(|s| matches!(s, "–" | "…"))
+                || (id == "gitstatus" && secondary.is_none());
             if needs_sample {
                 match id {
                     "dev_github_activity" => {
@@ -1618,7 +1639,7 @@ fn with_preview_fixtures(
                         *secondary = Some(widgets::format_percent(99));
                     }
                     "dev_leetcode" => {
-                        *secondary = Some("126".to_owned());
+                        *secondary = Some(opentaskbar_widgets_ui::developer::sample_value(id));
                     }
                     "gitstatus" => {
                         "main".clone_into(primary);
@@ -1864,15 +1885,10 @@ fn with_preview_fixtures(
             trend_positive,
             ..
         } if value_text == "-" || value_text == "–" || value_text == "…" => {
-            let (count, trend) = match *provider_id {
-                "dev_plausible" => (8200, 16),
-                "dev_datafast" => (4000, 32),
-                "dev_dub" => (3900, 9),
-                _ => (1200, 12),
-            };
+            let (count, trend, _) = widgets::analytics_sample_metrics(provider_id);
             *value_text = widgets::compact_count(count);
-            *trend_text = Some(format!("+{}", widgets::format_percent(trend)));
-            *trend_positive = Some(true);
+            *trend_text = widgets::telemetry::format_trend_pct(trend);
+            *trend_positive = widgets::telemetry::trend_is_positive(Some(trend));
         }
         WidgetChipSpec::Twitch {
             configured, live, ..
@@ -1893,23 +1909,26 @@ fn with_preview_fixtures(
                 ambient: widgets::live_brand_palette(platform),
             });
         }
+        WidgetChipSpec::Keyboard { code, display_name } if code.is_empty() || code == "–" => {
+            "EN".clone_into(code);
+            "English (US)".clone_into(display_name);
+        }
         WidgetChipSpec::Social {
             configured,
             playback,
             ambient,
             label,
+            value_text,
             ..
         } => {
             *configured = true;
             "Kent Arşivi".clone_into(label);
-            *playback = Some(widgets::VideoPlaybackPill {
-                elapsed: "04:18".to_owned(),
-                ratio_permille: 380,
-            });
-            *ambient = Some(widgets::LiveAmbient {
-                palette: widgets::live_brand_palette(widgets::LivePlatform::YouTube),
-                playing: true,
-            });
+            *value_text = opentaskbar_widgets::telemetry::format_social_compact_count_for_locale(
+                134_500,
+                loc::language(),
+            );
+            *playback = None;
+            *ambient = None;
         }
         WidgetChipSpec::SocialFollowers {
             platform,
@@ -2018,8 +2037,12 @@ fn with_preview_fixtures(
             }
             *available = true;
         }
-        // The user's own notes, tasks, files, clips and emails never reach a preview.
-        spec => widgets::fill_personal_sample(spec, id, settings),
+        // Finance original chips share the same deterministic sample quotes as their
+        // styled looks. The user's own notes, tasks, files, clips and emails never reach a preview.
+        spec => {
+            widgets::fill_quote_sample(spec, settings);
+            widgets::fill_personal_sample(spec, id, settings);
+        }
     }
     (spec, ChipPaintData::Live)
 }
@@ -2105,8 +2128,26 @@ mod tests {
             matches!(spec("stats"), WidgetChipSpec::SystemStats { columns, .. } if columns.iter().any(|c| c.ratio > 0.0))
         );
         assert!(
-            matches!(spec("currency"), WidgetChipSpec::Currency { pair, rate: None, .. } if pair == "USD/TRY")
+            matches!(spec("currency"), WidgetChipSpec::Currency { pair, rate: Some(_), change: Some(_), change_positive: true, .. } if pair == "USD/TRY")
         );
+        assert!(matches!(
+            spec("crypto"),
+            WidgetChipSpec::Crypto {
+                price: Some(_),
+                change: Some(_),
+                change_positive: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            spec("stockmarket"),
+            WidgetChipSpec::StockMarket {
+                price: Some(_),
+                change: Some(_),
+                change_positive: true,
+                ..
+            }
+        ));
         assert_eq!(source.global_widget_density, WidgetDensityMode::Compact);
         assert!(!source.brightness_show_percent());
         assert!(widgets::setting_bool(&source, "WeatherCompactMode", false));
@@ -3334,7 +3375,10 @@ mod tests {
         };
         assert_eq!(
             text(&filled(timer(false, "00:00"), "countdown")),
-            (COUNTDOWN_SAMPLE.to_owned(), true)
+            (
+                widgets::format_mm_secs(widgets::preview_fixtures::SAMPLE_COUNTDOWN_REMAINING_SECS),
+                true,
+            )
         );
         for (id, running, own) in [("countdown", true, "04:12"), ("stopwatch", false, "00:00")] {
             assert_eq!(
@@ -3596,5 +3640,63 @@ mod tests {
             appearance_preview_box_height(&compact, APPEARANCE_CHIP_FIT),
             38.0
         );
+    }
+
+    #[test]
+    fn wp2_dev_and_finance_looks_share_populated_preview_data() {
+        use opentaskbar_ui::chip_look::ChipLookData;
+        let settings = DockSettings::default();
+        let samples = appearance_samples(&settings, true);
+        let dev_ids = [
+            "dev_resend",
+            "dev_linear",
+            "dev_supabase",
+            "dev_github_notifications",
+            "dev_github_activity",
+            "dev_github_overview",
+            "dev_leetcode",
+            "dev_plausible",
+            "dev_datafast",
+            "dev_dub",
+        ];
+        for id in dev_ids {
+            let matching: Vec<_> = samples.iter().filter(|s| s.widget == id).collect();
+            assert!(!matching.is_empty(), "missing samples for {id}");
+            for sample in matching {
+                let is_error_wait = matches!(
+                    &sample.live.spec,
+                    WidgetChipSpec::Styled {
+                        data: ChipLookData::Waiting { placeholder, .. },
+                        ..
+                    } if placeholder == "–"
+                );
+                assert!(
+                    !is_error_wait,
+                    "{id} ({}) must not fall back to unconfigured dash in preview",
+                    sample.look
+                );
+            }
+        }
+        for id in ["currency", "crypto", "stockmarket"] {
+            let matching: Vec<_> = samples.iter().filter(|s| s.widget == id).collect();
+            assert!(!matching.is_empty(), "missing samples for {id}");
+            for sample in matching {
+                let populated = match &sample.live.spec {
+                    WidgetChipSpec::Currency { rate, .. } => rate.is_some(),
+                    WidgetChipSpec::Crypto { price, .. }
+                    | WidgetChipSpec::StockMarket { price, .. } => price.is_some(),
+                    WidgetChipSpec::Styled {
+                        data: ChipLookData::Quote { price, .. },
+                        ..
+                    } => price.is_some(),
+                    _ => false,
+                };
+                assert!(
+                    populated,
+                    "{id} ({}) must expose populated deterministic quote data",
+                    sample.look
+                );
+            }
+        }
     }
 }

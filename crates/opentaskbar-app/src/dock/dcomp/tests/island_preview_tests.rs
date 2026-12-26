@@ -71,6 +71,7 @@ fn island_chrome_uses_opaque_system_colours_and_inverts_hovered_controls() {
             background: SurfaceBackground::None,
             fill_rgb: (255, 0, 255),
             top_flush: false,
+            attached: None,
             radius_dips: 12.0,
             layout: &header,
             current_page: 1,
@@ -1047,10 +1048,16 @@ fn render_locale_quick_settings_and_clock(
     use crate::widgets::WidgetRuntime;
     use opentaskbar_core::i18n as loc;
 
-    let prev = opentaskbar_core::i18n::language().to_owned();
+    struct LanguageGuard(&'static str);
+    impl Drop for LanguageGuard {
+        fn drop(&mut self) {
+            opentaskbar_core::i18n::init(Some(self.0));
+        }
+    }
+    let _lang_guard = LanguageGuard(opentaskbar_core::i18n::language());
     opentaskbar_core::i18n::init(Some(locale));
     let settings = DockSettings::default();
-    let mut runtime = WidgetRuntime::default();
+    let mut runtime = WidgetRuntime::for_preview(&settings);
     let qs_spec = runtime.island_chip_spec("quicksettings", &settings, true);
     let qs = engine
         .paint_widget_chip_surface(
@@ -1103,13 +1110,13 @@ fn render_locale_quick_settings_and_clock(
             engine.preview_pixels(width, height, paint)
         })
         .expect("render clock detail");
-    opentaskbar_core::i18n::init(Some(&prev));
     (qs, clock)
 }
 
 #[test]
 fn rtl_and_cjk_island_render_matrix_produces_distinct_non_empty_surfaces() {
     let _guard = design::theme::theme_test_guard();
+    let _font_guard = opentaskbar_design::fonts::lock_font_size();
     let engine = DcompEngine::for_previews().expect("headless preview engine");
     let (en_qs, en_clock) = render_locale_quick_settings_and_clock(&engine, "en-US");
     let (ar_qs, ar_clock) = render_locale_quick_settings_and_clock(&engine, "ar");
@@ -1176,6 +1183,7 @@ fn rtl_and_cjk_island_render_matrix_produces_distinct_non_empty_surfaces() {
 #[ignore = "writes RTL/CJK review PNGs into .reports/rtl-matrix-2026-12-26"]
 fn export_rtl_matrix_images() {
     let _guard = design::theme::theme_test_guard();
+    let _font_guard = opentaskbar_design::fonts::lock_font_size();
     let report_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(".reports/rtl-matrix-2026-12-26");
@@ -1258,5 +1266,514 @@ fn dcomp_surface_render_loop_keeps_handles_and_gdi_objects_bounded() {
     assert!(
         handle_growth <= 32 && gdi_growth <= 16 && user_growth <= 16,
         "resource leak detected over 40 renders: before={before:?} after={after:?}"
+    );
+}
+
+#[test]
+fn phase2_storage_row_labels_do_not_trim_under_directwrite() {
+    use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
+
+    let _guard = design::theme::theme_test_guard();
+    let _font_guard = opentaskbar_design::fonts::lock_font_size();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let fmt = engine
+        .cached_text_format(design::fonts::scaled_size(12.0), false, 1)
+        .expect("row label text format");
+    let max_label_w = 220.0;
+    for label in ["C:", "D:", "E:", "M:", "W:", "System drive"] {
+        let measured = (engine.live_text_width(label, &fmt, max_label_w) + 2.0).min(max_label_w);
+        let wide: Vec<u16> = label.encode_utf16().collect();
+        // SAFETY: factory and format are owned by `engine` for the duration of this test.
+        let (is_trimmed, line_count) = unsafe {
+            let layout = engine
+                .dwrite_factory
+                .CreateTextLayout(&wide, &fmt, measured, 30.0)
+                .expect("create text layout");
+            let mut line_metrics = [DWRITE_LINE_METRICS::default(); 2];
+            let mut actual = 0u32;
+            layout
+                .GetLineMetrics(Some(&mut line_metrics), &raw mut actual)
+                .expect("line metrics");
+            (line_metrics[0].isTrimmed.as_bool(), actual)
+        };
+        assert_eq!(line_count, 1, "{label}: wrapped unexpectedly");
+        assert!(
+            !is_trimmed,
+            "{label}: trimmed by DirectWrite at width {measured}"
+        );
+    }
+}
+
+#[test]
+fn phase2_card_kit_text_width_vs_directwrite_audit() {
+    use crate::dock::dynamic_island::card_kit;
+
+    let _guard = design::theme::theme_test_guard();
+    let _font_guard = opentaskbar_design::fonts::lock_font_size();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let fmt = engine
+        .cached_text_format(design::fonts::scaled_size(12.0), false, 1)
+        .expect("12pt text format");
+    let samples = [
+        ("en-open", "Open usage page"),
+        ("en-clear", "Clear shelf"),
+        ("tr-next", "Sonraki aşama"),
+        ("tr-open", "Kullanım sayfasını aç"),
+        ("tr-clear", "Rafı temizle"),
+        ("tr-views", "Sayfa görüntülemeleri"),
+        ("de-open", "Einstellungen öffnen"),
+        ("ja-open", "使用状況ページを開く"),
+        ("ar-open", "فتح صفحة الاستخدام"),
+    ];
+    for (tag, text) in samples {
+        let est = card_kit::text_width(text, 12.0);
+        let dwrite = engine.live_text_width(text, &fmt, 1000.0);
+        let ratio = est / dwrite.max(1.0);
+        eprintln!("TEXT_WIDTH_AUDIT {tag} est={est:.1} dwrite={dwrite:.1} ratio={ratio:.2}");
+        // Guard against severe underestimation across Latin, TR, DE, CJK, and Arabic.
+        assert!(
+            ratio >= 0.70,
+            "{tag}: card_kit estimate {est:.1} severely underestimates DirectWrite {dwrite:.1}"
+        );
+    }
+}
+
+#[test]
+fn phase2_frosted_pill_and_glass_light_theme_edge_audit() {
+    let _guard = design::theme::theme_test_guard();
+    let _font_guard = opentaskbar_design::fonts::lock_font_size();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let spec = WidgetChipSpec::Audio {
+        volume: 64,
+        muted: false,
+    };
+
+    for (chrome_name, chrome) in [
+        ("frosted_pill", ChipChrome::FrostedPill),
+        ("glass", ChipChrome::Glass),
+    ] {
+        for is_dark in [true, false] {
+            for scale in [1.0_f32, 1.5, 2.0] {
+                let img = engine
+                    .paint_widget_chip_surface(
+                        &spec,
+                        100.0,
+                        38.0,
+                        scale,
+                        is_dark,
+                        WidgetInteraction::Idle,
+                        None,
+                        1.0,
+                        chrome,
+                        &ChipPaintData::Live,
+                        |engine, width, height, paint| {
+                            engine.preview_pixels(width, height, &mut |dc| paint(dc))
+                        },
+                    )
+                    .expect("render chrome chip");
+                // Outer corner outside rounded pill must stay fully transparent.
+                let corner_alpha = img.get_pixel(0, 0).0[3];
+                assert_eq!(
+                    corner_alpha, 0,
+                    "{chrome_name} dark={is_dark} scale={scale}: corner pixel must be transparent"
+                );
+                // Interior fill pixel away from text/icon must be visible on both themes.
+                let sample_x = (img.width() - (12.0 * scale).round() as u32).min(img.width() - 1);
+                let sample_y = img.height() / 2;
+                let bg_px = img.get_pixel(sample_x, sample_y).0;
+                eprintln!(
+                    "CHROME_AUDIT {chrome_name} dark={is_dark} scale={scale:.1} size={}x{} corner_a={corner_alpha} fill_bgra={bg_px:?}",
+                    img.width(),
+                    img.height()
+                );
+                assert!(
+                    bg_px[3] > 0,
+                    "{chrome_name} dark={is_dark} scale={scale}: fill pixel must be visible"
+                );
+                if chrome == ChipChrome::Glass && !is_dark {
+                    // Light Glass must use a dark/neutral tint rather than pure white 255/255/255.
+                    assert!(
+                        bg_px[0] < 180 && bg_px[1] < 180 && bg_px[2] < 180,
+                        "light Glass fill must use neutral dark tint, got BGRA {bg_px:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn phase2_dpi_scaling_matrix_preserves_dimensions_and_aspect_ratio() {
+    use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
+    use crate::widgets::{WidgetRuntime, preview_fixtures};
+
+    let _guard = design::theme::theme_test_guard();
+    let _font_guard = opentaskbar_design::fonts::lock_font_size();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let settings = preview_fixtures::preview_studio_settings(&DockSettings::default());
+
+    for id in ["bluetoothbattery", "storage"] {
+        let mut baseline_ratio = None;
+        for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let mut runtime = WidgetRuntime::for_preview(&settings);
+            preview_fixtures::seed_preview_studio_runtime(&mut runtime, &settings);
+            let inputs = DetailInputs {
+                settings: &settings,
+                is_dark: true,
+                width_dips: 420.0,
+                height_dips: 320.0,
+                maximized_progress: 0.0,
+                header_height_dips: 34.0,
+                bottom_inset: 16.0,
+                scroll_offset: 0.0,
+                notch_stats: false,
+                allow_open_full: false,
+                copied_clip: None,
+                media_scrub_ratio: None,
+                hovered_media_bar: false,
+                clock: ClockDetailInputs::default(),
+            };
+            let model = build_detail_model(&mut runtime, id, &inputs);
+            let spec = model.shown_spec();
+            let render = model.render(&spec, "", dpi, true, None, None, None);
+            let img = engine
+                .with_island_detail_paint(&render, |w, h, paint| engine.preview_pixels(w, h, paint))
+                .expect("render island detail at dpi");
+            let (pl, pt, pr, pb) = model.layout.panel;
+            let expected_w = ((pr - pl) * dpi).round();
+            let expected_h = ((pb - pt) * dpi).round();
+            assert!(
+                (img.width() as f32 - expected_w).abs() <= 2.0
+                    && (img.height() as f32 - expected_h).abs() <= 2.0,
+                "{id} dpi={dpi}: got {}x{}, expected {expected_w}x{expected_h} (possible double-scaling)",
+                img.width(),
+                img.height()
+            );
+            let ratio = img.width() as f32 / img.height().max(1) as f32;
+            let base = *baseline_ratio.get_or_insert(ratio);
+            assert!(
+                (ratio - base).abs() < 0.02,
+                "{id} dpi={dpi}: aspect ratio drifted {ratio:.4} vs baseline {base:.4}"
+            );
+        }
+    }
+}
+
+#[test]
+fn attached_island_chrome_renders_concave_shoulders_and_borderless_junction_on_all_edges() {
+    use opentaskbar_design::attached_island::{AttachedEdge, AttachedIslandShape};
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let header = crate::dock::dynamic_island::island_header_layout(200.0, 40.0, 1, 0, false);
+
+    for edge in [
+        AttachedEdge::Top,
+        AttachedEdge::Bottom,
+        AttachedEdge::Left,
+        AttachedEdge::Right,
+    ] {
+        for dpi in [1.0_f32, 1.5, 2.0] {
+            let shape = AttachedIslandShape::interpolated(edge, 200.0, 40.0, 0.0);
+            let render = IslandChromeRender {
+                width_dips: 200.0,
+                height_dips: 40.0,
+                dpi,
+                is_dark: true,
+                system_colors: None,
+                opacity: 0.96,
+                background: SurfaceBackground::Solid,
+                fill_rgb: (24, 24, 28),
+                top_flush: true,
+                attached: Some(shape),
+                radius_dips: shape.outer_radius_dips,
+                layout: &header,
+                current_page: 0,
+                expanded: false,
+                maximized: false,
+                hovered_btn: None,
+                pressed_btn: None,
+                controls_visible: false,
+                border_rgb: (255, 255, 255),
+                border_width_dips: 1.0,
+                glass_host_active: false,
+                dividers_dips: &[],
+                show_pin: false,
+                pinned: false,
+                waveform_active: false,
+                minimal: false,
+                lyric_pill: None,
+                bare: false,
+            };
+            let img = engine
+                .with_island_chrome_paint(&render, |w, h, paint| engine.preview_pixels(w, h, paint))
+                .expect("render attached chrome");
+
+            let sample = |cx: f32, cy: f32| {
+                let (x, y) = shape.transform_point(cx, cy);
+                let px = (x * dpi).round().clamp(0.0, (img.width() - 1) as f32) as u32;
+                let py = (y * dpi).round().clamp(0.0, (img.height() - 1) as f32) as u32;
+                img.get_pixel(px, py).0
+            };
+            // Body interior is painted.
+            assert!(
+                sample(112.0, 20.0)[3] > 200,
+                "body alpha for {edge:?}@{dpi}"
+            );
+            // Both concave cutout corners remain transparent (alpha == 0).
+            assert_eq!(
+                sample(2.0, 11.0)[3],
+                0,
+                "left ear cutout for {edge:?}@{dpi}"
+            );
+            assert_eq!(
+                sample(222.0, 11.0)[3],
+                0,
+                "right ear cutout for {edge:?}@{dpi}"
+            );
+            // Attached edge center matches body fill RGB (no bright border seam on y = 0).
+            let mid_fill = sample(112.0, 20.0);
+            let edge_px = sample(112.0, 0.5);
+            assert!(
+                edge_px[3] > 200
+                    && edge_px[0].abs_diff(mid_fill[0]) <= 3
+                    && edge_px[1].abs_diff(mid_fill[1]) <= 3
+                    && edge_px[2].abs_diff(mid_fill[2]) <= 3,
+                "attached edge must have no border seam for {edge:?}@{dpi}: body={mid_fill:?} edge={edge_px:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn attached_vs_floating_render_loop_measures_bounded_handles_gdi_and_time() {
+    use opentaskbar_design::attached_island::{AttachedEdge, AttachedIslandShape};
+    use std::time::Instant;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetGuiResources(hprocess: windows_sys::Win32::Foundation::HANDLE, uiflags: u32) -> u32;
+    }
+    const GR_GDIOBJECTS: u32 = 0;
+    let sample_res = || {
+        // SAFETY: querying handle and GDI counts for our own live process.
+        unsafe {
+            let process = GetCurrentProcess();
+            let mut handles = 0u32;
+            let _ = GetProcessHandleCount(process, &raw mut handles);
+            (handles, GetGuiResources(process, GR_GDIOBJECTS))
+        }
+    };
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let header = crate::dock::dynamic_island::island_header_layout(220.0, 40.0, 3, 1, false);
+    let iterations = 60_u32;
+
+    let measure = |attached: Option<AttachedIslandShape>| {
+        let mut render = IslandChromeRender {
+            width_dips: 220.0,
+            height_dips: 40.0,
+            dpi: 1.5,
+            is_dark: true,
+            system_colors: None,
+            opacity: 0.94,
+            background: SurfaceBackground::Solid,
+            fill_rgb: (24, 24, 28),
+            top_flush: attached.is_some(),
+            attached,
+            radius_dips: attached.map_or(20.0, |s| s.outer_radius_dips),
+            layout: &header,
+            current_page: 1,
+            expanded: false,
+            maximized: false,
+            hovered_btn: None,
+            pressed_btn: None,
+            controls_visible: true,
+            border_rgb: (255, 255, 255),
+            border_width_dips: 1.0,
+            glass_host_active: false,
+            dividers_dips: &[],
+            show_pin: false,
+            pinned: false,
+            waveform_active: false,
+            minimal: false,
+            lyric_pill: None,
+            bare: false,
+        };
+        // Warm up caches/driver allocations before sampling.
+        let _ = engine
+            .with_island_chrome_paint(&render, |w, h, paint| engine.preview_pixels(w, h, paint))
+            .expect("warmup");
+        let (base_handles, base_gdi) = sample_res();
+        let mut peak_handles = base_handles;
+        let mut peak_gdi = base_gdi;
+        let start = Instant::now();
+        for i in 0..iterations {
+            render.current_page = (i % 3) as usize;
+            let _ = engine
+                .with_island_chrome_paint(&render, |w, h, paint| engine.preview_pixels(w, h, paint))
+                .expect("render");
+            let (h, g) = sample_res();
+            peak_handles = peak_handles.max(h);
+            peak_gdi = peak_gdi.max(g);
+        }
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        (elapsed_ms, base_handles, peak_handles, base_gdi, peak_gdi)
+    };
+
+    let floating = measure(None);
+    let shape = AttachedIslandShape::interpolated(AttachedEdge::Top, 220.0, 40.0, 0.0);
+    let attached = measure(Some(shape));
+    eprintln!(
+        "BENCH floating={:.2}ms handles={}/{} gdi={}/{} | attached={:.2}ms handles={}/{} gdi={}/{}",
+        floating.0,
+        floating.1,
+        floating.2,
+        floating.3,
+        floating.4,
+        attached.0,
+        attached.1,
+        attached.2,
+        attached.3,
+        attached.4,
+    );
+    assert!(
+        attached.2 <= attached.1 + 32,
+        "attached handle leak: {attached:?}"
+    );
+    assert!(
+        attached.4 <= attached.3 + 8,
+        "attached GDI leak: {attached:?}"
+    );
+}
+
+#[test]
+fn attached_open_close_morph_300_cycles_keep_handles_and_gdi_bounded() {
+    use opentaskbar_design::attached_island::{AttachedEdge, AttachedIslandShape};
+    use std::time::Instant;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetGuiResources(hprocess: windows_sys::Win32::Foundation::HANDLE, uiflags: u32) -> u32;
+    }
+    const GR_GDIOBJECTS: u32 = 0;
+
+    let sample_res = || {
+        // SAFETY: Querying process-local handle and GDI counts is read-only.
+        unsafe {
+            let process = GetCurrentProcess();
+            let mut handles = 0u32;
+            let _ = GetProcessHandleCount(process, &raw mut handles);
+            (handles, GetGuiResources(process, GR_GDIOBJECTS))
+        }
+    };
+
+    let _guard = design::theme::theme_test_guard();
+    let engine = DcompEngine::for_previews().expect("headless preview engine");
+    let compact_header =
+        crate::dock::dynamic_island::island_header_layout(220.0, 40.0, 3, 1, false);
+    let expanded_header =
+        crate::dock::dynamic_island::island_header_layout(380.0, 40.0, 3, 1, true);
+    let dpi = 1.5_f32;
+    let cycles = 300_u32;
+
+    let render_step = |step: u32, expanded: bool, progress: f32, glass_active: bool| {
+        let width_dips = 220.0 + (380.0 - 220.0) * progress;
+        let height_dips = 40.0 + (148.0 - 40.0) * progress;
+        let shape =
+            AttachedIslandShape::interpolated(AttachedEdge::Top, width_dips, height_dips, progress);
+        let sx = 0.88 + 0.12 * progress;
+        let sy = 0.38 + 0.62 * progress;
+        let tf = opentaskbar_design::attached_island::glass_morph_transform(
+            shape.shoulder_radius_dips * dpi,
+            0.0,
+            width_dips * dpi,
+            sx,
+            sy,
+            0.0,
+            0.55 + 0.45 * progress,
+        );
+        // Glass and chrome stay y-locked to the top bezel throughout every cycle.
+        assert!((tf.ty - 0.0).abs() < 1e-4, "glass ty drifted: {tf:?}");
+        let chrome_left_px = shape.shoulder_radius_dips * dpi + width_dips * dpi * (1.0 - sx) * 0.5
+            - shape.shoulder_radius_dips * dpi * sx;
+        assert!(
+            (tf.tx - chrome_left_px).abs() < 1e-3,
+            "glass/chrome tx mismatch at step {step}: tf={tf:?} chrome={chrome_left_px}"
+        );
+        let layout = if expanded {
+            &expanded_header
+        } else {
+            &compact_header
+        };
+        let render = IslandChromeRender {
+            width_dips,
+            height_dips,
+            dpi,
+            is_dark: true,
+            system_colors: None,
+            opacity: if glass_active { 0.82 } else { 0.94 },
+            background: if glass_active {
+                SurfaceBackground::Glass
+            } else {
+                SurfaceBackground::Solid
+            },
+            fill_rgb: (24, 24, 28),
+            top_flush: true,
+            attached: Some(shape),
+            radius_dips: shape.outer_radius_dips,
+            layout,
+            current_page: (step % 3) as usize,
+            expanded,
+            maximized: false,
+            hovered_btn: None,
+            pressed_btn: None,
+            controls_visible: true,
+            border_rgb: (255, 255, 255),
+            border_width_dips: 1.0,
+            glass_host_active: glass_active,
+            dividers_dips: &[],
+            show_pin: false,
+            pinned: false,
+            waveform_active: false,
+            minimal: false,
+            lyric_pill: None,
+            bare: false,
+        };
+        engine
+            .with_island_chrome_paint(&render, |w, h, paint| engine.preview_pixels(w, h, paint))
+            .expect("morph render");
+    };
+
+    // Warm up both Solid (Opaque) and Glass paths before measuring.
+    render_step(0, false, 0.0, false);
+    render_step(1, true, 1.0, true);
+    let (base_handles, base_gdi) = sample_res();
+    let mut peak_handles = base_handles;
+    let mut peak_gdi = base_gdi;
+    let start = Instant::now();
+    for cycle in 0..cycles {
+        let opening = cycle % 2 == 0;
+        let phase = (cycle % 5) as f32 * 0.25;
+        let p = if opening { phase } else { 1.0 - phase };
+        let glass_active = cycle % 3 == 0;
+        render_step(cycle, p >= 0.5, p, glass_active);
+        let (h, g) = sample_res();
+        peak_handles = peak_handles.max(h);
+        peak_gdi = peak_gdi.max(g);
+    }
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let (end_handles, end_gdi) = sample_res();
+    eprintln!(
+        "BENCH_300 cycles={cycles} elapsed={elapsed_ms:.2}ms handles={base_handles}/{peak_handles}/{end_handles} gdi={base_gdi}/{peak_gdi}/{end_gdi}"
+    );
+    assert!(
+        peak_handles <= base_handles + 32,
+        "300-cycle handle leak: base={base_handles} peak={peak_handles} end={end_handles}"
+    );
+    assert!(
+        peak_gdi <= base_gdi + 8,
+        "300-cycle GDI leak: base={base_gdi} peak={peak_gdi} end={end_gdi}"
     );
 }

@@ -63,12 +63,11 @@ impl AiWidgetFamily {
             Self::CreditBalance => &[
                 Look::Original,
                 Look::Headline,
-                Look::Split,
                 Look::Badge,
                 Look::Rings,
                 Look::Segments,
             ],
-            Self::Balance => &[Look::Original, Look::Headline, Look::Split, Look::Badge],
+            Self::Balance => &[Look::Original, Look::Headline, Look::Badge],
         }
     }
 

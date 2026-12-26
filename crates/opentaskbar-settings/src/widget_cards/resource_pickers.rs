@@ -267,15 +267,18 @@ impl SettingsView {
 
     fn stats_appearance_picker(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
         let active = self.settings.stats_appearance.resolved();
-        let options = SystemStatsAppearance::ALL.map(|choice| {
-            (
-                choice,
-                choice.label_key(),
-                loc::t(choice.label_key()).to_owned(),
-                loc::t(choice.desc_key()).to_owned(),
-                ResourcePreviewOverride::Stats(choice),
-            )
-        });
+        let options = SystemStatsAppearance::ALL
+            .into_iter()
+            .map(|choice| {
+                (
+                    choice,
+                    choice.label_key(),
+                    loc::t(choice.label_key()).to_owned(),
+                    loc::t(choice.desc_key()).to_owned(),
+                    ResourcePreviewOverride::Stats(choice),
+                )
+            })
+            .collect();
         self.render_resource_appearance_grid(
             t,
             cx,
@@ -296,15 +299,18 @@ impl SettingsView {
 
     fn storage_appearance_picker(&self, t: &UiTheme, cx: &mut Context<Self>) -> AnyElement {
         let active = self.settings.storage_appearance.resolved();
-        let options = StorageAppearance::ALL.map(|choice| {
-            (
-                choice,
-                choice.label_key(),
-                loc::t(choice.label_key()).to_owned(),
-                loc::t(choice.desc_key()).to_owned(),
-                ResourcePreviewOverride::Storage(choice),
-            )
-        });
+        let options = StorageAppearance::ALL
+            .into_iter()
+            .map(|choice| {
+                (
+                    choice,
+                    choice.label_key(),
+                    loc::t(choice.label_key()).to_owned(),
+                    loc::t(choice.desc_key()).to_owned(),
+                    ResourcePreviewOverride::Storage(choice),
+                )
+            })
+            .collect();
         self.render_resource_appearance_grid(
             t,
             cx,
@@ -331,15 +337,19 @@ impl SettingsView {
         widget_id: &'static str,
         title: String,
         active: T,
-        options: [(T, &'static str, String, String, ResourcePreviewOverride); 7],
+        options: Vec<(T, &'static str, String, String, ResourcePreviewOverride)>,
         apply: fn(&mut Self, T) -> bool,
     ) -> AnyElement {
-        let handles = options.each_ref().map(|(choice, key, _, _, _)| {
-            self.switch_focus_handle(&(*key).into(), cx)
-                .tab_index(0)
-                .tab_stop(active == *choice)
-        });
-        let targets = options.each_ref().map(|(choice, _, _, _, _)| *choice);
+        let count = options.len();
+        let handles: Vec<_> = options
+            .iter()
+            .map(|(choice, key, _, _, _)| {
+                self.switch_focus_handle(&(*key).into(), cx)
+                    .tab_index(0)
+                    .tab_stop(active == *choice)
+            })
+            .collect();
+        let targets: Vec<_> = options.iter().map(|(choice, _, _, _, _)| *choice).collect();
         let focus_targets = handles.clone();
         let select = Rc::new(cx.listener(move |this, index: &usize, window, cx| {
             focus_targets[*index].focus(window, cx);
@@ -476,26 +486,30 @@ impl SettingsView {
                 }
                 let next = match event.keystroke.key.as_str() {
                     "space" | "enter" => index,
-                    "left" => (index + 6) % 7,
-                    "right" => (index + 1) % 7,
+                    "left" => (index + count - 1) % count,
+                    "right" => (index + 1) % count,
                     "up" => {
                         if index == 0 {
-                            5
+                            if count > 1 && (count - 1).is_multiple_of(2) {
+                                count - 2
+                            } else {
+                                count.saturating_sub(1)
+                            }
                         } else {
                             index.saturating_sub(2)
                         }
                     }
                     "down" => {
                         if index == 0 {
-                            1
-                        } else if index + 2 < 7 {
+                            1.min(count.saturating_sub(1))
+                        } else if index + 2 < count {
                             index + 2
                         } else {
                             0
                         }
                     }
                     "home" => 0,
-                    "end" => 6,
+                    "end" => count.saturating_sub(1),
                     _ => return,
                 };
                 key_select(&next, win, app);
@@ -522,22 +536,20 @@ impl SettingsView {
             )
         };
 
-        // Row 0: Original (full-width default card); Rows 1..=3: 2x3 opt-in style grid.
+        // Row 0: Original (full-width default card); remaining options flow in pairs.
         let mut grid = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(7.))
             .child(div().w_full().flex().child(build_card(0)));
-        for row_start in [1usize, 3, 5] {
-            grid = grid.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(7.))
-                    .child(build_card(row_start))
-                    .child(build_card(row_start + 1)),
-            );
+        for row_index in 0..count.saturating_sub(1).div_ceil(2) {
+            let left = 1 + row_index * 2;
+            let mut row = div().w_full().flex().gap(px(7.)).child(build_card(left));
+            if left + 1 < count {
+                row = row.child(build_card(left + 1));
+            }
+            grid = grid.child(row);
         }
 
         let mut info = AccessibilityInfo::for_role(SemanticRole::RadioGroup);

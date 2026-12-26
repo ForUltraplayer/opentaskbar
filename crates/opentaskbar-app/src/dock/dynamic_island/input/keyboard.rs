@@ -674,6 +674,23 @@ pub unsafe extern "system" fn island_wnd_proc(
             // meant for the app underneath.
             let x = loword_i16(lparam) as i32;
             let y = hiword_i16(lparam) as i32;
+            if let Some(shape) = state.attached_shape() {
+                let mut rc = windows_sys::Win32::Foundation::RECT::default();
+                // SAFETY: `hwnd` is this island's live window handle.
+                if unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc)
+                } != 0
+                {
+                    let dpi = state.dpi();
+                    let offset_y = (state.hide_progress * state.hide_slide_px()).round();
+                    let local_x = (x - rc.left) as f32 / dpi;
+                    let local_y = ((y - rc.top) as f32 + offset_y) / dpi;
+                    if !shape.contains_point(local_x, local_y) {
+                        return HTTRANSPARENT as LRESULT;
+                    }
+                    return HTCLIENT as LRESULT;
+                }
+            }
             let visible = state.visible_island_rect();
             if x < visible.left || x >= visible.right || y < visible.top || y >= visible.bottom {
                 return HTTRANSPARENT as LRESULT;

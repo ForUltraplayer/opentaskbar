@@ -1589,6 +1589,12 @@ impl WidgetRuntime {
     }
 
     fn tick_inner(&mut self, settings: &DockSettings, heavy: bool, hidden: bool) {
+        if self.is_preview() {
+            // Isolated preview runtimes never poll hardware, network, COM,
+            // reminders, developer feeds, custom widgets, or screen time.
+            let _ = (settings, heavy, hidden);
+            return;
+        }
         // Requests started from here are scheduled polls, which may wait while offline.
         let _background = opentaskbar_platform::connectivity::background_scope(true);
         self.tick_timers(settings);
@@ -2429,7 +2435,11 @@ impl WidgetRuntime {
         // Cached by `tick` behind the 1 s poll gate; a freshly booted runtime falls back once.
         let cached = self.poll_snapshot().keyboard_code.clone();
         if cached.is_empty() {
-            active_keyboard_code()
+            if self.is_preview() {
+                "–".to_owned()
+            } else {
+                active_keyboard_code()
+            }
         } else {
             cached
         }
@@ -2780,7 +2790,10 @@ impl WidgetRuntime {
         if opentaskbar_core::settings::split_location_instance(id).is_none() {
             return self.prayer_moment(settings);
         }
-        let now_sec = telemetry::now_unix_sec()?;
+        let now_sec = match self.preview_clock {
+            Some(clock) => clock.utc_unix_secs,
+            None => telemetry::now_unix_sec()?,
+        };
         let cache = self.prayer_cache_for(id, settings)?;
         let (country, city) = self.prayer_chip_location(id, settings)?;
         let key = telemetry::PrayerRefreshKey::new(&country, &city, settings.prayer_method_id());
@@ -2886,7 +2899,10 @@ impl WidgetRuntime {
     /// no valid pair is loaded, or both cached days are exhausted (never borrowed from
     /// another city's sky).
     pub fn prayer_moment(&self, settings: &DockSettings) -> Option<telemetry::PrayerMoment> {
-        let now_sec = telemetry::now_unix_sec()?;
+        let now_sec = match self.preview_clock {
+            Some(clock) => clock.utc_unix_secs,
+            None => telemetry::now_unix_sec()?,
+        };
         let key = self.prayer_key(settings)?;
         let guard = self
             .prayer
@@ -3007,13 +3023,18 @@ impl WidgetRuntime {
     /// Loads the local widget store without holding its mutex across the disk
     /// read: the file is parsed first, then published under a short lock.
     pub(crate) fn load_local_widget_store(&self) {
+        if self.is_preview() {
+            return;
+        }
         let Ok(store) = self.local_widget_store.lock() else {
             return;
         };
         if !store.needs_load() {
             return;
         }
-        let path = store.path().to_path_buf();
+        let Some(path) = store.path().map(std::path::Path::to_path_buf) else {
+            return;
+        };
         drop(store);
         let outcome = opentaskbar_core::local_widget_data::load_with_stamp(&path);
         if let Ok(mut store) = self.local_widget_store.lock() {
@@ -3048,6 +3069,20 @@ impl WidgetRuntime {
     /// across events. Refreshes live audio state first, preserves mute when scrolling down,
     /// auto-unmutes when scrolling up, and invalidates the cached tooltip immediately.
     pub fn adjust_volume_wheel(&mut self, delta: i32, step_pct: u32) -> u32 {
+        if self.is_preview() {
+            let next = media_ext::volume_from_wheel_step(
+                self.audio_vol,
+                delta,
+                &mut self.volume_wheel_remainder,
+                i32::try_from(step_pct).unwrap_or(1),
+            );
+            self.audio_vol = next;
+            if delta > 0 {
+                self.audio_muted = false;
+            }
+            self.tooltip_text = None;
+            return self.audio_vol;
+        }
         (self.audio_vol, self.audio_muted) =
             telemetry::audio_snapshot(telemetry::AudioFetch::State, None).audio;
         let next = media_ext::volume_from_wheel_step(

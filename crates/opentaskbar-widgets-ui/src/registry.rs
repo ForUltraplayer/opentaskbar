@@ -445,7 +445,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "DeepSeek",
         "WidgetAiUsageDeepSeek",
         "AI Quotas",
-        128.0,
+        154.0,
         false,
         true,
         HardwareNeed::None,
@@ -456,7 +456,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Ollama",
         "WidgetAiUsageOllama",
         "AI Quotas",
-        128.0,
+        154.0,
         false,
         true,
         HardwareNeed::None,
@@ -467,7 +467,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Kimi",
         "WidgetAiUsageKimi",
         "AI Quotas",
-        128.0,
+        154.0,
         false,
         true,
         HardwareNeed::None,
@@ -478,7 +478,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "OpenRouter",
         "WidgetAiUsageOpenRouter",
         "AI Quotas",
-        128.0,
+        154.0,
         false,
         true,
         HardwareNeed::None,
@@ -489,7 +489,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Cursor",
         "WidgetAiUsageCursor",
         "AI Quotas",
-        152.0,
+        166.0,
         false,
         true,
         HardwareNeed::None,
@@ -500,7 +500,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Resend",
         "WidgetDevResend",
         "Developer",
-        136.0,
+        150.0,
         true,
         true,
         HardwareNeed::None,
@@ -522,7 +522,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Supabase",
         "WidgetDevSupabase",
         "Developer",
-        144.0,
+        162.0,
         true,
         true,
         HardwareNeed::None,
@@ -823,7 +823,7 @@ pub const BUILTINS: &[WidgetDescriptor] = &[
         "Dub",
         "WidgetDevDub",
         "Developer",
-        148.0,
+        154.0,
         true,
         true,
         HardwareNeed::None,
@@ -965,6 +965,16 @@ pub fn builtin_widget_id(id: &str) -> Option<&'static str> {
     BUILTINS
         .iter()
         .find(|descriptor| descriptor.id.eq_ignore_ascii_case(id))
+        .map(|descriptor| descriptor.id.as_ref())
+}
+
+/// Returns every built-in catalog widget ID in registry order.
+/// Preview Studio and determinism tests derive their Dynamic Island catalogs from
+/// this single source of truth so new built-in widgets cannot drift out of sync.
+pub fn builtin_catalog_ids() -> impl Iterator<Item = &'static str> {
+    BUILTINS
+        .iter()
+        .filter(|descriptor| descriptor.catalog)
         .map(|descriptor| descriptor.id.as_ref())
 }
 

@@ -34,6 +34,7 @@ macro_rules! resource {
 #[cfg(windows)]
 pub(crate) use resource;
 
+pub mod attached_island;
 pub mod brand_paths;
 pub mod brush;
 pub mod d2d;
@@ -117,7 +118,8 @@ pub const DARK: Palette = Palette {
     danger: (0xef, 0x44, 0x44),          // Danger #EF4444
     danger_hover_bg: (0x3a, 0x1f, 0x24), // Soft translucent red hover
     danger_fg: (0xf8, 0x71, 0x71),       // Danger text #F87171
-    switch_off: (0x34, 0x34, 0x3d),
+    // Neutral Zinc slate reaching >= 3.0:1 against both DARK canvas and surface (WCAG 1.4.11).
+    switch_off: (0x65, 0x66, 0x72),
 };
 
 /// Unified neutral Zinc + Aurora light palette across Dock, Flyouts, Menus, and Settings.

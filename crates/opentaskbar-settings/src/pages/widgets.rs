@@ -100,7 +100,10 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         WidgetDensityMode::Auto,
     );
     // Covers every location of the widget; a no-op for widgets without chip looks.
-    s.set_chip_look(id.as_str(), settings::ChipLook::Original);
+    s.set_chip_look(
+        id.as_str(),
+        settings::ChipLookFamily::default_look_for_widget(id.as_str()),
+    );
     s.clear_widget_personal(id.as_str());
     let keys: &[&str] = match id.as_str() {
         "clock" => {
@@ -1082,7 +1085,7 @@ mod tests {
             ("social_x", ChipLook::Single),
             ("quicknotes", ChipLook::Badge),
             ("stickynotes", ChipLook::Capsule),
-            ("todo", ChipLook::Stripe),
+            ("todo", ChipLook::Badge),
             ("filedrop", ChipLook::Stacked),
             ("clipboardhistory", ChipLook::Icon),
             ("email:1", ChipLook::Minimal),

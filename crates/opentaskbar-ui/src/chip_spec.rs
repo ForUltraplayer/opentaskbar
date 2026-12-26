@@ -1942,7 +1942,7 @@ impl WidgetChipSpec {
             Self::AiBalance {
                 name, value_text, ..
             } => Some(
-                50.0 + measure(name, 12.0, true, false)? + measure(value_text, 12.0, true, false)?,
+                62.0 + measure(name, 12.0, true, false)? + measure(value_text, 12.0, true, false)?,
             ),
             Self::AiOpenCode {
                 appearance,

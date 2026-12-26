@@ -229,12 +229,23 @@ pub unsafe fn draw_chip_card(
     }
 
     if style.chrome == ChipChrome::Glass && !solid_surface {
-        let alpha = if matches!(interaction, WidgetInteraction::Pressed(_)) {
-            0.10
+        let pressed = matches!(interaction, WidgetInteraction::Pressed(_));
+        let (fill_rgb, fill_alpha, default_rim, rim_alpha) = if is_dark {
+            (
+                (255, 255, 255),
+                if pressed { 0.10 } else { 0.06 },
+                (255, 255, 255),
+                0.11,
+            )
         } else {
-            0.06
+            (
+                (18, 24, 34),
+                if pressed { 0.09 } else { 0.05 },
+                (18, 24, 34),
+                0.14,
+            )
         };
-        let (r, g, b) = border.rgb.unwrap_or((255, 255, 255));
+        let (r, g, b) = border.rgb.unwrap_or(default_rim);
         let radius = if style.orientation == ChipCardOrientation::Vertical {
             style.radius(height_dips)
         } else {
@@ -242,11 +253,14 @@ pub unsafe fn draw_chip_card(
         };
         // SAFETY: the caller supplies the live D2D context for the chip surface.
         unsafe {
-            let fill = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, alpha), None)?;
+            let fill = dc.CreateSolidColorBrush(
+                &color_rgba(fill_rgb.0, fill_rgb.1, fill_rgb.2, fill_alpha),
+                None,
+            )?;
             dc.FillRoundedRectangle(&rounded(radius, 0.0), &fill);
             let rim_width = border.width_dips.min(1.0);
             if border.enabled() {
-                let rim = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 0.11), None)?;
+                let rim = dc.CreateSolidColorBrush(&color_rgba(r, g, b, rim_alpha), None)?;
                 dc.DrawRoundedRectangle(&rounded(radius, rim_width * 0.5), &rim, rim_width, None);
             }
         }

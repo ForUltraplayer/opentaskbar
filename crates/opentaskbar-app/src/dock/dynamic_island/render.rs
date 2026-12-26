@@ -42,20 +42,23 @@ pub(super) fn island_glass_config(
     settings: &DockSettings,
     is_dark: bool,
     top_flush: bool,
+    attached_edge: Option<design::attached_island::AttachedEdge>,
     forced_colors: bool,
 ) -> design::spatial_glass::SpatialGlassConfig {
     if forced_colors {
         return design::spatial_glass::SpatialGlassConfig::disabled(is_dark);
     }
     let (tint, rim) = island_theme_tint(settings);
-    design::spatial_glass::SpatialGlassConfig::from_settings(
+    let mut cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
         settings,
         settings.dynamic_island_background,
         settings.dynamic_island_opacity,
         is_dark,
         top_flush,
     )
-    .with_theme_tint(tint, rim)
+    .with_theme_tint(tint, rim);
+    cfg.attached_edge = attached_edge;
+    cfg
 }
 
 impl DynamicIslandWindow {
@@ -67,7 +70,7 @@ impl DynamicIslandWindow {
         all_monitors: &[MonitorInfo],
         is_dark: bool,
         reload_msg: u32,
-        runtime: SharedRuntime,
+        mut runtime: SharedRuntime,
         position_key: &str,
     ) -> Option<Box<Self>> {
         let class_name = wide("OpenTaskBarDynamicIsland");
@@ -113,6 +116,7 @@ impl DynamicIslandWindow {
             );
         }
 
+        let preview_mode = runtime.get().is_preview();
         let dcomp = match DcompEngine::new(hwnd_val) {
             Ok(engine) => engine,
             Err(err) => {
@@ -161,9 +165,21 @@ impl DynamicIslandWindow {
         details_node.hide();
         entrance_node.add_child(&details_node);
 
-        let top_flush = settings.dynamic_island_style() == DynamicIslandStyle::Notch;
+        let style = settings.dynamic_island_style();
+        let top_flush = matches!(
+            style,
+            DynamicIslandStyle::Notch | DynamicIslandStyle::Attached
+        );
+        let attached_edge = (style == DynamicIslandStyle::Attached)
+            .then_some(design::attached_island::AttachedEdge::Top);
         let system_colors = win32::forced_window_colors();
-        let glass_cfg = island_glass_config(settings, is_dark, top_flush, system_colors.is_some());
+        let glass_cfg = island_glass_config(
+            settings,
+            is_dark,
+            top_flush,
+            attached_edge,
+            system_colors.is_some(),
+        );
         let spatial_glass = if glass_cfg.enabled
             && !recovery::plain_surface()
             && !design::spatial_glass::is_glass_disabled()
@@ -275,6 +291,7 @@ impl DynamicIslandWindow {
             detail_key: String::new(),
             fast_tick: false,
             flyout_open: false,
+            preview_mode,
             scale: settings.dynamic_island_scale(),
             idle_mode: settings.dynamic_island_idle_mode(),
             closed_display: settings.dynamic_island_closed_display(),
@@ -529,15 +546,48 @@ impl DynamicIslandWindow {
         }
     }
 
+    pub(crate) fn is_attached(&self) -> bool {
+        self.settings.dynamic_island_style() == DynamicIslandStyle::Attached
+    }
+
     pub(crate) fn top_flush(&self) -> bool {
-        self.settings.dynamic_island_style() == DynamicIslandStyle::Notch
+        matches!(
+            self.settings.dynamic_island_style(),
+            DynamicIslandStyle::Notch | DynamicIslandStyle::Attached
+        )
+    }
+
+    /// Computes the live concave-shoulder silhouette when `Attached` style is active.
+    pub(crate) fn attached_shape(&self) -> Option<design::attached_island::AttachedIslandShape> {
+        if !self.is_attached() {
+            return None;
+        }
+        let body_h = self.height_dips();
+        let expand_t = ((body_h - COMPACT_HEIGHT_DIPS)
+            / (MEDIA_EXPANDED_HEIGHT_DIPS - COMPACT_HEIGHT_DIPS))
+            .clamp(0.0, 1.0);
+        Some(design::attached_island::AttachedIslandShape::interpolated(
+            design::attached_island::AttachedEdge::Top,
+            self.capsule_width(),
+            body_h,
+            expand_t,
+        ))
+    }
+
+    pub(crate) fn attached_shoulder_dips(&self) -> f32 {
+        self.attached_shape()
+            .map_or(0.0, |shape| shape.shoulder_radius_dips)
     }
 
     pub(crate) fn glass_config(&self) -> design::spatial_glass::SpatialGlassConfig {
+        let attached_edge = self
+            .is_attached()
+            .then_some(design::attached_island::AttachedEdge::Top);
         island_glass_config(
             &self.settings,
             self.is_dark,
             self.top_flush(),
+            attached_edge,
             self.system_colors.is_some(),
         )
     }
@@ -563,10 +613,14 @@ impl DynamicIslandWindow {
             .is_some_and(design::spatial_glass::SpatialGlassHost::is_enabled)
     }
 
-    /// Capsule origin inside the window (DIPs): `Notch` is flush at `(0, 0)`, `Floating`
-    /// sits `8 DIP` below the monitor top with a transparent shadow margin around it.
+    /// Capsule body origin inside the window (DIPs):
+    /// - `Attached`: `(shoulder_radius, 0)` so concave ears flank the body flush at `y = 0`.
+    /// - `Notch`: flush at `(0, 0)`.
+    /// - `Floating`: `8 DIP` below the monitor top with a transparent shadow margin around it.
     pub(crate) fn origin_dips(&self) -> (f32, f32) {
-        if self.top_flush() {
+        if self.is_attached() {
+            (self.attached_shoulder_dips(), 0.0)
+        } else if self.top_flush() {
             (0.0, 0.0)
         } else {
             (FLOATING_MARGIN_DIPS, FLOATING_GAP_DIPS)
@@ -656,6 +710,9 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn corner_radius_dips(&self) -> f32 {
+        if let Some(shape) = self.attached_shape() {
+            return shape.outer_radius_dips;
+        }
         match self.current_presentation() {
             Presentation::Full => {
                 if self.top_flush() {
@@ -976,9 +1033,16 @@ impl DynamicIslandWindow {
         self.viewport_width_dips() * self.dpi()
     }
 
-    /// Window size in physical pixels: the capsule plus the Floating shadow margin.
+    /// Window size in physical pixels: the capsule plus any Floating margin or Attached ears.
     pub(crate) fn window_size_px(&self) -> (i32, i32) {
         let dpi = self.dpi();
+        if let Some(shape) = self.attached_shape() {
+            let (tw, th) = shape.total_size();
+            return (
+                crate::dock::dcomp::surface_px(tw, dpi) as i32,
+                crate::dock::dcomp::surface_px(th, dpi) as i32,
+            );
+        }
         let (ox, oy) = self.origin_dips();
         let w = crate::dock::dcomp::surface_px(self.capsule_width() + ox * 2.0, dpi) as i32;
         let h = crate::dock::dcomp::surface_px(self.height_dips() + oy + ox, dpi) as i32;
@@ -1044,12 +1108,28 @@ impl DynamicIslandWindow {
 
     pub(crate) fn sync_glass_rect(&mut self) {
         let dpi = self.dpi();
+        let offset_y = -(self.hide_progress * self.hide_slide_px()).round();
+        let (morph_sx, morph_sy, morph_alpha) =
+            super::morph_pose_peek(self.morph_anim, Instant::now());
+        if let Some(shape) = self.attached_shape() {
+            let (tw, th) = shape.total_size();
+            let w_px = crate::dock::dcomp::surface_px(tw, dpi) as f32;
+            let h_px = crate::dock::dcomp::surface_px(th, dpi) as f32;
+            let radius_px = shape.outer_radius_dips * dpi;
+            let sr_px = shape.shoulder_radius_dips * dpi;
+            if let Some(ref mut glass) = self.spatial_glass {
+                glass.set_attached_shoulder_px(sr_px);
+                glass.sync_rect(0.0, 0.0, w_px, h_px, radius_px, dpi, 0.0, offset_y);
+            }
+            self.sync_glass_morph(morph_sx, morph_sy, morph_alpha);
+            return;
+        }
         let (ox, oy) = self.origin_dips();
         let w_px = crate::dock::dcomp::surface_px(self.capsule_width(), dpi) as f32;
         let h_px = crate::dock::dcomp::surface_px(self.height_dips(), dpi) as f32;
         let radius_px = self.corner_radius_dips() * dpi;
-        let offset_y = -(self.hide_progress * self.hide_slide_px()).round();
         if let Some(ref mut glass) = self.spatial_glass {
+            glass.set_attached_shoulder_px(0.0);
             glass.sync_rect(
                 (ox * dpi).round(),
                 (oy * dpi).round(),
@@ -1061,6 +1141,7 @@ impl DynamicIslandWindow {
                 offset_y,
             );
         }
+        self.sync_glass_morph(morph_sx, morph_sy, morph_alpha);
     }
 
     /// True while the active page is the Media widget in Full presentation
@@ -1688,15 +1769,21 @@ impl DynamicIslandWindow {
             "{presentation:?}|{controls_visible}|{show_pin}|{}|{}|{waveform_active}|{lyric_pill:?}|",
             self.pinned, self.privacy_dots,
         );
+        let attached = self.attached_shape();
         let _ = write!(
             key,
-            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{system_colors:?}|{:?}|{}|{}",
+            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:?}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{system_colors:?}|{:?}|{}|{}",
             self.capsule_width(),
             self.height_dips(),
             self.is_dark,
             self.settings.dynamic_island_opacity,
             self.settings.dynamic_island_background,
             self.top_flush(),
+            attached.map(|s| (
+                s.edge,
+                s.shoulder_radius_dips.to_bits(),
+                s.outer_radius_dips.to_bits()
+            )),
             self.corner_radius_dips(),
             self.current_page,
             self.island.expanded,
@@ -1720,6 +1807,7 @@ impl DynamicIslandWindow {
             background: self.settings.dynamic_island_background,
             fill_rgb,
             top_flush: self.top_flush(),
+            attached,
             radius_dips: self.corner_radius_dips(),
             layout: header,
             current_page: self.current_page,

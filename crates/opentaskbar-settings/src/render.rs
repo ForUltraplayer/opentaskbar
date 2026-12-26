@@ -1030,7 +1030,10 @@ impl SettingsView {
                         icon_only: icon_rail,
                     },
                     38.0,
-                    cx.listener(|_, _, _, _| {
+                    cx.listener(|this, _, _, _| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         pins::launch(Self::themes_root().to_string_lossy().into_owned());
                     }),
                 )

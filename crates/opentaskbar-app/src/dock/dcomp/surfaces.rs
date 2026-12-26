@@ -26,7 +26,8 @@ thread_local! {
 
 type CustomTextFormatCache =
     TextCache<(u16, bool, u8, &'static str, String), IDWriteTextFormat, 64>;
-type CustomChipTextWidthCache = TextCache<(u16, bool, u16, String), TextCache<String, f32, 64>, 16>;
+type CustomChipTextWidthCache =
+    TextCache<(u16, bool, u16, u64, &'static str, bool, String), TextCache<String, f32, 64>, 16>;
 
 static CUSTOM_CHIP_TEXT_WIDTHS: std::sync::LazyLock<std::sync::Mutex<CustomChipTextWidthCache>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(TextCache::default()));
@@ -168,6 +169,30 @@ fn shared_dcomp_device(d2d_device: &ID2D1Device) -> Result<IDCompositionDevice> 
         *slot = Some((generation, device.clone()));
         Ok(device)
     })
+}
+
+/// Releases thread-local DirectComposition and DirectWrite caches on the calling
+/// thread before COM uninitialization or process loader teardown (`LdrShutdownProcess`).
+/// Dropping `SHARED_DCOMP` inside a TLS destructor tears down `ID3D11Device` ->
+/// `CDXGIFactory::FinalRelease` under the loader lock and raises non-continuable
+/// exception `0x0000087a` (`DXGI_ERROR_INVALID_CALL`).
+pub(crate) fn release_thread_resources() {
+    clear_shared_text_caches();
+    let _ = CUSTOM_TEXT_FORMATS.try_with(|slot| {
+        if let Ok(mut cache) = slot.try_borrow_mut() {
+            cache.clear();
+        }
+    });
+    let _ = SHARED_TEXT.try_with(|slot| {
+        if let Ok(mut shared) = slot.try_borrow_mut() {
+            *shared = None;
+        }
+    });
+    let _ = SHARED_DCOMP.try_with(|slot| {
+        if let Ok(mut device) = slot.try_borrow_mut() {
+            *device = None;
+        }
+    });
 }
 
 impl DcompEngine {
@@ -1142,6 +1167,9 @@ impl DcompEngine {
             (size * 16.0).round() as u16,
             bold,
             height.max(16.0).round() as u16,
+            opentaskbar_design::fonts::font_revision(),
+            opentaskbar_core::i18n::language(),
+            opentaskbar_core::i18n::direction().is_rtl(),
             family.to_owned(),
         );
         if let Some(width) = CUSTOM_CHIP_TEXT_WIDTHS.lock().ok().and_then(|mut cache| {
@@ -1381,8 +1409,15 @@ impl DcompEngine {
     ) -> Result<T> {
         let pal = design::active_palette(r.is_dark);
         let dpi = r.dpi.max(0.5);
-        let w_px = surface_px(r.width_dips, dpi);
-        let h_px = surface_px(r.height_dips, dpi);
+        let (w_px, h_px) = if let Some(shape) = r.attached {
+            let (tw, th) = shape.total_size();
+            (surface_px(tw, dpi), surface_px(th, dpi))
+        } else {
+            (
+                surface_px(r.width_dips, dpi),
+                surface_px(r.height_dips, dpi),
+            )
+        };
         let ink = r.system_colors.map_or(
             if r.is_dark {
                 (0xff_u8, 0xff_u8, 0xff_u8)
@@ -1439,41 +1474,89 @@ impl DcompEngine {
                 }
             };
             let inset = stroke * 0.5;
-            // Notch: extend the rounded rect above the surface so only the bottom
-            // corners are rounded and the top edge stays razor-flat at y = 0.
-            let capsule = D2D1_ROUNDED_RECT {
-                rect: opentaskbar_design::d2d::d2d_rect(
-                    inset,
-                    if r.top_flush { -radius } else { inset },
-                    w - inset,
-                    h - inset,
-                ),
-                radiusX: radius,
-                radiusY: radius,
-            };
-            if fill_alpha > 0.0 {
-                let bg = dc.CreateSolidColorBrush(
-                    &color_rgba(fill_rgb.0, fill_rgb.1, fill_rgb.2, fill_alpha),
-                    None,
+            if let Some(shape) = r.attached {
+                let fill_geo = design::attached_island::build_attached_geometry(
+                    &self.d2d_factory,
+                    shape,
+                    0.0,
+                    (0.0, 0.0),
+                    true,
                 )?;
-                dc.FillRoundedRectangle(&capsule, &bg);
-            }
-            if stroke > 0.0
-                && (r.system_colors.is_some()
-                    || (r.background != SurfaceBackground::None
-                        && r.background != SurfaceBackground::TrueBlack
-                        && !(r.glass_host_active && r.background == SurfaceBackground::Glass)))
-            {
-                let (border, bd_alpha) = if r.system_colors.is_some() {
-                    (ink, 1.0)
-                } else {
-                    (r.border_rgb, if r.is_dark { 0.14 } else { 0.12 })
+                if fill_alpha > 0.0 {
+                    let bg = dc.CreateSolidColorBrush(
+                        &color_rgba(fill_rgb.0, fill_rgb.1, fill_rgb.2, fill_alpha),
+                        None,
+                    )?;
+                    dc.FillGeometry(&fill_geo, &bg, None);
+                }
+                if stroke > 0.0
+                    && (r.system_colors.is_some()
+                        || (r.background != SurfaceBackground::None
+                            && r.background != SurfaceBackground::TrueBlack
+                            && !(r.glass_host_active && r.background == SurfaceBackground::Glass)))
+                {
+                    let (border, bd_alpha) = if r.system_colors.is_some() {
+                        (ink, 1.0)
+                    } else {
+                        (r.border_rgb, if r.is_dark { 0.14 } else { 0.12 })
+                    };
+                    let bd = dc.CreateSolidColorBrush(
+                        &color_rgba(border.0, border.1, border.2, bd_alpha),
+                        None,
+                    )?;
+                    // Open contour leaves the attached taskbar/screen edge completely borderless.
+                    let border_geo = design::attached_island::build_attached_geometry(
+                        &self.d2d_factory,
+                        shape,
+                        inset,
+                        (0.0, 0.0),
+                        false,
+                    )?;
+                    dc.DrawGeometry(&border_geo, &bd, stroke, None);
+                }
+                if !shape.edge.is_vertical() {
+                    let mut body_tx = Matrix3x2::default();
+                    dc.GetTransform(&mut body_tx);
+                    body_tx.M31 += shape.shoulder_radius_dips * dpi;
+                    dc.SetTransform(&body_tx);
+                }
+            } else {
+                // Notch: extend the rounded rect above the surface so only the bottom
+                // corners are rounded and the top edge stays razor-flat at y = 0.
+                let capsule = D2D1_ROUNDED_RECT {
+                    rect: opentaskbar_design::d2d::d2d_rect(
+                        inset,
+                        if r.top_flush { -radius } else { inset },
+                        w - inset,
+                        h - inset,
+                    ),
+                    radiusX: radius,
+                    radiusY: radius,
                 };
-                let bd = dc.CreateSolidColorBrush(
-                    &color_rgba(border.0, border.1, border.2, bd_alpha),
-                    None,
-                )?;
-                dc.DrawRoundedRectangle(&capsule, &bd, stroke, None);
+                if fill_alpha > 0.0 {
+                    let bg = dc.CreateSolidColorBrush(
+                        &color_rgba(fill_rgb.0, fill_rgb.1, fill_rgb.2, fill_alpha),
+                        None,
+                    )?;
+                    dc.FillRoundedRectangle(&capsule, &bg);
+                }
+                if stroke > 0.0
+                    && (r.system_colors.is_some()
+                        || (r.background != SurfaceBackground::None
+                            && r.background != SurfaceBackground::TrueBlack
+                            && !(r.glass_host_active && r.background == SurfaceBackground::Glass)))
+                {
+                    let (border, bd_alpha) = if r.system_colors.is_some() {
+                        (ink, 1.0)
+                    } else {
+                        (r.border_rgb, if r.is_dark { 0.14 } else { 0.12 })
+                    };
+                    let bd = dc.CreateSolidColorBrush(
+                        &color_rgba(border.0, border.1, border.2, bd_alpha),
+                        None,
+                    )?;
+                    dc.DrawRoundedRectangle(&capsule, &bd, stroke, None);
+                }
             }
 
             let show_nav = !r.minimal && !r.bare && r.controls_visible;
@@ -1757,7 +1840,12 @@ impl DcompEngine {
                 ),
                 None,
             )?;
-            let white = dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
+            let accent_fg = design::tokens::Rgba::from_rgb(accent.0, accent.1, accent.2)
+                .best_foreground(design::active_accent_text(), 4.5);
+            let accent_fg_brush = dc.CreateSolidColorBrush(
+                &color_rgba(accent_fg.r, accent_fg.g, accent_fg.b, 0.98),
+                None,
+            )?;
             let draw_text =
                 |text: &str,
                  fmt: &IDWriteTextFormat,
@@ -1883,7 +1971,7 @@ impl DcompEngine {
                         .find(|c| c.is_alphanumeric())
                         .map(|c| c.to_uppercase().collect())
                         .unwrap_or_else(|| "\u{2022}".to_owned());
-                    draw_text(&initial, &fmt_badge, rect(layout.icon), &white);
+                    draw_text(&initial, &fmt_badge, rect(layout.icon), &accent_fg_brush);
                     draw_text(app_name, &fmt_small, rect(layout.subtitle), &s_brush);
                     draw_text(title, &fmt_title, rect(layout.title), &p_brush);
                     draw_text(body, &fmt_body, rect(layout.body), &s_brush);
@@ -2203,8 +2291,10 @@ impl DcompEngine {
                     &color_rgba(accent.0, accent.1, accent.2, 0.14),
                     None,
                 )?;
-                let white_brush =
-                    dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 0.98), None)?;
+                let accent_fg_brush = dc.CreateSolidColorBrush(
+                    &color_rgba(accent_text.r, accent_text.g, accent_text.b, 0.98),
+                    None,
+                )?;
                 let hd = local(p7.header);
 
                 match pack7 {
@@ -2252,7 +2342,7 @@ impl DcompEngine {
                                 &txt,
                                 &fmt_badge_c,
                                 br,
-                                if count > 0 { &white_brush } else { &muted_brush },
+                                if count > 0 { &accent_fg_brush } else { &muted_brush },
                             );
                             bl - 8.0
                         } else {
@@ -2310,7 +2400,7 @@ impl DcompEngine {
                                     None,
                                 )?;
                                 dc.FillRoundedRectangle(&rounded(br, 8.0), &b);
-                                draw_text(&email.setup_button, &fmt_btn_c, br, &white_brush);
+                                draw_text(&email.setup_button, &fmt_btn_c, br, &accent_fg_brush);
                             }
                         } else {
                             for (i, (row_data, &row_rect)) in
@@ -2457,14 +2547,14 @@ impl DcompEngine {
                                     dc.DrawLine(
                                         Vector2 { X: ck.left + 4.0, Y: rcy + 0.5 },
                                         Vector2 { X: ck.left + 7.0, Y: rcy + 3.5 },
-                                        &white_brush,
+                                        &accent_fg_brush,
                                         1.8,
                                         None,
                                     );
                                     dc.DrawLine(
                                         Vector2 { X: ck.left + 7.0, Y: rcy + 3.5 },
                                         Vector2 { X: ck.right - 3.5, Y: rcy - 3.5 },
-                                        &white_brush,
+                                        &accent_fg_brush,
                                         1.8,
                                         None,
                                     );
@@ -2514,7 +2604,7 @@ impl DcompEngine {
                                 &muted_brush,
                             );
                             dc.FillRoundedRectangle(&rounded(send_r, 7.0), &accent_brush);
-                            draw_text(&todo.submit_label, &fmt_btn_c, send_r, &white_brush);
+                            draw_text(&todo.submit_label, &fmt_btn_c, send_r, &accent_fg_brush);
                         }
                     }
                     IslandPack7Detail::FileDrop(fd) => {
@@ -2603,7 +2693,14 @@ impl DcompEngine {
                                     )?;
                                     let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 2.0, doc_r.top + 13.0, doc_r.right - 2.0, doc_r.bottom - 3.0);
                                     dc.FillRoundedRectangle(&rounded(badge_r, 2.0), &badge_b);
-                                    draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &white_brush);
+                                    let badge_fg =
+                                        design::tokens::Rgba::from_rgb(br, bg, bb)
+                                            .best_foreground(None, 4.5);
+                                    let badge_fg_b = dc.CreateSolidColorBrush(
+                                        &color_rgba(badge_fg.r, badge_fg.g, badge_fg.b, 1.0),
+                                        None,
+                                    )?;
+                                    draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &badge_fg_b);
                                 }
                                 draw_text(
                                     &tile.name,
@@ -4171,21 +4268,48 @@ impl DcompEngine {
                 let fmt_hi =
                     self.cached_text_format(design::fonts::scaled_size(10.5), true, 1)?;
 
-                draw_text(
-                    &weather.forecast_title,
-                    &fmt_hdr_l,
-                    local(w_layout.forecast_title),
-                    &s_brush,
-                );
-                draw_text(
-                    &weather.today_range_text,
-                    &fmt_hdr_r,
-                    local(w_layout.forecast_today_range),
-                    &s_brush,
-                );
-                let sep_y = w_layout.forecast_sep_y - pt;
                 let hdr_l = w_layout.forecast_title.0.min(w_layout.forecast_today_range.0) - pl;
                 let hdr_r = w_layout.forecast_title.2.max(w_layout.forecast_today_range.2) - pl;
+                let mut title_rc = local(w_layout.forecast_title);
+                let mut range_rc = local(w_layout.forecast_today_range);
+                if !weather.today_range_text.is_empty() {
+                    let total_w = (hdr_r - hdr_l).max(40.0);
+                    let hdr_gap = 6.0_f32;
+                    let measure_hdr = |text: &str, fmt: &IDWriteTextFormat| -> f32 {
+                        if text.is_empty() {
+                            return 0.0;
+                        }
+                        let wtxt: Vec<u16> = text.encode_utf16().collect();
+                        self.dwrite_factory
+                            .CreateTextLayout(&wtxt, fmt, total_w, 24.0)
+                            .ok()
+                            .and_then(|tl| {
+                                let mut metrics = DWRITE_TEXT_METRICS::default();
+                                tl.GetMetrics(&mut metrics)
+                                    .ok()
+                                    .map(|()| metrics.widthIncludingTrailingWhitespace.ceil())
+                            })
+                            .unwrap_or(0.0)
+                    };
+                    let need_range = measure_hdr(&weather.today_range_text, &fmt_hdr_r) + 2.0;
+                    let need_title = measure_hdr(&weather.forecast_title, &fmt_hdr_l);
+                    let min_title_w = need_title.min(total_w * 0.60).max(40.0);
+                    let range_w = need_range.min((total_w - hdr_gap - min_title_w).max(40.0));
+                    if w_layout.direction.is_rtl() {
+                        range_rc.left = hdr_l;
+                        range_rc.right = (hdr_l + range_w).min(hdr_r);
+                        title_rc.left = (range_rc.right + hdr_gap).min(hdr_r);
+                        title_rc.right = hdr_r;
+                    } else {
+                        range_rc.right = hdr_r;
+                        range_rc.left = (hdr_r - range_w).max(hdr_l);
+                        title_rc.left = hdr_l;
+                        title_rc.right = (range_rc.left - hdr_gap).max(hdr_l);
+                    }
+                }
+                draw_text(&weather.forecast_title, &fmt_hdr_l, title_rc, &s_brush);
+                draw_text(&weather.today_range_text, &fmt_hdr_r, range_rc, &s_brush);
+                let sep_y = w_layout.forecast_sep_y - pt;
                 dc.DrawLine(
                     Vector2 { X: hdr_l, Y: sep_y },
                     Vector2 { X: hdr_r, Y: sep_y },
@@ -5188,12 +5312,11 @@ impl DcompEngine {
                         rc.bottom
                     };
                     // The label takes what it needs up to 58 %, the value gets the rest, so
-                    // neither is cut off while the other leaves space unused.
-                    let label_w = self.live_text_width(
-                        &row.label,
-                        &fmt_label,
-                        (rc.right - rc.left) * 0.58,
-                    );
+                    // neither is cut off while the other leaves space unused. Add a small
+                    // safety margin because `draw_text` lays out without tabular numerals.
+                    let max_label_w = (rc.right - rc.left) * 0.58;
+                    let label_w = (self.live_text_width(&row.label, &fmt_label, max_label_w) + 2.0)
+                        .min(max_label_w);
                     draw_text(
                         &row.label,
                         &fmt_label,
@@ -5600,5 +5723,21 @@ mod tests {
         let changed = shared_text_for(TextKey { rtl: true, ..key }).expect("DirectWrite resources");
         assert_ne!(first.tooltip.as_raw(), changed.tooltip.as_raw());
         assert_ne!(first.fallback.as_raw(), changed.fallback.as_raw());
+    }
+
+    #[test]
+    fn release_thread_resources_clears_cached_dcomp_and_text_safely() {
+        let engine = DcompEngine::for_previews().expect("headless preview engine");
+        drop(engine);
+        assert!(SHARED_DCOMP.with(|slot| slot.borrow().is_some()));
+        assert!(SHARED_TEXT.with(|slot| slot.borrow().is_some()));
+
+        release_thread_resources();
+        assert!(SHARED_DCOMP.with(|slot| slot.borrow().is_none()));
+        assert!(SHARED_TEXT.with(|slot| slot.borrow().is_none()));
+
+        // Must remain safe and idempotent when called again.
+        release_thread_resources();
+        assert!(SHARED_DCOMP.with(|slot| slot.borrow().is_none()));
     }
 }

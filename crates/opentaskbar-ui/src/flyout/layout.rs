@@ -370,6 +370,8 @@ pub fn blend_rgb(from: u32, to: u32, t: f32) -> u32 {
 
 pub(crate) const PANEL_THUMB_RADIUS_DIPS: f32 = 12.0;
 pub(crate) const CONTROL_HEIGHT: f32 = 34.0;
+/// Compact iOS-style filled pill slider height used by Quick Settings `InlineSlider`.
+pub(crate) const INLINE_SLIDER_HEIGHT_DIPS: f32 = 42.0;
 
 pub(crate) fn control_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i32) {
     let start = pad + (CONTROL_HEIGHT * dpi).round() as i32;
@@ -1269,7 +1271,9 @@ pub const AUDIO_COMPACT_ICON_DIPS: f32 = 28.0;
 /// Gap between the compact row columns (DIP).
 pub const AUDIO_COMPACT_GAP_DIPS: f32 = 9.0;
 /// Right-aligned value pocket width (DIP) shared by compact and device rows.
-pub const AUDIO_OUTPUT_W_DIPS: f32 = 46.0;
+/// Sized to hold `%100` and localized labels like `Sessiz` in tabular figures
+/// without ellipsis clipping or layout shift as percentages change.
+pub const AUDIO_OUTPUT_W_DIPS: f32 = 58.0;
 /// Minimum app-name column width (DIP) for the compact row.
 pub const AUDIO_APP_MIN_W_DIPS: f32 = 74.0;
 /// Fraction of content width given to the app-name column in the compact row.
@@ -1316,7 +1320,7 @@ pub fn audio_device_slider_bounds(pad: i32, content_w: i32, dpi: f32) -> (i32, i
 /// Columns of a [`FlyoutBlock::QuickSettingsGrid`].
 pub const QUICK_GRID_COLS: usize = 3;
 /// Height (DIP) of a quick tile's rounded button box.
-pub const QUICK_TILE_BUTTON_DIPS: f32 = 44.0;
+pub const QUICK_TILE_BUTTON_DIPS: f32 = 52.0;
 /// Height (DIP) of a quick tile's label row.
 pub const QUICK_TILE_LABEL_DIPS: f32 = 19.0;
 /// Gap (DIP) between a quick tile's button box and its label.
@@ -1331,7 +1335,7 @@ pub const QUICK_GRID_ROW_GAP_DIPS: f32 = 6.0;
 /// Bottom padding (DIP) after the last quick tile row.
 pub const QUICK_GRID_BOTTOM_DIPS: f32 = 4.0;
 /// Width (DIP) of the split "more" chevron half of a quick tile.
-pub const QUICK_TILE_MORE_W_DIPS: f32 = 36.0;
+pub const QUICK_TILE_MORE_W_DIPS: f32 = 38.0;
 
 fn quick_row_extra(tiles: &[QuickTile], tile_w: i32, dpi: f32) -> i32 {
     let lines = if tiles.iter().any(|tile| {
@@ -2139,7 +2143,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         FlyoutBlock::QuickSettingsGrid(tiles) => {
             quick_settings_grid_metrics_px(tiles, content_w, dpi).1
         }
-        FlyoutBlock::InlineSlider { .. } => s(24.0) + s(CONTROL_HEIGHT) + s(4.0),
+        FlyoutBlock::InlineSlider { .. } => s(24.0) + s(INLINE_SLIDER_HEIGHT_DIPS) + s(4.0),
         FlyoutBlock::RadioHeader { .. } => s(52.0),
         FlyoutBlock::EmptyState { detail, .. } => {
             if detail.is_some() {
@@ -2177,7 +2181,7 @@ pub fn block_height_px_for_width(block: &FlyoutBlock, dpi: f32, content_w: i32) 
         }
         FlyoutBlock::TextArea { value, .. } => text_area_height_px(value, dpi, content_w),
         FlyoutBlock::DropZone { .. } => s(122.0),
-        FlyoutBlock::FileReferenceRow { .. } => s(47.0),
+        FlyoutBlock::FileReferenceRow { .. } => s(52.0),
         FlyoutBlock::Chart { series, .. } => chart_height_px(series.len(), dpi),
         FlyoutBlock::HistoryChart { .. } | FlyoutBlock::CandlestickChart { .. } => s(80.0),
         FlyoutBlock::Image { size_dips, .. } => s(image_size_dips(*size_dips)) + s(8.0),
@@ -2804,10 +2808,14 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::InlineSlider { id, enabled, .. } => {
                 if *enabled {
                     let row_top = y + s(24.0);
-                    let (slider_l, slider_r) = control_slider_bounds(pad, content_w, dpi);
                     targets.push(HitTarget::slider(
                         *id,
-                        rect_i32(slider_l, row_top, slider_r, row_top + s(CONTROL_HEIGHT)),
+                        rect_i32(
+                            pad,
+                            row_top,
+                            pad + content_w,
+                            row_top + s(INLINE_SLIDER_HEIGHT_DIPS),
+                        ),
                         false,
                     ));
                 }
@@ -2958,11 +2966,11 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                 remove_label,
                 ..
             } => {
-                let h = s(38.0);
+                let h = s(44.0);
                 let remove_w = if remove_label.is_some() {
-                    s(64.0)
+                    s(68.0)
                 } else {
-                    s(30.0)
+                    s(32.0)
                 };
                 let right = pad + content_w;
                 targets.push(HitTarget::click(
@@ -2973,7 +2981,7 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
                     *remove_id,
                     rect_i32(right - remove_w, y, right, y + h),
                 ));
-                y += s(47.0);
+                y += s(52.0);
             }
             FlyoutBlock::Chart { series, .. } => y += chart_height_px(series.len(), dpi),
             FlyoutBlock::HistoryChart { .. } | FlyoutBlock::CandlestickChart { .. } => {
@@ -3499,10 +3507,14 @@ mod height_parity_tests {
             assert_eq!(targets.len(), 2);
             assert_eq!((targets[0].id, targets[1].id), (1, 3));
             let (a, b) = (targets[0].rect, targets[1].rect);
-            assert_eq!((a.left, a.right), (b.left, b.right));
+            assert!(a.left < b.left && a.right > b.right);
             assert!(a.bottom < b.top);
+            assert_eq!(
+                a.bottom - a.top,
+                (INLINE_SLIDER_HEIGHT_DIPS * dpi).round() as i32
+            );
+            assert_eq!(b.bottom - b.top, (CONTROL_HEIGHT * dpi).round() as i32);
             for rect in [a, b] {
-                assert_eq!(rect.bottom - rect.top, (34.0 * dpi).round() as i32);
                 let width = (rect.right - rect.left) as f32;
                 assert!((slider_ratio_at(width / 2.0, width, 12.0 * dpi) - 0.5).abs() < 0.001);
             }

@@ -21,6 +21,9 @@ pub struct IslandChromeRender<'a> {
     /// `Notch`: flat top edge flush with the monitor, rounded bottom corners.
     /// `Floating`: four rounded corners (a detached capsule).
     pub top_flush: bool,
+    /// When `Some(shape)`, draws the concave-shoulder Attached Dynamic Island
+    /// silhouette (open border on the attached edge, body shifted by `shoulder_radius_dips`).
+    pub attached: Option<opentaskbar_design::attached_island::AttachedIslandShape>,
     pub radius_dips: f32,
     pub layout: &'a crate::dock::dynamic_island::IslandHeaderLayout,
     pub current_page: usize,

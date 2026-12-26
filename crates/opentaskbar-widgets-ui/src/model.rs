@@ -303,7 +303,207 @@ const CLOCK_SAMPLE_TTL: Duration = Duration::from_secs(1);
 /// Battery percent / charging change slowly; the wave animation keeps its own clock.
 const BATTERY_SAMPLE_TTL: Duration = Duration::from_secs(1);
 
+/// Capability boundary controlling whether a [`WidgetRuntime`] may access
+/// real OS services, hardware probes, credentials, worker pools, or disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeMode {
+    Production,
+    /// Fail-closed isolated preview mode: no disk I/O, no hardware/COM probes,
+    /// no credential/env discovery, no background worker submits.
+    Preview,
+}
+
+/// Deterministic wall-clock and monotonic time anchor for isolated preview and
+/// visual regression runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewClock {
+    /// Unix UTC timestamp in seconds.
+    pub utc_unix_secs: i64,
+    /// Local offset east of UTC in minutes (e.g. `180` for UTC+3).
+    pub local_offset_mins: i32,
+    /// Culture first day of week (`0 = Sunday`, `1 = Monday`).
+    pub first_day_of_week: u32,
+    /// Fixed monotonic instant used for relative timers (`Awake`, TTL checks).
+    pub instant: Instant,
+}
+
+impl PreviewClock {
+    /// Default fixed clock anchored to `2026-12-26T14:35:00+03:00` (Monday week start).
+    #[must_use]
+    pub fn default_fixed() -> Self {
+        static FIXED_INSTANT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let days = opentaskbar_core::days_from_civil(2026, 12, 26);
+        let local_secs = days * 86_400 + 14 * 3_600 + 35 * 60;
+        let utc_unix_secs = local_secs - 180 * 60;
+        Self {
+            utc_unix_secs,
+            local_offset_mins: 180,
+            first_day_of_week: 1,
+            instant: *FIXED_INSTANT.get_or_init(Instant::now),
+        }
+    }
+
+    #[must_use]
+    pub const fn utc_unix_secs_u64(self) -> u64 {
+        if self.utc_unix_secs <= 0 {
+            0
+        } else {
+            self.utc_unix_secs as u64
+        }
+    }
+
+    #[must_use]
+    pub const fn clock_sample(self) -> telemetry::ClockSample {
+        telemetry::ClockSample {
+            utc_unix_secs: self.utc_unix_secs,
+            local_offset_minutes: self.local_offset_mins,
+        }
+    }
+
+    #[must_use]
+    pub fn local_clock_info(self) -> telemetry::LocalClockInfo {
+        telemetry::local_clock_info_at(
+            self.utc_unix_secs,
+            self.local_offset_mins,
+            self.first_day_of_week,
+        )
+    }
+
+    #[must_use]
+    pub fn day_progress_detail(self) -> telemetry::DayProgressDetail {
+        telemetry::day_progress_detail_at(
+            self.utc_unix_secs,
+            self.local_offset_mins,
+            self.first_day_of_week,
+        )
+    }
+
+    #[must_use]
+    pub fn civil_date(self) -> opentaskbar_widgets::screen_time::CivilDate {
+        let local_secs = self
+            .utc_unix_secs
+            .saturating_add(i64::from(self.local_offset_mins) * 60);
+        let local_days = local_secs.div_euclid(86_400);
+        opentaskbar_widgets::screen_time::CivilDate::from_days(local_days)
+    }
+}
+
+/// Deterministic synthetic battery states available in isolated previews.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BatteryPreviewState {
+    Ac,
+    Full100,
+    #[default]
+    Normal75,
+    Normal50,
+    Low20,
+    Critical5,
+    Charging,
+    Saver,
+}
+
+impl BatteryPreviewState {
+    pub const ALL: [Self; 8] = [
+        Self::Normal75,
+        Self::Full100,
+        Self::Normal50,
+        Self::Low20,
+        Self::Critical5,
+        Self::Charging,
+        Self::Saver,
+        Self::Ac,
+    ];
+
+    #[must_use]
+    pub const fn to_battery_info(self) -> telemetry::BatteryInfo {
+        match self {
+            Self::Ac => telemetry::BatteryInfo {
+                has_battery: false,
+                percent: 100,
+                on_ac: true,
+                charging: false,
+                saver_enabled: None,
+                life_secs: None,
+            },
+            Self::Full100 => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 100,
+                on_ac: true,
+                charging: false,
+                saver_enabled: Some(false),
+                life_secs: None,
+            },
+            Self::Normal75 => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 75,
+                on_ac: false,
+                charging: false,
+                saver_enabled: Some(false),
+                life_secs: Some(4 * 3600 + 20 * 60),
+            },
+            Self::Normal50 => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 50,
+                on_ac: false,
+                charging: false,
+                saver_enabled: Some(false),
+                life_secs: Some(2 * 3600 + 45 * 60),
+            },
+            Self::Low20 => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 20,
+                on_ac: false,
+                charging: false,
+                saver_enabled: Some(false),
+                life_secs: Some(58 * 60),
+            },
+            Self::Critical5 => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 5,
+                on_ac: false,
+                charging: false,
+                saver_enabled: Some(true),
+                life_secs: Some(14 * 60),
+            },
+            Self::Charging => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 64,
+                on_ac: true,
+                charging: true,
+                saver_enabled: Some(false),
+                life_secs: None,
+            },
+            Self::Saver => telemetry::BatteryInfo {
+                has_battery: true,
+                percent: 45,
+                on_ac: false,
+                charging: false,
+                saver_enabled: Some(true),
+                life_secs: Some(3 * 3600 + 10 * 60),
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Ac => "AC",
+            Self::Full100 => "100%",
+            Self::Normal75 => "75%",
+            Self::Normal50 => "50%",
+            Self::Low20 => "20%",
+            Self::Critical5 => "5%",
+            Self::Charging => "Charging",
+            Self::Saver => "Saver",
+        }
+    }
+}
+
 pub struct WidgetRuntime {
+    /// Capability mode (`Production` vs fail-closed `Preview`).
+    pub mode: RuntimeMode,
+    /// Fixed deterministic clock when constructed via [`Self::for_preview`].
+    pub preview_clock: Option<PreviewClock>,
     /// CPU/RAM sampler; clones of a shared runtime share one process-wide sampler.
     pub stats: telemetry::SystemStatsSampler,
     pub net: telemetry::NetSpeedSampler,
@@ -551,6 +751,8 @@ pub struct WidgetRuntime {
     pub clock_sample: telemetry::TtlMemo<telemetry::ClockSample>,
     /// One battery reading per refresh shared by the battery chip, its tooltip and `tick`.
     pub battery_sample: telemetry::TtlMemo<telemetry::BatteryInfo>,
+    /// Optional synthetic battery override used strictly when `self.is_preview()` is true.
+    pub preview_battery: Mutex<Option<telemetry::BatteryInfo>>,
     /// User-owned note and task records. Loading and writes happen outside render callbacks.
     pub local_widget_store: Mutex<super::local_widgets::LocalWidgetStore>,
     /// Calendar day reminders and the next one due.
@@ -903,7 +1105,10 @@ pub fn shared_media_session() -> Arc<Mutex<telemetry::MediaSessionSnapshot>> {
     Arc::clone(&SHARED_MEDIA_SESSION)
 }
 
-fn initial_media_session() -> Arc<Mutex<telemetry::MediaSessionSnapshot>> {
+fn initial_media_session(is_preview: bool) -> Arc<Mutex<telemetry::MediaSessionSnapshot>> {
+    if is_preview {
+        return Arc::new(Mutex::new(telemetry::MediaSessionSnapshot::default()));
+    }
     #[cfg(not(test))]
     {
         shared_media_session()
@@ -1067,7 +1272,12 @@ impl WidgetRuntime {
     /// A dock's runtime: its own UI state over the process-wide telemetry caches.
     /// [`Self::with_settings`] keeps private caches for previews and tests.
     pub fn with_shared_telemetry(settings: &DockSettings) -> Self {
-        Self::build(settings, Some(shared_telemetry()))
+        Self::build(
+            settings,
+            Some(shared_telemetry()),
+            RuntimeMode::Production,
+            None,
+        )
     }
 }
 
@@ -1133,13 +1343,90 @@ impl Default for WidgetRuntime {
 
 impl WidgetRuntime {
     pub fn with_settings(settings: &DockSettings) -> Self {
-        Self::build(settings, None)
+        Self::build(settings, None, RuntimeMode::Production, None)
+    }
+
+    /// Creates a fail-closed isolated preview runtime with a fixed deterministic
+    /// clock, in-memory stores, and disabled OS/hardware/credential/worker backends.
+    #[must_use]
+    pub fn for_preview(settings: &DockSettings) -> Self {
+        Self::for_preview_with_clock(settings, PreviewClock::default_fixed())
+    }
+
+    /// Creates a fail-closed isolated preview runtime anchored to `clock`.
+    #[must_use]
+    pub fn for_preview_with_clock(settings: &DockSettings, clock: PreviewClock) -> Self {
+        Self::build(settings, None, RuntimeMode::Preview, Some(clock))
+    }
+
+    /// True when this runtime operates under fail-closed preview isolation.
+    #[must_use]
+    pub const fn is_preview(&self) -> bool {
+        matches!(self.mode, RuntimeMode::Preview)
+    }
+
+    /// Monotonic `Instant` respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn now_instant(&self) -> Instant {
+        self.preview_clock
+            .map_or_else(Instant::now, |clock| clock.instant)
+    }
+
+    /// Wall-clock `LocalClockInfo` respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn local_clock_info(&self) -> telemetry::LocalClockInfo {
+        self.preview_clock
+            .map_or_else(telemetry::local_clock_info, PreviewClock::local_clock_info)
+    }
+
+    /// Shared `ClockSample` respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn clock_sample_now(&self) -> telemetry::ClockSample {
+        self.preview_clock.map_or_else(
+            || self.clock_sample.get_or_sample(telemetry::ClockSample::now),
+            PreviewClock::clock_sample,
+        )
+    }
+
+    /// Period progress respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn day_progress_detail(&self) -> telemetry::DayProgressDetail {
+        self.preview_clock.map_or_else(
+            telemetry::day_progress_detail,
+            PreviewClock::day_progress_detail,
+        )
+    }
+
+    /// `(day, week, year, remaining_hours)` respecting [`Self::preview_clock`].
+    #[must_use]
+    pub fn day_progress_metrics(&self) -> (f32, f32, f32, u32) {
+        let d = self.day_progress_detail();
+        (d.day_ratio, d.week_ratio, d.year_ratio, d.remaining_hours)
+    }
+
+    /// Current Unix UTC seconds respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn unix_secs_now(&self) -> u64 {
+        self.preview_clock.map_or_else(
+            || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs())
+            },
+            PreviewClock::utc_unix_secs_u64,
+        )
     }
 
     /// Constructs either a shared-telemetry dock runtime (`Some(shared)`) or a
     /// private preview/test runtime (`None`) without allocating throwaway `Arc`/`Mutex`
     /// caches that `with_shared_telemetry` previously created and immediately dropped.
-    fn build(settings: &DockSettings, shared: Option<&SharedTelemetry>) -> Self {
+    fn build(
+        settings: &DockSettings,
+        shared: Option<&SharedTelemetry>,
+        mode: RuntimeMode,
+        preview_clock: Option<PreviewClock>,
+    ) -> Self {
+        let is_preview = matches!(mode, RuntimeMode::Preview);
         let countdown_default_secs = u64::from(settings.countdown_default_minutes()) * 60;
         let (focus, awake, timer_sync, timers_seed) = if let Some(s) = shared {
             let focus = s.focus.clone();
@@ -1147,6 +1434,15 @@ impl WidgetRuntime {
             let awake = awake::AwakeController::with_shared_session(Arc::clone(&s.awake));
             let (timer_sync, timers) = TimerSync::with_shared(Arc::clone(&s.timers));
             (focus, awake, timer_sync, timers)
+        } else if is_preview {
+            (
+                SharedFocusSession::default(),
+                awake::AwakeController::in_memory(Arc::new(Mutex::new(
+                    awake::AwakeSession::default(),
+                ))),
+                TimerSync::default(),
+                None,
+            )
         } else {
             (
                 SharedFocusSession::default(),
@@ -1155,7 +1451,10 @@ impl WidgetRuntime {
                 None,
             )
         };
+        let boot_instant = preview_clock.map_or_else(Instant::now, |clock| clock.instant);
         let mut runtime = Self {
+            mode,
+            preview_clock,
             stats: shared.map_or_else(telemetry::SystemStatsSampler::default, |s| s.stats.clone()),
             net: telemetry::NetSpeedSampler::default(),
             cpu_pct: 0,
@@ -1206,7 +1505,11 @@ impl WidgetRuntime {
                 |s| Arc::clone(&s.brightness),
             ),
             brightness_live_update: Arc::new(Mutex::new(None)),
-            power_mode: Arc::new(Mutex::new(power_mode::PowerModeController::default())),
+            power_mode: Arc::new(Mutex::new(if is_preview {
+                power_mode::PowerModeController::new(Arc::new(power_mode::DisabledPowerModeBackend))
+            } else {
+                power_mode::PowerModeController::default()
+            })),
             power_mode_live_update: Arc::new(Mutex::new(None)),
             brightness_wheel_remainder: 0,
             last_brightness_poll: shared
@@ -1317,26 +1620,43 @@ impl WidgetRuntime {
             analytics: shared.map_or_else(Arc::default, |s| Arc::clone(&s.analytics)),
             analytics_live_update: shared
                 .map_or_else(Arc::default, |s| Arc::clone(&s.analytics_live_update)),
-            media_session: initial_media_session(),
+            media_session: initial_media_session(is_preview),
             media_palette: Mutex::new(media_ambient::AmbientPaletteCache::default()),
             media_timeline: MediaTimeline::default(),
             media_drag: None,
             media_last_present: None,
             media_seek: telemetry::SeekCoalescer::default(),
             last_media_session_identity: String::new(),
-            timeline_epoch: Instant::now(),
+            timeline_epoch: boot_instant,
             poll_snapshot: shared.map_or_else(Arc::default, |s| Arc::clone(&s.poll_snapshot)),
             poll_snapshot_shared: shared.is_some(),
             stats_shared: shared.is_some(),
             clock_sample: telemetry::TtlMemo::new(CLOCK_SAMPLE_TTL),
             battery_sample: telemetry::TtlMemo::new(BATTERY_SAMPLE_TTL),
-            local_widget_store: Mutex::new(super::local_widgets::LocalWidgetStore::default()),
-            reminders: super::reminders::ReminderService::default(),
+            preview_battery: Mutex::new(None),
+            local_widget_store: Mutex::new(if is_preview {
+                super::local_widgets::LocalWidgetStore::in_memory(
+                    opentaskbar_core::local_widget_data::LocalWidgetData::default(),
+                )
+            } else {
+                super::local_widgets::LocalWidgetStore::default()
+            }),
+            reminders: if is_preview {
+                super::reminders::ReminderService::in_memory(
+                    super::reminders::ReminderBook::default(),
+                )
+            } else {
+                super::reminders::ReminderService::default()
+            },
             system_info: shared.map_or_else(Arc::default, |s| Arc::clone(&s.system_info)),
             system_info_loading: shared
                 .map_or_else(Arc::default, |s| Arc::clone(&s.system_info_loading)),
             shutdown_timer: super::shutdown_timer::ShutdownTimer::default(),
-            sticky_notes: super::sticky_notes::NoteService::default(),
+            sticky_notes: if is_preview {
+                super::sticky_notes::NoteService::in_memory(super::sticky_notes::NoteBook::default())
+            } else {
+                super::sticky_notes::NoteService::default()
+            },
             net_monitor: NetMonitorClient::default(),
             hover: WidgetHoverCoordinator::new(),
             // Read lazily by `tick()` only when `quicksettings` is enabled so startup
@@ -1350,12 +1670,12 @@ impl WidgetRuntime {
             bluetooth_target: None,
             radio_denied: false,
             radio_failed: false,
-            battery_anim_start: Instant::now(),
+            battery_anim_start: boot_instant,
             battery_charging: false,
             keyboard_override: None,
             keyboard_target_hwnd: None,
-            last_tick: Instant::now(),
-            startup_at: Instant::now(),
+            last_tick: boot_instant,
+            startup_at: boot_instant,
             tick_debt_secs: 0.0,
             defer_remote_fetch: false,
             poll_deadlines: crate::poll_deadlines::PollDeadlines::default(),
@@ -1373,7 +1693,11 @@ impl WidgetRuntime {
             release_fingerprint: None,
             timer_sync,
             expanded_chip: None,
-            screen_time: crate::screen_time::shared_screen_time(),
+            screen_time: if is_preview {
+                Arc::new(Mutex::new(None))
+            } else {
+                crate::screen_time::shared_screen_time()
+            },
             screen_time_live_update: Arc::new(Mutex::new(None)),
             screen_time_icons: Arc::default(),
             screen_time_icon_rev: Arc::new(AtomicU64::new(0)),

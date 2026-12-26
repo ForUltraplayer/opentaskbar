@@ -150,6 +150,24 @@ pub struct PowerModeController {
     settings_path: Option<std::path::PathBuf>,
 }
 
+/// Fail-closed power mode backend for isolated preview runtimes: performs no
+/// Windows power API calls and refuses mutations.
+pub struct DisabledPowerModeBackend;
+
+impl PowerModeBackend for DisabledPowerModeBackend {
+    fn snapshot(&self) -> PowerModeSnapshot {
+        PowerModeSnapshot::default()
+    }
+
+    fn set_power_mode(&self, _source: PowerSource, _mode: PowerMode) -> Result<(), PowerModeError> {
+        Err(PowerModeError::Unavailable)
+    }
+
+    fn set_active_plan(&self, _id: Guid128) -> Result<(), PowerModeError> {
+        Err(PowerModeError::Unavailable)
+    }
+}
+
 impl Default for PowerModeController {
     fn default() -> Self {
         Self {

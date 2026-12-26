@@ -64,10 +64,34 @@ impl StarPeriod {
     }
 }
 
+/// Selected time window in the GitHub Activity contribution map flyout.
+/// Defaults to [`Self::Year`] so the full available heatmap window (up to 20 weeks) is shown on open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActivityPeriod {
+    Day,
+    Week,
+    Month,
+    #[default]
+    Year,
+}
+
+impl ActivityPeriod {
+    fn from_button_id(id: u32) -> Option<Self> {
+        match id {
+            1 => Some(Self::Day),
+            2 => Some(Self::Week),
+            3 => Some(Self::Month),
+            4 => Some(Self::Year),
+            _ => None,
+        }
+    }
+}
+
 /// Interactive state held by an open developer flyout session.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeveloperFlyoutState {
     pub star_period: StarPeriod,
+    pub activity_period: ActivityPeriod,
 }
 
 /// Result of clicking a row or period button in a developer widget flyout.
@@ -963,12 +987,58 @@ pub(crate) fn build_flyout_blocks(
             }
         }
         Data::GitHubActivity {
+            today,
+            week,
+            month,
             flyout_cells,
             flyout_total,
             ..
         } => {
             use opentaskbar_ui::flyout::{GalleryInk, GalleryItem, GallerySurface, GalleryText};
             let gallery = crate::flyout_detail::gallery;
+            let full_days = flyout_cells.len();
+            let full_label = if full_days >= 7 && full_days % 7 == 0 {
+                loc::t(loc::Key::DeveloperWeeksShort.arg(&(full_days / 7).to_string()))
+            } else {
+                loc::t(loc::Key::DeveloperDays.arg(&full_days.to_string()))
+            };
+            let (selected_total, visible_cells, period_caption) = match state.activity_period {
+                ActivityPeriod::Day => {
+                    let slice = &flyout_cells[full_days.saturating_sub(1)..];
+                    (
+                        *today,
+                        slice.to_vec(),
+                        loc::t(loc::Key::DeveloperDay).to_owned(),
+                    )
+                }
+                ActivityPeriod::Week => {
+                    let slice = &flyout_cells[full_days.saturating_sub(7)..];
+                    (
+                        *week,
+                        slice.to_vec(),
+                        loc::t(loc::Key::DeveloperWeek).to_owned(),
+                    )
+                }
+                ActivityPeriod::Month => {
+                    // Rolling last 30 days to match `month` (`sum_last(30)`) and `DeveloperMonth`.
+                    let slice = &flyout_cells[full_days.saturating_sub(30)..];
+                    (
+                        *month,
+                        slice.to_vec(),
+                        loc::t(loc::Key::DeveloperMonth).to_owned(),
+                    )
+                }
+                ActivityPeriod::Year => {
+                    // Reflect the actual heatmap window instead of mixing it with the 365-day total.
+                    let caption = if full_days >= 7 && full_days % 7 == 0 {
+                        loc::t(loc::Key::DeveloperLastWeeksCount.arg(&(full_days / 7).to_string()))
+                    } else {
+                        loc::t(loc::Key::DeveloperDays.arg(&full_days.to_string()))
+                    };
+                    let total = if full_days == 0 { 0 } else { *flyout_total };
+                    (total, flyout_cells.clone(), caption)
+                }
+            };
             blocks.push(gallery(GalleryItem::Surface(GallerySurface::Neutral), 0.0));
             blocks.push(gallery(
                 GalleryItem::Head {
@@ -978,26 +1048,38 @@ pub(crate) fn build_flyout_blocks(
                     right: None,
                     select: None,
                 },
-                16.0,
+                12.0,
             ));
+            blocks.push(FlyoutBlock::ButtonBar(vec![
+                FlyoutButton::new(
+                    1,
+                    loc::t(loc::Key::DeveloperDay),
+                    state.activity_period == ActivityPeriod::Day,
+                ),
+                FlyoutButton::new(
+                    2,
+                    loc::t(loc::Key::DeveloperWeekShort),
+                    state.activity_period == ActivityPeriod::Week,
+                ),
+                FlyoutButton::new(
+                    3,
+                    loc::t(loc::Key::DeveloperMonthShort),
+                    state.activity_period == ActivityPeriod::Month,
+                ),
+                FlyoutButton::new(4, full_label, state.activity_period == ActivityPeriod::Year),
+            ]));
             blocks.push(gallery(
                 GalleryItem::Heat {
-                    levels: flyout_cells.clone(),
+                    levels: visible_cells,
                 },
-                16.0,
+                14.0,
             ));
-            let weeks = (flyout_cells.len() / 7).clamp(1, 20).to_string();
             blocks.push(gallery(
                 GalleryItem::Spread {
-                    left: GalleryText::new(
-                        loc::t(loc::Key::DeveloperLastWeeksCount.arg(&weeks)),
-                        14.0,
-                        false,
-                        GalleryInk::Sub,
-                    ),
+                    left: GalleryText::new(period_caption, 14.0, false, GalleryInk::Sub),
                     right: Some(GalleryText::new(
                         loc::t(
-                            loc::Key::DeveloperContributionsTotal.arg(&flyout_total.to_string()),
+                            loc::Key::DeveloperContributionsTotal.arg(&selected_total.to_string()),
                         ),
                         14.0,
                         true,
@@ -1308,6 +1390,13 @@ pub fn handle_flyout_click(
             }
             DeveloperClickOutcome::None
         }
+        Data::GitHubActivity { .. } => {
+            if let Some(period) = ActivityPeriod::from_button_id(action_id) {
+                state.activity_period = period;
+                return DeveloperClickOutcome::Refresh;
+            }
+            DeveloperClickOutcome::None
+        }
         Data::GitHubOverview { top_repos, .. } => {
             if let Some(period) = StarPeriod::from_button_id(action_id) {
                 state.star_period = period;
@@ -1341,7 +1430,37 @@ pub fn handle_flyout_click(
             }
             _ => DeveloperClickOutcome::None,
         },
-        _ => DeveloperClickOutcome::None,
+        Data::LeetCode { .. } => DeveloperClickOutcome::None,
+    }
+}
+
+/// Builds a deterministic developer flyout spec from caller-provided synthetic data.
+/// Never reads global `FEEDS`, credentials, disk, or network.
+#[must_use]
+pub fn preview_flyout_spec(
+    id: &str,
+    data: &Data,
+    state: DeveloperFlyoutState,
+    is_dark: bool,
+) -> FlyoutSpec {
+    let mut blocks = Vec::new();
+    build_flyout_blocks(
+        data,
+        state,
+        &mut blocks,
+        crate::flyout_detail::gallery_tones(is_dark),
+    );
+    let gallery = matches!(blocks.first(), Some(FlyoutBlock::Gallery { .. }));
+    FlyoutSpec {
+        atmosphere: None,
+        title: if gallery {
+            Cow::Borrowed("")
+        } else {
+            Cow::Owned(widget_name(id))
+        },
+        subtitle: None,
+        width_dips: DETAIL_WIDTH,
+        blocks,
     }
 }
 
@@ -2284,6 +2403,7 @@ mod tests {
             &data,
             DeveloperFlyoutState {
                 star_period: StarPeriod::Week,
+                ..Default::default()
             },
             &mut blocks,
             crate::flyout_detail::gallery_tones(true),
@@ -2658,5 +2778,158 @@ mod tests {
                 issues_muted: true,
             } if prs == "–" && issues == "–"
         ));
+    }
+
+    #[test]
+    fn github_activity_period_switching_updates_slice_and_handles_empty_cells() {
+        let make_cells = |n| (0..n).map(|i| (i % 5) as u8).collect::<Vec<_>>();
+        let gh = Data::GitHubActivity {
+            login: "octocat".to_owned(),
+            today: 4,
+            week: 22,
+            month: 85,
+            year: 912,
+            streak: 14,
+            dock_cells: [1; HEATMAP_DOCK_DAYS],
+            flyout_cells: make_cells(HEATMAP_FLYOUT_DAYS),
+            flyout_total: 280,
+            island_cells: make_cells(HEATMAP_ISLAND_DAYS),
+            island_start_day: 20_000,
+        };
+        let build = |data: &Data, period| {
+            let mut blocks = Vec::new();
+            build_flyout_blocks(
+                data,
+                DeveloperFlyoutState {
+                    activity_period: period,
+                    ..Default::default()
+                },
+                &mut blocks,
+                crate::flyout_detail::gallery_tones(true),
+            );
+            blocks
+        };
+        let heat_len = |data: &Data, period| {
+            build(data, period)
+                .into_iter()
+                .find_map(|b| match b {
+                    FlyoutBlock::Gallery {
+                        item: opentaskbar_ui::flyout::GalleryItem::Heat { levels },
+                        ..
+                    } => Some(levels.len()),
+                    _ => None,
+                })
+                .expect("heatmap block")
+        };
+        let spread_texts = |data: &Data, period| {
+            build(data, period)
+                .into_iter()
+                .find_map(|b| match b {
+                    FlyoutBlock::Gallery {
+                        item:
+                            opentaskbar_ui::flyout::GalleryItem::Spread {
+                                left,
+                                right: Some(right),
+                                ..
+                            },
+                        ..
+                    } => Some((left.text, right.text)),
+                    _ => None,
+                })
+                .expect("spread block")
+        };
+        let button_labels = |data: &Data| -> Vec<String> {
+            build(data, ActivityPeriod::Year)
+                .into_iter()
+                .find_map(|b| match b {
+                    FlyoutBlock::ButtonBar(buttons) => Some(
+                        buttons
+                            .into_iter()
+                            .map(|btn| btn.label.into_owned())
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .expect("period buttons")
+        };
+
+        assert_eq!(heat_len(&gh, ActivityPeriod::Day), 1);
+        assert_eq!(heat_len(&gh, ActivityPeriod::Week), 7);
+        assert_eq!(heat_len(&gh, ActivityPeriod::Month), 30);
+        assert_eq!(heat_len(&gh, ActivityPeriod::Year), HEATMAP_FLYOUT_DAYS);
+
+        let (year_caption, year_total) = spread_texts(&gh, ActivityPeriod::Year);
+        assert_eq!(
+            year_caption,
+            loc::t(loc::Key::DeveloperLastWeeksCount.arg("20"))
+        );
+        assert_eq!(
+            year_total,
+            loc::t(loc::Key::DeveloperContributionsTotal.arg("280")),
+            "full window must show flyout_total, not 365-day year total"
+        );
+        let labels = button_labels(&gh);
+        assert_eq!(labels[3], loc::t(loc::Key::DeveloperWeeksShort.arg("20")));
+        assert_ne!(labels[3], loc::t(loc::Key::DeveloperYearShort));
+
+        // Partial non-multiple-of-7 window labels exact days instead of rounding to weeks.
+        let partial = Data::GitHubActivity {
+            login: "octocat".to_owned(),
+            today: 2,
+            week: 10,
+            month: 18,
+            year: 400,
+            streak: 3,
+            dock_cells: [1; HEATMAP_DOCK_DAYS],
+            flyout_cells: make_cells(10),
+            flyout_total: 18,
+            island_cells: make_cells(10),
+            island_start_day: 20_000,
+        };
+        assert_eq!(heat_len(&partial, ActivityPeriod::Day), 1);
+        assert_eq!(heat_len(&partial, ActivityPeriod::Week), 7);
+        assert_eq!(heat_len(&partial, ActivityPeriod::Month), 10);
+        assert_eq!(heat_len(&partial, ActivityPeriod::Year), 10);
+        assert_eq!(
+            spread_texts(&partial, ActivityPeriod::Year).0,
+            loc::t(loc::Key::DeveloperDays.arg("10"))
+        );
+        assert_eq!(
+            button_labels(&partial)[3],
+            loc::t(loc::Key::DeveloperDays.arg("10"))
+        );
+
+        let empty = Data::GitHubActivity {
+            login: "octocat".to_owned(),
+            today: 0,
+            week: 0,
+            month: 0,
+            year: 55,
+            streak: 0,
+            dock_cells: [0; HEATMAP_DOCK_DAYS],
+            flyout_cells: Vec::new(),
+            flyout_total: 99,
+            island_cells: Vec::new(),
+            island_start_day: 20_000,
+        };
+        for period in [
+            ActivityPeriod::Day,
+            ActivityPeriod::Week,
+            ActivityPeriod::Month,
+            ActivityPeriod::Year,
+        ] {
+            assert_eq!(heat_len(&empty, period), 0);
+        }
+        assert_eq!(
+            spread_texts(&empty, ActivityPeriod::Year),
+            (
+                loc::t(loc::Key::DeveloperDays.arg("0")),
+                loc::t(loc::Key::DeveloperContributionsTotal.arg("0")),
+            )
+        );
+        assert_eq!(
+            button_labels(&empty)[3],
+            loc::t(loc::Key::DeveloperDays.arg("0"))
+        );
     }
 }

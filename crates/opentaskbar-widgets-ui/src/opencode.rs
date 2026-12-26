@@ -124,11 +124,11 @@ pub const fn opencode_width_dips(
         }
         OpenCodeAppearance::Rings => {
             if compact {
-                118.0
+                128.0
             } else if show_reset {
-                262.0
+                282.0
             } else {
-                216.0
+                240.0
             }
         }
         OpenCodeAppearance::Columns => {
@@ -149,9 +149,9 @@ pub const fn opencode_width_dips(
         }
         OpenCodeAppearance::Reset => {
             if compact {
-                164.0
+                172.0
             } else {
-                232.0
+                252.0
             }
         }
     }

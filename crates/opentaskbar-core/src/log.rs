@@ -25,6 +25,9 @@ pub const RUST_LOG_BACKUP_FILE_NAME: &str = "log.old.txt";
 const PRE_SHARED_LOG_FILE_NAME: &str = "opentaskbar.log";
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
+/// Set by [`init_disabled`] for isolated preview processes so no log directory
+/// creation, migration, rotation, or file append can happen.
+static LOG_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static ROTATE_LOCK: Mutex<()> = Mutex::new(());
 /// One append handle per process: log lines arrive in bursts, and the previous
 /// open/write/close per line paid a `CreateFile` + `CloseHandle` for each.
@@ -59,7 +62,22 @@ fn migration_source(path: &Path) -> Option<PathBuf> {
     legacy.is_file().then_some(legacy)
 }
 
+/// Disables file logging for this process (used by isolated `--preview` mode)
+/// so no directory creation, migration, rotation, or writes touch `%LOCALAPPDATA%`.
+pub fn init_disabled() {
+    LOG_DISABLED.store(true, Ordering::Release);
+}
+
+/// Returns whether file logging has been disabled via [`init_disabled`].
+#[must_use]
+pub fn is_disabled() -> bool {
+    LOG_DISABLED.load(Ordering::Acquire)
+}
+
 pub fn init(path: PathBuf) {
+    if is_disabled() {
+        return;
+    }
     // Honor the caller's path; only the default shared path gets the one-time migration.
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -260,6 +278,9 @@ impl AppendHandle {
 }
 
 fn write_line(level: &str, message: &str) {
+    if is_disabled() {
+        return;
+    }
     let Some(path) = LOG_PATH.get() else {
         return;
     };

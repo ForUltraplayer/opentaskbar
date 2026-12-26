@@ -431,18 +431,14 @@ impl DockSettings {
         (digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(raw)
     }
 
-    enum_setting!(
-        dynamic_island_style,
-        set_dynamic_island_style,
-        style,
-        DynamicIslandStyle,
-        "DynamicIslandStyle",
-        DynamicIslandStyle::Notch,
-        [
-            (DynamicIslandStyle::Notch, "Notch"),
-            (DynamicIslandStyle::Floating, "Floating")
-        ]
-    );
+    #[must_use]
+    pub const fn dynamic_island_style(&self) -> DynamicIslandStyle {
+        self.dynamic_island_style
+    }
+
+    pub const fn set_dynamic_island_style(&mut self, style: DynamicIslandStyle) {
+        self.dynamic_island_style = style;
+    }
 
     enum_setting!(
         dynamic_island_layout,

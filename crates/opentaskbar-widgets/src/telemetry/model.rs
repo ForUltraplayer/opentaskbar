@@ -927,6 +927,52 @@ pub fn local_seconds_of_day() -> u32 {
     (u32::from(time.wHour) * 60 + u32::from(time.wMinute)) * 60 + u32::from(time.wSecond)
 }
 
+/// Pure wall-clock formatting from an explicit Unix UTC timestamp and local
+/// offset (minutes east of UTC), performing no OS clock or timezone syscalls.
+#[must_use]
+pub fn local_clock_info_at(
+    utc_unix_secs: i64,
+    local_offset_mins: i32,
+    first_day_of_week: u32,
+) -> LocalClockInfo {
+    let local_secs = utc_unix_secs.saturating_add(i64::from(local_offset_mins) * 60);
+    let local_days = local_secs.div_euclid(86_400);
+    let secs_of_day = local_secs.rem_euclid(86_400) as u32;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let (y64, m64, d64) = opentaskbar_core::civil_from_days(local_days);
+    let year = y64 as i32;
+    let month = m64 as u32;
+    let day = d64 as u32;
+    let dow = (local_days + 4).rem_euclid(7) as u32;
+    let dow_s = weekday_short_name(dow);
+    let dow_f = weekday_name(dow);
+    let culture = loc::language();
+    let sign = if local_offset_mins < 0 { "-" } else { "+" };
+    let abs_m = local_offset_mins.abs();
+    let tz_label = if abs_m % 60 == 0 {
+        format!("UTC{sign}{}", abs_m / 60)
+    } else {
+        format!("UTC{sign}{}:{:02}", abs_m / 60, abs_m % 60)
+    };
+    LocalClockInfo {
+        time_hm: format!("{hour:02}:{minute:02}"),
+        hour,
+        minute,
+        second,
+        short_date: format_month_day(culture, month, day, true),
+        weekday_short: dow_s,
+        full_date: format_full_date(culture, year, month, day, &dow_f),
+        tz_label: tz_label.clone(),
+        tz_name: tz_label,
+        first_day_of_week: first_day_of_week % 7,
+        year,
+        month,
+        day,
+    }
+}
+
 pub fn local_clock_info() -> LocalClockInfo {
     let mut lt: SYSTEMTIME = unsafe { std::mem::zeroed() };
     let mut ut: SYSTEMTIME = unsafe { std::mem::zeroed() };
@@ -1582,6 +1628,30 @@ pub fn day_progress_detail_for(
         day_of_year: day_idx + 1,
         days_in_year: diy,
     }
+}
+
+/// Pure Day / Week / Month / Year progress from an explicit UTC timestamp and
+/// local offset (minutes east of UTC), performing no OS clock syscalls.
+#[must_use]
+pub fn day_progress_detail_at(
+    utc_unix_secs: i64,
+    local_offset_mins: i32,
+    first_dow: u32,
+) -> DayProgressDetail {
+    let local_secs = utc_unix_secs.saturating_add(i64::from(local_offset_mins) * 60);
+    let local_days = local_secs.div_euclid(86_400);
+    let secs_of_day = local_secs.rem_euclid(86_400) as u32;
+    let (y64, m64, d64) = opentaskbar_core::civil_from_days(local_days);
+    let dow = (local_days + 4).rem_euclid(7) as u32;
+    day_progress_detail_for(
+        y64 as i32,
+        m64 as u32,
+        d64 as u32,
+        dow,
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60,
+        first_dow % 7,
+    )
 }
 
 pub fn day_progress_detail() -> DayProgressDetail {

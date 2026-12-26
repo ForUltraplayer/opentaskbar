@@ -6,45 +6,117 @@
 //! are performed when seeding a preview runtime.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use opentaskbar_core::i18n as loc;
+use opentaskbar_core::i18n::{self as loc, StrTranslationExt as _};
 use opentaskbar_core::settings::DockSettings;
 use opentaskbar_widgets::media_ambient::sample_preview_artwork;
 use opentaskbar_widgets::telemetry::{
     self, AnalyticsDailyPoint, AnalyticsSnapshot, BluetoothBatteryDevice, BluetoothDeviceKind,
-    KickChannelStatus, PrayerCache, PrayerDay, TimelineStatus, TwitchChannelStatus,
-    WeatherHourlyPoint, WeatherKind,
+    CryptoAssetSnapshot, CryptoAssetStatus, CryptoMarketSnapshot, CryptoStatus,
+    CurrencyQuoteSnapshot, CurrencyRatePoint, CurrencyStatus, DriveSpace, KickChannelStatus,
+    PrayerCache, PrayerDay, StockCandle, StockListQuote, StockMarketSnapshot, StockMarketStatus,
+    TimelineStatus, TwitchChannelStatus, WeatherHourlyPoint, WeatherKind,
 };
 
-use crate::{WidgetRuntime, awake};
+use crate::{PreviewClock, WidgetPollSnapshot, WidgetRuntime, awake};
 
-/// Returns a cloned `DockSettings` suitable for isolated previews with Prayer,
-/// Weather, Twitch, and Kick configured when the user has not set them up yet.
+/// Shared deterministic sample durations for timers and Keep Awake across widget
+/// card previews, styled chip looks, and Preview Studio.
+pub const SAMPLE_COUNTDOWN_TOTAL_SECS: u64 = 900;
+pub const SAMPLE_COUNTDOWN_REMAINING_SECS: u64 = 558;
+pub const SAMPLE_FOCUS_REMAINING_SECS: u64 = 18 * 60 + 45;
+pub const SAMPLE_AWAKE_MINUTES: u32 = 90;
+pub const SAMPLE_STOPWATCH_SECS: u64 = 154;
+pub const SAMPLE_STOPWATCH_CS: u32 = 56;
+
+/// Deterministic render configuration for future visual regression tests
+/// (fixed clock, theme polarity, locale, DPI scale, and logical viewport).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewRenderConfig {
+    pub clock: PreviewClock,
+    pub is_dark: bool,
+    pub locale: String,
+    pub dpi_scale: f32,
+    pub width_dips: f32,
+    pub height_dips: f32,
+}
+
+impl Default for PreviewRenderConfig {
+    fn default() -> Self {
+        Self {
+            clock: PreviewClock::default_fixed(),
+            is_dark: true,
+            locale: "en-US".to_owned(),
+            dpi_scale: 1.0,
+            width_dips: 420.0,
+            height_dips: 320.0,
+        }
+    }
+}
+
+impl PreviewRenderConfig {
+    /// Builds an isolated `DockSettings` from defaults matching this config's
+    /// locale and theme polarity.
+    #[must_use]
+    pub fn isolated_settings(&self) -> DockSettings {
+        let mut settings = DockSettings::default();
+        if !self.locale.trim().is_empty() {
+            self.locale.clone_into(&mut settings.language);
+        }
+        settings.theme = if self.is_dark {
+            opentaskbar_core::settings::AppTheme::Dark
+        } else {
+            opentaskbar_core::settings::AppTheme::Light
+        };
+        preview_studio_settings(&settings)
+    }
+
+    /// Creates a fail-closed seeded `WidgetRuntime` pinned to this config.
+    #[must_use]
+    pub fn build_runtime(&self) -> (DockSettings, WidgetRuntime) {
+        let settings = self.isolated_settings();
+        let mut runtime = WidgetRuntime::for_preview_with_clock(&settings, self.clock);
+        seed_preview_studio_runtime(&mut runtime, &settings);
+        (settings, runtime)
+    }
+}
+
+/// Returns an isolated `DockSettings` built strictly from `DockSettings::default()`
+/// plus only non-personal display overrides (`language`, `theme`), so real user
+/// cities, social handles, channels, repository paths, AI consent flags, clipboard
+/// preferences, and custom tokens can never leak into Preview Studio.
 #[must_use]
 pub fn preview_studio_settings(source: &DockSettings) -> DockSettings {
-    let mut settings = source.clone();
-    if settings.weather_city.trim().is_empty() {
-        "Ankara".clone_into(&mut settings.weather_city);
+    let mut settings = DockSettings::default();
+    if !source.language.trim().is_empty() {
+        source.language.clone_into(&mut settings.language);
+    } else {
+        "en-US".clone_into(&mut settings.language);
     }
-    if settings.prayer_country.trim().is_empty() {
-        "TR".clone_into(&mut settings.prayer_country);
-    }
-    if settings.prayer_city.trim().is_empty() {
-        "Ankara".clone_into(&mut settings.prayer_city);
-    }
-    if settings.prayer_method.is_none() {
-        settings.prayer_method = Some(13);
-    }
-    if !settings.is_widget_enabled("prayer") {
-        settings.set_widget_enabled("prayer", true);
-    }
+    settings.theme = match source.theme {
+        opentaskbar_core::settings::AppTheme::Light => opentaskbar_core::settings::AppTheme::Light,
+        _ => opentaskbar_core::settings::AppTheme::Dark,
+    };
+    "Ankara".clone_into(&mut settings.weather_city);
+    "TR".clone_into(&mut settings.prayer_country);
+    "Ankara".clone_into(&mut settings.prayer_city);
+    settings.prayer_method = Some(13);
+    settings.set_widget_enabled("prayer", true);
     settings
 }
 
 /// Deterministic clear-sky Ankara weather cache with hourly and 3-day forecast.
 #[must_use]
 pub fn sample_weather_cache(settings: &DockSettings) -> telemetry::WeatherCache {
+    sample_weather_cache_at(settings, PreviewClock::default_fixed())
+}
+
+/// Clock-injected variant of [`sample_weather_cache`] for deterministic tests.
+#[must_use]
+pub fn sample_weather_cache_at(
+    settings: &DockSettings,
+    clock: PreviewClock,
+) -> telemetry::WeatherCache {
     let city = if settings.weather_city.trim().is_empty() {
         "Ankara".to_owned()
     } else {
@@ -68,17 +140,17 @@ pub fn sample_weather_cache(settings: &DockSettings) -> telemetry::WeatherCache 
         today_lo_c: Some(14.0),
         forecast_days: vec![
             (
-                "Yar".to_owned(),
+                loc::t(loc::Key::WeatherTomorrow).to_owned(),
                 loc::t(loc::Key::WeatherClear).to_owned(),
                 "25° / 15°".to_owned(),
             ),
             (
-                "Pzt".to_owned(),
+                loc::t(loc::Key::WidgetWeekdayShortMon).to_owned(),
                 loc::t(loc::Key::WeatherCloudy).to_owned(),
                 "20° / 12°".to_owned(),
             ),
             (
-                "Sal".to_owned(),
+                loc::t(loc::Key::WidgetWeekdayShortTue).to_owned(),
                 loc::t(loc::Key::WeatherRain).to_owned(),
                 "17° / 10°".to_owned(),
             ),
@@ -130,20 +202,24 @@ pub fn sample_weather_cache(settings: &DockSettings) -> telemetry::WeatherCache 
         utc_offset_secs: Some(3 * 3600),
         fetch_failed: false,
         wmo_code: Some(0),
-        last_fetch: Some(Instant::now()),
+        last_fetch: Some(clock.instant),
         loading: false,
         geocoded_place: None,
     }
 }
 
-/// Builds a valid two-day `PrayerCache` anchored to the current UTC date so
-/// prayer period resolution and countdowns always succeed in Preview Studio.
+/// Builds a valid two-day `PrayerCache` anchored to the fixed preview clock so
+/// prayer period resolution and countdowns are deterministic in Preview Studio.
 #[must_use]
 pub fn sample_prayer_cache(settings: &DockSettings) -> PrayerCache {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0_i64, |d| d.as_secs() as i64);
-    let offset_min: i16 = 180;
+    sample_prayer_cache_at(settings, PreviewClock::default_fixed())
+}
+
+/// Clock-injected variant of [`sample_prayer_cache`] for deterministic tests.
+#[must_use]
+pub fn sample_prayer_cache_at(settings: &DockSettings, clock: PreviewClock) -> PrayerCache {
+    let now_secs = clock.utc_unix_secs;
+    let offset_min: i16 = clock.local_offset_mins as i16;
     let local_days = (now_secs + i64::from(offset_min) * 60).div_euclid(86_400);
     let make_day = |day_offset: i64| -> PrayerDay {
         let day = local_days + day_offset;
@@ -179,7 +255,10 @@ pub fn sample_prayer_cache(settings: &DockSettings) -> PrayerCache {
 /// atmosphere- and telemetry-backed widget so Preview Studio displays complete
 /// surfaces without polling hardware, network, or OS power APIs.
 pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockSettings) {
-    let now = Instant::now();
+    let clock = runtime
+        .preview_clock
+        .unwrap_or_else(PreviewClock::default_fixed);
+    let now = clock.instant;
 
     // System stats
     runtime.cpu_pct = 24;
@@ -187,22 +266,42 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
     runtime.gpu_pct = 37;
     runtime.gpu_temp_c = Some(68);
     runtime.gpu_samples = 2;
-    "4g 12s 34d".clone_into(&mut runtime.stats_uptime);
+    runtime.stats_uptime = loc::t("StatsUptimeDaysFormat".args(&["4", "12", "34"]));
+
+    // Storage (deterministic synthetic drives; never probes host disks)
+    if let Ok(mut poll) = runtime.poll_snapshot.lock() {
+        *poll = WidgetPollSnapshot::with_samples(
+            vec![
+                DriveSpace {
+                    letter: 'C',
+                    free_gb: 213.0,
+                    total_gb: 476.0,
+                },
+                DriveSpace {
+                    letter: 'D',
+                    free_gb: 640.0,
+                    total_gb: 1024.0,
+                },
+            ],
+            String::new(),
+            now,
+        );
+    }
 
     // Weather
     if let Ok(mut weather) = runtime.weather.lock() {
-        *weather = sample_weather_cache(settings);
+        *weather = sample_weather_cache_at(settings, clock);
     }
 
     // Prayer
     if let Ok(mut prayer) = runtime.prayer.lock() {
-        prayer.cache = Some(sample_prayer_cache(settings));
+        prayer.cache = Some(sample_prayer_cache_at(settings, clock));
     }
 
     // Media (uses the bundled deterministic preview artwork)
     if let Ok(mut media) = runtime.media_session.lock() {
         "Midnight Drive".clone_into(&mut media.title);
-        loc::t(loc::Key::WidgetPreviewSampleData).clone_into(&mut media.artist);
+        "Neon Harbor".clone_into(&mut media.artist);
         media.playing = true;
         media.position_secs = 84;
         media.duration_secs = 222;
@@ -218,31 +317,171 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
     // Keep Awake (in-memory session only: never calls SetThreadExecutionState)
     let awake_session = Arc::new(Mutex::new(awake::AwakeSession::default()));
     if let Ok(mut session) = awake_session.lock() {
-        session.start(90, now);
+        session.start(SAMPLE_AWAKE_MINUTES, now);
     }
-    runtime.awake = awake::AwakeController::with_shared_session(awake_session);
+    runtime.awake = awake::AwakeController::in_memory(awake_session);
 
     // Focus, Stopwatch, Countdown, Audio
     runtime.focus.with_mut(|focus| {
         focus.running = true;
-        focus.remaining_secs = 18 * 60 + 45;
+        focus.remaining_secs = SAMPLE_FOCUS_REMAINING_SECS;
         focus.sessions_completed = 1;
     });
     runtime.focus_running = true;
-    runtime.focus_remaining_secs = 18 * 60 + 45;
+    runtime.focus_remaining_secs = SAMPLE_FOCUS_REMAINING_SECS;
     runtime.focus_completed = 1;
 
     runtime.stopwatch_running = true;
-    runtime.stopwatch_secs = 154;
-    runtime.stopwatch_cs = 56;
-    runtime.stopwatch_laps = vec![(48, 20), (102, 40), (154, 56)];
+    runtime.stopwatch_secs = SAMPLE_STOPWATCH_SECS;
+    runtime.stopwatch_cs = SAMPLE_STOPWATCH_CS;
+    runtime.stopwatch_laps = vec![
+        (48, 20),
+        (102, 40),
+        (SAMPLE_STOPWATCH_SECS, SAMPLE_STOPWATCH_CS),
+    ];
 
     runtime.countdown_running = true;
-    runtime.countdown_total_secs = 900;
-    runtime.countdown_remaining_secs = 558;
+    runtime.countdown_total_secs = SAMPLE_COUNTDOWN_TOTAL_SECS;
+    runtime.countdown_remaining_secs = SAMPLE_COUNTDOWN_REMAINING_SECS;
 
     runtime.audio_vol = 64;
     runtime.audio_muted = false;
+    runtime.radio_loading = false;
+    runtime.wifi_on = true;
+    runtime.bluetooth_on = true;
+    runtime.night_light_on = false;
+
+    // Finance snapshots (deterministic, zero network/credential access; values match fill_quote_sample)
+    let retrieved_unix = u64::try_from(clock.utc_unix_secs).unwrap_or(0);
+    let retrieved_ms = retrieved_unix.saturating_mul(1_000);
+    let currency_base = settings.currency_base();
+    let currency_quote = settings.currency_quote();
+    if let Ok(mut currency) = runtime.currency.lock() {
+        let history_vals = [
+            1.2010_f64, 1.2085, 1.2040, 1.2120, 1.2105, 1.2090, 1.2160, 1.2225, 1.2190, 1.2275,
+            1.2250, 1.2345,
+        ];
+        currency.base.clone_from(&currency_base);
+        currency.quote.clone_from(&currency_quote);
+        currency.status = CurrencyStatus::Available;
+        currency.loading = false;
+        currency.snapshot = Some(CurrencyQuoteSnapshot {
+            base: currency_base,
+            quote: currency_quote,
+            published_on: "2026-12-26".to_owned(),
+            latest_reference_date: "2026-12-26".to_owned(),
+            retrieved_at_unix_ms: retrieved_ms,
+            rate: 1.2345,
+            change_percent: Some(1.24),
+            history: history_vals
+                .iter()
+                .enumerate()
+                .map(|(idx, &value)| CurrencyRatePoint {
+                    date: format!("2026-12-{:02}", 15 + idx),
+                    value: Some(value),
+                })
+                .collect(),
+            eur_to_quote: Some(1.3412),
+            gbp_to_quote: Some(1.5680),
+        });
+    }
+    let crypto_watchlist = settings.crypto_watchlist();
+    let crypto_quote = settings.crypto_quote();
+    let crypto_period_hours = settings.crypto_period_hours();
+    if let Ok(mut crypto) = runtime.crypto.lock() {
+        let assets = crypto_watchlist
+            .iter()
+            .enumerate()
+            .map(|(idx, symbol)| {
+                let (close, high, low, change_pct) = match symbol.as_str() {
+                    "BTC" => (2_480.50_f64, 2_512.00_f64, 2_418.00_f64, 1.24_f64),
+                    "ETH" => (1_620.25_f64, 1_648.00_f64, 1_592.50_f64, -0.85_f64),
+                    _ => {
+                        let base = 100.0 + (idx as f64) * 35.0;
+                        (base, base * 1.02, base * 0.98, 0.42)
+                    }
+                };
+                let step = (high - low) / 11.0;
+                let history = (0..12).map(|i| low + step * f64::from(i)).collect();
+                CryptoAssetSnapshot {
+                    symbol: symbol.clone(),
+                    pair: format!("{symbol}/{crypto_quote}"),
+                    status: CryptoAssetStatus::Available,
+                    close_price: Some(close),
+                    high_price: Some(high),
+                    low_price: Some(low),
+                    change_percent: Some(change_pct),
+                    day_change_percent: Some(change_pct),
+                    history,
+                    last_closed_at_unix: Some(retrieved_unix),
+                }
+            })
+            .collect();
+        crypto.watchlist.clone_from(&crypto_watchlist);
+        crypto.quote.clone_from(&crypto_quote);
+        crypto.period_hours = crypto_period_hours;
+        crypto.status = CryptoStatus::Available;
+        crypto.loading = false;
+        crypto.snapshot = Some(CryptoMarketSnapshot {
+            watchlist: crypto_watchlist,
+            quote: crypto_quote,
+            period_hours: crypto_period_hours,
+            retrieved_at_unix_ms: retrieved_ms,
+            assets,
+        });
+    }
+    let stock_symbol = settings.stock_market_symbol();
+    let stock_exchange = settings.stock_market_exchange();
+    let stock_period = settings.stock_market_period();
+    if let Ok(mut stock) = runtime.stock_market.lock() {
+        let smart_mid = 138.60_f64;
+        let previous_close = 136.90_f64;
+        let change_pct = ((smart_mid - previous_close) / previous_close) * 100.0;
+        let candle_closes = [
+            136.90_f64, 137.15, 137.02, 137.45, 137.80, 137.60, 138.05, 138.20, 138.10, 138.45,
+            138.30, 138.60,
+        ];
+        let candles = candle_closes
+            .iter()
+            .enumerate()
+            .map(|(idx, &close)| {
+                let open = if idx == 0 {
+                    previous_close
+                } else {
+                    candle_closes[idx - 1]
+                };
+                StockCandle {
+                    timestamp_unix: retrieved_unix.saturating_sub(((11 - idx) as u64) * 1_800),
+                    open,
+                    high: open.max(close) + 0.25,
+                    low: open.min(close) - 0.20,
+                    close,
+                }
+            })
+            .collect();
+        stock.symbol.clone_from(&stock_symbol);
+        stock.exchange = stock_exchange;
+        stock.period = stock_period;
+        stock.status = StockMarketStatus::Available;
+        stock.loading = false;
+        stock.snapshot = Some(StockMarketSnapshot {
+            symbol: stock_symbol.clone(),
+            currency: Some("USD".to_owned()),
+            smart_mid,
+            list: vec![StockListQuote {
+                symbol: stock_symbol,
+                price: smart_mid,
+                change_percent: Some(change_pct),
+            }],
+            smart_mid_change_percent: Some(change_pct),
+            previous_close: Some(previous_close),
+            smart_mid_updated_unix: retrieved_unix,
+            last_trade: Some(smart_mid),
+            last_trade_updated_unix: Some(retrieved_unix),
+            candles,
+            retrieved_at_unix: retrieved_unix,
+        });
+    }
 
     // Wireless battery
     if let Ok(mut bt) = runtime.bt_battery.lock() {
@@ -343,12 +582,14 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 })
                 .collect()
         };
+        let (plausible_count, plausible_trend, _) =
+            crate::analytics_sample_metrics("dev_plausible");
         analytics.providers.insert(
             "dev_plausible",
             AnalyticsSnapshot {
-                primary_count: Some(8_240),
+                primary_count: Some(plausible_count),
                 secondary_count: Some(14_620),
-                trend_pct: Some(16.4),
+                trend_pct: Some(plausible_trend),
                 secondary_trend_pct: Some(11.2),
                 daily: make_daily(&[980, 1_120, 1_040, 1_260, 1_180, 1_310, 1_350]),
                 sources: vec![
@@ -360,14 +601,16 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 ..Default::default()
             },
         );
+        let (datafast_count, datafast_trend, datafast_daily) =
+            crate::analytics_sample_metrics("dev_datafast");
         analytics.providers.insert(
             "dev_datafast",
             AnalyticsSnapshot {
-                primary_count: Some(4_080),
+                primary_count: Some(datafast_count),
                 secondary_count: Some(192),
-                trend_pct: Some(32.1),
+                trend_pct: Some(datafast_trend),
                 secondary_trend_pct: Some(18.5),
-                daily: make_daily(&[420, 510, 490, 620, 640, 690, 710]),
+                daily: make_daily(datafast_daily),
                 sources: vec![
                     ("Google".to_owned(), 1_840),
                     ("GitHub".to_owned(), 1_210),
@@ -377,14 +620,15 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 ..Default::default()
             },
         );
+        let (dub_count, dub_trend, dub_daily) = crate::analytics_sample_metrics("dev_dub");
         analytics.providers.insert(
             "dev_dub",
             AnalyticsSnapshot {
-                primary_count: Some(3_920),
+                primary_count: Some(dub_count),
                 secondary_count: Some(84),
-                trend_pct: Some(9.2),
+                trend_pct: Some(dub_trend),
                 secondary_trend_pct: Some(4.0),
-                daily: make_daily(&[480, 520, 540, 590, 560, 610, 620]),
+                daily: make_daily(dub_daily),
                 sources: vec![
                     ("otb.dev/dl".to_owned(), 1_960),
                     ("otb.dev/docs".to_owned(), 1_120),
@@ -395,6 +639,465 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
             },
         );
     }
+
+    // Social follower widgets (private per-runtime cache; zero network/auth access)
+    if let Ok(mut social) = runtime.social.lock() {
+        social.youtube.data = Some(telemetry::YouTubeStats {
+            title: "OpenTaskbar Studio".to_owned(),
+            subscriber_count: 48_200,
+            view_count: 1_245_000,
+            video_count: 87,
+            hidden_subscriber_count: false,
+        });
+        let make_follower =
+            |handle: &str, name: &str, followers: u64, following: u64, delta: i64| {
+                telemetry::SocialFollowerStats {
+                    handle: handle.to_owned(),
+                    display_name: name.to_owned(),
+                    followers,
+                    following: Some(following),
+                    delta_24h: Some(delta),
+                }
+            };
+        social.twitch.data = Some(make_follower("denizplays", "DenizPlays", 48_240, 128, 312));
+        social.kick.data = Some(make_follower("eceatolye", "EceAtölye", 12_680, 94, 148));
+        social.x.data = Some(make_follower("opentaskbar", "OpenTaskbar", 18_450, 210, 96));
+        social.instagram.data = Some(make_follower(
+            "opentaskbar",
+            "OpenTaskbar",
+            24_900,
+            180,
+            215,
+        ));
+    }
+}
+
+/// Builds deterministic, isolated preview flyouts for every remaining built-in
+/// widget that exposes a real `FlyoutSpec` builder. Never reads host disk,
+/// clipboard, git repositories, global `FEEDS`, email credentials, or network.
+#[must_use]
+pub fn preview_studio_extra_flyouts(
+    runtime: &WidgetRuntime,
+    settings: &DockSettings,
+    is_dark: bool,
+) -> Vec<(&'static str, String, opentaskbar_ui::flyout::FlyoutSpec)> {
+    use opentaskbar_core::local_widget_data::{ClipboardEntryContent, LocalWidgetData};
+    use telemetry::{
+        DeveloperData as Data, EmailAccountSnapshot, EmailAccountState, EmailProvider,
+    };
+
+    let mut out = Vec::new();
+    let clock = runtime
+        .preview_clock
+        .unwrap_or_else(PreviewClock::default_fixed);
+    let now_ms = u64::try_from(clock.utc_unix_secs)
+        .unwrap_or(0)
+        .saturating_mul(1_000);
+
+    // Finance flyouts (backed by private seeded runtime caches)
+    out.push((
+        "currency",
+        loc::t(loc::Key::WidgetCurrency).to_owned(),
+        WidgetRuntime::currency_spec_with_converter(
+            &runtime.currency_widget_display("currency", settings),
+            is_dark,
+            "100",
+        ),
+    ));
+    out.push((
+        "crypto",
+        loc::t(loc::Key::WidgetCrypto).to_owned(),
+        WidgetRuntime::crypto_spec(
+            &crate::crypto::crypto_display_for_symbol_from_shared(
+                &runtime.crypto,
+                None,
+                settings,
+                true,
+            ),
+            is_dark,
+        ),
+    ));
+    out.push((
+        "stockmarket",
+        loc::t(loc::Key::WidgetStockMarket).to_owned(),
+        WidgetRuntime::stock_market_spec(
+            &runtime.stock_market_widget_display("stockmarket", settings, true),
+            is_dark,
+        ),
+    ));
+
+    // Keyboard layout flyout (pure synthetic layout list)
+    out.push((
+        "keyboard",
+        loc::t(loc::Key::WidgetKeyboardLayout).to_owned(),
+        runtime.keyboard_flyout_spec(
+            &[
+                (1, "TR".to_owned(), "Türkçe Q".to_owned()),
+                (2, "EN".to_owned(), "English (US)".to_owned()),
+            ],
+            is_dark,
+        ),
+    ));
+
+    // Local productivity widgets (strictly throwaway in-memory store; never touches disk/clipboard)
+    let mut local_data = LocalWidgetData::default();
+    let _ = local_data.add_note(
+        "Design Review".to_owned(),
+        "Check contrast, spacing, and DPI scaling.".to_owned(),
+        now_ms,
+    );
+    let _ = local_data.add_note(
+        "Release Notes".to_owned(),
+        "Summarize verified layout and fixture fixes.".to_owned(),
+        now_ms.saturating_sub(60_000),
+    );
+    let _ = local_data.add_task("Audit Quick Settings slider".to_owned(), now_ms);
+    let _ = local_data.add_task(
+        "Verify File Drop metadata rows".to_owned(),
+        now_ms.saturating_sub(30_000),
+    );
+    let _ = local_data.add_task(
+        "Review tr-TR flyout headers".to_owned(),
+        now_ms.saturating_sub(60_000),
+    );
+    let _ = local_data.add_file_reference(r"C:\Preview\dashboard-ui.png".to_owned(), now_ms, 10);
+    let _ = local_data.add_file_reference(
+        r"C:\Preview\release-notes.pdf".to_owned(),
+        now_ms.saturating_sub(15_000),
+        10,
+    );
+    let _ = local_data.add_file_reference(
+        r"C:\Preview\icons-bundle.zip".to_owned(),
+        now_ms.saturating_sub(30_000),
+        10,
+    );
+    let _ = local_data.add_clipboard_entry(
+        ClipboardEntryContent::Text("https://github.com/alztrk/opentaskbar".to_owned()),
+        Some("Browser".to_owned()),
+        now_ms,
+        10,
+    );
+    let _ = local_data.add_clipboard_entry(
+        ClipboardEntryContent::Text("#18181C".to_owned()),
+        Some("Design Studio".to_owned()),
+        now_ms.saturating_sub(25_000),
+        10,
+    );
+    let _ = local_data.add_clipboard_entry(
+        ClipboardEntryContent::Text("cargo xtask gate source".to_owned()),
+        Some("Terminal".to_owned()),
+        now_ms.saturating_sub(50_000),
+        10,
+    );
+    let mem_store = crate::local_widgets::LocalWidgetStore::in_memory(local_data);
+    out.push((
+        "quicknotes",
+        loc::t(loc::Key::WidgetQuickNotes).to_owned(),
+        crate::local_widgets::quick_notes_spec(
+            &mem_store,
+            &crate::local_widgets::QuickNotesView::default(),
+            is_dark,
+        ),
+    ));
+    out.push((
+        "todo",
+        loc::t(loc::Key::WidgetTodo).to_owned(),
+        crate::local_widgets::todo_spec(
+            &mem_store,
+            &crate::local_widgets::TodoView::default(),
+            is_dark,
+        ),
+    ));
+    out.push((
+        "filedrop",
+        loc::t(loc::Key::WidgetFileDrop).to_owned(),
+        crate::local_widgets::file_drop_spec_with_sizes(
+            &mem_store,
+            &crate::local_widgets::FileDropView::default(),
+            &[
+                ("dashboard-ui.png", "PNG · 2.4 MB"),
+                ("release-notes.pdf", "PDF · 840 KB"),
+                ("icons-bundle.zip", "ZIP · 18.6 MB"),
+            ],
+            is_dark,
+        ),
+    ));
+    out.push((
+        "clipboardhistory",
+        loc::t(loc::Key::WidgetClipboard).to_owned(),
+        crate::local_widgets::clipboard_history_spec(
+            &mem_store,
+            &crate::local_widgets::ClipboardHistoryView::default(),
+            true,
+            is_dark,
+        ),
+    ));
+
+    let mut book = crate::sticky_notes::NoteBook::default();
+    if let Ok(note_id) = book.add("Checklist") {
+        let _ = book.set_item(note_id, 0, "Verify Dark & Light contrast");
+    }
+    out.push((
+        "stickynotes",
+        loc::t(loc::Key::WidgetStickyNotes).to_owned(),
+        crate::sticky_notes::NotesPanel::default().spec(&book, is_dark),
+    ));
+
+    // Git Status, GitHub Repository, and Email (pure synthetic displays; zero disk/auth/network)
+    let git_display = crate::GitStatusDisplay {
+        repository_name: Some("opentaskbar".to_owned()),
+        branch: Some("master".to_owned()),
+        ahead: Some(2),
+        behind: Some(0),
+        changed_files: Some(4),
+        last_commit_sha: Some("57e40b5".to_owned()),
+        last_commit_subject: Some("Polish preview surface layout".to_owned()),
+        state_key: "GitStatusAvailable",
+        stale: false,
+    };
+    out.push((
+        "gitstatus",
+        loc::t(loc::Key::WidgetGitStatus).to_owned(),
+        runtime.git_status_spec(&git_display, settings, is_dark),
+    ));
+
+    let gh_repo_display = crate::GitHubActivityDisplay {
+        repository: Some("alztrk/opentaskbar".to_owned()),
+        account_login: Some("preview".to_owned()),
+        open_pull_requests: Some(2),
+        open_issues: Some(3),
+        reviews_requested: Some(1),
+        pull_requests: vec![
+            telemetry::GitHubItemSummary {
+                number: 712,
+                title: "Compact Quick Settings slider".to_owned(),
+                html_url: String::new(),
+            },
+            telemetry::GitHubItemSummary {
+                number: 715,
+                title: "Adaptive 2-column preview grid".to_owned(),
+                html_url: String::new(),
+            },
+        ],
+        issues: vec![telemetry::GitHubItemSummary {
+            number: 698,
+            title: "Verify tr-TR flyout headers".to_owned(),
+            html_url: String::new(),
+        }],
+        reviews: vec![telemetry::GitHubItemSummary {
+            number: 710,
+            title: "File Drop metadata badge".to_owned(),
+            html_url: String::new(),
+        }],
+        latest_workflow: Some(telemetry::GitHubWorkflowSummary {
+            title: "CI".to_owned(),
+            status_key: "GitHubWorkflowPassed",
+        }),
+        state_key: "GitHubActivityAvailable",
+        stale: false,
+    };
+    out.push((
+        "githubactivity",
+        loc::t(loc::Key::WidgetGitHubActivity).to_owned(),
+        runtime.github_activity_spec(&gh_repo_display, settings, is_dark),
+    ));
+
+    let email_display = crate::EmailActivityDisplay {
+        total_unread: Some(5),
+        accounts: Arc::from([
+            EmailAccountSnapshot {
+                address: "studio@example.invalid".to_owned(),
+                provider: EmailProvider::Gmail,
+                unread_count: Some(3),
+                state: EmailAccountState::Available,
+                stale: false,
+            },
+            EmailAccountSnapshot {
+                address: "work@example.invalid".to_owned(),
+                provider: EmailProvider::Outlook,
+                unread_count: Some(2),
+                state: EmailAccountState::Available,
+                stale: false,
+            },
+        ]),
+        state_key: "EmailActivityAvailable",
+        stale: false,
+    };
+    out.push((
+        "email",
+        loc::t(loc::Key::WidgetEmail).to_owned(),
+        runtime.email_activity_spec_with_expanded("email", &email_display, settings, is_dark, None),
+    ));
+
+    // Social follower flyouts (backed by private seeded runtime.social)
+    out.push((
+        "social_youtube",
+        loc::t(loc::Key::WidgetSocialYouTube).to_owned(),
+        runtime.youtube_panel(settings, true),
+    ));
+    for (id, platform, handle, key) in [
+        (
+            "social_twitch",
+            telemetry::SocialFollowerPlatform::Twitch,
+            "denizplays",
+            loc::Key::WidgetSocialTwitch,
+        ),
+        (
+            "social_kick",
+            telemetry::SocialFollowerPlatform::Kick,
+            "eceatolye",
+            loc::Key::WidgetSocialKick,
+        ),
+        (
+            "social_x",
+            telemetry::SocialFollowerPlatform::X,
+            "opentaskbar",
+            loc::Key::WidgetSocialX,
+        ),
+        (
+            "social_instagram",
+            telemetry::SocialFollowerPlatform::Instagram,
+            "opentaskbar",
+            loc::Key::WidgetSocialInstagram,
+        ),
+    ] {
+        out.push((
+            id,
+            loc::t(key).to_owned(),
+            runtime.follower_panel(platform, handle, true),
+        ));
+    }
+
+    // Developer flyouts (pure synthetic data; never reads global FEEDS or credentials)
+    let dev_state = crate::developer::DeveloperFlyoutState::default();
+    let stars = vec![401, 419, 424, 451, 478, 500, 513];
+    let make_gh_item = |number, title: &str| telemetry::GitHubItem {
+        number,
+        title: title.to_owned(),
+        repo: "alztrk/opentaskbar".to_owned(),
+        url: String::new(),
+        updated_at: "2026-12-26T12:00:00Z".to_owned(),
+    };
+    let dev_cells: Vec<u8> = (0..140).map(|i| ((i * 5 + i / 7) % 5) as u8).collect();
+    let dev_items: Vec<(&'static str, Data)> = vec![
+        (
+            "dev_resend",
+            Data::Resend {
+                sent: 1_520,
+                delivered: 1_488,
+                statuses: [("delivered".to_owned(), 1_488), ("bounced".to_owned(), 32)].into(),
+                domains: Some(3),
+            },
+        ),
+        (
+            "dev_supabase",
+            Data::Supabase {
+                name: "Preview Project".to_owned(),
+                status: "ACTIVE_HEALTHY".to_owned(),
+                project_ref: "preview".to_owned(),
+                region: Some("eu-central-1".to_owned()),
+                requests: Some(41_800),
+            },
+        ),
+        (
+            "dev_linear",
+            Data::Linear {
+                name: "Design".to_owned(),
+                assigned: 4,
+                started: 2,
+                high_priority: 1,
+                issues: serde_json::from_value(serde_json::json!([
+                    {
+                        "identifier": "UI-42",
+                        "title": "Polish Quick Settings controls",
+                        "priority": 2,
+                        "state": { "name": "In Progress", "type": "started" }
+                    },
+                    {
+                        "identifier": "UI-48",
+                        "title": "Verify Dynamic Island scaling",
+                        "priority": 3,
+                        "state": { "name": "Todo", "type": "unstarted" }
+                    }
+                ]))
+                .unwrap_or_default(),
+            },
+        ),
+        (
+            "dev_github_notifications",
+            Data::GitHubNotifications {
+                login: "preview".to_owned(),
+                open_prs: 2,
+                open_issues: 1,
+                prs: vec![
+                    make_gh_item(712, "Compact Quick Settings slider"),
+                    make_gh_item(715, "Adaptive 2-column preview grid"),
+                ],
+                issues: vec![make_gh_item(698, "Verify tr-TR flyout headers")],
+            },
+        ),
+        (
+            "dev_github_activity",
+            Data::GitHubActivity {
+                login: "preview".to_owned(),
+                today: 6,
+                week: 34,
+                month: 128,
+                year: 1_240,
+                streak: 14,
+                dock_cells: [2; telemetry::HEATMAP_DOCK_DAYS],
+                flyout_cells: dev_cells.clone(),
+                flyout_total: 412,
+                island_cells: dev_cells,
+                island_start_day: 20_600,
+            },
+        ),
+        (
+            "dev_github_overview",
+            Data::GitHubOverview {
+                login: "preview".to_owned(),
+                stars: 513,
+                day_growth: 13,
+                week_growth: 35,
+                month_growth: 62,
+                year_growth: 112,
+                day_series: stars.clone(),
+                week_series: stars.clone(),
+                month_series: stars.clone(),
+                year_series: stars,
+                top_repos: vec![telemetry::StarredRepo {
+                    name: "alztrk/opentaskbar".to_owned(),
+                    url: String::new(),
+                    stars: 513,
+                    recent_growth: 13,
+                }],
+            },
+        ),
+        (
+            "dev_leetcode",
+            Data::LeetCode {
+                username: "preview".to_owned(),
+                solved: 230,
+                easy: 90,
+                medium: 100,
+                hard: 40,
+                streak: 18,
+                active: 92,
+                ranking: Some(8_210),
+                dock_cells: [1; telemetry::HEATMAP_DOCK_DAYS],
+                flyout_cells: (0..112).map(|i| ((i * 7 + i / 7) % 5) as u8).collect(),
+            },
+        ),
+    ];
+    for (id, data) in dev_items {
+        out.push((
+            id,
+            crate::widget_name(id),
+            crate::developer::preview_flyout_spec(id, &data, dev_state, is_dark),
+        ));
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -413,7 +1116,7 @@ mod tests {
 
         let mut istanbul_settings = settings;
         "İstanbul".clone_into(&mut istanbul_settings.prayer_city);
-        let mut runtime = WidgetRuntime::default();
+        let mut runtime = WidgetRuntime::for_preview(&istanbul_settings);
         seed_preview_studio_runtime(&mut runtime, &istanbul_settings);
         assert!(
             runtime.prayer_cache(&istanbul_settings).is_some(),
@@ -428,7 +1131,7 @@ mod tests {
     #[test]
     fn seed_preview_studio_runtime_populates_atmosphere_and_live_widgets() {
         let settings = preview_studio_settings(&DockSettings::default());
-        let mut runtime = WidgetRuntime::default();
+        let mut runtime = WidgetRuntime::for_preview(&settings);
         seed_preview_studio_runtime(&mut runtime, &settings);
 
         assert_eq!(runtime.cpu_pct, 24);
@@ -452,7 +1155,10 @@ mod tests {
                 .is_some()
         );
         assert_ne!(
-            runtime.awake.snapshot(&settings, Instant::now()).mood,
+            runtime
+                .awake
+                .snapshot(&settings, runtime.now_instant())
+                .mood,
             awake::CaffeineMood::Off
         );
         assert!(runtime.twitch.lock().expect("twitch").live_count() > 0);
@@ -463,5 +1169,352 @@ mod tests {
         assert!(analytics.providers.contains_key("dev_dub"));
         drop(analytics);
         assert_eq!(runtime.bt_battery.lock().expect("bt").devices.len(), 3);
+        assert!(runtime.wifi_on);
+        assert!(runtime.bluetooth_on);
+        assert!(!runtime.night_light_on);
+
+        let cur = runtime.currency_widget_display("currency", &settings);
+        assert_eq!(cur.rate.as_deref(), Some("1.2345"));
+        assert!(!cur.stale);
+        assert_eq!(cur.status_key, "CurrencyAvailable");
+
+        let cry = crate::crypto::crypto_display_from_shared(&runtime.crypto, &settings);
+        assert!(!cry.stale);
+        assert_eq!(cry.status_key, "CryptoAvailable");
+        assert!(cry.price.is_some());
+        let cry_guard = runtime.crypto.lock().expect("crypto");
+        for asset in &cry_guard.snapshot.as_ref().expect("snapshot").assets {
+            let close = asset.close_price.expect("close");
+            assert!(asset.high_price.expect("high") >= close);
+            assert!(asset.low_price.expect("low") <= close);
+        }
+        drop(cry_guard);
+
+        let stk = runtime.stock_market_widget_display("stockmarket", &settings, true);
+        assert!(!stk.stale);
+        assert_eq!(stk.status_key, "CryptoAvailable");
+        assert_eq!(stk.price.as_deref(), Some("$138.60"));
+        assert!((stk.change_percent.expect("change") - 1.24178).abs() < 0.01);
+        assert_eq!(stk.candles.len(), 12);
+    }
+
+    #[test]
+    fn preview_studio_settings_strips_personal_user_fields() {
+        let mut user = DockSettings::default();
+        "SecretCity".clone_into(&mut user.weather_city);
+        "ZZ".clone_into(&mut user.prayer_country);
+        "SecretPrayerCity".clone_into(&mut user.prayer_city);
+        user.prayer_method = Some(99);
+        user.extra.insert(
+            "ClipboardHistoryEnabled".to_owned(),
+            serde_json::json!(true),
+        );
+        user.extra.insert(
+            "GitStatusRepoPath".to_owned(),
+            serde_json::json!("C:\\Users\\sentinel\\private-repo"),
+        );
+        user.extra.insert(
+            "SocialTwitterUsername".to_owned(),
+            serde_json::json!("sentinel_handle"),
+        );
+        user.extra.insert(
+            "TwitchChannels".to_owned(),
+            serde_json::json!(["sentinel_channel"]),
+        );
+        user.extra.insert(
+            "AiLocalCredentialConsent".to_owned(),
+            serde_json::json!(true),
+        );
+        "tr-TR".clone_into(&mut user.language);
+        user.theme = opentaskbar_core::settings::AppTheme::Light;
+
+        let isolated = preview_studio_settings(&user);
+        assert_eq!(isolated.language, "tr-TR");
+        assert_eq!(isolated.theme, opentaskbar_core::settings::AppTheme::Light);
+        assert_eq!(isolated.weather_city, "Ankara");
+        assert_eq!(isolated.prayer_country, "TR");
+        assert_eq!(isolated.prayer_city, "Ankara");
+        assert_eq!(isolated.prayer_method, Some(13));
+        assert!(!isolated.extra.contains_key("ClipboardHistoryEnabled"));
+        assert!(!isolated.extra.contains_key("GitStatusRepoPath"));
+        assert!(!isolated.extra.contains_key("SocialTwitterUsername"));
+        assert!(!isolated.extra.contains_key("TwitchChannels"));
+        assert!(!isolated.extra.contains_key("AiLocalCredentialConsent"));
+    }
+
+    #[test]
+    fn preview_runtime_is_fail_closed_and_isolated_from_production() {
+        let config = PreviewRenderConfig {
+            is_dark: false,
+            locale: "en-US".to_owned(),
+            dpi_scale: 1.5,
+            ..Default::default()
+        };
+        let (settings, mut runtime) = config.build_runtime();
+
+        assert!(runtime.is_preview());
+        assert_eq!(runtime.mode, crate::RuntimeMode::Preview);
+        assert!(runtime.preview_clock.is_some());
+        assert!(!Arc::ptr_eq(
+            &runtime.screen_time,
+            &crate::screen_time::shared_screen_time()
+        ));
+
+        // Local widget store has no disk path and allows safe ephemeral in-memory edits.
+        {
+            let mut store = runtime.local_widget_store.lock().expect("store");
+            assert!(store.path().is_none());
+            assert!(!store.needs_load());
+            assert!(store.prepare_load().is_none());
+            store
+                .transact(|data| {
+                    let _ = data.add_task(
+                        "ephemeral preview task".to_owned(),
+                        config.clock.utc_unix_secs_u64() * 1_000,
+                    );
+                    Ok(())
+                })
+                .expect("ephemeral in-memory edit must succeed");
+            assert_eq!(store.data().map_or(0, |d| d.tasks().len()), 1);
+            drop(store);
+        }
+        for id in ["quicknotes", "todo", "filedrop", "clipboardhistory"] {
+            runtime.ensure_local_store_for(id);
+        }
+        assert!(
+            runtime
+                .local_widget_store
+                .lock()
+                .expect("store")
+                .data()
+                .is_some_and(|d| d.notes().is_empty()
+                    && d.tasks().len() == 1
+                    && d.file_drop_entries().is_empty()
+                    && d.clipboard_history_entries().is_empty())
+        );
+
+        // Reminders and sticky notes are backed by pathless in-memory JsonFile
+        // instances that keep safe edits strictly ephemeral with zero disk I/O.
+        let now_moment = crate::reminders::LocalMoment {
+            date: (2026, 12, 26),
+            minute: 15 * 60,
+        };
+        let due_moment = crate::reminders::LocalMoment {
+            date: (2026, 12, 26),
+            minute: 16 * 60,
+        };
+        let rem_res = runtime
+            .reminders
+            .add(due_moment, "sentinel reminder", now_moment)
+            .expect("valid reminder");
+        assert!(rem_res.is_ok());
+        assert_eq!(runtime.reminders.book().on_day((2026, 12, 26)).count(), 1);
+        assert!(runtime.sticky_notes.add("ephemeral note"));
+        assert_eq!(
+            runtime.sticky_notes.loaded().map_or(0, |b| b.notes().len()),
+            1
+        );
+
+        // Media session is private (never aliases process-wide shared_media_session).
+        assert!(!Arc::ptr_eq(
+            &runtime.media_session,
+            &crate::model::shared_media_session()
+        ));
+
+        // Power mode controller uses DisabledPowerModeBackend with no disk path.
+        {
+            let mut pm = runtime.power_mode.lock().expect("power_mode");
+            let snap = pm.ensure_snapshot();
+            let available = snap.available;
+            let plans_len = snap.plans.len();
+            let set_res = pm.set_power_mode(
+                opentaskbar_platform::power_mode::PowerSource::PluggedIn,
+                opentaskbar_platform::power_mode::PowerMode::BestPerformance,
+            );
+            drop(pm);
+            assert!(!available);
+            assert_eq!(plans_len, 0);
+            assert!(set_res.is_err());
+        }
+
+        // Fail-closed action allowlists: OS/network/process/flyout actions denied,
+        // while safe in-memory audio/timer/awake edits work locally.
+        assert!(!runtime.handle_island_detail_action("weather", "refresh", &settings));
+        assert!(!runtime.handle_island_detail_action("stats", "taskmgr", &settings));
+        assert!(!runtime.handle_island_detail_action("audio", "sound_settings", &settings));
+        assert!(!runtime.handle_middle_click("screenshot", &settings));
+        let prev_muted = runtime.audio_muted;
+        assert!(runtime.handle_island_detail_action("audio", "mute", &settings));
+        assert_eq!(runtime.audio_muted, !prev_muted);
+        assert!(runtime.handle_middle_click("audio", &settings));
+        assert_eq!(runtime.audio_muted, prev_muted);
+        assert_eq!(runtime.adjust_volume_wheel(120, 5), 69);
+        assert_eq!(runtime.audio_vol, 69);
+
+        // `tick` is a no-op and `open_widget_flyout_on_edge` fails closed in preview.
+        let mut settings_mut = settings.clone();
+        runtime.tick(&settings);
+        assert!(!runtime.open_widget_flyout_on_edge(
+            "weather",
+            0,
+            true,
+            0,
+            0,
+            opentaskbar_ui::flyout::FlyoutEdge::Bottom,
+            &mut settings_mut,
+        ));
+
+        // Analytics island detail uses seeded state without DPAPI probes.
+        let analytics_meta = telemetry::analytics_provider_meta("dev_plausible").expect("meta");
+        let analytics_detail = runtime.build_analytics_island_detail(analytics_meta, &settings);
+        assert_ne!(analytics_detail.headline, "–");
+
+        // Stats flyout uses synthetic RAM/core values (never host RAM/parallelism).
+        let stats_spec = runtime.build_stats_spec(&settings, true);
+        let stats_dbg = format!("{stats_spec:?}");
+        assert!(stats_dbg.contains('8') && stats_dbg.contains("16"));
+
+        // Live probes are bypassed in preview mode.
+        assert!(!runtime.cached_ai_provider_detected("aiusage_claude"));
+        assert_eq!(runtime.cached_audio_detail(), (None, None));
+        assert_eq!(runtime.cached_keyboard_layouts().len(), 0);
+        assert_eq!(runtime.current_keyboard_code(), "–");
+        assert!(!runtime.battery_info().has_battery);
+
+        // Audio mixer flyout uses in-memory volume (69 after wheel step above).
+        let audio_spec = runtime.build_audio_mixer_spec(config.is_dark);
+        assert!(format!("{audio_spec:?}").contains("69"));
+
+        // Clock, period progress, and prayer are deterministic across runs for the fixed clock.
+        let (_, mut runtime_b) = config.build_runtime();
+        assert_eq!(
+            runtime.local_clock_info().time_hm,
+            runtime_b.local_clock_info().time_hm
+        );
+        for pid in [
+            "clock",
+            "dayprogress",
+            "weekprogress",
+            "monthprogress",
+            "yearprogress",
+        ] {
+            assert_eq!(
+                runtime.island_detail_spec(pid, &settings).headline,
+                runtime_b.island_detail_spec(pid, &settings).headline,
+                "non-deterministic headline for {pid}"
+            );
+        }
+        assert_eq!(
+            runtime.prayer_moment(&settings),
+            runtime_b.prayer_moment(&settings)
+        );
+    }
+
+    #[test]
+    fn sentinel_files_on_disk_stay_untouched_during_preview_edits() -> std::io::Result<()> {
+        use sha2::{Digest, Sha256};
+
+        let dir = std::env::temp_dir().join(format!(
+            "opentaskbar-preview-sentinel-{}",
+            std::process::id()
+        ));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        std::fs::create_dir_all(&dir)?;
+
+        let sentinels = [
+            ("settings.json", r#"{"WeatherCity":"SENTINEL_CITY"}"#),
+            (
+                "widget-data.json",
+                r#"{"notes":[{"id":1,"title":"SENTINEL_NOTE","body":"SECRET","updated_at_unix_ms":1}],"tasks":[],"file_drop_entries":[],"clipboard_history_entries":[]}"#,
+            ),
+            (
+                "reminders.json",
+                r#"{"items":[{"id":1,"text":"SENTINEL_REMINDER"}]}"#,
+            ),
+            (
+                "sticky-notes.json",
+                r#"{"notes":[{"id":1,"title":"SENTINEL_STICKY","items":[]}]}"#,
+            ),
+            ("power-mode-settings.json", r#"{"pins":[],"uses":{}}"#),
+        ];
+        let hash_file = |path: &std::path::Path| -> std::io::Result<Vec<u8>> {
+            let bytes = std::fs::read(path)?;
+            Ok(Sha256::digest(bytes).to_vec())
+        };
+        let mut before = Vec::with_capacity(sentinels.len());
+        for (name, body) in sentinels {
+            let path = dir.join(name);
+            std::fs::write(&path, body)?;
+            before.push((path.clone(), hash_file(&path)?));
+        }
+
+        let mut runtime = WidgetRuntime::for_preview(&DockSettings::default());
+        let settings = preview_studio_settings(&DockSettings::default());
+        seed_preview_studio_runtime(&mut runtime, &settings);
+
+        // Perform safe ephemeral edits and attempt denied OS/persistence actions.
+        for id in ["quicknotes", "todo", "filedrop", "clipboardhistory"] {
+            runtime.ensure_local_store_for(id);
+        }
+        if let Ok(mut store) = runtime.local_widget_store.lock() {
+            store.transact(|data| {
+                let _ = data.add_task("ephemeral".to_owned(), 1_798_284_900_000);
+                data.clear_file_references();
+                Ok(())
+            })?;
+        }
+        let now_moment = crate::reminders::LocalMoment {
+            date: (2026, 12, 26),
+            minute: 15 * 60,
+        };
+        let due_moment = crate::reminders::LocalMoment {
+            date: (2026, 12, 26),
+            minute: 16 * 60,
+        };
+        let rem = runtime
+            .reminders
+            .add(due_moment, "ephemeral", now_moment)
+            .map_err(|err| std::io::Error::other(format!("{err:?}")))?;
+        rem?;
+        assert!(runtime.sticky_notes.add("ephemeral"));
+        assert!(runtime.handle_island_detail_action("todo", "toggle:1", &settings));
+        assert!(runtime.handle_island_detail_action("filedrop", "clear", &settings));
+        assert!(runtime.handle_island_detail_action("audio", "mute", &settings));
+        assert!(!runtime.handle_island_detail_action("stats", "taskmgr", &settings));
+        assert!(!runtime.handle_middle_click("screenshot", &settings));
+
+        for (path, expected_hash) in &before {
+            assert_eq!(
+                &hash_file(path)?,
+                expected_hash,
+                "sentinel file mutated: {}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            std::fs::read_dir(&dir)?.count(),
+            sentinels.len(),
+            "unexpected file created or deleted inside sentinel dir"
+        );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn production_runtime_preserves_production_mode_and_disk_backing() {
+        let settings = DockSettings::default();
+        let prod = WidgetRuntime::with_settings(&settings);
+        assert!(!prod.is_preview());
+        assert_eq!(prod.mode, crate::RuntimeMode::Production);
+        assert!(prod.preview_clock.is_none());
+        assert!(
+            prod.local_widget_store
+                .lock()
+                .expect("store")
+                .path()
+                .is_some()
+        );
     }
 }

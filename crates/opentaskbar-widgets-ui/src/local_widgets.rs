@@ -93,7 +93,8 @@ enum StoreState {
 }
 
 pub struct LocalWidgetStore {
-    path: PathBuf,
+    /// `None` denotes an isolated in-memory store (fail-closed: no disk reads/writes).
+    path: Option<PathBuf>,
     state: StoreState,
 }
 
@@ -106,8 +107,22 @@ impl Default for LocalWidgetStore {
 impl LocalWidgetStore {
     fn at(path: PathBuf) -> Self {
         Self {
-            path,
+            path: Some(path),
             state: StoreState::NotLoaded,
+        }
+    }
+
+    /// Creates an isolated in-memory store with no backing file path.
+    /// Reads never hit disk and mutations apply strictly in memory for the
+    /// lifetime of the preview session.
+    #[must_use]
+    pub fn in_memory(data: LocalWidgetData) -> Self {
+        Self {
+            path: None,
+            state: StoreState::Ready {
+                data: Box::new(data),
+                stamp: None,
+            },
         }
     }
 
@@ -125,13 +140,13 @@ impl LocalWidgetStore {
     /// Whether [`Self::ensure_loaded`] would read the file, so a caller
     /// holding the mutex can decide and then drop it before the read.
     pub fn needs_load(&self) -> bool {
-        matches!(self.state, StoreState::NotLoaded)
+        self.path.is_some() && matches!(self.state, StoreState::NotLoaded)
     }
 
-    /// The file this store loads from; pair with [`Self::needs_load`] and
-    /// [`Self::publish_load`] to read outside the mutex.
-    pub fn path(&self) -> &std::path::Path {
-        &self.path
+    /// The file this store loads from (`None` for isolated in-memory stores);
+    /// pair with [`Self::needs_load`] and [`Self::publish_load`] to read outside the mutex.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
     }
 
     /// Reads the store from disk when it has not been loaded yet.
@@ -140,10 +155,11 @@ impl LocalWidgetStore {
     /// outcome lets the caller publish it under that mutex
     /// ([`Self::publish_load`]) instead of holding it across the file read.
     pub fn prepare_load(&self) -> Option<io::Result<(LocalWidgetData, Option<DataFileStamp>)>> {
+        let path = self.path.as_deref()?;
         if !matches!(self.state, StoreState::NotLoaded) {
             return None;
         }
-        Some(load_with_stamp(&self.path))
+        Some(load_with_stamp(path))
     }
 
     /// Publishes a [`Self::prepare_load`] outcome if no writer loaded the
@@ -191,6 +207,25 @@ impl LocalWidgetStore {
         update: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
     ) -> io::Result<T> {
         let Self { path, state } = self;
+        let Some(path) = path.as_deref() else {
+            // Isolated preview: allow safe ephemeral edits strictly in memory
+            // without touching disk or cross-process locks.
+            return match state {
+                StoreState::Ready { data, .. } => update(data.as_mut()),
+                StoreState::NotLoaded => {
+                    let mut data = LocalWidgetData::default();
+                    let result = update(&mut data);
+                    if result.is_ok() {
+                        *state = StoreState::Ready {
+                            data: Box::new(data),
+                            stamp: None,
+                        };
+                    }
+                    result
+                }
+                StoreState::Failed => Err(io::Error::other("local widget data is unavailable")),
+            };
+        };
         // Load-modify-save under the core cross-process write lock
         // (`update_from`): a snapshot held in memory must never overwrite a
         // record another window persisted after it was loaded. The edit is
@@ -648,6 +683,19 @@ pub fn todo_spec(store: &LocalWidgetStore, view: &TodoView, is_dark: bool) -> Fl
 }
 
 pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bool) -> FlyoutSpec {
+    file_drop_spec_with_sizes(store, view, &[], is_dark)
+}
+
+/// Preview-safe File Drop flyout builder that attaches pre-formatted synthetic size
+/// labels keyed by file name (`("dashboard-ui.png", "PNG · 2.4 MB")`) without probing
+/// host files on disk, so sorting order can never swap metadata between rows.
+#[must_use]
+pub fn file_drop_spec_with_sizes(
+    store: &LocalWidgetStore,
+    view: &FileDropView,
+    size_labels: &[(&str, &str)],
+    is_dark: bool,
+) -> FlyoutSpec {
     if store.failed() {
         return failed_store_spec("WidgetFileDrop", FILE_DROP_RETRY_ID);
     }
@@ -673,12 +721,17 @@ pub fn file_drop_spec(store: &LocalWidgetStore, view: &FileDropView, is_dark: bo
         blocks.push(FlyoutBlock::Spacer(16.0));
         let remove_label = loc::t(loc::Key::FileDropRemove);
         for (index, entry) in entries.iter().enumerate() {
+            let title = file_drop_display_name(&entry.path);
+            let size_label = size_labels
+                .iter()
+                .find(|(name, _)| *name == title)
+                .map(|(_, label)| (*label).to_owned());
             blocks.push(FlyoutBlock::FileReferenceRow {
                 entry: (**entry).clone(),
                 id: FILE_DROP_ROW_BASE + index as u32,
                 remove_id: FILE_DROP_REMOVE_BASE + index as u32,
-                title: file_drop_display_name(&entry.path),
-                size_label: None,
+                title,
+                size_label,
                 remove_label: Some(remove_label.to_owned()),
             });
         }

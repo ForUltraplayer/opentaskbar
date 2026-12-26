@@ -477,7 +477,12 @@ mod tests {
 
     fn look(runtime: &WidgetRuntime, id: &str, settings: &DockSettings) -> ChipLookData {
         let mut settings = settings.clone();
-        settings.set_chip_look(id, ChipLook::Stripe);
+        let choice = if id.starts_with("custom:") {
+            ChipLook::Stripe
+        } else {
+            ChipLook::Badge
+        };
+        settings.set_chip_look(id, choice);
         match runtime.chip_spec(id, &settings, true) {
             WidgetChipSpec::Styled { data, .. } => data,
             other => panic!("{id}: {other:?}"),

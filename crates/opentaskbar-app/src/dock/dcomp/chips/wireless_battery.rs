@@ -258,7 +258,9 @@ unsafe fn draw_state_badge(
                     },
                     &bg_b,
                 );
-                let fg_b = dc.CreateSolidColorBrush(&color_rgba(255, 255, 255, alpha), None)?;
+                let fg =
+                    design::tokens::Rgba::from_rgb(bg.0, bg.1, bg.2).best_foreground(None, 4.5);
+                let fg_b = dc.CreateSolidColorBrush(&color_rgba(fg.r, fg.g, fg.b, alpha), None)?;
                 let stem_w = (r * 0.36).clamp(1.3, 1.9);
                 dc.DrawLine(
                     Vector2 {
@@ -593,10 +595,11 @@ unsafe fn draw_overflow_pill(
     let (bg_c, bd_c, fg_c) = match alert {
         Some(WirelessChipState::Critical) => {
             let bg = danger_solid_rgb(is_dark);
+            let fg = design::tokens::Rgba::from_rgb(bg.0, bg.1, bg.2).best_foreground(None, 4.5);
             (
                 color_rgba(bg.0, bg.1, bg.2, alpha),
                 color_rgba(bg.0, bg.1, bg.2, alpha),
-                color_rgba(255, 255, 255, alpha),
+                color_rgba(fg.r, fg.g, fg.b, alpha),
             )
         }
         Some(WirelessChipState::Low) => {

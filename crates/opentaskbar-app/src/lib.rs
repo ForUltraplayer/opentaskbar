@@ -686,8 +686,13 @@ pub fn run() {
     // `--restore`, Settings and the dock), so a spawned helper or test
     // binary always leaves a SessionStart record (pid/parent/args) in the
     // shared file instead of acting invisibly. Later init calls with the
-    // same path are silent no-ops.
-    opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+    // same path are silent no-ops. Isolated `--preview` disables file logging
+    // completely so it never touches `%LOCALAPPDATA%\OpenTaskbar\log.txt`.
+    if launch.preview.is_some() {
+        opentaskbar_core::log::init_disabled();
+    } else {
+        opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
+    }
 
     #[cfg(windows)]
     if let Some(request) = launch.export_diagnostics.as_ref() {
@@ -705,11 +710,14 @@ pub fn run() {
         // Establish the elevated trust boundary once, before any custom
         // widget can be scanned or launched. First call wins process-wide.
         // Only a confirmed non-elevated token is trusted; `Unknown` fails
-        // closed for both user content and the watchdog location.
+        // closed for both user content and the watchdog location. Isolated
+        // `--preview` always disables user content scanning.
         let elevation = opentaskbar_platform::win32_helpers::process_elevation();
         let confirmed_not_elevated =
             elevation == opentaskbar_platform::win32_helpers::ProcessElevation::NotElevated;
-        widgets::custom_widgets::set_user_content_trusted(confirmed_not_elevated);
+        widgets::custom_widgets::set_user_content_trusted(
+            confirmed_not_elevated && launch.preview.is_none(),
+        );
         opentaskbar_shell::watchdog::set_elevated_install(!confirmed_not_elevated);
         match opentaskbar_core::external_command::parse_cli_action(&args) {
             opentaskbar_core::external_command::CliAction::ListCommands => {
@@ -859,26 +867,31 @@ pub fn run() {
             return;
         }
         if let Some(preview) = launch.preview.clone() {
-            opentaskbar_core::log::init(opentaskbar_core::paths::rust_log_path());
-            let mut settings =
-                opentaskbar_core::settings::load_from(&opentaskbar_core::paths::settings_path());
-            if let Some(locale) = preview.locale.as_deref() {
+            // Isolated preview: never read user settings.json, never write log.txt,
+            // never read HKCU accent/theme registry, and never touch `%LOCALAPPDATA%\Themes`.
+            opentaskbar_core::log::init_disabled();
+            let mut settings = opentaskbar_core::settings::DockSettings::default();
+            "en-US".clone_into(&mut settings.language);
+            settings.theme = opentaskbar_core::settings::AppTheme::Dark;
+            if let Some(locale) = preview.locale.as_deref()
+                && !locale.trim().is_empty()
+            {
                 locale.clone_into(&mut settings.language);
             }
-            match preview
+            let is_dark = if preview
                 .theme
                 .as_deref()
-                .map(str::to_ascii_lowercase)
-                .as_deref()
+                .is_some_and(|theme| theme.eq_ignore_ascii_case("light"))
             {
-                Some("dark") => settings.theme = opentaskbar_core::settings::AppTheme::Dark,
-                Some("light") => settings.theme = opentaskbar_core::settings::AppTheme::Light,
-                _ => {}
-            }
+                settings.theme = opentaskbar_core::settings::AppTheme::Light;
+                false
+            } else {
+                settings.theme = opentaskbar_core::settings::AppTheme::Dark;
+                true
+            };
             opentaskbar_core::i18n::init(Some(&settings.language));
-            design::fonts::apply_settings(&settings);
-            let _ = platform::theme_packs::install_bundled();
-            apply_startup_context(&settings);
+            design::fonts::apply_settings_isolated(&settings);
+            design::theme::sync_from_settings_isolated(&settings, is_dark);
             preview_renderer::install_studio();
             opentaskbar_settings::run_preview_studio(
                 settings,
@@ -890,6 +903,7 @@ pub fn run() {
                     filter: preview.filter,
                 },
             );
+            dock::dcomp::release_thread_resources();
             design::fonts::release_inter_fonts();
             return;
         }
@@ -922,6 +936,7 @@ pub fn run() {
                 std::sync::Arc::new(crate::dock::notify_widget_data_ready),
             );
             ui::settings::run_settings_window(settings, startup.unreadable);
+            dock::dcomp::release_thread_resources();
             design::fonts::release_inter_fonts();
             return;
         }

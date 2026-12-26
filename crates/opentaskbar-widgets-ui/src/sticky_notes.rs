@@ -314,6 +314,14 @@ impl NoteService {
         }
     }
 
+    /// Creates an isolated in-memory sticky notes service with no disk backing.
+    #[must_use]
+    pub fn in_memory(book: NoteBook) -> Self {
+        Self {
+            file: JsonFile::in_memory(book),
+        }
+    }
+
     /// Reads the file once, so the chip can show the notes without touching disk.
     pub fn load(&mut self) {
         self.file.get();

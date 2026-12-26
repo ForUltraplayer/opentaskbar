@@ -456,6 +456,10 @@ pub struct DynamicIslandWindow {
     pub(crate) system_colors: Option<(Rgb, Rgb)>,
     pub(crate) reload_msg: u32,
     pub(crate) runtime: SharedRuntime,
+    /// True when backed by an isolated preview runtime (`RuntimeMode::Preview`):
+    /// disables settings persistence, broadcasts, external launches, OS pickers,
+    /// and live hardware writes.
+    pub(crate) preview_mode: bool,
     pub(crate) dcomp: DcompEngine,
     pub(crate) spatial_glass: Option<design::spatial_glass::SpatialGlassHost>,
     pub(crate) entrance_node: VisualNode,

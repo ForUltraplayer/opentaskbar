@@ -587,7 +587,7 @@ pub fn sample_screen_time_chip_spec_with_style(
     style: ScreenTimeChipStyle,
 ) -> WidgetChipSpec {
     let (store, today) = sample_store();
-    chip_from_store(
+    let mut spec = chip_from_store(
         &store,
         today,
         1,
@@ -595,7 +595,72 @@ pub fn sample_screen_time_chip_spec_with_style(
         settings.screen_time_daily_goal_secs(),
         settings.screen_time_duration_format(),
         !settings.screen_time_tracking_enabled(),
-    )
+    );
+    // Provide deterministic in-memory icon tiles for preview contexts that never
+    // read executable icons from disk, keeping Phase 0 filesystem isolation intact.
+    if let WidgetChipSpec::ScreenTime { top_apps, .. } = &mut spec {
+        let mut apps: Vec<ScreenTimeChipApp> = top_apps.iter().cloned().collect();
+        for (idx, app) in apps.iter_mut().enumerate() {
+            if app.icon.is_none() {
+                app.icon = Some(sample_app_icon_bgra(idx));
+            }
+        }
+        *top_apps = apps.into();
+    }
+    spec
+}
+
+fn sample_app_icon_bgra(index: usize) -> (u32, u32, Arc<[u8]>) {
+    const SIZE: u32 = 24;
+    const PALETTE: [(u8, u8, u8); 6] = [
+        (0x3b, 0x82, 0xf6), // blue: editor
+        (0x10, 0xb9, 0x81), // emerald: monitor
+        (0x33, 0x41, 0x55), // slate: terminal
+        (0x8b, 0x5c, 0xf6), // violet: charmap
+        (0xf5, 0x9e, 0x0b), // amber: registry
+        (0x06, 0xb6, 0xd4), // cyan: console
+    ];
+    let (r, g, b) = PALETTE[index % PALETTE.len()];
+    let mut px = vec![0u8; (SIZE * SIZE * 4) as usize];
+    let corner_r = 6.0_f32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let dx = (corner_r - fx).max(0.0).max(fx - (SIZE as f32 - corner_r));
+            let dy = (corner_r - fy).max(0.0).max(fy - (SIZE as f32 - corner_r));
+            let dist = (dx * dx + dy * dy).sqrt();
+            let alpha = (corner_r - dist + 0.5).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            // Crisp white inner motif distinct per app tile.
+            let is_glyph = match index % 3 {
+                0 => (6..=17).contains(&x) && (y == 7 || y == 11 || (y == 15 && x <= 14)),
+                1 => {
+                    ((6..=8).contains(&x) && (13..=17).contains(&y))
+                        || ((11..=13).contains(&x) && (9..=17).contains(&y))
+                        || ((16..=18).contains(&x) && (6..=17).contains(&y))
+                }
+                _ => {
+                    ((6..=10).contains(&x) && (y == 8 + (x - 6) || y == 16 - (x - 6)))
+                        || ((12..=17).contains(&x) && (15..=16).contains(&y))
+                }
+            };
+            let (pr, pg, pb) = if is_glyph {
+                (0xff, 0xff, 0xff)
+            } else {
+                (r, g, b)
+            };
+            let a = (alpha * 255.0).round() as u8;
+            let offset = ((y * SIZE + x) * 4) as usize;
+            px[offset] = ((u16::from(pb) * u16::from(a)) / 255) as u8;
+            px[offset + 1] = ((u16::from(pg) * u16::from(a)) / 255) as u8;
+            px[offset + 2] = ((u16::from(pr) * u16::from(a)) / 255) as u8;
+            px[offset + 3] = a;
+        }
+    }
+    (SIZE, SIZE, Arc::from(px))
 }
 
 #[must_use]

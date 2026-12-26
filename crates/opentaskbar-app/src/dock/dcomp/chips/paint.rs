@@ -38,6 +38,66 @@ fn pr_issues_divider_color(shared: D2D1_COLOR_F, high_contrast: bool) -> D2D1_CO
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct WeatherCompactPillLayout {
+    temp_l: f32,
+    temp_r: f32,
+    info_l: f32,
+    info_r: f32,
+    range_l: f32,
+    range_r: f32,
+    show_condition: bool,
+}
+
+/// Allocate single-row compact pill slots for the Dynamic Island weather chip:
+/// keep the full Hi/Lo range readable (including negative values) and drop the
+/// trailing condition text before clipping the city name.
+fn weather_compact_pill_layout(
+    width_dips: f32,
+    temp_w: f32,
+    place_w: f32,
+    summary_w: f32,
+    range_w: f32,
+) -> WeatherCompactPillLayout {
+    let temp_l = 26.0;
+    let clamped_temp_w = temp_w.clamp(28.0, 60.0);
+    let temp_r = temp_l + clamped_temp_w + 2.0;
+    let right_pad = 6.0;
+    let gap = 6.0;
+    let info_l = temp_r + 4.0;
+    let has_range = range_w > 0.0;
+    let range_r = (width_dips - right_pad).max(info_l + 24.0);
+    let min_city_slot = place_w.clamp(24.0, 44.0);
+    let max_range_w = (range_r - info_l - gap - min_city_slot).max(0.0);
+    let eff_range_w = if has_range {
+        range_w.min(max_range_w.max(range_w.min(width_dips * 0.45)))
+    } else {
+        0.0
+    };
+    let range_l = if has_range {
+        (range_r - eff_range_w)
+            .max(info_l + gap + 24.0)
+            .min(range_r)
+    } else {
+        range_r
+    };
+    let info_r = if has_range {
+        (range_l - gap).max(info_l + 24.0).min(range_l)
+    } else {
+        range_r
+    };
+    let show_condition = summary_w > 0.0 && summary_w <= (info_r - info_l) + 0.5;
+    WeatherCompactPillLayout {
+        temp_l,
+        temp_r,
+        info_l,
+        info_r,
+        range_l,
+        range_r,
+        show_condition,
+    }
+}
+
 /// Brand color for Developer & Analytics marks on Dock chrome (`dock-chips-v4.html`).
 pub(super) fn island_dev_brand_color(
     icon: crate::widgets::IslandDevIcon,
@@ -56,7 +116,13 @@ pub(super) fn island_dev_brand_color(
         Icon::GitHub | Icon::PullRequest | Icon::Issue => pal.text_secondary,
         Icon::Twitch | Icon::Kick | Icon::YouTube | Icon::Instagram | Icon::X => {
             // Text is light on a dark theme.
-            let dark = pal.text_primary.1 > 127;
+            let dark = design::tokens::Rgba::from_rgb(
+                pal.text_primary.0,
+                pal.text_primary.1,
+                pal.text_primary.2,
+            )
+            .luminance()
+                > 0.25;
             crate::widgets::ai_provider_color_for_theme(social_icon_id(icon), dark)
         }
     }
@@ -1252,6 +1318,56 @@ impl DcompEngine {
             | WidgetChipSpec::Crypto { .. }
             | WidgetChipSpec::StockMarket { .. } => self.dock_finance_width(spec, width),
             WidgetChipSpec::Awake { .. } => self.dock_awake_width(spec, width, height),
+            WidgetChipSpec::AiBalance {
+                name, value_text, ..
+            } => {
+                if let (Ok(fmt_name), Ok(fmt_val)) = (
+                    self.cached_text_format(design::fonts::scaled_size(12.0), true, 1),
+                    self.cached_text_format(design::fonts::scaled_size(12.0), true, 1),
+                ) {
+                    let needed = 32.0
+                        + self.measure_chip_text(name, &fmt_name, height)
+                        + 16.0
+                        + self.measure_chip_text(value_text, &fmt_val, height)
+                        + 14.0;
+                    width.max(needed.ceil())
+                } else {
+                    width
+                }
+            }
+            WidgetChipSpec::IslandDevPill {
+                primary, secondary, ..
+            } => {
+                if let (Ok(pri_fmt), Ok(sec_fmt)) = (
+                    self.cached_text_format(design::fonts::scaled_size(12.0), true, 1),
+                    self.cached_text_format(design::fonts::scaled_size(11.0), true, 1),
+                ) {
+                    let pri_w = self.measure_chip_text(primary, &pri_fmt, height);
+                    let sec_w = secondary.as_deref().map_or(0.0, |s| {
+                        opentaskbar_ui::chip_spec::DEV_PILL_SEC_GAP
+                            + self.measure_chip_text(s, &sec_fmt, height)
+                    });
+                    width.max((32.0 + pri_w + sec_w + 14.0).ceil())
+                } else {
+                    width
+                }
+            }
+            WidgetChipSpec::Analytics {
+                label, value_text, ..
+            } => {
+                let short_name = label.split(" · ").next().unwrap_or(label).trim();
+                if let (Ok(pri_fmt), Ok(sec_fmt)) = (
+                    self.cached_text_format(design::fonts::scaled_size(12.0), true, 1),
+                    self.cached_text_format(design::fonts::scaled_size(11.0), true, 1),
+                ) {
+                    let pri_w = self.measure_chip_text(short_name, &pri_fmt, height);
+                    let sec_w = opentaskbar_ui::chip_spec::DEV_PILL_SEC_GAP
+                        + self.measure_chip_text(value_text, &sec_fmt, height);
+                    width.max((32.0 + pri_w + sec_w + 14.0).ceil())
+                } else {
+                    width
+                }
+            }
             _ => self.dock_count_chip_width(spec).unwrap_or(width),
         }
     }
@@ -2351,21 +2467,24 @@ impl DcompEngine {
                         logo_r.right - inset,
                         logo_r.bottom - inset,
                     );
+                    let fg = design::tokens::Rgba::from_rgb(bg_rgb.0, bg_rgb.1, bg_rgb.2)
+                        .best_foreground(None, 4.5);
+                    let fg_rgb = (fg.r, fg.g, fg.b);
                     if let Some(p) = path {
                         let _ = design::brand_paths::draw_path_data_logo(
                             &self.d2d_factory,
                             dc,
                             p,
                             inner,
-                            (0xff, 0xff, 0xff),
+                            fg_rgb,
                             1.0,
                         );
                     } else {
-                        let white_b =
-                            dc.CreateSolidColorBrush(&color_rgba(0xff, 0xff, 0xff, 1.0), None)?;
+                        let fg_b =
+                            dc.CreateSolidColorBrush(&color_rgba(fg_rgb.0, fg_rgb.1, fg_rgb.2, 1.0), None)?;
                         let fmt_m =
                             self.cached_text_format(design::fonts::scaled_size(8.5), true, 0)?;
-                        draw_centered_text(fallback, &fmt_m, logo_r, &white_b);
+                        draw_centered_text(fallback, &fmt_m, logo_r, &fg_b);
                     }
                     Ok(())
                 };
@@ -3458,65 +3577,69 @@ impl DcompEngine {
                             ))?;
                         } else if !*icon_only && chrome == ChipChrome::Bare && width_dips >= 180.0 {
                             // Minimized Dynamic Island single-row layout: colored icon + bold temp
-                            // + single-line city/condition on the left, Hi/Lo range right-aligned.
+                            // + city (plus condition when it fits) on the left, Hi/Lo range right-aligned.
                             draw_glyph(
                                 glyph,
-                                mrect(6.0, cy - 9.0, 24.0, cy + 9.0),
+                                mrect(6.0, cy - 9.0, 22.0, cy + 9.0),
                                 16.0,
                                 *icon_color,
                                 0.98,
                             )?;
-                            let temp_l = 28.0;
-                            let temp_w = measure_text_w(temp, &fmt_15_b_l).clamp(28.0, 56.0);
-                            draw_text(
-                                temp,
-                                &fmt_15_b_l,
-                                mrect(temp_l, 0.0, temp_l + temp_w + 2.0, height_dips),
-                                &p_brush,
-                            );
                             let range_str = today_range.as_deref().map(|range| {
                                 let mut parts = range.split('/');
                                 let hi = parts.next().map(str::trim).unwrap_or("");
                                 let lo = parts.next().map(str::trim).unwrap_or("");
                                 if !hi.is_empty() && !lo.is_empty() {
-                                    format!("↑{hi}  ↓{lo}")
+                                    format!("↑{hi} ↓{lo}")
                                 } else {
                                     range.to_owned()
                                 }
                             });
-                            let range_w = range_str
-                                .as_deref()
-                                .map(|s| measure_text_w(s, &fmt_11_b_r).clamp(44.0, 96.0))
-                                .unwrap_or(0.0);
-                            let info_l = temp_l + temp_w + 8.0;
-                            let info_r = if range_w > 0.0 {
-                                (width_dips - range_w - 14.0).max(info_l + 24.0)
-                            } else {
-                                width_dips - 6.0
-                            };
-                            let summary = if place.is_empty() {
+                            let temp_w = measure_text_w(temp, &fmt_15_b_l);
+                            let place_w = measure_text_w(place, &fmt_11_l);
+                            let combined = if place.is_empty() {
                                 condition.clone()
                             } else if condition.is_empty() {
                                 place.clone()
                             } else {
                                 format!("{place} · {condition}")
                             };
+                            let summary_w = if !place.is_empty() && !condition.is_empty() {
+                                measure_text_w(&combined, &fmt_11_l)
+                            } else {
+                                0.0
+                            };
+                            let range_w = range_str
+                                .as_deref()
+                                .map(|s| measure_text_w(s, &fmt_11_b_r))
+                                .unwrap_or(0.0);
+                            let pl = weather_compact_pill_layout(
+                                width_dips, temp_w, place_w, summary_w, range_w,
+                            );
                             draw_text(
-                                &summary,
+                                temp,
+                                &fmt_15_b_l,
+                                mrect(pl.temp_l, 0.0, pl.temp_r, height_dips),
+                                &p_brush,
+                            );
+                            let info_text = if place.is_empty() {
+                                condition.as_str()
+                            } else if pl.show_condition {
+                                combined.as_str()
+                            } else {
+                                place.as_str()
+                            };
+                            draw_text(
+                                info_text,
                                 &fmt_11_l,
-                                mrect(info_l, 0.0, info_r, height_dips),
+                                mrect(pl.info_l, 0.0, pl.info_r, height_dips),
                                 &s_brush,
                             );
                             if let Some(ref rtxt) = range_str {
                                 draw_text(
                                     rtxt,
                                     &fmt_11_b_r,
-                                    mrect(
-                                        (width_dips - range_w - 8.0).max(info_r + 4.0),
-                                        0.0,
-                                        width_dips - 6.0,
-                                        height_dips,
-                                    ),
+                                    mrect(pl.range_l, 0.0, pl.range_r, height_dips),
                                     &s_brush,
                                 );
                             }
@@ -4121,9 +4244,13 @@ impl DcompEngine {
                         };
                         draw_card(effective_border)?;
 
-                        let (bx, by) = (4.0_f32, 4.0_f32);
-                        let bw = (width_dips - 12.5).max(12.0);
-                        let bh = (height_dips - 8.0).max(12.0);
+                        let (bx, by, side_pad) = if chrome == ChipChrome::FrostedPill {
+                            (8.0_f32, 6.0_f32, 12.5_f32)
+                        } else {
+                            (4.0_f32, 4.0_f32, 8.5_f32)
+                        };
+                        let bw = (width_dips - bx - side_pad).max(12.0);
+                        let bh = (height_dips - by * 2.0).max(12.0);
                         let br = (bh * 0.28).min(8.5);
                         let chamber_rr = rrect(bx, by, bx + bw, by + bh, br);
                         let chamber_bg = dc.CreateSolidColorBrush(
@@ -4136,9 +4263,30 @@ impl DcompEngine {
                         )?;
                         dc.FillRoundedRectangle(&chamber_rr, &chamber_bg);
 
-                        let level=if *percent<=25 {pal.danger_fg} else if *percent<=50 {pal.warning} else {pal.success};
-                        let left_c=opentaskbar_ui::atmosphere::lerp_rgb(level,pal.text_primary,0.12);
-                        let (right_c,glow_c,back_c)=(level,level,level);
+                        // Restore v0.3.8-stable Aurora-aligned gradient palette:
+                        // (left_col, right_col, glow_col, back_wave_col).
+                        let (left_c, right_c, glow_c, back_c) = if *percent <= 25 {
+                            (
+                                (0xc2_u8, 0x30_u8, 0x42_u8),
+                                (0xec, 0x5e, 0x6c),
+                                (0xf8, 0x71, 0x71),
+                                (0xf4, 0x80, 0x8a),
+                            )
+                        } else if *percent <= 50 {
+                            (
+                                (0xc0_u8, 0x7e_u8, 0x22_u8),
+                                (0xf2, 0xb8, 0x4e),
+                                (0xfb, 0xbf, 0x24),
+                                (0xf5, 0xc8, 0x70),
+                            )
+                        } else {
+                            (
+                                (0x1d_u8, 0x94_u8, 0x86_u8),
+                                (0x44, 0xd6, 0xb8),
+                                (0x2d, 0xd4, 0xbf),
+                                (0x60, 0xe2, 0xc8),
+                            )
+                        };
 
                         // Subtle right-side micro battery terminal nub.
                         let nub_h = (bh * 0.36).round().max(6.0);
@@ -4341,21 +4489,36 @@ impl DcompEngine {
                         );
                         draw_chip_overlay(dc, width_dips, height_dips, is_dark, interaction)?;
 
-                        let split_label = (30..=72).contains(percent);
-                        let fill_ink = design::tokens::Rgba::from_rgb(level.0,level.1,level.2).best_foreground(None,4.5);
-                        let fg_rgb=if *percent<30 || split_label {pal.text_primary} else {(fill_ink.r,fill_ink.g,fill_ink.b)};
-                        let use_dark_ink = fg_rgb.1 < 128;
-                        let fg_a = 1.0;
+                        // Restore v0.3.8-stable subtle light-only translucent pill over
+                        // the meniscus instead of stamping an opaque surface box on both themes.
+                        let mid_light_meniscus = !is_dark && (35..=70).contains(percent);
+                        let use_dark_ink = if !is_dark && *percent < 35 {
+                            true
+                        } else if mid_light_meniscus {
+                            false
+                        } else {
+                            let fill_fg = design::tokens::Rgba::from_rgb(
+                                right_c.0, right_c.1, right_c.2,
+                            )
+                            .best_foreground(None, 4.5);
+                            fill_fg.luminance() < 0.25 && is_dark
+                        };
+                        let fg_rgb = if use_dark_ink {
+                            pal.text_primary
+                        } else {
+                            (0xff, 0xff, 0xff)
+                        };
+                        let fg_a = if use_dark_ink { 0.94 } else { 0.98 };
                         let fg_b = dc.CreateSolidColorBrush(&color_rgba(fg_rgb.0, fg_rgb.1, fg_rgb.2, fg_a), None)?;
                         let sh_b = dc.CreateSolidColorBrush(&color_rgba(0, 0, 0, 0.32), None)?;
 
                         let label = crate::widgets::format_percent(*percent);
                         let chamber_cx = bx + bw * 0.5;
-                        if split_label {
+                        if mid_light_meniscus {
                             let pill_w = (measure_text_w(&label, &fmt_13_b_l) + if *charging { 20.0 } else { 12.0 })
                                 .min(bw - 4.0);
                             let pill_h = 18.0_f32.min(bh - 4.0);
-                            let pill_b = dc.CreateSolidColorBrush(&color_rgba(pal.surface.0, pal.surface.1,pal.surface.2,0.96), None)?;
+                            let pill_b = dc.CreateSolidColorBrush(&color_rgba(0x0f, 0x17, 0x2a, 0.34), None)?;
                             dc.FillRoundedRectangle(
                                 &rrect(chamber_cx - pill_w * 0.5, cy - pill_h * 0.5, chamber_cx + pill_w * 0.5, cy + pill_h * 0.5, 6.0),
                                 &pill_b,
@@ -5146,8 +5309,13 @@ impl DcompEngine {
                     let layout = crate::dock::layout::quick_settings_layout(width_dips, order);
                     let scale = layout.scale;
                     let zones = layout.zones;
-                    let active_ink = design::tokens::Rgba::from_rgb(pal.accent.0,pal.accent.1,pal.accent.2).best_foreground(None,4.5);
-                    let active_ink = (active_ink.r,active_ink.g,active_ink.b);
+                    let active_ink = design::tokens::Rgba::from_rgb(
+                        pal.accent.0,
+                        pal.accent.1,
+                        pal.accent.2,
+                    )
+                    .best_foreground(design::active_accent_text(), 4.5);
+                    let active_ink = (active_ink.r, active_ink.g, active_ink.b);
                     let sz = (32.0 * scale).min((height_dips - 10.0).max(0.0));
                     let side = sz * 0.5;
                     // No inner container surface: the QS chip paints its pills
@@ -5199,10 +5367,15 @@ impl DcompEngine {
                                 &hb,
                             );
                         }
-                        let sep = if is_dark {
-                            color_rgba(0xff, 0xff, 0xff, if active { 0.22 } else { 0.10 })
+                        let sep = if active {
+                            color_rgba(active_ink.0, active_ink.1, active_ink.2, 0.24)
                         } else {
-                            color_rgba(0x00, 0x00, 0x00, if active { 0.18 } else { 0.08 })
+                            color_rgba(
+                                pal.text_primary.0,
+                                pal.text_primary.1,
+                                pal.text_primary.2,
+                                if is_dark { 0.12 } else { 0.08 },
+                            )
                         };
                         let sep_b = dc.CreateSolidColorBrush(&sep, None)?;
                         dc.DrawLine(
@@ -5733,11 +5906,12 @@ impl DcompEngine {
                         let chip_h = 20.0_f32;
                         let chip_l = 29.0_f32;
                         let chip_r = (chip_l + chip_w).min(width_dips - 8.0);
-                        let chip_bg = if is_dark {
-                            color_rgba(0xff, 0xff, 0xff, 0.10)
-                        } else {
-                            color_rgba(0x00, 0x00, 0x00, 0.08)
-                        };
+                        let chip_bg = color_rgba(
+                            pal.text_primary.0,
+                            pal.text_primary.1,
+                            pal.text_primary.2,
+                            if is_dark { 0.10 } else { 0.07 },
+                        );
                         let chip_b = dc.CreateSolidColorBrush(&chip_bg, None)?;
                         dc.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
@@ -5799,7 +5973,12 @@ impl DcompEngine {
                         let badge_r = width_dips - 10.0;
                         let badge_l = (badge_r - badge_w).max(34.0);
                         let (bg_rgba, txt_brush) = if unread_count.is_some_and(|n| n > 0) {
-                            let fg=design::tokens::Rgba::from_rgb(pal.accent.0,pal.accent.1,pal.accent.2).best_foreground(None,4.5);
+                            let fg = design::tokens::Rgba::from_rgb(
+                                pal.accent.0,
+                                pal.accent.1,
+                                pal.accent.2,
+                            )
+                            .best_foreground(design::active_accent_text(), 4.5);
                         (
                                 color_rgba(
                                     pal.accent.0,
@@ -5890,11 +6069,12 @@ impl DcompEngine {
                     );
                     if let Some((chip_l, chip_r)) = badge {
                         let chip_h = 20.0_f32;
-                        let chip_bg = if is_dark {
-                            color_rgba(0xff, 0xff, 0xff, 0.10)
-                        } else {
-                            color_rgba(0x00, 0x00, 0x00, 0.08)
-                        };
+                        let chip_bg = color_rgba(
+                            pal.text_primary.0,
+                            pal.text_primary.1,
+                            pal.text_primary.2,
+                            if is_dark { 0.10 } else { 0.07 },
+                        );
                         let chip_b = dc.CreateSolidColorBrush(&chip_bg, None)?;
                         dc.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
@@ -6346,11 +6526,12 @@ impl DcompEngine {
                         let sh = (height_dips - 12.0).max(14.0);
                         let lane_rr = rrect(sx, sy, sx + sw, sy + sh, 4.0);
                         let lane_bg = dc.CreateSolidColorBrush(
-                            &if is_dark {
-                                color_rgba(0xff, 0xff, 0xff, 0.045)
-                            } else {
-                                color_rgba(0x00, 0x00, 0x00, 0.04)
-                            },
+                            &color_rgba(
+                                pal.text_primary.0,
+                                pal.text_primary.1,
+                                pal.text_primary.2,
+                                if is_dark { 0.05 } else { 0.04 },
+                            ),
                             None,
                         )?;
                         dc.FillRoundedRectangle(&lane_rr, &lane_bg);
@@ -6512,12 +6693,16 @@ fn draw_live_backdrop(
         draw_chip_overlay(dc, width, height, dark, interaction)?;
         let veil = dc.CreateSolidColorBrush(&color_rgba(r, g, b, alpha), None)?;
         dc.FillRoundedRectangle(&bounds, &veil);
-        if let Some((r, g, b)) = border
-            && thickness > 0.0
-        {
-            let rim = dc.CreateSolidColorBrush(&color_rgba(r, g, b, 0.85), None)?;
-            dc.DrawRoundedRectangle(&bounds, &rim, thickness, None);
-        }
+        let (rb, gb, bb, ba, sw) = match border {
+            Some((r, g, b)) if thickness > 0.0 => (r, g, b, 0.85, thickness),
+            _ => {
+                let pal = design::active_palette(dark);
+                let (br, bg, bb) = pal.border_rgb;
+                (br, bg, bb, if dark { 0.42 } else { 0.50 }, 1.0)
+            }
+        };
+        let rim = dc.CreateSolidColorBrush(&color_rgba(rb, gb, bb, ba), None)?;
+        dc.DrawRoundedRectangle(&bounds, &rim, sw, None);
     }
     Ok(())
 }
@@ -6645,6 +6830,39 @@ fn dock_weather_width_accommodates_localized_labels_and_temperature_range() {
         120.0,
         |_, _, _| 200.0
     )));
+}
+
+#[cfg(test)]
+#[test]
+fn weather_compact_pill_layout_prioritizes_city_and_negative_range() {
+    // Normal Turkish case ("22°C", "Ankara", "Ankara · Açık", "↑24°C ↓14°C") in 216 DIP:
+    // drops the condition suffix so the city name and range both fit unclipped.
+    let ankara = weather_compact_pill_layout(216.0, 36.0, 38.0, 68.0, 70.0);
+    assert!(!ankara.show_condition);
+    assert!(
+        ankara.info_r - ankara.info_l >= 38.0,
+        "full city name must fit"
+    );
+    assert!(
+        ankara.range_r - ankara.range_l >= 70.0,
+        "full range must fit"
+    );
+    assert!(ankara.temp_r < ankara.info_l && ankara.info_r <= ankara.range_l - 6.0);
+
+    // Short city ("Paris", "Paris · Clear") shows both city and condition.
+    let paris = weather_compact_pill_layout(216.0, 36.0, 26.0, 58.0, 70.0);
+    assert!(paris.show_condition);
+
+    // Long city + negative temps ("Afyonkarahisar", "↑-12°C ↓-24°C"): keeps full
+    // negative range readable while reserving a clean slot for the city name.
+    let neg = weather_compact_pill_layout(216.0, 36.0, 84.0, 120.0, 86.0);
+    assert!(!neg.show_condition);
+    assert!(neg.range_r - neg.range_l >= 86.0, "negative range must fit");
+    assert!(
+        neg.info_r - neg.info_l >= 44.0,
+        "long city retains readable slot"
+    );
+    assert!(neg.info_r <= neg.range_l - 6.0);
 }
 
 #[cfg(test)]

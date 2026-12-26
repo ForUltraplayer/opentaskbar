@@ -440,7 +440,7 @@ pub(crate) fn quote_card_layout(
         let amount_w = (text_width(amount, 13.0) + 20.0)
             .clamp(56.0, 140.0)
             .min(span * 0.25);
-        let unit_w = (text_width(unit, 13.0) + 34.0).max(56.0).min(span * 0.25);
+        let unit_w = (text_width(unit, 13.0) + 46.0).max(72.0).min(span * 0.28);
         let left = bar.0 + 4.0;
         buttons.push((left, bar.1 + 4.0, left + amount_w, bar.3 - 4.0));
         let left = left + amount_w + 6.0;

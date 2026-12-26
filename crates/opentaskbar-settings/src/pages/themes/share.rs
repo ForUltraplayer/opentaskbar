@@ -17,7 +17,7 @@ pub(crate) struct AppearanceShare {
     pending: Option<SharedAppearance>,
     undo: Option<AppearanceUndo>,
     /// Result of the last export or failed import.
-    status: Option<&'static str>,
+    pub(crate) status: Option<&'static str>,
 }
 
 struct AppearanceUndo {
@@ -392,7 +392,12 @@ fn look_changes(
 }
 
 impl SettingsView {
-    fn export_appearance(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn export_appearance(&mut self, cx: &mut Context<Self>) {
+        if self.isolated_preview {
+            self.appearance_share.status = Some(loc::t(loc::Key::WidgetPreviewSampleData));
+            cx.notify();
+            return;
+        }
         let title = loc::t(loc::Key::AppearanceShareSaveFile);
         let filter_name = loc::t(loc::Key::AppearanceShare);
         let look = SharedAppearance::capture(&self.settings);
@@ -420,7 +425,12 @@ impl SettingsView {
         );
     }
 
-    fn import_appearance(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn import_appearance(&mut self, cx: &mut Context<Self>) {
+        if self.isolated_preview {
+            self.appearance_share.status = Some(loc::t(loc::Key::WidgetPreviewSampleData));
+            cx.notify();
+            return;
+        }
         let title = loc::t(loc::Key::AppearanceShareChooseFile);
         let filter_name = loc::t(loc::Key::AppearanceShare);
         run_modal_then(

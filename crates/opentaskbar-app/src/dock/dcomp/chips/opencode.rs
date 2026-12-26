@@ -127,7 +127,6 @@ impl DcompEngine {
         let fmt_9_b_c = self.cached_text_format(design::fonts::scaled_size(9.0), true, 0)?;
         let fmt_9_l = self.cached_text_format(design::fonts::scaled_size(9.0), false, 1)?;
         let fmt_8_b_c = self.cached_text_format(design::fonts::scaled_size(8.0), true, 0)?;
-        let fmt_7_b_c = self.cached_text_format(design::fonts::scaled_size(7.0), true, 0)?;
 
         let draw_text = |text: &str,
                          fmt: &IDWriteTextFormat,
@@ -191,8 +190,8 @@ impl DcompEngine {
                 } else {
                     opencode_slot_width(width_dips, start_x, right_pad, visible.len(), col_gap)
                 };
-                let block_h = if show_reset { 28.0_f32 } else { 18.0_f32 };
-                let top_y = cy - block_h.min(height_dips - 6.0) * 0.5;
+                let block_h = if show_reset { 30.0_f32 } else { 20.0_f32 };
+                let top_y = cy - block_h.min(height_dips - 4.0) * 0.5;
                 for (ci, (lbl, pct_txt, used, bar_col, reset_txt)) in visible.iter().enumerate() {
                     let cx_l = start_x + ci as f32 * (col_w + col_gap);
                     let pct_w = self.measure_chip_text(pct_txt, &fmt_11_b_r, height_dips) + 2.0;
@@ -200,19 +199,19 @@ impl DcompEngine {
                     let lbl_r = (pct_l - 1.0).max(cx_l);
                     draw_text(
                         lbl,
-                        &fmt_10_l,
-                        mrect(cx_l, top_y, lbl_r, top_y + 12.0),
+                        &fmt_10_b_l,
+                        mrect(cx_l, top_y, lbl_r, top_y + 13.0),
                         s_brush,
                         false,
                     );
                     draw_text(
                         pct_txt,
                         &fmt_11_b_r,
-                        mrect(pct_l, top_y, cx_l + col_w, top_y + 12.0),
+                        mrect(pct_l, top_y, cx_l + col_w, top_y + 13.0),
                         p_brush,
                         false,
                     );
-                    let by = top_y + 13.5;
+                    let by = top_y + 14.5;
                     if let Some(used) = used {
                         let (bar_l, bar_r) = mspan(cx_l, cx_l + col_w);
                         unsafe {
@@ -437,16 +436,16 @@ impl DcompEngine {
                         }
                     }
                     let raw_inner: &str = if slot_w < ring_d + 16.0 { lbl } else { pct_txt };
-                    let inner_d = (ring_d - stroke_w * 2.0 - 1.0).max(10.0);
+                    let inner_d = (ring_d - stroke_w * 2.0 - 1.0).max(11.0);
                     let (inner_txt, inner_fmt) =
-                        if self.measure_chip_text(raw_inner, &fmt_8_b_c, height_dips) <= inner_d {
-                            (raw_inner, &fmt_8_b_c)
-                        } else if self.measure_chip_text(raw_inner, &fmt_7_b_c, height_dips)
+                        if self.measure_chip_text(raw_inner, &fmt_9_b_c, height_dips) <= inner_d {
+                            (raw_inner, &fmt_9_b_c)
+                        } else if self.measure_chip_text(raw_inner, &fmt_8_b_c, height_dips)
                             <= inner_d
                         {
-                            (raw_inner, &fmt_7_b_c)
+                            (raw_inner, &fmt_8_b_c)
                         } else {
-                            (opencode_ring_inner_text(raw_inner, false), &fmt_7_b_c)
+                            (opencode_ring_inner_text(raw_inner, false), &fmt_8_b_c)
                         };
                     let inner_half = (ring_d - stroke_w).max(10.0) * 0.5;
                     draw_text(

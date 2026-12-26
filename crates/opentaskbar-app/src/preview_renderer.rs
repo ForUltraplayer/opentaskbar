@@ -142,13 +142,36 @@ impl PreviewStudioRenderer for DockChipPreviewRenderer {
         scale: f32,
         is_dark: bool,
     ) -> Result<image::RgbaImage> {
+        self.paint_island_pill_with_battery(
+            id,
+            settings,
+            width,
+            height,
+            scale,
+            is_dark,
+            crate::widgets::BatteryPreviewState::Normal75,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_island_pill_with_battery(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+        battery: crate::widgets::BatteryPreviewState,
+    ) -> Result<image::RgbaImage> {
         let engine = self.engine().as_ref().map_err(Clone::clone)?;
         let preview_settings = crate::widgets::preview_fixtures::preview_studio_settings(settings);
-        let mut runtime = crate::widgets::WidgetRuntime::default();
+        let mut runtime = crate::widgets::WidgetRuntime::for_preview(&preview_settings);
         crate::widgets::preview_fixtures::seed_preview_studio_runtime(
             &mut runtime,
             &preview_settings,
         );
+        runtime.set_preview_battery(Some(battery.to_battery_info()));
         let spec = runtime.island_chip_spec(id, &preview_settings, is_dark);
         engine.paint_widget_chip_surface(
             &spec,
@@ -176,15 +199,38 @@ impl PreviewStudioRenderer for DockChipPreviewRenderer {
         scale: f32,
         is_dark: bool,
     ) -> Result<image::RgbaImage> {
+        self.paint_island_card_with_battery(
+            id,
+            settings,
+            width,
+            height,
+            scale,
+            is_dark,
+            crate::widgets::BatteryPreviewState::Normal75,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_island_card_with_battery(
+        &self,
+        id: &str,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+        battery: crate::widgets::BatteryPreviewState,
+    ) -> Result<image::RgbaImage> {
         use crate::dock::dynamic_island::{ClockDetailInputs, DetailInputs, build_detail_model};
 
         let engine = self.engine().as_ref().map_err(Clone::clone)?;
         let preview_settings = crate::widgets::preview_fixtures::preview_studio_settings(settings);
-        let mut runtime = crate::widgets::WidgetRuntime::default();
+        let mut runtime = crate::widgets::WidgetRuntime::for_preview(&preview_settings);
         crate::widgets::preview_fixtures::seed_preview_studio_runtime(
             &mut runtime,
             &preview_settings,
         );
+        runtime.set_preview_battery(Some(battery.to_battery_info()));
         let inputs = DetailInputs {
             settings: &preview_settings,
             is_dark,
@@ -205,6 +251,76 @@ impl PreviewStudioRenderer for DockChipPreviewRenderer {
         let spec = model.shown_spec();
         let render = model.render(&spec, "", scale, is_dark, None, None, None);
         engine.with_island_detail_paint(&render, |w, h, paint| engine.preview_pixels(w, h, paint))
+    }
+
+    fn paint_island_style_frame(
+        &self,
+        style: opentaskbar_core::settings::DynamicIslandStyle,
+        settings: &DockSettings,
+        width: f32,
+        height: f32,
+        scale: f32,
+        is_dark: bool,
+    ) -> Option<Result<image::RgbaImage>> {
+        use opentaskbar_core::settings::DynamicIslandStyle;
+        use opentaskbar_design::attached_island::{AttachedEdge, AttachedIslandShape};
+        let engine = match self.engine() {
+            Ok(engine) => engine,
+            Err(err) => return Some(Err(err.clone())),
+        };
+        let preview_settings = crate::widgets::preview_fixtures::preview_studio_settings(settings);
+        let pal = crate::design::active_palette(is_dark);
+        let header = crate::dock::dynamic_island::island_header_layout(width, height, 3, 1, false);
+        let attached = (style == DynamicIslandStyle::Attached).then(|| {
+            let expand_t = ((height - 38.0) / (208.0 - 38.0)).clamp(0.0, 1.0);
+            AttachedIslandShape::interpolated(AttachedEdge::Top, width, height, expand_t)
+        });
+        let top_flush = matches!(
+            style,
+            DynamicIslandStyle::Notch | DynamicIslandStyle::Attached
+        );
+        let radius_dips = if let Some(shape) = attached {
+            shape.outer_radius_dips
+        } else if style == DynamicIslandStyle::Notch {
+            18.0
+        } else {
+            (height * 0.5).min(22.0)
+        };
+        let render = crate::dock::dcomp::IslandChromeRender {
+            width_dips: width,
+            height_dips: height,
+            dpi: scale.max(0.5),
+            is_dark,
+            system_colors: None,
+            opacity: preview_settings.dynamic_island_opacity.clamp(0.75, 1.0) as f32,
+            background: opentaskbar_core::settings::SurfaceBackground::Solid,
+            fill_rgb: pal.surface,
+            top_flush,
+            attached,
+            radius_dips,
+            layout: &header,
+            current_page: 1,
+            expanded: height > 60.0,
+            maximized: false,
+            hovered_btn: None,
+            pressed_btn: None,
+            controls_visible: true,
+            border_rgb: pal.border_rgb,
+            border_width_dips: 1.0,
+            glass_host_active: false,
+            dividers_dips: &[],
+            show_pin: false,
+            pinned: false,
+            waveform_active: false,
+            minimal: false,
+            lyric_pill: None,
+            bare: false,
+        };
+        Some(
+            engine.with_island_chrome_paint(&render, |w, h, paint| {
+                engine.preview_pixels(w, h, paint)
+            }),
+        )
     }
 
     fn open_live_island(&self, id: &str, settings: &DockSettings, is_dark: bool) -> Result<()> {
@@ -246,7 +362,9 @@ impl PreviewStudioRenderer for DockChipPreviewRenderer {
                         page_ids.push(neighbor.to_owned());
                     }
                 }
-                let mut runtime_box = Box::new(crate::widgets::WidgetRuntime::default());
+                let mut runtime_box = Box::new(crate::widgets::WidgetRuntime::for_preview(
+                    &preview_settings,
+                ));
                 crate::widgets::preview_fixtures::seed_preview_studio_runtime(
                     &mut runtime_box,
                     &preview_settings,
@@ -289,6 +407,7 @@ impl PreviewStudioRenderer for DockChipPreviewRenderer {
                 }
                 island.destroy();
                 drop(runtime_box);
+                crate::dock::dcomp::release_thread_resources();
             });
         if let Err(err) = spawn {
             opentaskbar_core::log::error(format!(
@@ -568,11 +687,28 @@ mod tests {
         }
     }
 
+    struct LanguageGuard(&'static str);
+
+    impl LanguageGuard {
+        fn set(culture: &str) -> Self {
+            let prev = opentaskbar_core::i18n::language();
+            let _ = opentaskbar_core::i18n::set_language(culture);
+            Self(prev)
+        }
+    }
+
+    impl Drop for LanguageGuard {
+        fn drop(&mut self) {
+            let _ = opentaskbar_core::i18n::set_language(self.0);
+        }
+    }
+
     /// Looks of one widget must differ in shape, not only in colour, on their cards and on a
     /// roomy or crowded dock, and every card must show its whole design.
     #[test]
     fn every_look_keeps_a_design_of_its_own_at_every_size() {
         let _locale = PreviewLocale::new("en-US");
+        let _font_guard = opentaskbar_design::fonts::lock_font_size();
         install();
         let renderer = DockChipPreviewRenderer::new();
         let settings = DockSettings::default();
@@ -580,22 +716,7 @@ mod tests {
         for (dark, scale) in [(true, 1.0), (false, 1.5)] {
             let samples = appearance_samples(&settings, dark);
             for looks in samples.chunk_by(|a, b| a.widget == b.widget) {
-                // Error/unconfigured previews deliberately show their reason instead of a sample look.
-                let looks: Vec<_> = looks
-                    .iter()
-                    .filter(|look| {
-                        !matches!(
-                            &look.live.spec,
-                            WidgetChipSpec::Styled {
-                                data: opentaskbar_ui::chip_look::ChipLookData::Waiting {
-                                    placeholder,
-                                    ..
-                                },
-                                ..
-                            } if placeholder == "–"
-                        )
-                    })
-                    .collect();
+                let looks: Vec<_> = looks.iter().collect();
                 let outlines = looks
                     .iter()
                     .map(|look| {
@@ -655,6 +776,7 @@ mod tests {
     #[test]
     fn a_crowded_dock_scales_fixed_designs_instead_of_cutting_them() {
         let _locale = PreviewLocale::new("en-US");
+        let _font_guard = opentaskbar_design::fonts::lock_font_size();
         install();
         let renderer = DockChipPreviewRenderer::new();
         // Original looks of the others keep the shorter readouts they always had.
@@ -702,6 +824,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create directory");
         let language = std::env::var("OPENTASKBAR_DUMP_LANGUAGE").unwrap_or("tr-TR".into());
         let _locale = PreviewLocale::new(&language);
+        let _font_guard = opentaskbar_design::fonts::lock_font_size();
         let dark = std::env::var_os("OPENTASKBAR_DUMP_LIGHT").is_none();
         let scale = std::env::var("OPENTASKBAR_DUMP_SCALE")
             .ok()
@@ -752,5 +875,68 @@ mod tests {
             );
         }
         std::fs::write(dir.join("manifest.tsv"), manifest).expect("write manifest");
+    }
+
+    /// Proves that `paint_island_card` and `paint_island_pill` ignore personal
+    /// fields in the supplied `DockSettings` and render deterministic RGBA pixels
+    /// across all built-in catalog Dynamic Island IDs in both Dark and Light themes.
+    #[test]
+    fn island_preview_is_isolated_and_deterministic() {
+        let _theme_guard = crate::design::theme::theme_test_guard();
+        let _font_guard = opentaskbar_design::fonts::lock_font_size();
+        let _lang_guard = LanguageGuard::set("en-US");
+        let all_island_ids: Vec<&'static str> =
+            crate::widgets::registry::builtin_catalog_ids().collect();
+        assert_eq!(
+            all_island_ids.len(),
+            62,
+            "builtin catalog count changed; review Dynamic Island determinism coverage"
+        );
+        let renderer = DockChipPreviewRenderer::new();
+        let clean = DockSettings::default();
+        let mut poisoned = DockSettings::default();
+        "SecretCity".clone_into(&mut poisoned.weather_city);
+        "ZZ".clone_into(&mut poisoned.prayer_country);
+        "SecretPrayerCity".clone_into(&mut poisoned.prayer_city);
+        poisoned.extra.insert(
+            "ClipboardHistoryEnabled".to_owned(),
+            serde_json::json!(true),
+        );
+        poisoned.extra.insert(
+            "AiLocalCredentialConsent".to_owned(),
+            serde_json::json!(true),
+        );
+        poisoned.extra.insert(
+            "GitStatusRepoPath".to_owned(),
+            serde_json::json!("C:\\Users\\sentinel\\private-repo"),
+        );
+
+        for is_dark in [true, false] {
+            for &id in &all_island_ids {
+                let card_clean = renderer
+                    .paint_island_card(id, &clean, 420.0, 320.0, 1.0, is_dark)
+                    .expect("clean card render");
+                let card_poisoned = renderer
+                    .paint_island_card(id, &poisoned, 420.0, 320.0, 1.0, is_dark)
+                    .expect("poisoned card render");
+                assert_eq!(
+                    card_clean.as_raw(),
+                    card_poisoned.as_raw(),
+                    "island card pixels drifted or leaked settings for {id} (dark={is_dark})"
+                );
+
+                let pill_clean = renderer
+                    .paint_island_pill(id, &clean, 180.0, 38.0, 1.0, is_dark)
+                    .expect("clean pill render");
+                let pill_poisoned = renderer
+                    .paint_island_pill(id, &poisoned, 180.0, 38.0, 1.0, is_dark)
+                    .expect("poisoned pill render");
+                assert_eq!(
+                    pill_clean.as_raw(),
+                    pill_poisoned.as_raw(),
+                    "island pill pixels drifted or leaked settings for {id} (dark={is_dark})"
+                );
+            }
+        }
     }
 }

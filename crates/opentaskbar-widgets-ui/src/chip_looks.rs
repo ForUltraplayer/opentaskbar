@@ -180,12 +180,41 @@ fn quote_change(change: Option<String>, percent: Option<f64>) -> (Option<String>
 /// Whatever the widget reported, zeros included, is shown as it is; only notes, tasks,
 /// files, clips, emails and user-created widgets always show samples.
 pub fn fill_look_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSettings) {
+    fill_look_sample_inner(spec, id, settings, false);
+}
+
+/// Preview Studio variant of [`fill_look_sample`] that also populates unconfigured
+/// developer widgets so non-original looks match their populated original pills.
+pub fn fill_preview_look_sample(spec: &mut WidgetChipSpec, id: &str, settings: &DockSettings) {
+    fill_look_sample_inner(spec, id, settings, true);
+}
+
+fn fill_look_sample_inner(
+    spec: &mut WidgetChipSpec,
+    id: &str,
+    settings: &DockSettings,
+    include_unconfigured_dev: bool,
+) {
     fill_quote_sample(spec, settings);
-    developer::fill_sample(spec, id, settings);
+    if include_unconfigured_dev {
+        developer::fill_sample_for_preview(spec, id, settings);
+    } else {
+        developer::fill_sample(spec, id, settings);
+    }
     analytics::fill_sample(spec, id);
     social::fill_sample(spec);
     personal::fill_sample(spec, id, settings);
+    if let WidgetChipSpec::Styled { data, .. } = spec
+        && let ChipLookData::Layout { code, name } = data
+        && (code.is_empty() || code == "–")
+    {
+        "EN".clone_into(code);
+        "English (US)".clone_into(name);
+    }
 }
+
+/// Shared deterministic sample metrics for web analytics previews.
+pub use analytics::sample_metrics as analytics_sample_metrics;
 
 /// Replaces the user's notes, tasks, files, clips and emails on an original chip with
 /// samples for a settings preview.
@@ -198,7 +227,7 @@ pub fn fill_personal_sample(spec: &mut WidgetChipSpec, id: &str, settings: &Dock
 
 /// Fills a finance chip that has no price yet with sample values for a settings preview.
 /// A chip with a price, even an incomplete one, is left as reported.
-fn fill_quote_sample(spec: &mut WidgetChipSpec, settings: &DockSettings) {
+pub fn fill_quote_sample(spec: &mut WidgetChipSpec, settings: &DockSettings) {
     const CHANGE: f64 = 1.24;
     const HISTORY: [f64; 12] = [4.0, 5.0, 4.5, 6.0, 5.5, 5.0, 6.5, 7.5, 7.0, 8.5, 8.0, 9.5];
     let sample_change = || Some(crate::stock_market::format_stock_percent(CHANGE));
@@ -388,7 +417,7 @@ impl WidgetRuntime {
                 settings,
             )),
             (ChipLookFamily::Progress, WidgetChipSpec::DayProgress { ratio, percent, .. }) => {
-                let detail = telemetry::day_progress_detail();
+                let detail = self.day_progress_detail();
                 let days = |days: u32| {
                     loc::t(loc::Key::PeriodProgressRemainingDays.arg(&days.to_string()))
                 };
@@ -702,16 +731,21 @@ mod tests {
         let runtime = WidgetRuntime::with_settings(&defaults);
         for id in WIDGETS {
             let original = runtime.chip_spec(id, &defaults, true);
-            assert!(!matches!(original, WidgetChipSpec::Styled { .. }), "{id}");
-            let family = ChipLookFamily::for_widget(id).expect(id);
-            for &look in &family.looks()[1..] {
+            if ChipLookFamily::default_look_for_widget(id).is_original() {
+                assert!(!matches!(original, WidgetChipSpec::Styled { .. }), "{id}");
+            }
+            let default_base = original.unstyled();
+            for &look in ChipLookFamily::looks_for_widget(id)
+                .iter()
+                .filter(|l| !l.is_original())
+            {
                 let mut settings = defaults.clone();
                 settings.set_chip_look(id, look);
                 let chip = runtime.chip_spec(id, &settings, true);
                 assert!(matches!(chip, WidgetChipSpec::Styled { .. }), "{id}");
                 assert_eq!(
                     format!("{:?}", chip.unstyled()),
-                    format!("{original:?}"),
+                    format!("{default_base:?}"),
                     "{id} {look:?}"
                 );
                 assert_eq!(chip.details_lines(), original.details_lines());

@@ -207,6 +207,9 @@ impl DynamicIslandWindow {
         // WinRT seek onto a worker (latest target wins; never blocks input).
         let runtime = self.runtime.get();
         let now = runtime.now_secs();
+        if self.preview_mode {
+            return;
+        }
         crate::widgets::media_ext::confirm_seek(&mut runtime.media_timeline, target_secs, now);
         runtime.seek_media_coalesced(target_secs);
     }
@@ -220,7 +223,7 @@ impl DynamicIslandWindow {
     /// Opens the flyout `wid` below the island, including the helper flyouts
     /// (`quicknetworkwifi`, `quicknetworkbt`) that are not widgets themselves.
     pub(crate) fn open_flyout_unchecked(&mut self, wid: &str) {
-        if self.flyout_open || is_modal_flyout_active() {
+        if self.preview_mode || self.flyout_open || is_modal_flyout_active() {
             return;
         }
         let dpi = self.dpi();
@@ -400,6 +403,10 @@ impl DynamicIslandWindow {
     /// silently swallowing concurrent Settings changes and, if the file was
     /// rejected, erasing the recoverable original.)
     pub(crate) fn save_and_broadcast(&mut self) -> bool {
+        if self.preview_mode {
+            self.settings_baseline = self.settings.clone();
+            return false;
+        }
         let baseline = self.settings_baseline.clone();
         let edited = self.settings.clone();
         let result = settings::update_settings(&settings::settings_path(), |loaded| match loaded {
@@ -1193,7 +1200,9 @@ impl DynamicIslandWindow {
         let index = if let Some(dev) = &spec.dev {
             let mut links = dev.body.github_links();
             if let Some((_, url)) = links.nth(index) {
-                crate::platform::pins::launch(url.to_owned());
+                if !self.preview_mode {
+                    crate::platform::pins::launch(url.to_owned());
+                }
                 return;
             }
             index - dev.body.github_links().count()
@@ -1256,7 +1265,11 @@ impl DynamicIslandWindow {
                 let next = !self.settings.brightness_unison();
                 self.settings.set_brightness_unison(next);
                 self.detail_key.clear();
-                self.save_and_broadcast();
+                if self.preview_mode {
+                    self.render_all();
+                } else {
+                    self.save_and_broadcast();
+                }
                 return;
             }
             let handled = self.runtime.get().handle_island_detail_action(
@@ -1287,7 +1300,7 @@ impl DynamicIslandWindow {
         target: widgets::island_productivity::ProductivityTarget,
     ) {
         use widgets::island_productivity::ProductivityTarget;
-        let now = Instant::now();
+        let now = self.runtime.get().now_instant();
         match target {
             ProductivityTarget::OpenNotes => {
                 self.open_flyout_for(page_id);
@@ -1309,6 +1322,9 @@ impl DynamicIslandWindow {
                 }
             }
             ProductivityTarget::CopyClip(index) => {
+                if self.preview_mode {
+                    return;
+                }
                 let Some((entry, content)) = self.runtime.get().island_clip(index) else {
                     return;
                 };

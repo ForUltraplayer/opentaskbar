@@ -144,10 +144,14 @@ impl DcompEngine {
                         },
                     );
                     let mut metrics = DWRITE_TEXT_METRICS::default();
-                    layout
-                        .GetMetrics(&raw mut metrics)
-                        .ok()
-                        .map(|()| metrics.widthIncludingTrailingWhitespace.ceil())
+                    let right_overhang = layout
+                        .GetOverhangMetrics()
+                        .map_or(0.0, |oh| oh.right.max(0.0));
+                    layout.GetMetrics(&raw mut metrics).ok().map(|()| {
+                        (metrics.widthIncludingTrailingWhitespace.max(metrics.width)
+                            + right_overhang)
+                            .ceil()
+                    })
                 })
         };
         measured

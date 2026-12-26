@@ -4147,7 +4147,6 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
 
     let keys = [
         "WirelessBatteryClassic",
-        "WirelessBatteryRing",
         "WirelessBatteryRingPercent",
         "WirelessBatterySingleFocus",
         "WirelessBatteryCompactColumns",
@@ -4166,7 +4165,7 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
     });
     let after = cx.update(|_, app| host.read(app).after.clone());
 
-    // Accessibility tree exposes one required-selection RadioGroup with six RadioButtons.
+    // Accessibility tree exposes one required-selection RadioGroup with five RadioButtons.
     let tree = cx.update(|window, _| accessibility_tree(window.window_handle().window_id()));
     let groups: Vec<_> = tree
         .iter()
@@ -4178,7 +4177,7 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
         .iter()
         .filter(|n| n.info.role == SemanticRole::RadioButton)
         .collect();
-    assert_eq!(radios.len(), 6);
+    assert_eq!(radios.len(), 5);
     assert_eq!(
         radios
             .iter()
@@ -4222,7 +4221,7 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
             .read(app)
             .settings
             .wireless_battery_appearance),
-        Look::Ring
+        Look::RingPercent
     );
     assert!(cx.update(|window, _| handles[1].is_focused(window)));
 
@@ -4235,7 +4234,7 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
             .read(app)
             .settings
             .wireless_battery_appearance),
-        Look::SingleFocus
+        Look::CompactColumns
     );
     assert!(cx.update(|window, _| handles[3].is_focused(window)));
 
@@ -4250,7 +4249,7 @@ fn wireless_appearance_picker_roving_tabindex_keyboard_and_a11y(cx: &mut gpui::T
             .wireless_battery_appearance),
         Look::FilledCapsule
     );
-    assert!(cx.update(|window, _| handles[5].is_focused(window)));
+    assert!(cx.update(|window, _| handles[4].is_focused(window)));
 
     cx.simulate_keystrokes("home");
     cx.run_until_parked();

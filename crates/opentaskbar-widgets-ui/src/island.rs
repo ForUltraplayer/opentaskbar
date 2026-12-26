@@ -442,6 +442,9 @@ impl WidgetRuntime {
     }
 
     pub fn cached_ai_provider_detected(&self, provider_id: &'static str) -> bool {
+        if self.is_preview() {
+            return false;
+        }
         const AI_DETECT_TTL: Duration = Duration::from_secs(5);
         if let Some(&(checked, detected)) = self.ai_detected_cache.borrow().get(provider_id)
             && checked.elapsed() < AI_DETECT_TTL
@@ -456,6 +459,9 @@ impl WidgetRuntime {
     }
 
     pub fn cached_audio_detail(&mut self) -> (Option<String>, Option<(u32, bool)>) {
+        if self.is_preview() {
+            return (None, None);
+        }
         // Claim a background Detail fetch without activating COM on the UI thread;
         // serve the last published snapshot immediately.
         let snap = telemetry::audio_snapshot(telemetry::AudioFetch::Detail, None);
@@ -468,6 +474,9 @@ impl WidgetRuntime {
     }
 
     pub fn cached_keyboard_layouts(&mut self) -> Vec<(isize, String, String)> {
+        if self.is_preview() {
+            return Vec::new();
+        }
         const KB_LAYOUTS_TTL: Duration = Duration::from_secs(2);
         if let Some(ref cache) = self.keyboard_layouts_cache
             && cache.checked.elapsed() < KB_LAYOUTS_TTL
@@ -624,12 +633,16 @@ impl WidgetRuntime {
             .ok()
             .map(|cache| cache.snapshot(analytics.id))
             .unwrap_or_default();
-        let configured = telemetry::analytics_is_configured(analytics.id, settings);
+        let configured = if self.is_preview() {
+            snap.primary_count.is_some()
+        } else {
+            telemetry::analytics_is_configured(analytics.id, settings)
+        };
         let period = loc::t(analytics.period_key);
         let metric = loc::t(analytics.primary_metric_key);
 
         let headline = if let Some(count) = snap.primary_count {
-            let compact = telemetry::format_compact_count(count);
+            let compact = crate::format::compact_count(count);
             match snap.trend_pct.and_then(telemetry::format_trend_pct) {
                 Some(trend) => format!("{compact} · {trend}"),
                 None => compact,
@@ -699,8 +712,10 @@ impl WidgetRuntime {
                 }
             }
         } else {
-            let status = if !telemetry::analytics_has_api_key(analytics.id) {
+            let status = if !self.is_preview() && !telemetry::analytics_has_api_key(analytics.id) {
                 loc::t(loc::Key::AnalyticsApiKeyMissing)
+            } else if self.is_preview() {
+                loc::t(loc::Key::AnalyticsStatusUnavailable)
             } else if analytics.requires_site_id
                 && telemetry::plausible_site_id(settings).is_empty()
             {
@@ -998,7 +1013,11 @@ impl WidgetRuntime {
                                 let size_label = ext_badge.clone();
                                 IslandFileTile {
                                     id: entry.id,
-                                    thumbnail: opentaskbar_ui::file_thumbnail::request(entry, None),
+                                    thumbnail: if self.is_preview() {
+                                        None
+                                    } else {
+                                        opentaskbar_ui::file_thumbnail::request(entry, None)
+                                    },
                                     index,
                                     name,
                                     size_label,
@@ -1032,7 +1051,11 @@ impl WidgetRuntime {
             }
             "keyboard" => {
                 let active_code = self.current_keyboard_code();
-                let active_hkl = telemetry::active_keyboard_hkl(self.keyboard_target_hwnd);
+                let active_hkl = if self.is_preview() {
+                    0
+                } else {
+                    telemetry::active_keyboard_hkl(self.keyboard_target_hwnd)
+                };
                 let layouts = self.cached_keyboard_layouts();
                 let mut rows: Vec<IslandKeyboardRow> = layouts
                     .into_iter()
@@ -1256,9 +1279,9 @@ impl WidgetRuntime {
 
         let mut spec = match id {
             "clock" => {
-                let info = telemetry::local_clock_info();
+                let info = self.local_clock_info();
                 let (time, date) = telemetry::format_clock(&info, settings);
-                let (day, _, _, left) = day_progress_metrics();
+                let (day, _, _, left) = self.day_progress_metrics();
                 let date_val = if date.is_empty() {
                     info.short_date.clone()
                 } else {
@@ -1310,7 +1333,15 @@ impl WidgetRuntime {
                 )
             }
             "worldclock" => {
-                let times = telemetry::live_tracked_city_times(settings);
+                let times = if let Some(clock) = self.preview_clock {
+                    let sample = clock.clock_sample();
+                    telemetry::tracked_world_cities(settings)
+                        .into_iter()
+                        .map(|city| sample.city_time(city))
+                        .collect()
+                } else {
+                    telemetry::live_tracked_city_times(settings)
+                };
                 let active = self.worldclock_chip_city(widget_id, settings);
                 let active_time = times
                     .iter()
@@ -1679,7 +1710,7 @@ impl WidgetRuntime {
                 make_spec(headline, subtitle, rows, actions)
             }
             "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress" => {
-                let detail = telemetry::day_progress_detail();
+                let detail = self.day_progress_detail();
                 let (headline, subtitle) = match id {
                     "weekprogress" => (
                         day_progress_percent_text(detail.week_ratio),
@@ -1822,7 +1853,7 @@ impl WidgetRuntime {
                 )
             }
             "awake" => {
-                let snap = self.awake.snapshot(settings, Instant::now());
+                let snap = self.awake.snapshot(settings, self.now_instant());
                 let active = snap.mood.is_active();
                 let mut rows = vec![
                     row(
@@ -1882,7 +1913,10 @@ impl WidgetRuntime {
                 )
             }
             "screentime" => {
-                let today = opentaskbar_widgets::screen_time::local_now().0;
+                let today = self.preview_clock.map_or_else(
+                    || opentaskbar_widgets::screen_time::local_now().0,
+                    crate::PreviewClock::civil_date,
+                );
                 let tracking = settings.screen_time_tracking_enabled();
                 let (total_secs, avg_secs, top_apps) = self
                     .screen_time
@@ -1986,8 +2020,8 @@ impl WidgetRuntime {
                     },
                 );
                 make_spec(
-                    summary.0.clone(),
-                    summary.1.clone(),
+                    summary.0,
+                    String::new(),
                     vec![row(loc::t(loc::Key::WidgetDetailStatus), summary.1, None)],
                     vec![
                         act("open_flyout", loc::t(loc::Key::QuickNotesNew), true),
@@ -2123,7 +2157,13 @@ impl WidgetRuntime {
                 }
             }
             "stats" => {
-                let (_, used_gib, total_gib) = telemetry::sample_ram_info();
+                const PREVIEW_TOTAL_RAM_GIB: f64 = 16.0;
+                let (_, used_gib, total_gib) = if self.is_preview() {
+                    let used = (PREVIEW_TOTAL_RAM_GIB * (f64::from(self.ram_pct) / 100.0)) as f32;
+                    (self.ram_pct, used, PREVIEW_TOTAL_RAM_GIB as f32)
+                } else {
+                    telemetry::sample_ram_info()
+                };
                 let mut rows = vec![
                     row(
                         loc::t(loc::Key::Cpu),
@@ -2206,11 +2246,13 @@ impl WidgetRuntime {
                 )
             }
             "battery" => {
-                let b = sample_battery();
+                let b = self.battery_info();
                 let status = if !b.has_battery {
                     loc::t(loc::Key::WidgetDetailNoBattery).to_owned()
                 } else if b.charging {
                     loc::t(loc::Key::Charging).to_owned()
+                } else if b.saver_enabled == Some(true) {
+                    loc::t(loc::Key::BatterySaver).to_owned()
                 } else if b.on_ac {
                     loc::t(loc::Key::BatteryPluggedIn.arg(&b.percent.to_string()))
                 } else {
@@ -2319,12 +2361,17 @@ impl WidgetRuntime {
                         None,
                     ));
                 }
-                make_spec(
-                    headline,
+                let subtitle = if low > 0 {
                     loc::t(
                         loc::Key::WirelessBatterySubtitle
                             .args(&[&poll_secs.to_string(), &low.to_string()]),
-                    ),
+                    )
+                } else {
+                    loc::t(loc::Key::WirelessBatteryPollInterval.arg(&poll_secs.to_string()))
+                };
+                make_spec(
+                    headline,
+                    subtitle,
                     rows,
                     vec![
                         act("refresh", loc::t(loc::Key::WirelessBatteryRefresh), true),
@@ -2342,25 +2389,37 @@ impl WidgetRuntime {
                     || loc::t(loc::Key::StorageNoFixedDrives).to_owned(),
                     |d| format!("{}: {}", d.letter, d.format_capacity_pair()),
                 );
-                let mut rows: Vec<IslandDetailRow> = drives
-                    .iter()
-                    .take(4)
-                    .map(|d| {
-                        let used = (d.total_gb - d.free_gb).max(0.0);
-                        row(
-                            format!("{}:", d.letter),
-                            d.format_capacity_pair(),
-                            Some((used / d.total_gb.max(1.0)) as f32),
-                        )
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    rows.push(row(
+                let rows: Vec<IslandDetailRow> = if drives.is_empty() {
+                    vec![row(
                         loc::t(loc::Key::WidgetStorage),
                         loc::t(loc::Key::StorageNoFixedDrives),
                         None,
-                    ));
-                }
+                    )]
+                } else if drives.len() == 1 {
+                    let d = &drives[0];
+                    let total = d.total_gb.max(1.0);
+                    let used = (d.total_gb - d.free_gb).max(0.0);
+                    let ratio = (used / total).clamp(0.0, 1.0) as f32;
+                    let used_pct = (ratio * 100.0).round() as u32;
+                    vec![row(
+                        format!("{}:", d.letter),
+                        crate::format::format_percent(used_pct),
+                        Some(ratio),
+                    )]
+                } else {
+                    drives
+                        .iter()
+                        .take(4)
+                        .map(|d| {
+                            let used = (d.total_gb - d.free_gb).max(0.0);
+                            row(
+                                format!("{}:", d.letter),
+                                d.format_capacity_pair(),
+                                Some((used / d.total_gb.max(1.0)) as f32),
+                            )
+                        })
+                        .collect()
+                };
                 make_spec(
                     headline,
                     loc::t(loc::Key::WidgetStorage).to_owned(),
@@ -2557,7 +2616,7 @@ impl WidgetRuntime {
                             )
                         },
                     );
-                let mut rows = vec![row(loc::t("WidgetPowerMode"), headline.clone(), None)];
+                let mut rows = Vec::new();
                 if let Some(plan) = active_plan_name {
                     rows.push(row(loc::t("PowerModePlanSection"), plan, None));
                 }
@@ -2588,11 +2647,7 @@ impl WidgetRuntime {
             }
             "quicksettings" => make_spec(
                 title.clone(),
-                format!(
-                    "{}: {}",
-                    loc::t(loc::Key::WiFi),
-                    radio_label(self.wifi_on, self.radio_loading)
-                ),
+                String::new(),
                 vec![
                     row(
                         loc::t(loc::Key::WiFi),
@@ -2631,7 +2686,11 @@ impl WidgetRuntime {
             ),
             "keyboard" => {
                 let code = self.current_keyboard_code();
-                let active_hkl = telemetry::active_keyboard_hkl(self.keyboard_target_hwnd);
+                let active_hkl = if self.is_preview() {
+                    0
+                } else {
+                    telemetry::active_keyboard_hkl(self.keyboard_target_hwnd)
+                };
                 let layouts = self.cached_keyboard_layouts();
                 let active_name = layouts
                     .iter()
@@ -2651,7 +2710,11 @@ impl WidgetRuntime {
                 make_spec(code, active_name, rows, actions)
             }
             "screenshot" => {
-                let last_name = widget_screenshot::last_screenshot_filename().unwrap_or_default();
+                let last_name = if self.is_preview() {
+                    String::new()
+                } else {
+                    widget_screenshot::last_screenshot_filename().unwrap_or_default()
+                };
                 make_spec(
                     loc::t(loc::Key::WidgetScreenshot).to_owned(),
                     last_name,
@@ -3038,6 +3101,127 @@ impl WidgetRuntime {
         spec
     }
 
+    fn handle_preview_island_action(
+        &mut self,
+        id: &str,
+        action_id: &str,
+        settings: &DockSettings,
+    ) -> bool {
+        match (id, action_id) {
+            ("audio", "mute") => {
+                self.audio_muted = !self.audio_muted;
+                self.tooltip_text = None;
+                true
+            }
+            ("audio", "vol_down") => {
+                self.audio_vol = self.audio_vol.saturating_sub(5);
+                self.tooltip_text = None;
+                true
+            }
+            ("audio", "vol_up") => {
+                self.audio_vol = self.audio_vol.saturating_add(5).min(100);
+                self.audio_muted = false;
+                self.tooltip_text = None;
+                true
+            }
+            ("awake", "toggle") => {
+                self.awake.toggle(settings, self.now_instant());
+                self.tooltip_text = None;
+                true
+            }
+            ("awake", "extend") => {
+                self.awake.extend(
+                    awake::AWAKE_EXTEND_MINUTES,
+                    settings.awake_keep_display,
+                    self.now_instant(),
+                );
+                self.tooltip_text = None;
+                true
+            }
+            ("stopwatch", "toggle") => {
+                self.stopwatch_running = !self.stopwatch_running;
+                true
+            }
+            ("stopwatch", "lap") => {
+                crate::model::push_stopwatch_lap(
+                    &mut self.stopwatch_laps,
+                    self.stopwatch_secs,
+                    self.stopwatch_cs,
+                );
+                true
+            }
+            ("stopwatch", "reset") => {
+                self.stopwatch_running = false;
+                self.stopwatch_secs = 0;
+                self.stopwatch_cs = 0;
+                self.stopwatch_laps.clear();
+                true
+            }
+            ("countdown", "toggle") => {
+                self.countdown_running = !self.countdown_running;
+                true
+            }
+            ("countdown", "add_1m") => {
+                self.countdown_remaining_secs = self.countdown_remaining_secs.saturating_add(60);
+                true
+            }
+            ("countdown", "reset") => {
+                self.countdown_running = false;
+                self.countdown_remaining_secs = self.countdown_total_secs;
+                true
+            }
+            ("focus", "toggle") => {
+                self.focus_running = !self.focus_running;
+                self.focus.with_mut(|f| f.running = self.focus_running);
+                true
+            }
+            ("focus", "reset") => {
+                self.focus_running = false;
+                self.focus_remaining_secs = self.focus_preset_mins * 60;
+                self.focus.with_mut(|f| {
+                    f.running = false;
+                    f.remaining_secs = self.focus_remaining_secs;
+                });
+                true
+            }
+            ("todo", action) if action.starts_with("toggle:") => {
+                if let Ok(task_id) = action["toggle:".len()..].parse::<u64>()
+                    && let Ok(mut store) = self.local_widget_store.lock()
+                {
+                    let _ = store.transact(|data| {
+                        if let Some(task) = data.tasks().iter().find(|t| t.id == task_id) {
+                            let next = !task.completed;
+                            let _ = data.set_task_completed(task_id, next);
+                        }
+                        Ok(())
+                    });
+                    return true;
+                }
+                false
+            }
+            ("filedrop", "clear") => {
+                if let Ok(mut store) = self.local_widget_store.lock() {
+                    let _ = store.transact(|data| {
+                        data.clear_file_references();
+                        Ok(())
+                    });
+                }
+                true
+            }
+            ("filedrop", action) if action.starts_with("remove_id:") => {
+                if let Ok(entry_id) = action["remove_id:".len()..].parse::<u64>()
+                    && let Ok(mut store) = self.local_widget_store.lock()
+                {
+                    return store
+                        .transact(|data| data.delete_file_reference(entry_id))
+                        .is_ok();
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Dispatches a quick action emitted from a Dynamic Island expanded detail card.
     pub fn handle_island_detail_action(
         &mut self,
@@ -3052,6 +3236,11 @@ impl WidgetRuntime {
         } else {
             canonical_widget_id(widget_id)
         };
+        if self.is_preview() {
+            // Fail-closed allowlist: only pure ephemeral in-memory actions run
+            // in preview; OS/process/URL/COM/DPAPI/radio/network actions are denied.
+            return self.handle_preview_island_action(id, action_id, settings);
+        }
         if custom_widgets::is_custom(id) {
             if action_id == "refresh" {
                 custom_widgets::poll_widget(id, settings);
@@ -3452,19 +3641,25 @@ impl WidgetRuntime {
             }
             ("audio", "mute") => {
                 toggle_audio_mute();
-                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                if !self.is_preview() {
+                    (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                }
                 self.tooltip_text = None;
                 true
             }
             ("audio", "vol_down") => {
                 adjust_audio_volume(-5);
-                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                if !self.is_preview() {
+                    (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                }
                 self.tooltip_text = None;
                 true
             }
             ("audio", "vol_up") => {
                 adjust_audio_volume(5);
-                (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                if !self.is_preview() {
+                    (self.audio_vol, self.audio_muted) = telemetry::audio_snapshot_peek().audio;
+                }
                 self.tooltip_text = None;
                 true
             }

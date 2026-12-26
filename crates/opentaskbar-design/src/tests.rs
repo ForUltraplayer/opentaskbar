@@ -120,6 +120,115 @@ fn selected_foreground_reuses_widget_blue() {
 }
 
 #[test]
+fn phase3_default_palettes_meet_wcag_aa_contrast_contracts() {
+    use super::tokens::Rgba;
+    let rgb = |(r, g, b): super::Rgb| Rgba::from_rgb(r, g, b);
+    let blend = |fg: super::Rgb, bg: super::Rgb, alpha: f32| {
+        let mix = |f: u8, b: u8| {
+            (f32::from(f) * alpha + f32::from(b) * (1.0 - alpha))
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Rgba::from_rgb(mix(fg.0, bg.0), mix(fg.1, bg.1), mix(fg.2, bg.2))
+    };
+
+    for (name, pal) in [("dark", super::DARK), ("light", super::LIGHT)] {
+        let canvas = rgb(pal.canvas);
+        let surface = rgb(pal.surface);
+        let switch_off = rgb(pal.switch_off);
+        let switch_off_canvas = switch_off.contrast_ratio(canvas);
+        let switch_off_surface = switch_off.contrast_ratio(surface);
+        // WCAG 1.4.11 non-text UI component boundary >= 3.0:1 on canvas and surface.
+        assert!(
+            switch_off_canvas >= 3.0,
+            "{name} switch_off vs canvas = {switch_off_canvas:.2}"
+        );
+        assert!(
+            switch_off_surface >= 3.0,
+            "{name} switch_off vs surface = {switch_off_surface:.2}"
+        );
+        // Primary and secondary text >= 4.5:1.
+        let p_ratio = rgb(pal.text_primary).contrast_ratio(surface);
+        let s_ratio = rgb(pal.text_secondary).contrast_ratio(surface);
+        assert!(p_ratio >= 4.5);
+        assert!(s_ratio >= 4.5);
+        // `dim_fg` (0.82 alpha secondary text) >= 4.5:1 composited over surface.
+        let dim = blend(pal.text_secondary, pal.surface, 0.82);
+        let dim_ratio = dim.contrast_ratio(surface);
+        assert!(
+            dim_ratio >= 4.5,
+            "{name} dim_fg (0.82) vs surface = {dim_ratio:.2}"
+        );
+        // Error banner glyph (`danger_fg`) over translucent danger tint >= 4.5:1.
+        let banner_alpha = if name == "dark" { 0.12 } else { 0.09 };
+        let banner_bg = blend(pal.danger, pal.surface, banner_alpha);
+        let banner_ratio = rgb(pal.danger_fg).contrast_ratio(banner_bg);
+        assert!(
+            banner_ratio >= 4.5,
+            "{name} error banner danger_fg = {banner_ratio:.2}"
+        );
+        eprintln!(
+            "DEFAULT_CONTRAST {name} switch_off_canvas={switch_off_canvas:.2} switch_off_surface={switch_off_surface:.2} primary={p_ratio:.2} secondary={s_ratio:.2} dim_082={dim_ratio:.2} error_banner={banner_ratio:.2}"
+        );
+        // Primary accent and success foregrounds picked via `best_foreground` >= 4.5:1.
+        for fill in [pal.accent, pal.success] {
+            let bg = rgb(fill);
+            let fg = bg.best_foreground(None, 4.5);
+            assert!(
+                fg.contrast_ratio(bg) >= 4.5,
+                "{name} best_foreground on {fill:?} = {:.2}",
+                fg.contrast_ratio(bg)
+            );
+        }
+    }
+}
+
+#[test]
+fn phase3_all_bundled_theme_packs_clear_aa_with_best_foreground() {
+    use super::tokens::Rgba;
+    let packs_dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/themes");
+    assert!(packs_dir.is_dir(), "expected resources/themes directory");
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&packs_dir).expect("read themes dir") {
+        let path = entry.expect("dir entry").path().join("widgets/pack.json");
+        if !path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).expect("read theme pack");
+        let json: serde_json::Value = serde_json::from_str(&raw).expect("parse theme pack");
+        let dark = json.get("dark");
+        let Some(accent_hex) = dark
+            .and_then(|t| t.get("AccentBrush"))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        let preferred = dark
+            .and_then(|t| t.get("AccentText"))
+            .and_then(|v| v.as_str())
+            .and_then(Rgba::from_hex);
+        let accent = Rgba::from_hex(accent_hex).expect("valid AccentBrush hex");
+        let white_ratio = Rgba::from_rgb(255, 255, 255).contrast_ratio(accent);
+        let fg = accent.best_foreground(preferred, 4.5);
+        let chosen_ratio = fg.contrast_ratio(accent);
+        eprintln!(
+            "PACK_CONTRAST {:?} accent={accent_hex} white={white_ratio:.2} best_fg={chosen_ratio:.2}",
+            path.parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.file_name())
+                .unwrap_or_default()
+        );
+        assert!(
+            chosen_ratio >= 4.5,
+            "pack {path:?} accent {accent_hex} best_foreground contrast = {chosen_ratio:.2}"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 12, "expected all 12 bundled theme packs");
+}
+
+#[test]
 fn light_palette_meets_wcag_aa_contrast_on_neutral_surfaces() {
     use super::tokens::Rgba;
 

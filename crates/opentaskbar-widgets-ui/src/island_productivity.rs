@@ -285,13 +285,21 @@ impl WidgetRuntime {
         id: &str,
         settings: &DockSettings,
     ) -> Vec<telemetry::WorldCityTime> {
-        let mut times = telemetry::live_tracked_city_times(settings);
+        let sample = self.clock_sample_now();
+        let mut times: Vec<_> = if self.is_preview() {
+            telemetry::tracked_world_cities(settings)
+                .into_iter()
+                .map(|city| sample.city_time(city))
+                .collect()
+        } else {
+            telemetry::live_tracked_city_times(settings)
+        };
         let own = self.worldclock_chip_city(id, settings);
         if let Some(position) = times.iter().position(|time| time.city.id == own.id) {
             let time = times.remove(position);
             times.insert(0, time);
         } else {
-            times.insert(0, telemetry::live_city_time(own));
+            times.insert(0, sample.city_time(own));
         }
         times
     }
@@ -302,7 +310,7 @@ impl WidgetRuntime {
             "worldclock" => {
                 let times = self.worldclock_page_times(id, settings);
                 let time = times.first()?;
-                let local = telemetry::local_utc_offset_minutes();
+                let local = self.clock_sample_now().local_offset_minutes;
                 let city = flip_city(time, local, settings.clock_24_hour);
                 let mut tooltip = if time.offset_minutes == local {
                     city.name
@@ -342,7 +350,7 @@ impl WidgetRuntime {
                 ProductivityChip::Clipboard { count }
             }
             "awake" => {
-                let snap = self.awake.snapshot(settings, Instant::now());
+                let snap = self.awake.snapshot(settings, self.now_instant());
                 ProductivityChip::Awake {
                     countdown: awake_countdown(&snap),
                     mood: snap.mood,
@@ -389,7 +397,7 @@ impl WidgetRuntime {
     ) -> Option<ProductivityDetail> {
         Some(match registry::canonical_widget_id(id) {
             "worldclock" => {
-                let local = telemetry::local_utc_offset_minutes();
+                let local = self.clock_sample_now().local_offset_minutes;
                 let cities = self
                     .worldclock_page_times(id, settings)
                     .iter()
@@ -397,7 +405,7 @@ impl WidgetRuntime {
                     .map(|time| flip_city(time, local, settings.clock_24_hour))
                     .collect();
                 ProductivityDetail::WorldClock {
-                    date: telemetry::local_clock_info().full_date,
+                    date: self.local_clock_info().full_date,
                     cities,
                 }
             }
@@ -440,11 +448,11 @@ impl WidgetRuntime {
                 copied_label: loc::t(loc::Key::ClipboardCopied).to_owned(),
             },
             "awake" => {
-                let snap = self.awake.snapshot(settings, Instant::now());
+                let snap = self.awake.snapshot(settings, self.now_instant());
                 let selected = snap.preset_minutes.unwrap_or(snap.default_minutes);
                 let ends = match (snap.mood, snap.remaining_secs) {
                     (CaffeineMood::ActiveTimed, Some(secs)) => {
-                        let info = telemetry::local_clock_info();
+                        let info = self.local_clock_info();
                         let now = info.hour * 60 + info.minute;
                         let end = now + u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX / 2);
                         loc::t(
