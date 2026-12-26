@@ -51,6 +51,17 @@ impl DragPose {
             lift_vel: 0.0,
         }
     }
+
+    pub(super) fn ghost_center(self, start: f32, end: f32, dim: f32) -> f32 {
+        let min = start + dim * 0.5;
+        let max = end - dim * 0.5;
+        if min > max {
+            // A lifted icon can outgrow a short side dock. Center it in the viewport.
+            (start + end) * 0.5
+        } else {
+            self.center.clamp(min, max)
+        }
+    }
 }
 
 /// Follow and lift springs of one dragged item.
@@ -310,6 +321,22 @@ mod tests {
             assert!(frames < 600, "drag physics never settled");
         }
         frames
+    }
+
+    #[test]
+    fn stack_ghost_stays_centered_when_the_lift_outgrows_the_viewport() {
+        // A side dock can shrink to 48 DIPs. The Extra Large icon fits at rest.
+        let (start, end) = crate::dock::pill_viewport(0.0, 48.0);
+        let left = DragPose::raised(-20.0);
+        let right = DragPose::raised(80.0);
+        assert_eq!(left.ghost_center(start, end, 44.0), 23.0);
+        assert_eq!(right.ghost_center(start, end, 44.0), 25.0);
+        for dim in [end - start, 44.0 * 1.12, 96.0] {
+            assert_eq!(left.ghost_center(start, end, dim), 24.0);
+            assert_eq!(right.ghost_center(start, end, dim), 24.0);
+        }
+        assert_eq!(left.ghost_center(11.5, 12.5, 44.0), 12.0);
+        assert_eq!(DragPose::raised(72.0).ghost_center(20.0, 180.0, 48.0), 72.0);
     }
 
     #[test]

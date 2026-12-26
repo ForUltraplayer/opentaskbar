@@ -1849,10 +1849,7 @@ impl DockState {
             }
             let ghost_lift = pose.lift.clamp(0.0, 1.0);
             let dim = icon_size * (1.0 + 0.12 * ghost_lift);
-            let drag_cx = pose.center.clamp(
-                sm.vp_left + dim * 0.5,
-                (sm.vp_right - dim * 0.5).max(sm.vp_left),
-            );
+            let drag_cx = pose.ghost_center(sm.vp_left, sm.vp_right, dim);
             let s = (dim * glyph_scale * dpi) / stack_ghost_icon_px;
             if vertical {
                 let (ghost_x, ghost_y) = axis.point(
