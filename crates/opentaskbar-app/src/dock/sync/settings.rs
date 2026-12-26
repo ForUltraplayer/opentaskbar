@@ -8,6 +8,26 @@ use crate::dock::*;
 /// Explorer's native taskbar is still enabled.
 pub(crate) const STANDALONE_APPBAR_REASON: &str = "main-standalone-dock";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NativeBarRefresh {
+    reserve_strip: bool,
+    sync_controls: bool,
+}
+
+fn native_bar_refresh(
+    is_secondary: bool,
+    replacement_enabled: bool,
+    appbar_managed: bool,
+) -> NativeBarRefresh {
+    // A main dock on another display can already own an AppBar when
+    // replacement ends. It still has to release the Windows shortcuts and flyouts.
+    let sync_controls = !is_secondary && !replacement_enabled;
+    NativeBarRefresh {
+        reserve_strip: sync_controls && !appbar_managed,
+        sync_controls,
+    }
+}
+
 /// Identity of the settings file as last written by this dock: length plus
 /// modification time. A reload compares it before reusing the saved snapshot;
 /// any other writer changes at least one of the two.
@@ -740,15 +760,16 @@ impl DockState {
     pub(crate) fn refresh_native_bar(&mut self) {
         let previous = self.effective.native_bar;
         let bar = measure_native_bar(self.monitor.handle, previous);
-        if !self.is_secondary
-            && !self.appbar_registered
-            && !self.appbar_recovery_pending
-            && !crate::taskbar_consent::replacement_enabled()
-        {
-            // The replacement did not start or ended: reserve the dock's own strip
-            // and leave the Win shortcuts and flyouts to Windows again.
+        let refresh = native_bar_refresh(
+            self.is_secondary,
+            crate::taskbar_consent::replacement_enabled(),
+            self.appbar_registered || self.appbar_recovery_pending,
+        );
+        if refresh.reserve_strip {
             let strip_px = self.effective.reserved_strip_px(&self.settings, self.dpi);
             self.sync_standalone_appbar(strip_px);
+        }
+        if refresh.sync_controls {
             sync_keyboard_hook(keyboard_hook_required_for(&self.settings));
             crate::apply_native_flyout_reposition(&self.settings);
         }
@@ -1040,6 +1061,24 @@ pub(crate) fn monitor_appbar_needs_update(
 #[cfg(test)]
 mod monitor_appbar_tests {
     use super::*;
+
+    #[test]
+    fn existing_appbar_does_not_keep_replacement_shortcuts_or_flyouts() {
+        let managed = native_bar_refresh(false, false, true);
+        assert!(managed.sync_controls);
+        assert!(!managed.reserve_strip);
+        let standalone = native_bar_refresh(false, false, false);
+        assert!(standalone.sync_controls);
+        assert!(standalone.reserve_strip);
+
+        for managed in [false, true] {
+            for (secondary, replacing) in [(true, false), (true, true), (false, true)] {
+                let refresh = native_bar_refresh(secondary, replacing, managed);
+                assert!(!refresh.sync_controls);
+                assert!(!refresh.reserve_strip);
+            }
+        }
+    }
 
     #[test]
     fn monitor_appbar_skips_unchanged_edge_and_rect() {
