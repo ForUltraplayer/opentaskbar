@@ -5,7 +5,7 @@
 //! means a key works whether it is a typed `DockSettings` field or an `extra` key.
 #![allow(clippy::needless_continue)]
 
-use opentaskbar_core::settings::DockSettings;
+use opentaskbar_core::settings::{AiUsageRing, DockSettings};
 
 /// Built-in catalog cards and dynamically registered custom widgets, in category order.
 pub fn catalog() -> Vec<super::registry::WidgetDescriptorHandle> {
@@ -344,6 +344,62 @@ pub fn kick_chip_label(
         primary_viewers,
         primary_followers,
     )
+}
+
+/// Edit the same map and provider aliases that `resolved_ai_usage_ring` reads.
+/// Clear shadowed entries too, so resetting the last override cannot revive one.
+pub fn set_ai_usage_ring_override(
+    settings: &mut DockSettings,
+    provider: &str,
+    ring: Option<AiUsageRing>,
+) {
+    const KEY: &str = "AiUsageRingOverrides";
+    let provider = super::canonical_widget_id(provider);
+    // An exact key wins. Otherwise the first matching spelling wins.
+    let active_key = settings
+        .extra
+        .keys()
+        .filter(|key| keys_match(key, KEY))
+        .min_by_key(|key| key.as_str() != KEY)
+        .cloned()
+        .unwrap_or_else(|| KEY.to_owned());
+    settings.extra.retain(|key, value| {
+        if !keys_match(key, KEY) {
+            return true;
+        }
+        let Some(map) = value.as_object_mut() else {
+            return true;
+        };
+        map.retain(|id, _| !super::canonical_widget_id(id.trim()).eq_ignore_ascii_case(provider));
+        // Keep the active map in place. Removing it, even temporarily, can
+        // expose another spelling's stale overrides for unrelated providers.
+        key == &active_key || !map.is_empty()
+    });
+    if let Some(ring) = ring {
+        let map = settings
+            .extra
+            .entry(active_key)
+            .or_insert_with(|| serde_json::json!({}));
+        if !map.is_object() {
+            *map = serde_json::json!({});
+        }
+        map[provider] = serde_json::Value::from(match ring {
+            AiUsageRing::Highest | AiUsageRing::Unknown => "Highest",
+            AiUsageRing::Session => "Session",
+            AiUsageRing::Weekly => "Weekly",
+        });
+    } else if settings
+        .extra
+        .get(&active_key)
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(serde_json::Map::is_empty)
+        && !settings
+            .extra
+            .keys()
+            .any(|key| key != &active_key && keys_match(key, KEY))
+    {
+        settings.extra.shift_remove(&active_key);
+    }
 }
 
 /// Writes a settings key through JSON so it lands in a typed field when one has

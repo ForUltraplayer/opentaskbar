@@ -1056,30 +1056,8 @@ impl SettingsView {
                 // Picking the global value again clears the override, returning
                 // the provider to the global; the dropdown above already shows
                 // the effective value (`resolved_ai_usage_ring`).
-                let mut overrides = widgets::setting_value(&this.settings, "AiUsageRingOverrides")
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                overrides.retain(|k, _| !dynamic_island::same_widget_id(k, wid));
-                if value != this.settings.ai_usage_ring {
-                    let ring_str = match value {
-                        AiUsageRing::Highest | AiUsageRing::Unknown => "Highest",
-                        AiUsageRing::Session => "Session",
-                        AiUsageRing::Weekly => "Weekly",
-                    };
-                    overrides.insert(
-                        widgets::canonical_widget_id(wid).to_owned(),
-                        serde_json::Value::String(ring_str.to_owned()),
-                    );
-                }
-                if overrides.is_empty() {
-                    this.settings.extra.remove("AiUsageRingOverrides");
-                } else {
-                    widgets::set_setting(
-                        &mut this.settings,
-                        "AiUsageRingOverrides",
-                        serde_json::Value::Object(overrides),
-                    );
-                }
+                let ring = (value != this.settings.ai_usage_ring).then_some(value);
+                widgets::catalog_ops::set_ai_usage_ring_override(&mut this.settings, wid, ring);
                 this.auto_save(cx);
             },
             cx,

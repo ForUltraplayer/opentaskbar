@@ -183,15 +183,13 @@ pub fn radio_label(on: bool, loading: bool) -> String {
 }
 
 pub fn parse_ai_usage_ring(value: &serde_json::Value) -> Option<AiUsageRing> {
-    if let Ok(ring) = serde_json::from_value::<AiUsageRing>(value.clone()) {
-        return Some(ring);
-    }
-    let text = value.as_str()?.trim().to_ascii_lowercase();
-    match text.as_str() {
-        "highest" => Some(AiUsageRing::Highest),
-        "session" | "5h" | "1h" => Some(AiUsageRing::Session),
-        "weekly" | "7d" | "30d" | "monthly" => Some(AiUsageRing::Weekly),
-        _ => None,
+    // Serde's catch-all variant would accept legacy periods as Unknown.
+    let text = value.as_str().map(|s| s.trim().to_ascii_lowercase());
+    match text.as_deref() {
+        Some("highest") => Some(AiUsageRing::Highest),
+        Some("session" | "5h" | "1h") => Some(AiUsageRing::Session),
+        Some("weekly" | "7d" | "30d" | "monthly") => Some(AiUsageRing::Weekly),
+        _ => serde_json::from_value(value.clone()).ok(),
     }
 }
 

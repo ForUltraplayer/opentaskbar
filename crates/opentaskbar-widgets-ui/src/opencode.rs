@@ -88,34 +88,13 @@ pub fn opencode_effective_focus_period(settings: &DockSettings) -> OpenCodeFocus
 pub fn apply_opencode_focus_period(settings: &mut DockSettings, period: OpenCodeFocusPeriod) {
     let period = period.resolved();
     settings.opencode_focus_period = period;
-    if let Some(rings) = settings
-        .extra
-        .get_mut("AiUsageRingOverrides")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        rings.retain(|k, _| {
-            !opentaskbar_core::dynamic_island::same_widget_id(k, "aiusage_opencode")
-        });
-        if rings.is_empty() {
-            settings.extra.remove("AiUsageRingOverrides");
-        }
-    }
     let global_pinned = matches!(
         settings.ai_usage_ring,
         AiUsageRing::Session | AiUsageRing::Weekly
     );
-    if period == OpenCodeFocusPeriod::Highest && global_pinned {
-        let entry = settings
-            .extra
-            .entry("AiUsageRingOverrides".to_owned())
-            .or_insert_with(|| serde_json::json!({}));
-        if !entry.is_object() {
-            *entry = serde_json::json!({});
-        }
-        if let Some(map) = entry.as_object_mut() {
-            map.insert("aiusage_opencode".to_owned(), serde_json::json!("Highest"));
-        }
-    }
+    let ring =
+        (period == OpenCodeFocusPeriod::Highest && global_pinned).then_some(AiUsageRing::Highest);
+    crate::catalog_ops::set_ai_usage_ring_override(settings, "aiusage_opencode", ring);
 }
 
 /// Computes the dock chip width in DIPs for the OpenCode appearance and mode.
@@ -572,6 +551,35 @@ mod tests {
             opencode_effective_focus_period(&plain),
             OpenCodeFocusPeriod::Highest
         );
+    }
+
+    #[test]
+    fn choosing_highest_updates_the_active_legacy_ring_map() {
+        for global in [AiUsageRing::Session, AiUsageRing::Highest] {
+            let mut settings = DockSettings {
+                ai_usage_ring: global,
+                ..Default::default()
+            };
+            settings.extra.insert(
+                "ai_usage_ring_overrides".into(),
+                serde_json::json!({"opencode": "Weekly", "AiUsageClaude": "Weekly"}),
+            );
+            assert_eq!(
+                opencode_effective_focus_period(&settings),
+                OpenCodeFocusPeriod::Weekly
+            );
+            apply_opencode_focus_period(&mut settings, OpenCodeFocusPeriod::Highest);
+            assert_eq!(
+                opencode_effective_focus_period(&settings),
+                OpenCodeFocusPeriod::Highest
+            );
+            assert_eq!(
+                resolved_ai_usage_ring(&settings, "aiusage_claude"),
+                AiUsageRing::Weekly
+            );
+            assert_eq!(settings.ai_usage_ring, global);
+            assert!(!settings.extra.contains_key("AiUsageRingOverrides"));
+        }
     }
 
     #[test]

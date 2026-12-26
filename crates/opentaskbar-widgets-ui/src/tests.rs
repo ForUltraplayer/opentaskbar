@@ -1489,6 +1489,32 @@ fn cursor_and_copilot_chips_refresh_cached_countdowns() {
 }
 
 #[test]
+fn ai_usage_ring_recognizes_legacy_period_values_before_the_unknown_fallback() {
+    let mut settings = DockSettings::default();
+    for (value, expected) in [
+        ("5h", AiUsageRing::Session),
+        ("1h", AiUsageRing::Session),
+        (" session ", AiUsageRing::Session),
+        ("7d", AiUsageRing::Weekly),
+        ("30d", AiUsageRing::Weekly),
+        ("monthly", AiUsageRing::Weekly),
+        ("WEEKLY", AiUsageRing::Weekly),
+        ("highest", AiUsageRing::Highest),
+        ("future-period", AiUsageRing::Unknown),
+    ] {
+        settings.extra.insert(
+            "AiUsageRingOverrides".to_owned(),
+            serde_json::json!({ "AiUsageClaude": value }),
+        );
+        assert_eq!(
+            resolved_ai_usage_ring(&settings, "aiusage_claude"),
+            expected,
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn ai_usage_ring_changes_ai_chip_spec_and_honors_per_provider_override() {
     let runtime = WidgetRuntime::default();
     {

@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn changing_the_last_ring_in_the_active_map_keeps_its_priority() {
+    for key in ["AiUsageRingOverrides", "ai_usage_ring_overrides"] {
+        let mut settings = DockSettings {
+            ai_usage_ring: AiUsageRing::Session,
+            ..Default::default()
+        };
+        settings
+            .extra
+            .insert(key.into(), serde_json::json!({"opencode": "Weekly"}));
+        settings.extra.insert(
+            "ai-usage-ring-overrides".into(),
+            serde_json::json!({"claude": "Weekly"}),
+        );
+        for ring in [Some(AiUsageRing::Highest), None] {
+            set_ai_usage_ring_override(&mut settings, "opencode", ring);
+            assert_eq!(
+                crate::resolved_ai_usage_ring(&settings, "opencode"),
+                ring.unwrap_or(AiUsageRing::Session),
+                "{key} {ring:?}"
+            );
+            assert_eq!(
+                crate::resolved_ai_usage_ring(&settings, "claude"),
+                AiUsageRing::Session,
+                "{key} {ring:?}"
+            );
+        }
+        assert_eq!(
+            settings.extra["ai-usage-ring-overrides"],
+            serde_json::json!({"claude": "Weekly"})
+        );
+    }
+}
+
+#[test]
+fn ring_edits_clear_shadowed_aliases_and_preserve_other_providers() {
+    let mut settings = DockSettings::default();
+    settings.extra.insert(
+        "ai-usage-ring-overrides".into(),
+        serde_json::json!({"claude": "Session", "future": "custom"}),
+    );
+    settings.extra.insert(
+        "AiUsageRingOverrides".into(),
+        serde_json::json!({"AiUsageClaude": "Session", "codex": "Highest"}),
+    );
+
+    set_ai_usage_ring_override(&mut settings, "claude", Some(AiUsageRing::Weekly));
+    assert_eq!(
+        crate::resolved_ai_usage_ring(&settings, "aiusage_claude"),
+        AiUsageRing::Weekly
+    );
+    assert_eq!(
+        settings.extra["AiUsageRingOverrides"],
+        serde_json::json!({"aiusage_claude": "Weekly", "codex": "Highest"})
+    );
+    set_ai_usage_ring_override(&mut settings, "aiusage_claude", None);
+    assert_eq!(
+        settings.extra["AiUsageRingOverrides"],
+        serde_json::json!({"codex": "Highest"})
+    );
+    assert_eq!(
+        settings.extra["ai-usage-ring-overrides"],
+        serde_json::json!({"future": "custom"})
+    );
+}
+
+#[test]
 fn compact_id_and_cached_value_reader_share_one_rule() {
     assert_eq!(compact_id("AiUsage_Claude"), compact_id("aiusage-claude"));
     let root = serde_json::json!({"WeatherCity": "Izmir", "ExtraNum": 7});

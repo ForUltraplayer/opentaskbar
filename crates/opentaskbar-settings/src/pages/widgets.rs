@@ -250,26 +250,19 @@ fn reset_widget_settings(s: &mut DockSettings, editor: WidgetEditor) {
         "countdown" => &["CountdownDefaultMinutes"],
         id if widgets::telemetry::ai_provider_meta(id).is_some() => {
             use widgets::telemetry as ai;
-            if let Some(rings) = s
-                .extra
-                .get_mut("AiUsageRingOverrides")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                rings.remove(widgets::canonical_widget_id(id));
-                if rings.is_empty() {
-                    s.extra.remove("AiUsageRingOverrides");
-                }
-            }
+            widgets::catalog_ops::set_ai_usage_ring_override(s, id, None);
+            // Reads prefer the first legacy spelling when no exact key exists.
+            // Removing other options must not swap the order of those maps.
             for key in [
                 ai::AI_SHOW_PERCENT_SETTING,
                 ai::AI_RESET_NOTIFY_SETTING,
                 ai::AI_RESET_BLINK_SETTING,
             ] {
-                s.extra.remove(&ai::provider_setting_key(key, id));
+                s.extra.shift_remove(&ai::provider_setting_key(key, id));
             }
             s.set_ai_widget_style(id, opentaskbar_core::settings::AiWidgetStyle::default());
             if id == "aiusage_claude" {
-                s.extra.remove(ai::AI_CLAUDE_OPEN_APP_SETTING);
+                s.extra.shift_remove(ai::AI_CLAUDE_OPEN_APP_SETTING);
             }
             if id == "aiusage_opencode" {
                 s.opencode_appearance = defaults.opencode_appearance;
@@ -948,6 +941,84 @@ mod tests {
             WidgetEditor::Widget("aiusage_opencode".to_owned()),
         );
         assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn reset_ai_provider_clears_legacy_ring_keys_without_affecting_siblings() {
+        use opentaskbar_core::settings::AiUsageRing;
+
+        for key in ["AiUsageRingOverrides", "ai_usage_ring_overrides"] {
+            let mut settings = DockSettings {
+                ai_usage_ring: AiUsageRing::Session,
+                ..Default::default()
+            };
+            settings.extra.insert(
+                key.into(),
+                serde_json::json!({
+                    "AiUsageOpenCode": "Weekly",
+                    "aiusage_opencode": "Weekly",
+                    "AiUsageClaude": "Highest"
+                }),
+            );
+            assert_eq!(
+                widgets::resolved_ai_usage_ring(&settings, "aiusage_opencode"),
+                AiUsageRing::Weekly
+            );
+            reset_widget_settings(
+                &mut settings,
+                WidgetEditor::Widget("aiusage_opencode".to_owned()),
+            );
+            assert_eq!(
+                widgets::resolved_ai_usage_ring(&settings, "aiusage_opencode"),
+                AiUsageRing::Session,
+                "{key}"
+            );
+            assert_eq!(
+                settings.extra[key],
+                serde_json::json!({"AiUsageClaude": "Highest"})
+            );
+            reset_widget_settings(
+                &mut settings,
+                WidgetEditor::Widget("aiusage_claude".to_owned()),
+            );
+            assert!(!settings.extra.contains_key(key));
+        }
+    }
+
+    #[test]
+    fn resetting_provider_options_preserves_the_active_ring_map() {
+        use opentaskbar_core::settings::AiUsageRing;
+        use widgets::telemetry as ai;
+
+        for option in [
+            ai::provider_setting_key(ai::AI_SHOW_PERCENT_SETTING, "aiusage_claude"),
+            ai::AI_CLAUDE_OPEN_APP_SETTING.to_owned(),
+        ] {
+            let mut settings = DockSettings {
+                ai_usage_ring: AiUsageRing::Session,
+                ..Default::default()
+            };
+            settings.extra.insert(option.clone(), true.into());
+            settings.extra.insert(
+                "ai_usage_ring_overrides".into(),
+                serde_json::json!({"claude": "Weekly"}),
+            );
+            settings.extra.insert(
+                "ai-usage-ring-overrides".into(),
+                serde_json::json!({"opencode": "Weekly"}),
+            );
+            let before = widgets::resolved_ai_usage_ring(&settings, "opencode");
+            assert_eq!(before, AiUsageRing::Session);
+            reset_widget_settings(
+                &mut settings,
+                WidgetEditor::Widget("aiusage_claude".to_owned()),
+            );
+            assert!(!settings.extra.contains_key(&option));
+            assert_eq!(
+                widgets::resolved_ai_usage_ring(&settings, "opencode"),
+                before
+            );
+        }
     }
 
     #[test]
