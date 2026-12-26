@@ -1131,6 +1131,16 @@ pub(crate) fn replace_volume_osd_enabled(settings: &DockSettings) -> bool {
     settings.dynamic_island_enable && settings.hud_volume_enabled() && replace
 }
 
+/// Only consume the key if the dock actually accepted the corresponding action.
+fn dispatch_volume_key(vk_code: u32, post: impl FnOnce(usize) -> bool) -> bool {
+    match vk_code {
+        VK_VOLUME_MUTE_CODE => post(VOLUME_KEY_MUTE),
+        VK_VOLUME_UP_CODE => post(VOLUME_KEY_UP),
+        VK_VOLUME_DOWN_CODE => post(VOLUME_KEY_DOWN),
+        _ => false,
+    }
+}
+
 pub(crate) fn sync_replace_volume_osd(settings: &DockSettings) {
     REPLACE_VOLUME_OSD.store(replace_volume_osd_enabled(settings), Ordering::Relaxed);
 }
@@ -2268,23 +2278,17 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         // Trade-off: a tool that changes the endpoint through Core Audio *and* injects the
         // key as a notification gets one extra step from us. Skipping injected keys instead
         // would drop the HUD for vendor knobs, which is the delay this hook exists to fix.
-        if is_key_down && REPLACE_VOLUME_OSD.load(Ordering::Relaxed) {
-            let volume_action = match info.vk_code {
-                VK_VOLUME_MUTE_CODE => Some(VOLUME_KEY_MUTE),
-                VK_VOLUME_UP_CODE => Some(VOLUME_KEY_UP),
-                VK_VOLUME_DOWN_CODE => Some(VOLUME_KEY_DOWN),
-                _ => None,
-            };
-            if let Some(action) = volume_action {
-                let primary = answering_dock_hwnds().first().copied().unwrap_or(0);
-                if primary != 0 {
-                    // SAFETY: `primary` is our live primary dock HWND; `PostMessageW` is thread-safe.
-                    unsafe {
-                        let _ = PostMessageW(primary as HWND, WM_APP_VOLUME_KEY, action, 0);
-                    }
-                    return 1;
-                }
-            }
+        if is_key_down
+            && REPLACE_VOLUME_OSD.load(Ordering::Relaxed)
+            && dispatch_volume_key(info.vk_code, |action| {
+                answering_dock_hwnds().first().is_some_and(|&primary| {
+                    // SAFETY: the dock publishes its HWND. A closed window or a full
+                    // message queue makes the post fail, leaving the key to Windows.
+                    unsafe { PostMessageW(primary as HWND, WM_APP_VOLUME_KEY, action, 0) != 0 }
+                })
+            })
+        {
+            return 1;
         }
 
         let replacement = crate::taskbar_consent::replacement_enabled();
@@ -3964,6 +3968,28 @@ mod run_fix_tests {
         assert_eq!(answering_docks(&[0, 0x101, 0x202], |h| h == 0x202), [0x101]);
         assert_eq!(answering_docks(&[0x101, 0x202], |_| true), [0_usize; 0]);
         assert_eq!(answering_docks(&[0x202, 0x101], |_| false), [0x202, 0x101]);
+    }
+
+    #[test]
+    fn volume_keys_require_a_successful_post() {
+        for (key, action) in [
+            (super::VK_VOLUME_MUTE_CODE, super::VOLUME_KEY_MUTE),
+            (super::VK_VOLUME_UP_CODE, super::VOLUME_KEY_UP),
+            (super::VK_VOLUME_DOWN_CODE, super::VOLUME_KEY_DOWN),
+        ] {
+            for posted in [false, true] {
+                let mut sent = None;
+                let consumed = super::dispatch_volume_key(key, |request| {
+                    sent = Some(request);
+                    posted
+                });
+                assert_eq!(sent, Some(action));
+                assert_eq!(consumed, posted);
+            }
+        }
+        assert!(!super::dispatch_volume_key(u32::from(b'A'), |_| {
+            panic!("unrelated key reached the volume handler")
+        }));
     }
 
     #[test]
