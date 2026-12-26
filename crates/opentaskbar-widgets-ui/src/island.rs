@@ -475,7 +475,10 @@ impl WidgetRuntime {
 
     pub fn cached_keyboard_layouts(&mut self) -> Vec<(isize, String, String)> {
         if self.is_preview() {
-            return Vec::new();
+            return self
+                .keyboard_layouts_cache
+                .as_ref()
+                .map_or_else(Vec::new, |cache| cache.layouts.clone());
         }
         const KB_LAYOUTS_TTL: Duration = Duration::from_secs(2);
         if let Some(ref cache) = self.keyboard_layouts_cache
@@ -1178,6 +1181,11 @@ impl WidgetRuntime {
         };
 
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            if self.is_preview()
+                && let Some(data) = self.preview_dev_data.as_ref().and_then(|m| m.get(&widget))
+            {
+                return super::developer::island_from_data(widget, Some(data), None);
+            }
             return super::developer::island(widget, settings);
         }
         if custom_widgets::is_custom(id) {

@@ -1530,7 +1530,9 @@ fn chip_look_sample(
         }
         // The fixtures already filled a missing display into `base`.
         (data, base) => match widgets::control_look_data(base) {
-            Some(ChipLookData::Awake { active: false, .. }) => ChipLookData::Awake {
+            Some(
+                ChipLookData::Awake { active: false, .. } | ChipLookData::Awake { until: None, .. },
+            ) => ChipLookData::Awake {
                 active: true,
                 value: widgets::awake::duration_label(AWAKE_SAMPLE_MINUTES),
                 status: loc::t(loc::Key::WidgetDetailOn).to_owned(),
@@ -1990,13 +1992,42 @@ fn with_preview_fixtures(
                 }
             }
         }
-        WidgetChipSpec::Custom { value, .. }
-            if value.is_empty() || value == "-" || value == "–" =>
-        {
-            "42".clone_into(value);
+        WidgetChipSpec::Custom {
+            label,
+            value,
+            ratio,
+            ..
+        } if value.is_empty() || value == "-" || value == "–" || value == "!" => {
+            if value == "!" {
+                opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::WidgetDetailStatus)
+                    .clone_into(label);
+                "72%".clone_into(value);
+                *ratio = Some(0.72);
+            } else {
+                "42".clone_into(value);
+            }
         }
-        WidgetChipSpec::Timed { text, .. } if id == "stopwatch" => {
+        WidgetChipSpec::Awake {
+            mood,
+            label,
+            remaining,
+            ..
+        } if *mood == opentaskbar_ui::atmosphere::CaffeineMood::Off => {
+            *mood = opentaskbar_ui::atmosphere::CaffeineMood::ActiveTimed;
+            *label = "Awake";
+            *remaining = Some("1h 30m".to_owned());
+        }
+        WidgetChipSpec::Timed { running, text, .. } if id == "stopwatch" => {
+            *running = true;
             "02:34.56".clone_into(text);
+        }
+        WidgetChipSpec::Timed { running, text, .. } if id == "countdown" => {
+            *running = true;
+            "09:18".clone_into(text);
+        }
+        WidgetChipSpec::Timed { running, text, .. } if id == "focus" => {
+            *running = true;
+            "18:45".clone_into(text);
         }
         WidgetChipSpec::Prayer {
             available,

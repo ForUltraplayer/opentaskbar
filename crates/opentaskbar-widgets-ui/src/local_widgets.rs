@@ -71,6 +71,8 @@ pub const CLIPBOARD_SEARCH_ID: u32 = 5;
 pub const CLIPBOARD_RETRY_ID: u32 = 6;
 pub const CLIPBOARD_ENLARGED_COPY_ID: u32 = 7;
 pub const CLIPBOARD_ENLARGED_CLOSE_ID: u32 = 8;
+pub const CLIPBOARD_TAB_TEXT_ID: u32 = 9;
+pub const CLIPBOARD_TAB_MEDIA_ID: u32 = 10;
 pub const CLIPBOARD_COPY_BASE: u32 = 1_000;
 pub const CLIPBOARD_PIN_BASE: u32 = 2_000;
 pub const CLIPBOARD_DELETE_BASE: u32 = 3_000;
@@ -380,9 +382,17 @@ type DecodedThumbInbox = std::sync::Arc<
     std::sync::Mutex<Vec<(u64, Option<crate::clipboard_cache::ClipboardThumbnail>)>>,
 >;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipboardTab {
+    #[default]
+    Text,
+    Media,
+}
+
 #[derive(Default)]
 pub struct ClipboardHistoryView {
     pub search: String,
+    pub active_tab: ClipboardTab,
     pub confirm_clear: bool,
     pub message_key: Option<&'static str>,
     /// Currently expanded image entry id when the user clicks a thumbnail in the strip.
@@ -1079,6 +1089,21 @@ pub fn clipboard_history_spec(
                 .with_glyph(0xE711),
         ]));
     } else {
+        blocks.push(FlyoutBlock::SegmentedTabs {
+            items: vec![
+                (
+                    CLIPBOARD_TAB_TEXT_ID,
+                    loc::t(loc::Key::ClipboardText).to_owned(),
+                    view.active_tab == ClipboardTab::Text,
+                ),
+                (
+                    CLIPBOARD_TAB_MEDIA_ID,
+                    loc::t(loc::Key::ClipboardImage).to_owned(),
+                    view.active_tab == ClipboardTab::Media,
+                ),
+            ],
+            disabled: false,
+        });
         blocks.push(FlyoutBlock::TextInput {
             id: CLIPBOARD_SEARCH_ID,
             label: Cow::Owned(format!(
@@ -1116,7 +1141,11 @@ pub fn clipboard_history_spec(
             .borrow_mut()
             .retain(|id| live_image_ids.contains(id));
 
-        if image_entries.is_empty() && text_entries.is_empty() {
+        let show_media = view.active_tab == ClipboardTab::Media;
+        let show_text = view.active_tab == ClipboardTab::Text;
+        let active_empty =
+            (show_text && text_entries.is_empty()) || (show_media && image_entries.is_empty());
+        if active_empty {
             if has_entries && !view.search.trim().is_empty() {
                 blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
                     loc::Key::ClipboardNoMatches,
@@ -1129,7 +1158,7 @@ pub fn clipboard_history_spec(
                 });
             }
         } else {
-            if !image_entries.is_empty() {
+            if show_media && !image_entries.is_empty() {
                 let mut cache = view.thumb_cache.borrow_mut();
                 let mut enlarged_pixels = None;
                 let strip_items = image_entries
@@ -1209,43 +1238,35 @@ pub fn clipboard_history_spec(
                     blocks.push(FlyoutBlock::ClipboardPreview(pixels));
                 }
             }
-            if !text_entries.is_empty() {
-                if !image_entries.is_empty() {
-                    blocks.push(FlyoutBlock::Spacer(15.0));
+            if show_text {
+                for (index, entry) in text_entries.iter().enumerate() {
+                    let raw_text = match &entry.content {
+                        ClipboardEntryContent::Text(t) => t.as_str(),
+                        ClipboardEntryContent::PngBase64(_) => "",
+                    };
+                    let kind = classify_clipboard_text(raw_text);
+                    let open_id = matches!(
+                        kind,
+                        ClipboardItemKind::Link { .. } | ClipboardItemKind::FilePath { .. }
+                    )
+                    .then_some(CLIPBOARD_OPEN_BASE + index as u32);
+                    let feedback = view.copy_feedback.filter(|(id, _)| *id == entry.id);
+                    blocks.push(FlyoutBlock::ClipboardItemRow {
+                        id: CLIPBOARD_COPY_BASE + index as u32,
+                        pin_id: CLIPBOARD_PIN_BASE + index as u32,
+                        delete_id: CLIPBOARD_DELETE_BASE + index as u32,
+                        open_id,
+                        kind,
+                        text: match feedback {
+                            Some((_, true)) => loc::t(loc::Key::ClipboardCopied).to_owned(),
+                            Some((_, false)) => loc::t(loc::Key::ClipboardCopyFailed).to_owned(),
+                            None => clipboard_entry_preview(entry),
+                        },
+                        meta: None,
+                        pinned: entry.pinned,
+                        copied_feedback: feedback.is_some(),
+                    });
                 }
-                blocks.push(FlyoutBlock::Note(Cow::Owned(format!(
-                    "{} ({})",
-                    loc::t(loc::Key::ClipboardText),
-                    text_entries.len()
-                ))));
-            }
-            for (index, entry) in text_entries.iter().enumerate() {
-                let raw_text = match &entry.content {
-                    ClipboardEntryContent::Text(t) => t.as_str(),
-                    ClipboardEntryContent::PngBase64(_) => "",
-                };
-                let kind = classify_clipboard_text(raw_text);
-                let open_id = matches!(
-                    kind,
-                    ClipboardItemKind::Link { .. } | ClipboardItemKind::FilePath { .. }
-                )
-                .then_some(CLIPBOARD_OPEN_BASE + index as u32);
-                let feedback = view.copy_feedback.filter(|(id, _)| *id == entry.id);
-                blocks.push(FlyoutBlock::ClipboardItemRow {
-                    id: CLIPBOARD_COPY_BASE + index as u32,
-                    pin_id: CLIPBOARD_PIN_BASE + index as u32,
-                    delete_id: CLIPBOARD_DELETE_BASE + index as u32,
-                    open_id,
-                    kind,
-                    text: match feedback {
-                        Some((_, true)) => loc::t(loc::Key::ClipboardCopied).to_owned(),
-                        Some((_, false)) => loc::t(loc::Key::ClipboardCopyFailed).to_owned(),
-                        None => clipboard_entry_preview(entry),
-                    },
-                    meta: None,
-                    pinned: entry.pinned,
-                    copied_feedback: feedback.is_some(),
-                });
             }
         }
     }

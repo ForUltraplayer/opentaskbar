@@ -552,23 +552,43 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
     });
     assert!(persisted.is_ok());
 
-    let view = ClipboardHistoryView::default();
-    let spec = clipboard_history_spec(&store, &view, true, true);
-    let strip_pos = spec
-        .blocks
-        .iter()
-        .position(|block| matches!(block, FlyoutBlock::ImageStrip(_)));
-    let first_text_pos = spec
-        .blocks
-        .iter()
-        .position(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }));
-    assert!(strip_pos.is_some());
-    assert!(first_text_pos.is_some());
-    if let (Some(sp), Some(tp)) = (strip_pos, first_text_pos) {
-        assert!(sp < tp);
-    }
+    let mut view = ClipboardHistoryView::default();
+    let text_spec = clipboard_history_spec(&store, &view, true, true);
+    assert!(
+        text_spec
+            .blocks
+            .iter()
+            .any(|b| matches!(b, FlyoutBlock::SegmentedTabs { items, .. } if items.len() == 2))
+    );
+    assert!(
+        text_spec
+            .blocks
+            .iter()
+            .all(|b| !matches!(b, FlyoutBlock::ImageStrip(_)))
+    );
 
-    let strip_items = spec.blocks.iter().find_map(|block| match block {
+    let text_rows: Vec<_> = text_spec
+        .blocks
+        .iter()
+        .filter(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }))
+        .collect();
+    assert_eq!(text_rows.len(), 15);
+    assert!(text_rows.iter().enumerate().all(|(idx, block)| matches!(
+        block,
+        FlyoutBlock::ClipboardItemRow { id, delete_id, .. }
+            if *id == CLIPBOARD_COPY_BASE + idx as u32
+                && *delete_id == CLIPBOARD_DELETE_BASE + idx as u32
+    )));
+
+    view.active_tab = ClipboardTab::Media;
+    let media_spec = clipboard_history_spec(&store, &view, true, true);
+    assert!(
+        media_spec
+            .blocks
+            .iter()
+            .all(|b| !matches!(b, FlyoutBlock::ClipboardItemRow { .. }))
+    );
+    let strip_items = media_spec.blocks.iter().find_map(|block| match block {
         FlyoutBlock::ImageStrip(items) => Some(items),
         _ => None,
     });
@@ -584,19 +604,6 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
             assert_eq!(thumb.bgra.len(), (thumb.width * thumb.height * 4) as usize);
         }
     }
-
-    let text_rows: Vec<_> = spec
-        .blocks
-        .iter()
-        .filter(|block| matches!(block, FlyoutBlock::ClipboardItemRow { .. }))
-        .collect();
-    assert_eq!(text_rows.len(), 15);
-    assert!(text_rows.iter().enumerate().all(|(idx, block)| matches!(
-        block,
-        FlyoutBlock::ClipboardItemRow { id, delete_id, .. }
-            if *id == CLIPBOARD_COPY_BASE + idx as u32
-                && *delete_id == CLIPBOARD_DELETE_BASE + idx as u32
-    )));
     assert_eq!(view.cached_image_count(), 2);
     assert!(view.cached_image_bytes() > 0);
 
@@ -617,6 +624,7 @@ fn clipboard_history_separates_image_strip_and_uncapped_text_list_with_delete_an
     assert_eq!(remaining_images, Some(1));
 
     // Deleting a text entry immediately refreshes the text list.
+    view.active_tab = ClipboardTab::Text;
     let deleted_text = clipboard_text_entry_at(&store, 0, "");
     assert!(deleted_text.is_ok());
     if let Ok((text_id, _, _)) = deleted_text {

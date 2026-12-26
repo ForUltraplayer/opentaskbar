@@ -987,7 +987,7 @@ impl WidgetRuntime {
             atmosphere: None,
             title: Cow::Owned(title),
             subtitle,
-            width_dips: 312.0,
+            width_dips: 350.0,
             blocks,
         }
     }
@@ -1034,19 +1034,15 @@ impl WidgetRuntime {
         let lang = loc::language();
         let mut blocks = Vec::new();
         if let Some(stats) = snap.data {
-            let primary_compact =
-                telemetry::format_social_compact_count_for_locale(stats.followers, lang);
             let primary_full = telemetry::format_grouped_count_for_locale(stats.followers, lang);
+            // Put real 24h delta right beside the hero follower count (V8 hierarchy).
+            let delta_meta = stats.delta_24h.and_then(telemetry::format_social_delta);
             blocks.push(FlyoutBlock::Hero {
-                value: primary_compact,
+                value: primary_full,
                 caption: Some(loc::t(platform.primary_label_key()).to_owned()),
-                right_meta: None,
+                right_meta: delta_meta,
                 centered: false,
                 large: true,
-            });
-            blocks.push(FlyoutBlock::StatRow {
-                label: loc::t(platform.primary_label_key().cow()),
-                value: primary_full,
             });
             if platform.has_following() {
                 let following_text = stats.following.map_or_else(
@@ -1056,13 +1052,6 @@ impl WidgetRuntime {
                 blocks.push(FlyoutBlock::StatRow {
                     label: Cow::Borrowed(loc::t(loc::Key::SocialFollowingShort)),
                     value: following_text,
-                });
-            }
-            // A 24h gain or loss; a zero delta shows nothing.
-            if let Some(delta_text) = stats.delta_24h.and_then(telemetry::format_social_delta) {
-                blocks.push(FlyoutBlock::StatRow {
-                    label: Cow::Borrowed(loc::t(loc::Key::SocialDelta24h)),
-                    value: delta_text,
                 });
             }
         } else {
@@ -1446,11 +1435,41 @@ impl WidgetRuntime {
     }
 
     /// Fail-closed preview variant of [`Self::build_audio_mixer_spec`] that reads
-    /// only in-memory `audio_vol`/`audio_muted` and never hits COM or OS audio.
+    /// only in-memory `audio_vol`/`audio_muted` and deterministic synthetic sessions,
+    /// never touching COM or OS audio.
     pub fn build_audio_mixer_spec_preview(&self, is_dark: bool) -> FlyoutSpec {
         let mut audio = telemetry::AudioTelemetry::default();
         audio.audio = (self.audio_vol, self.audio_muted);
-        Self::audio_panel(is_dark, None, &[], &audio)
+        audio.mic = Some((48, false));
+        audio.out_name = Some("Speakers · Realtek Audio".to_owned());
+        audio.in_name = Some("Microphone · Studio USB".to_owned());
+        let sessions = [
+            media_ext::AudioAppSession {
+                session_id: "preview-firefox".to_owned(),
+                app_name: "Firefox".to_owned(),
+                exe_path: None,
+                volume: 80,
+                muted: false,
+                icon_glyph: 0xE774,
+            },
+            media_ext::AudioAppSession {
+                session_id: "preview-steam".to_owned(),
+                app_name: "Steam".to_owned(),
+                exe_path: None,
+                volume: 45,
+                muted: false,
+                icon_glyph: 0xE7FC,
+            },
+            media_ext::AudioAppSession {
+                session_id: "preview-terminal".to_owned(),
+                app_name: "Windows Terminal".to_owned(),
+                exe_path: None,
+                volume: 100,
+                muted: false,
+                icon_glyph: 0xE756,
+            },
+        ];
+        Self::audio_panel(is_dark, None, &sessions, &audio)
     }
 
     pub fn build_audio_mixer_spec_with_picker(

@@ -157,6 +157,16 @@ impl WidgetPollSnapshot {
         sampled_at: Instant,
     ) -> Self {
         let fixed_ready_drives = fixed_ready(&drives);
+        Self::with_fixed_samples(drives, fixed_ready_drives, keyboard_code, sampled_at)
+    }
+
+    /// Builds a snapshot without probing `GetDriveTypeW` (used by isolated Preview Studio).
+    pub fn with_fixed_samples(
+        drives: Vec<DriveSpace>,
+        fixed_ready_drives: Vec<DriveSpace>,
+        keyboard_code: String,
+        sampled_at: Instant,
+    ) -> Self {
         Self {
             drives,
             fixed_ready_drives,

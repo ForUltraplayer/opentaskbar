@@ -2677,7 +2677,7 @@ impl DcompEngine {
                                         &fill_brush
                                     },
                                 );
-                                // Document icon with colored extension badge
+                                // Neutral document outline + extension label (no decorative colored pill box).
                                 let tcx = (tr.left + tr.right) * 0.5;
                                 let doc_t = tr.top + 8.0;
                                 let doc_r = opentaskbar_design::d2d::d2d_rect(tcx - 11.0, doc_t, tcx + 11.0, doc_t + 26.0);
@@ -2685,22 +2685,9 @@ impl DcompEngine {
                                 if !tile.thumbnail.as_ref().is_some_and(|thumb| {
                                     self.draw_live_thumbnail(dc, rounded(preview, 4.0), thumb.pixels()).unwrap_or(false)
                                 }) {
-                                    dc.FillRoundedRectangle(&rounded(doc_r, 3.0), &fill2_brush);
-                                    let (br, bg, bb) = tile.badge_rgb;
-                                    let badge_b = dc.CreateSolidColorBrush(
-                                        &color_rgba(br, bg, bb, 0.96),
-                                        None,
-                                    )?;
-                                    let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 2.0, doc_r.top + 13.0, doc_r.right - 2.0, doc_r.bottom - 3.0);
-                                    dc.FillRoundedRectangle(&rounded(badge_r, 2.0), &badge_b);
-                                    let badge_fg =
-                                        design::tokens::Rgba::from_rgb(br, bg, bb)
-                                            .best_foreground(None, 4.5);
-                                    let badge_fg_b = dc.CreateSolidColorBrush(
-                                        &color_rgba(badge_fg.r, badge_fg.g, badge_fg.b, 1.0),
-                                        None,
-                                    )?;
-                                    draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &badge_fg_b);
+                                    dc.DrawRoundedRectangle(&rounded(doc_r, 3.0), &muted_brush, 1.0, None);
+                                    let badge_r = opentaskbar_design::d2d::d2d_rect(doc_r.left + 1.0, doc_r.top + 11.0, doc_r.right - 1.0, doc_r.bottom - 3.0);
+                                    draw_text(&tile.ext_badge, &fmt_badge_c, badge_r, &s_brush);
                                 }
                                 draw_text(
                                     &tile.name,
@@ -5336,7 +5323,9 @@ impl DcompEngine {
                         dc.FillRoundedRectangle(&rounded(bar, 2.0), &scratch);
                         let fill_w = (bar.right - bar.left) * ratio;
                         if fill_w >= 1.0 {
-                            let color = if ratio >= 0.9 {
+                            let color = if r.spec.widget_id == "brightness" {
+                                accent
+                            } else if ratio >= 0.9 {
                                 pal.danger
                             } else if ratio >= 0.75 {
                                 pal.warning

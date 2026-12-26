@@ -475,8 +475,24 @@ fn deterministic_flyout_catalog(settings: &DockSettings, is_dark: bool) -> Vec<F
         plugged_in_mode: opentaskbar_platform::power_mode::PowerMode::BestPerformance,
         effective_mode: opentaskbar_platform::power_mode::PowerMode::BestPerformance,
         overlay_supported: true,
-        plans: Vec::new(),
-        active_plan: None,
+        plans: vec![
+            opentaskbar_platform::power_mode::PowerPlan {
+                id: opentaskbar_platform::power_mode::GUID_PLAN_POWER_SAVER,
+                name: "Power saver".to_owned(),
+                is_active: false,
+            },
+            opentaskbar_platform::power_mode::PowerPlan {
+                id: opentaskbar_platform::power_mode::GUID_PLAN_BALANCED,
+                name: "Balanced".to_owned(),
+                is_active: true,
+            },
+            opentaskbar_platform::power_mode::PowerPlan {
+                id: opentaskbar_platform::power_mode::GUID_PLAN_HIGH_PERFORMANCE,
+                name: "High performance".to_owned(),
+                is_active: false,
+            },
+        ],
+        active_plan: Some(opentaskbar_platform::power_mode::GUID_PLAN_BALANCED),
         available: true,
     };
     let power_session = widgets::power_mode::PowerModeFlyoutSession::default();

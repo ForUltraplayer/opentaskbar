@@ -430,6 +430,11 @@ impl WidgetRuntime {
             return WidgetChipSpec::IslandProductivity(chip);
         }
         if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            if self.is_preview()
+                && let Some(data) = self.preview_dev_data.as_ref().and_then(|m| m.get(&widget))
+            {
+                return super::developer::island_chip_from_data(widget, Some(data), None);
+            }
             return super::developer::island_chip(widget, settings);
         }
         let canonical = canonical_widget_id(id);

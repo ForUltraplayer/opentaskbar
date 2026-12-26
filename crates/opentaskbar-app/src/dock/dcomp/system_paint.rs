@@ -373,12 +373,7 @@ impl DcompEngine {
                         let ink_c = if tile.on { pal.selected_fg } else { fg };
                         for (i, rect) in [(main_i, main), (main_i + 1, more)] {
                             if hovered(i) || pressed(i) {
-                                ink.fill(
-                                    rect,
-                                    12.0,
-                                    ink.neutral(),
-                                    if pressed(i) { 0.12 } else { 0.06 },
-                                )?;
+                                ink.fill(rect, 12.0, ink_c, if pressed(i) { 0.16 } else { 0.08 })?;
                             }
                         }
                         let divider = if dir.is_rtl() { more.2 } else { more.0 };
@@ -1256,16 +1251,16 @@ unsafe fn paint_pill_slider(ink: &Ink<'_>, track: Rect, ratio: f32, g: &str) -> 
         0.0
     };
     let dir = opentaskbar_ui::direction::direction();
-    let radius = (track.3 - track.1) * 0.5;
-    let pal = ink.pal;
-    let fill = if ink.is_dark {
-        pal.text_primary
-    } else {
-        pal.surface
-    };
-    let fill_rgba = opentaskbar_design::tokens::Rgba::from_rgb(fill.0, fill.1, fill.2);
-    let glyph_fg = fill_rgba.best_foreground(None, 4.5);
-    let glyph_c = (glyph_fg.r, glyph_fg.g, glyph_fg.b);
+    let radius = 10.0;
+    let (gl, gr) = opentaskbar_ui::direction::mirror_span(
+        dir,
+        track.0,
+        track.2,
+        track.0 + 10.0,
+        track.0 + 32.0,
+    );
+    let glyph_rect = (gl, track.1, gr, track.3);
+    // SAFETY: the clip is popped before propagating a failed paint operation.
     unsafe {
         ink.fill(
             track,
@@ -1273,36 +1268,24 @@ unsafe fn paint_pill_slider(ink: &Ink<'_>, track: Rect, ratio: f32, g: &str) -> 
             ink.theme_ink(),
             if ink.is_dark { 0.16 } else { 0.10 },
         )?;
-        let fill_w = (track.2 - track.0) * ratio;
-        if fill_w >= 1.0 {
-            let clamped = fill_w.max(radius * 2.0).min(track.2 - track.0);
-            let (fl, fr) = if dir.is_rtl() {
-                (track.2 - clamped, track.2)
+        ink.glyph(g, glyph_rect, 18.0, ink.theme_ink(), 1.0)?;
+        if ratio > 0.0 {
+            let extent = (track.2 - track.0) * ratio;
+            let (l, r) = if dir.is_rtl() {
+                (track.2 - extent, track.2)
             } else {
-                (track.0, track.0 + clamped)
+                (track.0, track.0 + extent)
             };
-            ink.fill((fl, track.1, fr, track.3), radius, fill, 1.0)?;
+            ink.dc.PushAxisAlignedClip(
+                &ink.d2d((l, track.1, r, track.3)),
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            let result = ink
+                .fill(track, radius, ink.pal.accent, 1.0)
+                .and_then(|()| ink.glyph(g, glyph_rect, 18.0, ink.accent_foreground(), 1.0));
+            ink.dc.PopAxisAlignedClip();
+            result?;
         }
-        ink.outline(track, radius, pal.border_rgb, 0.9)?;
-        let glyph_on_fill = ratio >= 0.14;
-        let (gl, gr) = opentaskbar_ui::direction::mirror_span(
-            dir,
-            track.0,
-            track.2,
-            track.0 + 10.0,
-            track.0 + 32.0,
-        );
-        ink.glyph(
-            g,
-            (gl, track.1, gr, track.3),
-            15.0,
-            if glyph_on_fill {
-                glyph_c
-            } else {
-                pal.text_secondary
-            },
-            0.95,
-        )?;
     }
     Ok(())
 }

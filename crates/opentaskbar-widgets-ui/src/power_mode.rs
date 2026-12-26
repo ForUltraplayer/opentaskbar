@@ -168,6 +168,62 @@ impl PowerModeBackend for DisabledPowerModeBackend {
     }
 }
 
+/// Ephemeral in-memory power mode backend for seeded Preview Studio sessions.
+/// Never calls Windows power APIs and discards all changes on drop.
+pub struct PreviewPowerModeBackend {
+    state: std::sync::Mutex<PowerModeSnapshot>,
+}
+
+impl PreviewPowerModeBackend {
+    #[must_use]
+    pub fn new(snapshot: PowerModeSnapshot) -> Self {
+        Self {
+            state: std::sync::Mutex::new(snapshot),
+        }
+    }
+}
+
+impl PowerModeBackend for PreviewPowerModeBackend {
+    fn snapshot(&self) -> PowerModeSnapshot {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_power_mode(&self, source: PowerSource, mode: PowerMode) -> Result<(), PowerModeError> {
+        let mut snap = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match source {
+            PowerSource::OnBattery => snap.battery_mode = mode,
+            PowerSource::PluggedIn => snap.plugged_in_mode = mode,
+        }
+        if snap.source == source {
+            snap.effective_mode = mode;
+        }
+        drop(snap);
+        Ok(())
+    }
+
+    fn set_active_plan(&self, id: Guid128) -> Result<(), PowerModeError> {
+        let mut snap = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !snap.plans.iter().any(|p| p.id == id) {
+            return Err(PowerModeError::Unavailable);
+        }
+        snap.active_plan = Some(id);
+        for plan in &mut snap.plans {
+            plan.is_active = plan.id == id;
+        }
+        drop(snap);
+        Ok(())
+    }
+}
+
 impl Default for PowerModeController {
     fn default() -> Self {
         Self {

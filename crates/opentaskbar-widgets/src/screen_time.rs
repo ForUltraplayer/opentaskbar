@@ -532,6 +532,34 @@ impl ScreenTimeTracker {
         tracker
     }
 
+    /// Creates an in-memory tracker with no disk path (used by isolated Preview Studio).
+    #[must_use]
+    pub fn in_memory(mut store: ScreenTimeStore, today: CivilDate) -> Self {
+        let _ = store.prune_to_window(today);
+        let mut tracker = Self {
+            storage_path: PathBuf::new(),
+            store,
+            active_app: None,
+            last_mono: None,
+            last_date: Some(today),
+            frac_ms: 0,
+            suspension: Suspension::default(),
+            paused_idle: false,
+            prev_idle_ms: 0,
+            pending_idle: Vec::new(),
+            dirty: false,
+            dirty_since: None,
+            last_flush: None,
+            revision: 1,
+            pill_revision: 1,
+            cached_pill_date: None,
+            cached_pill_bucket: 0,
+            cached_pill_top3: [String::new(), String::new(), String::new()],
+        };
+        tracker.refresh_pill_fingerprint(today);
+        tracker
+    }
+
     /// Opens the default `%LOCALAPPDATA%\OpenTaskbar\screen-time.json` tracker.
     pub fn open_default() -> Self {
         let (today, _) = local_now();

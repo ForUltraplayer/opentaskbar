@@ -102,6 +102,23 @@ pub fn preview_studio_settings(source: &DockSettings) -> DockSettings {
     "Ankara".clone_into(&mut settings.prayer_city);
     settings.prayer_method = Some(13);
     settings.set_widget_enabled("prayer", true);
+    // Non-personal synthetic handles & channel lists so Twitch, Kick, Plausible,
+    // Social, and Clipboard History preview their populated surfaces cleanly.
+    settings.extra.insert(
+        crate::catalog_ops::TWITCH_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["denizplays", "atolye"]),
+    );
+    settings.extra.insert(
+        crate::catalog_ops::KICK_CHANNELS_SETTING.to_owned(),
+        serde_json::json!(["eceatolye"]),
+    );
+    "opentaskbar.dev".clone_into(&mut settings.plausible_site_id);
+    "@opentaskbarstudio".clone_into(&mut settings.youtube_channel_id);
+    "denizplays".clone_into(&mut settings.social_twitch_handle);
+    "eceatolye".clone_into(&mut settings.social_kick_handle);
+    "opentaskbar".clone_into(&mut settings.social_instagram_handle);
+    "opentaskbar".clone_into(&mut settings.social_x_handle);
+    settings.set_clipboard_history_enabled(true);
     settings
 }
 
@@ -260,32 +277,270 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
         .unwrap_or_else(PreviewClock::default_fixed);
     let now = clock.instant;
 
-    // System stats
+    // System stats (synthetic histories + top processes; zero host process probes)
     runtime.cpu_pct = 24;
     runtime.ram_pct = 50;
     runtime.gpu_pct = 37;
     runtime.gpu_temp_c = Some(68);
     runtime.gpu_samples = 2;
     runtime.stats_uptime = loc::t("StatsUptimeDaysFormat".args(&["4", "12", "34"]));
+    for (c, r, g) in [
+        (0.18_f32, 0.44_f32, 0.24_f32),
+        (0.22, 0.45, 0.29),
+        (0.29, 0.47, 0.34),
+        (0.26, 0.48, 0.31),
+        (0.31, 0.49, 0.42),
+        (0.27, 0.49, 0.39),
+        (0.21, 0.48, 0.33),
+        (0.25, 0.50, 0.38),
+        (0.28, 0.50, 0.41),
+        (0.23, 0.49, 0.35),
+        (0.26, 0.50, 0.39),
+        (0.24, 0.50, 0.37),
+    ] {
+        runtime.stats.cpu_history.push(c);
+        runtime.stats.ram_history.push(r);
+        runtime.stats.gpu_history.push(g);
+    }
+    if let Ok(mut top) = runtime.stats_top.lock() {
+        *top = vec![
+            crate::TopProcessRow {
+                name: "Firefox".to_owned(),
+                icon: None,
+                bytes: 2_140_000_000,
+                cpu_percent: Some(12.4),
+                gpu_percent: Some(14.0),
+            },
+            crate::TopProcessRow {
+                name: "Code".to_owned(),
+                icon: None,
+                bytes: 1_480_000_000,
+                cpu_percent: Some(7.2),
+                gpu_percent: Some(6.5),
+            },
+            crate::TopProcessRow {
+                name: "Windows Terminal".to_owned(),
+                icon: None,
+                bytes: 420_000_000,
+                cpu_percent: Some(2.6),
+                gpu_percent: Some(1.8),
+            },
+            crate::TopProcessRow {
+                name: "Explorer".to_owned(),
+                icon: None,
+                bytes: 310_000_000,
+                cpu_percent: Some(1.4),
+                gpu_percent: Some(0.9),
+            },
+        ];
+    }
+    if let Ok(mut top_cpu) = runtime.stats_top_cpu.lock() {
+        *top_cpu = vec![
+            ("Firefox".to_owned(), None, 12.4),
+            ("Code".to_owned(), None, 7.2),
+            ("Windows Terminal".to_owned(), None, 2.6),
+        ];
+    }
 
-    // Storage (deterministic synthetic drives; never probes host disks)
+    // Network Speed (synthetic bps, session totals, adapter, and sparklines)
+    runtime.net.rx_bps = Some(13_002_342);
+    runtime.net.tx_bps = Some(3_355_443);
+    runtime.net.session_rx = Some(1_845_000_000);
+    runtime.net.session_tx = Some(412_000_000);
+    "Wi-Fi · Preview".clone_into(&mut runtime.net.adapter_name);
+    runtime.net_down_history.clear();
+    runtime.net_up_history.clear();
+    for down in [
+        6_400_000_u64,
+        8_100_000,
+        10_200_000,
+        7_900_000,
+        11_500_000,
+        14_200_000,
+        12_000_000,
+        9_800_000,
+        11_400_000,
+        13_500_000,
+        12_100_000,
+        13_002_342,
+    ] {
+        runtime.net_down_history.push_back(down);
+    }
+    for up in [
+        1_200_000_u64,
+        1_800_000,
+        2_100_000,
+        1_650_000,
+        2_900_000,
+        3_400_000,
+        2_700_000,
+        2_250_000,
+        2_800_000,
+        3_150_000,
+        2_950_000,
+        3_355_443,
+    ] {
+        runtime.net_up_history.push_back(up);
+    }
+
+    // Storage & Keyboard (deterministic synthetic drives & layout; never calls GetDriveTypeW)
+    let sample_drives = vec![
+        DriveSpace {
+            letter: 'C',
+            free_gb: 213.0,
+            total_gb: 476.0,
+        },
+        DriveSpace {
+            letter: 'D',
+            free_gb: 640.0,
+            total_gb: 1024.0,
+        },
+    ];
     if let Ok(mut poll) = runtime.poll_snapshot.lock() {
-        *poll = WidgetPollSnapshot::with_samples(
-            vec![
-                DriveSpace {
-                    letter: 'C',
-                    free_gb: 213.0,
-                    total_gb: 476.0,
-                },
-                DriveSpace {
-                    letter: 'D',
-                    free_gb: 640.0,
-                    total_gb: 1024.0,
-                },
-            ],
-            String::new(),
+        *poll = WidgetPollSnapshot::with_fixed_samples(
+            sample_drives.clone(),
+            sample_drives,
+            "TR".to_owned(),
             now,
         );
+    }
+    runtime.keyboard_layouts_cache = Some(crate::KeyboardLayoutsCache {
+        checked: now,
+        layouts: vec![
+            (1, "TR".to_owned(), "Türkçe Q".to_owned()),
+            (2, "EN".to_owned(), "English (US)".to_owned()),
+        ],
+    });
+
+    // Display Brightness (threadless MockBrightnessBackend; zero WMI/DDC probes)
+    runtime.brightness = Arc::new(
+        opentaskbar_platform::brightness::BrightnessController::for_preview(vec![
+            opentaskbar_platform::brightness::MonitorBrightness {
+                id: "preview-internal".to_owned(),
+                name: "Built-in Display".to_owned(),
+                device_name: r"\\.\DISPLAY1".to_owned(),
+                is_primary: true,
+                is_internal: true,
+                level: 75,
+                min_raw: 0,
+                max_raw: 100,
+                source: opentaskbar_platform::brightness::BrightnessSource::InternalWmi,
+            },
+            opentaskbar_platform::brightness::MonitorBrightness {
+                id: "preview-external".to_owned(),
+                name: "Studio Display 27".to_owned(),
+                device_name: r"\\.\DISPLAY2".to_owned(),
+                is_primary: false,
+                is_internal: false,
+                level: 62,
+                min_raw: 0,
+                max_raw: 100,
+                source: opentaskbar_platform::brightness::BrightnessSource::ExternalDdcCi,
+            },
+        ]),
+    );
+
+    // Power Mode (ephemeral in-memory backend with 3 synthetic Windows plans)
+    let pm_snapshot = opentaskbar_platform::power_mode::PowerModeSnapshot {
+        has_battery: true,
+        source: opentaskbar_platform::power_mode::PowerSource::PluggedIn,
+        battery_mode: opentaskbar_platform::power_mode::PowerMode::Balanced,
+        plugged_in_mode: opentaskbar_platform::power_mode::PowerMode::Balanced,
+        effective_mode: opentaskbar_platform::power_mode::PowerMode::Balanced,
+        overlay_supported: true,
+        plans: vec![
+            opentaskbar_platform::power_mode::PowerPlan {
+                id: opentaskbar_platform::power_mode::GUID_PLAN_POWER_SAVER,
+                name: "Power saver".to_owned(),
+                is_active: false,
+            },
+            opentaskbar_platform::power_mode::PowerPlan {
+                id: opentaskbar_platform::power_mode::GUID_PLAN_BALANCED,
+                name: "Balanced".to_owned(),
+                is_active: true,
+            },
+            opentaskbar_platform::power_mode::PowerPlan {
+                id: opentaskbar_platform::power_mode::GUID_PLAN_HIGH_PERFORMANCE,
+                name: "High performance".to_owned(),
+                is_active: false,
+            },
+        ],
+        active_plan: Some(opentaskbar_platform::power_mode::GUID_PLAN_BALANCED),
+        available: true,
+    };
+    runtime.power_mode = Arc::new(Mutex::new(crate::power_mode::PowerModeController::new(
+        Arc::new(crate::power_mode::PreviewPowerModeBackend::new(pm_snapshot)),
+    )));
+
+    // Screen Time (in-memory sample tracker; zero disk I/O)
+    if let Ok(mut st) = runtime.screen_time.lock() {
+        *st = Some(crate::screen_time::preview_sample_tracker());
+    }
+
+    // Sticky Notes & Local Widgets (pathless in-memory stores; zero disk/clipboard)
+    let _ = runtime.sticky_notes.add("Check Dark & Light contrast");
+    let _ = runtime.sticky_notes.add("Verify DPI scaling at 1.5x");
+    let now_ms = u64::try_from(clock.utc_unix_secs)
+        .unwrap_or(0)
+        .saturating_mul(1_000);
+    if let Ok(mut store) = runtime.local_widget_store.lock() {
+        let _ = store.transact(|data| {
+            let _ = data.add_note(
+                "Design Review".to_owned(),
+                "Check contrast, spacing, and DPI scaling.".to_owned(),
+                now_ms,
+            );
+            let _ = data.add_note(
+                "Release Notes".to_owned(),
+                "Summarize verified layout and fixture fixes.".to_owned(),
+                now_ms.saturating_sub(60_000),
+            );
+            let _ = data.add_task("Audit Quick Settings slider".to_owned(), now_ms);
+            let _ = data.add_task(
+                "Verify File Drop metadata rows".to_owned(),
+                now_ms.saturating_sub(30_000),
+            );
+            let _ = data.add_task(
+                "Review tr-TR flyout headers".to_owned(),
+                now_ms.saturating_sub(60_000),
+            );
+            let _ = data.add_file_reference(r"C:\Preview\dashboard-ui.png".to_owned(), now_ms, 10);
+            let _ = data.add_file_reference(
+                r"C:\Preview\release-notes.pdf".to_owned(),
+                now_ms.saturating_sub(15_000),
+                10,
+            );
+            let _ = data.add_file_reference(
+                r"C:\Preview\icons-bundle.zip".to_owned(),
+                now_ms.saturating_sub(30_000),
+                10,
+            );
+            let _ = data.add_clipboard_entry(
+                opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
+                    "https://github.com/alztrk/opentaskbar".to_owned(),
+                ),
+                Some("Browser".to_owned()),
+                now_ms,
+                10,
+            );
+            let _ = data.add_clipboard_entry(
+                opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
+                    "#18181C".to_owned(),
+                ),
+                Some("Design Studio".to_owned()),
+                now_ms.saturating_sub(25_000),
+                10,
+            );
+            let _ = data.add_clipboard_entry(
+                opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
+                    "cargo xtask gate source".to_owned(),
+                ),
+                Some("Terminal".to_owned()),
+                now_ms.saturating_sub(50_000),
+                10,
+            );
+            Ok(())
+        });
     }
 
     // Weather
@@ -539,7 +794,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 viewers: 2_418,
                 viewers_unknown: false,
                 followers: Some(48_240),
-                started_at_unix: None,
+                started_at_unix: Some(clock.utc_unix_secs - 5_050),
             },
             TwitchChannelStatus {
                 login: "atolye".to_owned(),
@@ -565,7 +820,7 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
             viewers: 384,
             viewers_unknown: false,
             followers: Some(12_680),
-            started_at_unix: None,
+            started_at_unix: Some(clock.utc_unix_secs - 2_640),
         }];
         kick.last_fetch = Some(now);
     }
@@ -670,6 +925,266 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
             215,
         ));
     }
+
+    // AI Usage providers (9 synthetic snapshots; zero credentials or network probes)
+    if let Ok(mut ai) = runtime.ai_usage.lock() {
+        let win = |label: &str, used: f32, reset: &str| telemetry::AiWindowData {
+            label: label.to_owned(),
+            used,
+            reset_text: reset.to_owned(),
+            reset_unix_ms: None,
+        };
+        let quota = |plan: &str, w1: telemetry::AiWindowData, w2: telemetry::AiWindowData| {
+            telemetry::AiUsageSnapshot {
+                has_cred: true,
+                plan: Some(plan.to_owned()),
+                windows: vec![w1, w2],
+                last_fetch: Some(now),
+                data_at: Some(now),
+                ..Default::default()
+            }
+        };
+        let balance = |text: &str, ratio: f32| telemetry::AiUsageSnapshot {
+            has_cred: true,
+            balance_text: Some(text.to_owned()),
+            credit_ratio: Some(ratio),
+            last_fetch: Some(now),
+            data_at: Some(now),
+            ..Default::default()
+        };
+        ai.providers.insert(
+            "aiusage_claude".to_owned(),
+            quota("Pro", win("5h", 0.34, "2h 14m"), win("7d", 0.58, "4d")),
+        );
+        ai.providers.insert(
+            "aiusage_codex".to_owned(),
+            quota("Plus", win("5h", 0.42, "1h 45m"), win("7d", 0.61, "3d")),
+        );
+        ai.providers.insert(
+            "aiusage_opencode".to_owned(),
+            quota("Go", win("5h", 0.28, "3h 08m"), win("7d", 0.46, "5d")),
+        );
+        ai.providers.insert(
+            "aiusage_copilot".to_owned(),
+            quota("Pro", win("30d", 0.37, "12d"), win("7d", 0.19, "4d")),
+        );
+        ai.providers
+            .insert("aiusage_deepseek".to_owned(), balance("$12.40", 0.62));
+        ai.providers
+            .insert("aiusage_ollama".to_owned(), balance("$8.75", 0.44));
+        ai.providers
+            .insert("aiusage_kimi".to_owned(), balance("$6.20", 0.31));
+        ai.providers
+            .insert("aiusage_openrouter".to_owned(), balance("$19.80", 0.79));
+        ai.providers.insert(
+            "aiusage_cursor".to_owned(),
+            quota("Pro", win("30d", 0.52, "11d"), win("7d", 0.24, "3d")),
+        );
+    }
+
+    // Git Status, GitHub Repository, and Email (per-runtime synthetic caches; zero disk/auth)
+    if let Ok(mut git) = runtime.git_status.lock() {
+        git.state = telemetry::GitStatusState::Available;
+        r"C:\Preview\opentaskbar".clone_into(&mut git.repo_path);
+        git.snapshot = Some(telemetry::GitStatusSnapshot {
+            repository_name: "opentaskbar".to_owned(),
+            branch: Some("master".to_owned()),
+            ahead: Some(2),
+            behind: Some(0),
+            changed_files: 4,
+            last_commit: Some(telemetry::GitCommitSummary {
+                short_sha: "57e40b5".to_owned(),
+                subject: "Polish preview surface layout".to_owned(),
+                committed_at_unix: retrieved_unix.saturating_sub(3_600),
+            }),
+            retrieved_at_unix: retrieved_unix,
+        });
+    }
+    if let Ok(mut gh) = runtime.github_activity.lock() {
+        gh.state = telemetry::GitHubActivityState::Available;
+        gh.repositories = vec!["alztrk/opentaskbar".to_owned()];
+        let gh_item = |number: u32, title: &str| telemetry::GitHubItemSummary {
+            number,
+            title: title.to_owned(),
+            html_url: String::new(),
+        };
+        gh.snapshot = Some(telemetry::GitHubActivitySnapshot {
+            repository: "alztrk/opentaskbar".to_owned(),
+            account_login: "preview".to_owned(),
+            open_pull_requests: 2,
+            open_issues: 3,
+            reviews_requested: 1,
+            pull_requests: vec![
+                gh_item(712, "Compact Quick Settings slider"),
+                gh_item(715, "Adaptive 2-column preview grid"),
+            ],
+            issues: vec![
+                gh_item(698, "Verify tr-TR flyout headers"),
+                gh_item(701, "Tighten File Drop metadata"),
+            ],
+            reviews: vec![gh_item(710, "Audit contrast tokens")],
+            latest_workflow: Some(telemetry::GitHubWorkflowSummary {
+                title: "CI".to_owned(),
+                status_key: "GitHubActivityWorkflowPassed",
+            }),
+            retrieved_at_unix: retrieved_unix,
+        });
+    }
+    if let Ok(mut email) = runtime.email_activity.lock() {
+        email.state = telemetry::EmailActivityState::Available;
+        email.snapshot = Some(telemetry::EmailActivitySnapshot {
+            accounts: Arc::from([
+                telemetry::EmailAccountSnapshot {
+                    address: "studio@example.invalid".to_owned(),
+                    provider: telemetry::EmailProvider::Gmail,
+                    unread_count: Some(3),
+                    state: telemetry::EmailAccountState::Available,
+                    stale: false,
+                },
+                telemetry::EmailAccountSnapshot {
+                    address: "work@example.invalid".to_owned(),
+                    provider: telemetry::EmailProvider::Outlook,
+                    unread_count: Some(2),
+                    state: telemetry::EmailAccountState::Available,
+                    stale: false,
+                },
+            ]),
+            retrieved_at_unix: retrieved_unix,
+        });
+    }
+
+    // Developer widgets (per-runtime preview map; never mutates global FEEDS)
+    let mut dev_map = std::collections::HashMap::new();
+    for (id, data) in preview_developer_items() {
+        if let Some(widget) = telemetry::DeveloperWidget::from_id(id) {
+            dev_map.insert(widget, data);
+        }
+    }
+    runtime.preview_dev_data = Some(dev_map);
+}
+
+fn preview_developer_items() -> Vec<(&'static str, telemetry::DeveloperData)> {
+    use telemetry::DeveloperData as Data;
+
+    let stars = vec![401, 419, 424, 451, 478, 500, 513];
+    let make_gh_item = |number, title: &str| telemetry::GitHubItem {
+        number,
+        title: title.to_owned(),
+        repo: "alztrk/opentaskbar".to_owned(),
+        url: String::new(),
+        updated_at: "2026-12-26T12:00:00Z".to_owned(),
+    };
+    let dev_cells: Vec<u8> = (0..140).map(|i| ((i * 5 + i / 7) % 5) as u8).collect();
+    vec![
+        (
+            "dev_resend",
+            Data::Resend {
+                sent: 1_520,
+                delivered: 1_488,
+                statuses: [("delivered".to_owned(), 1_488), ("bounced".to_owned(), 32)].into(),
+                domains: Some(3),
+            },
+        ),
+        (
+            "dev_supabase",
+            Data::Supabase {
+                name: "Preview Project".to_owned(),
+                status: "ACTIVE_HEALTHY".to_owned(),
+                project_ref: "preview".to_owned(),
+                region: Some("eu-central-1".to_owned()),
+                requests: Some(41_800),
+            },
+        ),
+        (
+            "dev_linear",
+            Data::Linear {
+                name: "Design".to_owned(),
+                assigned: 4,
+                started: 2,
+                high_priority: 1,
+                issues: serde_json::from_value(serde_json::json!([
+                    {
+                        "identifier": "UI-42",
+                        "title": "Polish Quick Settings controls",
+                        "priority": 2,
+                        "state": { "name": "In Progress", "type": "started" }
+                    },
+                    {
+                        "identifier": "UI-48",
+                        "title": "Verify Dynamic Island scaling",
+                        "priority": 3,
+                        "state": { "name": "Todo", "type": "unstarted" }
+                    }
+                ]))
+                .unwrap_or_default(),
+            },
+        ),
+        (
+            "dev_github_notifications",
+            Data::GitHubNotifications {
+                login: "preview".to_owned(),
+                open_prs: 2,
+                open_issues: 1,
+                prs: vec![
+                    make_gh_item(712, "Compact Quick Settings slider"),
+                    make_gh_item(715, "Adaptive 2-column preview grid"),
+                ],
+                issues: vec![make_gh_item(698, "Verify tr-TR flyout headers")],
+            },
+        ),
+        (
+            "dev_github_activity",
+            Data::GitHubActivity {
+                login: "preview".to_owned(),
+                today: 6,
+                week: 34,
+                month: 128,
+                year: 1_240,
+                streak: 14,
+                dock_cells: [2; telemetry::HEATMAP_DOCK_DAYS],
+                flyout_cells: dev_cells.clone(),
+                flyout_total: 412,
+                island_cells: dev_cells,
+                island_start_day: 20_600,
+            },
+        ),
+        (
+            "dev_github_overview",
+            Data::GitHubOverview {
+                login: "preview".to_owned(),
+                stars: 513,
+                day_growth: 13,
+                week_growth: 35,
+                month_growth: 62,
+                year_growth: 112,
+                day_series: vec![500, 502, 504, 506, 508, 511, 513],
+                week_series: vec![478, 483, 490, 495, 502, 507, 513],
+                month_series: vec![451, 459, 470, 477, 490, 501, 513],
+                year_series: stars,
+                top_repos: vec![telemetry::StarredRepo {
+                    name: "alztrk/opentaskbar".to_owned(),
+                    url: String::new(),
+                    stars: 513,
+                    recent_growth: 13,
+                }],
+            },
+        ),
+        (
+            "dev_leetcode",
+            Data::LeetCode {
+                username: "preview".to_owned(),
+                solved: 230,
+                easy: 90,
+                medium: 100,
+                hard: 40,
+                streak: 18,
+                active: 92,
+                ranking: Some(8_210),
+                dock_cells: [1; telemetry::HEATMAP_DOCK_DAYS],
+                flyout_cells: (0..140).map(|i| ((i * 7 + i / 7) % 5) as u8).collect(),
+            },
+        ),
+    ]
 }
 
 /// Builds deterministic, isolated preview flyouts for every remaining built-in
@@ -891,7 +1406,7 @@ pub fn preview_studio_extra_flyouts(
         }],
         latest_workflow: Some(telemetry::GitHubWorkflowSummary {
             title: "CI".to_owned(),
-            status_key: "GitHubWorkflowPassed",
+            status_key: "GitHubActivityWorkflowPassed",
         }),
         state_key: "GitHubActivityAvailable",
         stale: false,
@@ -970,126 +1485,7 @@ pub fn preview_studio_extra_flyouts(
 
     // Developer flyouts (pure synthetic data; never reads global FEEDS or credentials)
     let dev_state = crate::developer::DeveloperFlyoutState::default();
-    let stars = vec![401, 419, 424, 451, 478, 500, 513];
-    let make_gh_item = |number, title: &str| telemetry::GitHubItem {
-        number,
-        title: title.to_owned(),
-        repo: "alztrk/opentaskbar".to_owned(),
-        url: String::new(),
-        updated_at: "2026-12-26T12:00:00Z".to_owned(),
-    };
-    let dev_cells: Vec<u8> = (0..140).map(|i| ((i * 5 + i / 7) % 5) as u8).collect();
-    let dev_items: Vec<(&'static str, Data)> = vec![
-        (
-            "dev_resend",
-            Data::Resend {
-                sent: 1_520,
-                delivered: 1_488,
-                statuses: [("delivered".to_owned(), 1_488), ("bounced".to_owned(), 32)].into(),
-                domains: Some(3),
-            },
-        ),
-        (
-            "dev_supabase",
-            Data::Supabase {
-                name: "Preview Project".to_owned(),
-                status: "ACTIVE_HEALTHY".to_owned(),
-                project_ref: "preview".to_owned(),
-                region: Some("eu-central-1".to_owned()),
-                requests: Some(41_800),
-            },
-        ),
-        (
-            "dev_linear",
-            Data::Linear {
-                name: "Design".to_owned(),
-                assigned: 4,
-                started: 2,
-                high_priority: 1,
-                issues: serde_json::from_value(serde_json::json!([
-                    {
-                        "identifier": "UI-42",
-                        "title": "Polish Quick Settings controls",
-                        "priority": 2,
-                        "state": { "name": "In Progress", "type": "started" }
-                    },
-                    {
-                        "identifier": "UI-48",
-                        "title": "Verify Dynamic Island scaling",
-                        "priority": 3,
-                        "state": { "name": "Todo", "type": "unstarted" }
-                    }
-                ]))
-                .unwrap_or_default(),
-            },
-        ),
-        (
-            "dev_github_notifications",
-            Data::GitHubNotifications {
-                login: "preview".to_owned(),
-                open_prs: 2,
-                open_issues: 1,
-                prs: vec![
-                    make_gh_item(712, "Compact Quick Settings slider"),
-                    make_gh_item(715, "Adaptive 2-column preview grid"),
-                ],
-                issues: vec![make_gh_item(698, "Verify tr-TR flyout headers")],
-            },
-        ),
-        (
-            "dev_github_activity",
-            Data::GitHubActivity {
-                login: "preview".to_owned(),
-                today: 6,
-                week: 34,
-                month: 128,
-                year: 1_240,
-                streak: 14,
-                dock_cells: [2; telemetry::HEATMAP_DOCK_DAYS],
-                flyout_cells: dev_cells.clone(),
-                flyout_total: 412,
-                island_cells: dev_cells,
-                island_start_day: 20_600,
-            },
-        ),
-        (
-            "dev_github_overview",
-            Data::GitHubOverview {
-                login: "preview".to_owned(),
-                stars: 513,
-                day_growth: 13,
-                week_growth: 35,
-                month_growth: 62,
-                year_growth: 112,
-                day_series: stars.clone(),
-                week_series: stars.clone(),
-                month_series: stars.clone(),
-                year_series: stars,
-                top_repos: vec![telemetry::StarredRepo {
-                    name: "alztrk/opentaskbar".to_owned(),
-                    url: String::new(),
-                    stars: 513,
-                    recent_growth: 13,
-                }],
-            },
-        ),
-        (
-            "dev_leetcode",
-            Data::LeetCode {
-                username: "preview".to_owned(),
-                solved: 230,
-                easy: 90,
-                medium: 100,
-                hard: 40,
-                streak: 18,
-                active: 92,
-                ranking: Some(8_210),
-                dock_cells: [1; telemetry::HEATMAP_DOCK_DAYS],
-                flyout_cells: (0..112).map(|i| ((i * 7 + i / 7) % 5) as u8).collect(),
-            },
-        ),
-    ];
-    for (id, data) in dev_items {
+    for (id, data) in preview_developer_items() {
         out.push((
             id,
             crate::widget_name(id),
@@ -1235,10 +1631,17 @@ mod tests {
         assert_eq!(isolated.prayer_country, "TR");
         assert_eq!(isolated.prayer_city, "Ankara");
         assert_eq!(isolated.prayer_method, Some(13));
-        assert!(!isolated.extra.contains_key("ClipboardHistoryEnabled"));
+        assert!(isolated.extra.contains_key("ClipboardHistoryEnabled"));
         assert!(!isolated.extra.contains_key("GitStatusRepoPath"));
         assert!(!isolated.extra.contains_key("SocialTwitterUsername"));
-        assert!(!isolated.extra.contains_key("TwitchChannels"));
+        assert_eq!(
+            isolated.extra.get("TwitchChannels"),
+            Some(&serde_json::json!(["denizplays", "atolye"]))
+        );
+        assert_eq!(
+            isolated.extra.get("KickChannels"),
+            Some(&serde_json::json!(["eceatolye"]))
+        );
         assert!(!isolated.extra.contains_key("AiLocalCredentialConsent"));
     }
 
@@ -1250,17 +1653,46 @@ mod tests {
             dpi_scale: 1.5,
             ..Default::default()
         };
-        let (settings, mut runtime) = config.build_runtime();
+        let settings = config.isolated_settings();
+        let mut bare = WidgetRuntime::for_preview_with_clock(&settings, config.clock);
 
-        assert!(runtime.is_preview());
-        assert_eq!(runtime.mode, crate::RuntimeMode::Preview);
-        assert!(runtime.preview_clock.is_some());
+        assert!(bare.is_preview());
+        assert_eq!(bare.mode, crate::RuntimeMode::Preview);
+        assert!(bare.preview_clock.is_some());
         assert!(!Arc::ptr_eq(
-            &runtime.screen_time,
+            &bare.screen_time,
             &crate::screen_time::shared_screen_time()
         ));
+        // Bare unseeded preview runtime stays strictly fail-closed.
+        {
+            let mut pm = bare.power_mode.lock().expect("power_mode");
+            let snap = pm.ensure_snapshot();
+            assert!(!snap.available);
+            assert_eq!(snap.plans.len(), 0);
+            let res = pm.set_power_mode(
+                opentaskbar_platform::power_mode::PowerSource::PluggedIn,
+                opentaskbar_platform::power_mode::PowerMode::BestPerformance,
+            );
+            drop(pm);
+            assert!(res.is_err());
+        }
+        assert!(!bare.cached_ai_provider_detected("aiusage_claude"));
+        assert_eq!(bare.cached_audio_detail(), (None, None));
+        assert_eq!(bare.cached_keyboard_layouts().len(), 0);
+        assert_eq!(bare.current_keyboard_code(), "–");
+        assert!(!bare.battery_info().has_battery);
+        assert_eq!(bare.brightness.snapshot().monitors.len(), 0);
+
+        // Seeded runtime keeps every store pathless and ephemeral while populating fixtures.
+        let (settings, mut runtime) = config.build_runtime();
 
         // Local widget store has no disk path and allows safe ephemeral in-memory edits.
+        let initial_tasks = runtime
+            .local_widget_store
+            .lock()
+            .expect("store")
+            .data()
+            .map_or(0, |d| d.tasks().len());
         {
             let mut store = runtime.local_widget_store.lock().expect("store");
             assert!(store.path().is_none());
@@ -1275,7 +1707,10 @@ mod tests {
                     Ok(())
                 })
                 .expect("ephemeral in-memory edit must succeed");
-            assert_eq!(store.data().map_or(0, |d| d.tasks().len()), 1);
+            assert_eq!(
+                store.data().map_or(0, |d| d.tasks().len()),
+                initial_tasks + 1
+            );
             drop(store);
         }
         for id in ["quicknotes", "todo", "filedrop", "clipboardhistory"] {
@@ -1287,14 +1722,15 @@ mod tests {
                 .lock()
                 .expect("store")
                 .data()
-                .is_some_and(|d| d.notes().is_empty()
-                    && d.tasks().len() == 1
-                    && d.file_drop_entries().is_empty()
-                    && d.clipboard_history_entries().is_empty())
+                .is_some_and(|d| !d.notes().is_empty()
+                    && d.tasks().len() == initial_tasks + 1
+                    && !d.file_drop_entries().is_empty()
+                    && !d.clipboard_history_entries().is_empty())
         );
 
         // Reminders and sticky notes are backed by pathless in-memory JsonFile
         // instances that keep safe edits strictly ephemeral with zero disk I/O.
+        let initial_notes = runtime.sticky_notes.loaded().map_or(0, |b| b.notes().len());
         let now_moment = crate::reminders::LocalMoment {
             date: (2026, 12, 26),
             minute: 15 * 60,
@@ -1312,7 +1748,7 @@ mod tests {
         assert!(runtime.sticky_notes.add("ephemeral note"));
         assert_eq!(
             runtime.sticky_notes.loaded().map_or(0, |b| b.notes().len()),
-            1
+            initial_notes + 1
         );
 
         // Media session is private (never aliases process-wide shared_media_session).
@@ -1321,21 +1757,38 @@ mod tests {
             &crate::model::shared_media_session()
         ));
 
-        // Power mode controller uses DisabledPowerModeBackend with no disk path.
+        // Seeded power mode controller is ephemeral in-memory with 3 synthetic plans.
         {
             let mut pm = runtime.power_mode.lock().expect("power_mode");
             let snap = pm.ensure_snapshot();
-            let available = snap.available;
-            let plans_len = snap.plans.len();
-            let set_res = pm.set_power_mode(
+            assert!(snap.available);
+            assert_eq!(snap.plans.len(), 3);
+            let res = pm.set_power_mode(
                 opentaskbar_platform::power_mode::PowerSource::PluggedIn,
                 opentaskbar_platform::power_mode::PowerMode::BestPerformance,
             );
             drop(pm);
-            assert!(!available);
-            assert_eq!(plans_len, 0);
-            assert!(set_res.is_err());
+            assert!(res.is_ok());
         }
+
+        // Seeded preview fixtures populate Twitch, Kick, Net Speed, Display Brightness,
+        // AI usage, developer feeds, Git, Email, Keyboard, and Screen Time without I/O.
+        assert_eq!(runtime.brightness.snapshot().monitors.len(), 2);
+        assert!(runtime.net.rx_bps.is_some() && runtime.net.tx_bps.is_some());
+        assert!(!runtime.net_down_history.is_empty() && !runtime.net_up_history.is_empty());
+        assert_eq!(runtime.twitch_flyout_with_logins(&settings).1.len(), 2);
+        assert_eq!(runtime.kick_flyout_with_logins(&settings, true).1.len(), 1);
+        assert_eq!(runtime.cached_keyboard_layouts().len(), 2);
+        assert_eq!(runtime.current_keyboard_code(), "TR");
+        assert!(runtime.screen_time.lock().expect("st").is_some());
+        assert!(
+            runtime
+                .preview_dev_data
+                .as_ref()
+                .is_some_and(|m| m.len() == 7)
+        );
+        assert_eq!(runtime.ai_usage.lock().expect("ai").providers.len(), 9);
+        assert!(!runtime.battery_info().has_battery);
 
         // Fail-closed action allowlists: OS/network/process/flyout actions denied,
         // while safe in-memory audio/timer/awake edits work locally.
@@ -1377,8 +1830,6 @@ mod tests {
         // Live probes are bypassed in preview mode.
         assert!(!runtime.cached_ai_provider_detected("aiusage_claude"));
         assert_eq!(runtime.cached_audio_detail(), (None, None));
-        assert_eq!(runtime.cached_keyboard_layouts().len(), 0);
-        assert_eq!(runtime.current_keyboard_code(), "–");
         assert!(!runtime.battery_info().has_battery);
 
         // Audio mixer flyout uses in-memory volume (69 after wheel step above).

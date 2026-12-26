@@ -669,6 +669,11 @@ pub fn sample_screen_time_flyout_spec(selected_day: usize) -> FlyoutSpec {
     build_screen_time_flyout(&store, today, selected_day, true)
 }
 
+pub(crate) fn preview_sample_tracker() -> ScreenTimeTracker {
+    let (store, today) = sample_store();
+    ScreenTimeTracker::in_memory(store, today)
+}
+
 fn sample_store() -> (ScreenTimeStore, CivilDate) {
     let today = CivilDate {
         year: 2026,

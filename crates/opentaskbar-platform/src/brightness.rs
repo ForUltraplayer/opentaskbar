@@ -1698,6 +1698,29 @@ impl BrightnessController {
         )
     }
 
+    /// Isolated, threadless preview controller pre-seeded with deterministic synthetic
+    /// monitors. Never spawns a worker thread or touches Win32/WMI/DDC hardware APIs.
+    #[must_use]
+    pub fn for_preview(monitors: Vec<MonitorBrightness>) -> Self {
+        let controller = Self::with_backend(
+            Arc::new(MockBrightnessBackend::new(monitors.clone())),
+            Duration::ZERO,
+        );
+        let mut guard = controller
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.snapshot = BrightnessSnapshot {
+            monitors,
+            loading: false,
+            initialized: true,
+            revision: 1,
+        };
+        drop(guard);
+        controller
+    }
+
     /// Test constructor with injected backend and custom debounce window
     /// (e.g. `Duration::ZERO` in tests).
     #[must_use]

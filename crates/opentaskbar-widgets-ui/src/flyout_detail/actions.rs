@@ -2426,6 +2426,33 @@ impl WidgetRuntime {
                             unavailable()
                         })
                     }
+                    LiveEvent::Click(local_widgets::CLIPBOARD_TAB_TEXT_ID) => {
+                        view.active_tab = local_widgets::ClipboardTab::Text;
+                        view.enlarged_image_id = None;
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::clipboard_history_spec(
+                                &store,
+                                &view,
+                                settings.clipboard_history_enabled(),
+                                is_dark,
+                            )
+                        } else {
+                            unavailable()
+                        })
+                    }
+                    LiveEvent::Click(local_widgets::CLIPBOARD_TAB_MEDIA_ID) => {
+                        view.active_tab = local_widgets::ClipboardTab::Media;
+                        LiveOutcome::Update(if let Ok(store) = self.local_widget_store.lock() {
+                            local_widgets::clipboard_history_spec(
+                                &store,
+                                &view,
+                                settings.clipboard_history_enabled(),
+                                is_dark,
+                            )
+                        } else {
+                            unavailable()
+                        })
+                    }
                     LiveEvent::Click(local_widgets::CLIPBOARD_ENABLE_ID) => {
                         if !settings.clipboard_history_enabled() {
                             settings.set_clipboard_history_enabled(true);

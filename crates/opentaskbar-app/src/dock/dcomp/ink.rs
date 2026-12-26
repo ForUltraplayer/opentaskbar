@@ -59,19 +59,6 @@ impl<'a> Ink<'a> {
         }
     }
 
-    /// Optical white (dark themes) or black (light themes) overlay ink.
-    ///
-    /// Deliberately not a theme colour: this is the pure highlight/shade laid
-    /// over coloured fills and imagery, where theme ink would tint the result.
-    /// Neutral tracks, gridlines and soft fills use [`Self::theme_ink`].
-    pub(super) fn neutral(&self) -> Rgb {
-        if self.is_dark {
-            (0xff, 0xff, 0xff)
-        } else {
-            (0x00, 0x00, 0x00)
-        }
-    }
-
     /// Theme ink for low-alpha neutral overlays (tracks, gridlines, soft fills).
     ///
     /// Mirrors the flyout gallery: an optical neutral overlay still follows the

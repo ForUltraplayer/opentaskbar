@@ -253,7 +253,15 @@ impl FlyoutState<'_> {
         let sep_col = d2d_rgba(pal.sep_rgb, if is_dark { 0.85 } else { 1.0 });
         let scroll_col = d2d_rgba(pal.text_secondary, 0.45);
         let track_col = d2d_rgba(pal.text_primary, if is_dark { 0.14 } else { 0.09 });
-        let thumb_core = d2d_rgba((0xff, 0xff, 0xff), 1.0);
+        let thumb_core = {
+            let fg = opentaskbar_design::tokens::Rgba::from_rgb(
+                pal.widget_accent.0,
+                pal.widget_accent.1,
+                pal.widget_accent.2,
+            )
+            .best_foreground(None, 4.5);
+            d2d_rgba((fg.r, fg.g, fg.b), 1.0)
+        };
         let thumb_halo = d2d_rgba(pal.widget_accent, 0.22);
 
         let weather_phase = if decorative_motion_enabled() && !self.hwnd.is_null() {
@@ -356,31 +364,16 @@ impl FlyoutState<'_> {
 
             if !is_team_b && let Some((scene, sky)) = atmosphere {
                 if let SurfaceAtmosphere::Weather(kind, _) = scene {
-                    // Continuous full-surface diagonal blue gradient matching the owner's
-                    // #weather design (`linear-gradient(162deg, #476581 0, #2c4257 38%, #1d2a39 78%)`).
-                    // SAFETY: brushes belong to the active DC render target for this frame.
-                    unsafe {
-                        let _painted =
-                            paint_weather_surface_gradient(d2d, wf, h as f32, sf(14.0), is_dark);
-                    }
-                    if decorative_motion_enabled() {
+                    if decorative_motion_enabled() && !themed {
                         paint_weather_header_cues(d2d, wf, dpi, kind, is_dark, weather_phase);
                     }
-                } else if matches!(
+                } else if !matches!(
                     scene,
                     SurfaceAtmosphere::QuickNetworkWifi
                         | SurfaceAtmosphere::QuickNetworkBluetooth
                         | SurfaceAtmosphere::Audio(_)
                         | SurfaceAtmosphere::Storage(_)
                 ) {
-                    if !true_black && !border.glass_mode {
-                        // SAFETY: the bound render target outlives the local gradient brush.
-                        unsafe {
-                            let _painted =
-                                paint_gallery_panel_gradient(d2d, wf, hf_win, scene, is_dark);
-                        }
-                    }
-                } else {
                     let progress = builtin_motif_progress(spec);
                     // SAFETY: all brushes and the temporary layer belong to the current DC render target.
                     unsafe {
@@ -1266,11 +1259,7 @@ impl FlyoutState<'_> {
                         let is_input = !*compact && is_audio_input_label(label);
                         let mute_hov = hovered_id == Some(*mute_id) || focused_id == Some(*mute_id);
 
-                        let slash_col = if is_dark {
-                            d2d_rgba((0xff, 0xac, 0xa5), 1.0)
-                        } else {
-                            danger_fg
-                        };
+                        let slash_col = danger_fg;
 
                         if *compact {
                             // Single-line 42 DIP app mixer row matching gallery `.mix`.
@@ -1320,7 +1309,7 @@ impl FlyoutState<'_> {
                                     mute_t + mute_sz - inset + sf(1.0),
                                     mute_l + mute_sz - inset,
                                     mute_t + inset + sf(1.0),
-                                    d2d_rgba((0, 0, 0), 0.72),
+                                    d2d_rgba(pal.surface, 0.85),
                                     sf(2.2).max(2.0),
                                 );
                                 d2d.draw_line(
@@ -1869,19 +1858,11 @@ impl FlyoutState<'_> {
                             let icon_rgb = system_ink.unwrap_or(*tint);
                             let well_l = l + sf(9.0);
                             let well_t = t + (tile_hf - well) * 0.5;
-                            d2d.fill_rrect(
-                                well_l,
-                                well_t,
-                                well_l + well,
-                                well_t + well,
-                                sf(7.0),
-                                d2d_rgba(icon_rgb, if is_dark { 0.16 } else { 0.13 }),
-                            );
                             let ch = char::from_u32(u32::from(*glyph)).unwrap_or('\u{E943}');
                             d2d.draw_glyph(
                                 ch,
                                 d2d_rect(well_l, well_t, well_l + well, well_t + well),
-                                sf(13.0),
+                                sf(16.0),
                                 d2d_rgba(icon_rgb, 1.0),
                             );
                             let text_l = well_l + well + sf(9.0);
@@ -4903,20 +4884,12 @@ impl FlyoutState<'_> {
                             }
                             _ => ('\u{E8A5}', pal.text_secondary),
                         };
-                        let badge_sz = sf(32.0);
+                        let badge_sz = sf(28.0);
                         let badge_t = yf + (h - badge_sz) * 0.5;
-                        d2d.fill_rrect(
-                            pad_f,
-                            badge_t,
-                            pad_f + badge_sz,
-                            badge_t + badge_sz,
-                            sf(8.0),
-                            d2d_rgba(badge_rgb, if is_dark { 0.16 } else { 0.12 }),
-                        );
                         d2d.draw_glyph(
                             file_glyph,
                             d2d_rect(pad_f, badge_t, pad_f + badge_sz, badge_t + badge_sz),
-                            sf(16.0),
+                            sf(18.0),
                             d2d_rgba(badge_rgb, 0.96),
                         );
                         let text_l = pad_f + badge_sz + sf(10.0);
@@ -5017,18 +4990,22 @@ impl FlyoutState<'_> {
                             if points.is_empty() {
                                 continue;
                             }
-                            let (low, raw_peak) = points
+                            let (min_pt, max_pt) = points
                                 .iter()
                                 .copied()
-                                .fold((0.0f32, 0.0f32), |(lo, hi), point| {
+                                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), point| {
                                     (lo.min(point), hi.max(point))
                                 });
-                            // Keep low idle percentages (e.g. 3% CPU) proportional instead of
-                            // stretching a flat 3% line to the top of the chart.
-                            let high = if low >= 0.0 && raw_peak <= 1.0 {
-                                raw_peak.max(0.25)
+                            // Keep low idle percentages (e.g. 3% CPU) anchored at zero, while
+                            // scaling high-baseline trend series (e.g. GitHub Stars 451..513)
+                            // to their active range so growth reads clearly.
+                            let (low, high) = if min_pt >= 0.0 && max_pt <= 1.0 {
+                                (0.0, max_pt.max(0.25))
+                            } else if min_pt > 0.0 && max_pt > min_pt && (min_pt / max_pt) >= 0.4 {
+                                let span = max_pt - min_pt;
+                                ((min_pt - span * 0.1).max(0.0), max_pt + span * 0.05)
                             } else {
-                                raw_peak.max(low + 0.01)
+                                (min_pt.min(0.0), max_pt.max(min_pt.min(0.0) + 0.01))
                             };
                             let col =
                                 d2d_rgba(palette_colors[series_idx % palette_colors.len()], 1.0);
@@ -6728,26 +6705,10 @@ impl FlyoutState<'_> {
                         feels_like,
                         columns,
                     } => {
-                        let weather_sub = if is_dark {
-                            d2d_rgba((0xd0, 0xdc, 0xe8), 1.0)
-                        } else {
-                            d2d_rgba((0x4a, 0x5c, 0x70), 1.0)
-                        };
-                        let weather_fg = if is_dark {
-                            d2d_rgba((0xf6, 0xf7, 0xfa), 1.0)
-                        } else {
-                            text_fg
-                        };
-                        let pin_color = if is_dark {
-                            d2d_rgba((0xa6, 0xcb, 0xff), 1.0)
-                        } else {
-                            d2d_rgba(*glyph_color, 1.0)
-                        };
-                        let hairline = if is_dark {
-                            d2d_rgba((0xff, 0xff, 0xff), 0.14)
-                        } else {
-                            d2d_rgba((0x0f, 0x17, 0x2a), 0.12)
-                        };
+                        let weather_sub = muted_fg;
+                        let weather_fg = text_fg;
+                        let pin_color = d2d_rgba(system_ink.unwrap_or(pal.widget_blue), 1.0);
+                        let hairline = subtle_border;
 
                         // 20 DIP total horizontal inset (16 DIP flyout pad + 4 DIP inner inset).
                         let inset = sf(4.0);
@@ -8265,78 +8226,6 @@ pub fn render_spec_to_png_file(
         .map_err(std::io::Error::other)
 }
 
-unsafe fn paint_gallery_panel_gradient(
-    d2d: &DcD2d,
-    width: f32,
-    height: f32,
-    scene: SurfaceAtmosphere,
-    dark: bool,
-) -> windows::core::Result<()> {
-    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-    use windows::Win32::Graphics::Direct2D::*;
-    use windows_numerics::Vector2;
-    let target = d2d.target();
-    let (start_rgb, end_rgb, stop_pos, end_x_ratio) = match (scene, dark) {
-        (SurfaceAtmosphere::Storage(_), true) => {
-            ((0x1e, 0x32, 0x33), (0x1d, 0x23, 0x29), 0.55, 0.42)
-        }
-        (SurfaceAtmosphere::Storage(_), false) => {
-            ((0xe5, 0xf5, 0xf1), (0xf6, 0xf8, 0xfc), 0.55, 0.42)
-        }
-        (SurfaceAtmosphere::QuickNetworkWifi, true) => {
-            ((0x20, 0x38, 0x47), (0x1d, 0x24, 0x2c), 0.55_f32, 0.42_f32)
-        }
-        (SurfaceAtmosphere::QuickNetworkWifi, false) => {
-            ((0xe8, 0xf3, 0xf7), (0xf6, 0xf8, 0xfc), 0.55_f32, 0.42_f32)
-        }
-        (SurfaceAtmosphere::QuickNetworkBluetooth, true) => {
-            ((0x24, 0x2c, 0x45), (0x1d, 0x21, 0x2a), 0.55_f32, 0.42_f32)
-        }
-        (SurfaceAtmosphere::QuickNetworkBluetooth, false) => {
-            ((0xea, 0xed, 0xf8), (0xf6, 0xf8, 0xfc), 0.55_f32, 0.42_f32)
-        }
-        (SurfaceAtmosphere::Audio(_), true) => {
-            ((0x2b, 0x29, 0x37), (0x1e, 0x21, 0x27), 0.40_f32, 0.18_f32)
-        }
-        (SurfaceAtmosphere::Audio(_), false) => {
-            ((0xf1, 0xee, 0xf7), (0xf6, 0xf8, 0xfc), 0.40_f32, 0.18_f32)
-        }
-        _ => return Ok(()),
-    };
-    let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: d2d_rgba(start_rgb, 1.0),
-        },
-        D2D1_GRADIENT_STOP {
-            position: stop_pos,
-            color: d2d_rgba(end_rgb, 1.0),
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: d2d_rgba(end_rgb, 1.0),
-        },
-    ];
-    // SAFETY: `target` is live for the current BeginDraw/EndDraw pass.
-    unsafe {
-        let collection =
-            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let brush = target.CreateLinearGradientBrush(
-            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2::default(),
-                endPoint: Vector2 {
-                    X: width * end_x_ratio,
-                    Y: height,
-                },
-            },
-            None,
-            &collection,
-        )?;
-        target.FillRectangle(&d2d_rect(0.0, 0.0, width, height), &brush);
-    }
-    Ok(())
-}
-
 fn builtin_motif_progress(spec: &FlyoutSpec) -> f32 {
     if !matches!(
         spec.atmosphere,
@@ -8351,86 +8240,6 @@ fn builtin_motif_progress(spec: &FlyoutSpec) -> f32 {
             _ => None,
         })
         .unwrap_or(0.0)
-}
-
-/// Full-surface diagonal gradient matching the owner's `#weather` specification:
-/// `linear-gradient(162deg, #476581 0%, #2c4257 38%, #1d2a39 78%)` in dark mode,
-/// and a soft continuous sky-blue equivalent in light mode.
-unsafe fn paint_weather_surface_gradient(
-    d2d: &DcD2d,
-    width: f32,
-    height: f32,
-    radius: f32,
-    dark: bool,
-) -> windows::core::Result<()> {
-    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-    use windows::Win32::Graphics::Direct2D::*;
-    use windows_numerics::Vector2;
-    let target = d2d.target();
-    let stops = if dark {
-        [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: d2d_rgba((0x47, 0x65, 0x81), 1.0),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.38,
-                color: d2d_rgba((0x2c, 0x42, 0x57), 1.0),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.78,
-                color: d2d_rgba((0x1d, 0x2a, 0x39), 1.0),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: d2d_rgba((0x1d, 0x2a, 0x39), 1.0),
-            },
-        ]
-    } else {
-        [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: d2d_rgba((0xd9, 0xe8, 0xf7), 1.0),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.38,
-                color: d2d_rgba((0xe8, 0xf1, 0xfa), 1.0),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 0.78,
-                color: d2d_rgba((0xf3, 0xf7, 0xfc), 1.0),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: d2d_rgba((0xf3, 0xf7, 0xfc), 1.0),
-            },
-        ]
-    };
-    unsafe {
-        let collection =
-            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let brush = target.CreateLinearGradientBrush(
-            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2 {
-                    X: width * 0.30,
-                    Y: 0.0,
-                },
-                endPoint: Vector2 {
-                    X: width * 0.70,
-                    Y: height,
-                },
-            },
-            None,
-            &collection,
-        )?;
-        let rrect = D2D1_ROUNDED_RECT {
-            rect: d2d_rect(0.0, 0.0, width, height),
-            radiusX: radius,
-            radiusY: radius,
-        };
-        target.FillRoundedRectangle(&rrect, &brush);
-    }
-    Ok(())
 }
 
 unsafe fn paint_atmosphere_header(

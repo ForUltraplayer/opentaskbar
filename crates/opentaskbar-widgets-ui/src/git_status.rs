@@ -213,9 +213,9 @@ impl WidgetRuntime {
         }];
         if let Some(branch) = &display.branch {
             items.push(GalleryItem::Spread {
-                left: GalleryText::new(branch.clone(), 21.0, true, GalleryInk::Text),
-                right: Some(GalleryText::new(status_summary, 14.0, true, status_ink)),
-                height: 30.4,
+                left: GalleryText::new(branch.clone(), 24.0, true, GalleryInk::Text),
+                right: Some(GalleryText::new(status_summary, 13.0, true, status_ink)),
+                height: 32.0,
             });
         } else if display.changed_files.is_some() {
             items.push(GalleryItem::Message(status_summary));
@@ -224,13 +224,13 @@ impl WidgetRuntime {
             items.push(GalleryItem::Spread {
                 left: GalleryText::new(
                     loc::t(loc::Key::GitStatusAheadBehind),
-                    14.0,
+                    13.0,
                     false,
                     GalleryInk::Sub,
                 ),
                 right: Some(GalleryText::new(
-                    format!("{ahead} / {behind}"),
-                    14.0,
+                    format!("↑ {ahead}   ↓ {behind}"),
+                    13.0,
                     true,
                     GalleryInk::Text,
                 )),

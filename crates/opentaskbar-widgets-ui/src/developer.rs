@@ -486,35 +486,6 @@ pub(crate) fn delivery_rate(sent: u64, delivered: u64) -> String {
     format::format_percent(percent)
 }
 
-fn status_label(status: &str) -> String {
-    match status {
-        "bounced" => return loc::t(loc::Key::DeveloperBounced).to_owned(),
-        "delivered" => return loc::t(loc::Key::DeveloperDelivered).to_owned(),
-        _ => {}
-    }
-    let mut chars = status.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-fn delivery_status_tint(status: &str, tones: crate::flyout_detail::GalleryTones) -> Rgb {
-    match status {
-        "delivered" | "opened" | "clicked" | "sent" => tones.mint,
-        "bounced" | "complained" | "failed" => tones.amber,
-        _ => tones.accent,
-    }
-}
-
-fn delivery_status_glyph(status: &str) -> u16 {
-    match status {
-        "delivered" | "opened" | "clicked" | "sent" => 0xE73E,
-        "bounced" | "complained" | "failed" => 0xE7BA,
-        _ => 0xE724,
-    }
-}
-
 fn format_rank(ranking: Option<u64>) -> String {
     ranking.map_or_else(|| "–".to_owned(), |r| format!("#{r}"))
 }
@@ -934,32 +905,6 @@ pub(crate) fn build_flyout_blocks(
                 series: vec![(loc::t(loc::Key::DeveloperStars).to_owned(), chart_points)],
                 accent: tones.amber,
             });
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xEC92,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperDay).to_owned(),
-                    format_delta(*day_growth),
-                ),
-                (
-                    0xE8BF,
-                    tones.blue,
-                    loc::t(loc::Key::DeveloperWeek).to_owned(),
-                    format_delta(*week_growth),
-                ),
-                (
-                    0xE787,
-                    tones.mint,
-                    loc::t(loc::Key::DeveloperMonth).to_owned(),
-                    format_delta(*month_growth),
-                ),
-                (
-                    0xE9D2,
-                    tones.accent,
-                    loc::t(loc::Key::DeveloperYear).to_owned(),
-                    format_delta(*year_growth),
-                ),
-            ]));
             if !top_repos.is_empty() {
                 blocks.push(FlyoutBlock::Separator);
                 blocks.push(FlyoutBlock::StatusHeader {
@@ -1101,58 +1046,53 @@ pub(crate) fn build_flyout_blocks(
             flyout_cells,
             ..
         } => {
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xE930,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperSolved).to_owned(),
-                    solved.to_string(),
-                ),
-                (
-                    0xE945,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperStreak).to_owned(),
-                    loc::t(loc::Key::DeveloperDays.arg(&streak.to_string())),
-                ),
-                (
-                    0xE735,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperRank).to_owned(),
-                    format_rank(*ranking),
-                ),
-                (
-                    0xE787,
-                    tones.blue,
-                    loc::t(loc::Key::DeveloperActiveDays).to_owned(),
-                    active.to_string(),
-                ),
-            ]));
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xE930,
-                    tones.mint,
-                    loc::t(loc::Key::DeveloperEasy).to_owned(),
-                    easy.to_string(),
-                ),
-                (
-                    0xE945,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperMedium).to_owned(),
-                    medium.to_string(),
-                ),
-                (
-                    0xE7BA,
-                    tones.red,
-                    loc::t(loc::Key::DeveloperHard).to_owned(),
-                    hard.to_string(),
-                ),
-            ]));
+            let total_diff = (*easy + *medium + *hard).max(1) as f32;
+            blocks.push(FlyoutBlock::HeroHeader {
+                glyph: 0xE943,
+                glyph_color: tones.amber,
+                title: Cow::Owned(solved.to_string()),
+                subtitle: Some(loc::t(loc::Key::DeveloperSolved).to_owned()),
+                right_value: Some(loc::t(loc::Key::DeveloperDays.arg(&streak.to_string()))),
+            });
+            blocks.push(FlyoutBlock::ShareBarRow {
+                label: loc::t(loc::Key::DeveloperEasy).to_owned(),
+                value: easy.to_string(),
+                share: *easy as f32 / total_diff,
+                accent: tones.mint,
+            });
+            blocks.push(FlyoutBlock::ShareBarRow {
+                label: loc::t(loc::Key::DeveloperMedium).to_owned(),
+                value: medium.to_string(),
+                share: *medium as f32 / total_diff,
+                accent: tones.amber,
+            });
+            blocks.push(FlyoutBlock::ShareBarRow {
+                label: loc::t(loc::Key::DeveloperHard).to_owned(),
+                value: hard.to_string(),
+                share: *hard as f32 / total_diff,
+                accent: tones.red,
+            });
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: Cow::Borrowed(loc::t(loc::Key::DeveloperRank)),
+                value: format_rank(*ranking),
+            });
+            blocks.push(FlyoutBlock::StatRow {
+                label: Cow::Borrowed(loc::t(loc::Key::DeveloperActiveDays)),
+                value: active.to_string(),
+            });
+            let cols = if flyout_cells.len() >= 20 * 7 {
+                20_u8
+            } else {
+                (flyout_cells.len() / 7).clamp(1, 20) as u8
+            };
+            let take_cells = usize::from(cols) * 7;
             blocks.push(FlyoutBlock::HeatmapGrid {
                 label: loc::t(loc::Key::DeveloperSubmissions).to_owned(),
                 palette: opentaskbar_design::HeatmapPalette::LeetCodeAmber,
                 rows: 7,
-                cols: 16,
-                cells: flyout_cells[flyout_cells.len().saturating_sub(16 * 7)..].to_vec(),
+                cols,
+                cells: flyout_cells[flyout_cells.len().saturating_sub(take_cells)..].to_vec(),
                 less_label: loc::t(loc::Key::DeveloperHeatmapLess).to_owned(),
                 more_label: loc::t(loc::Key::DeveloperHeatmapMore).to_owned(),
             });
@@ -1161,9 +1101,14 @@ pub(crate) fn build_flyout_blocks(
             name,
             assigned,
             started,
-            high_priority,
+            high_priority: _,
             issues,
         } => {
+            let ratio = if *assigned > 0 {
+                (*started as f32 / *assigned as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE9D9,
                 glyph_color: tones.accent,
@@ -1171,44 +1116,21 @@ pub(crate) fn build_flyout_blocks(
                 subtitle: Some(name.clone()),
                 right_value: Some(format!("{started}/{assigned}")),
             });
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xE9D9,
-                    tones.accent,
-                    loc::t(loc::Key::DeveloperOpen).to_owned(),
-                    assigned.to_string(),
-                ),
-                (
-                    0xE768,
-                    tones.blue,
-                    loc::t(loc::Key::DeveloperInProgress).to_owned(),
-                    started.to_string(),
-                ),
-                (
-                    0xE7BA,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperHighPriority).to_owned(),
-                    high_priority.to_string(),
-                ),
-                (
-                    0xE81E,
-                    tones.accent,
-                    loc::t(loc::Key::DeveloperNotStarted).to_owned(),
-                    assigned.saturating_sub(*started).to_string(),
-                ),
-            ]));
+            blocks.push(FlyoutBlock::ProgressBar {
+                label: loc::t(loc::Key::DeveloperInProgress).to_owned(),
+                value_text: format!("{started}/{assigned}"),
+                ratio,
+                tone: opentaskbar_ui::flyout::BarTone::Accent,
+            });
             if !issues.is_empty() {
                 blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::StatusHeader {
-                    title: Cow::Borrowed(loc::t(loc::Key::DeveloperAssigned)),
-                    status_label: issues.len().to_string(),
-                    status_color: tones.accent,
-                    action_id: None,
-                    action_label: None,
-                });
                 for issue in issues {
                     blocks.push(FlyoutBlock::GlyphStatRow {
-                        glyph: 0xE9D9,
+                        glyph: if issue.is_high_priority() {
+                            0xE74A
+                        } else {
+                            0xE9D9
+                        },
                         glyph_color: if issue.is_high_priority() {
                             tones.amber
                         } else {
@@ -1244,59 +1166,39 @@ pub(crate) fn build_flyout_blocks(
                 .filter(|(status, _)| matches!(status.as_str(), "bounced" | "complained"))
                 .map(|(_, count)| *count)
                 .sum();
+            let total = (*sent).max(*delivered + bounced).max(1) as f32;
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE715,
                 glyph_color: tones.accent,
-                title: Cow::Owned(format::compact_count(*sent)),
-                subtitle: Some(loc::t(loc::Key::DeveloperSentWeek).to_owned()),
-                right_value: Some(rate.clone()),
+                title: Cow::Owned(rate),
+                subtitle: Some(format!(
+                    "{} · {}",
+                    loc::t(loc::Key::DeveloperDeliveryRate),
+                    loc::t(loc::Key::DeveloperSentWeek)
+                )),
+                right_value: None,
             });
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xE724,
-                    tones.accent,
-                    loc::t(loc::Key::NetworkSessionSent).to_owned(),
-                    sent.to_string(),
-                ),
-                (
-                    0xE73E,
-                    tones.mint,
-                    loc::t(loc::Key::DeveloperDelivered).to_owned(),
-                    delivered.to_string(),
-                ),
-                (
-                    0xE7BA,
-                    tones.amber,
-                    loc::t(loc::Key::DeveloperBounced).to_owned(),
-                    bounced.to_string(),
-                ),
-                (
-                    0xE774,
-                    tones.blue,
-                    loc::t(loc::Key::DeveloperDomains).to_owned(),
-                    domains.map_or_else(|| "–".to_owned(), |domains| domains.to_string()),
-                ),
-            ]));
-            if !statuses.is_empty() {
-                blocks.push(FlyoutBlock::Separator);
-                blocks.push(FlyoutBlock::StatusHeader {
-                    title: Cow::Borrowed(loc::t(loc::Key::DeveloperDeliveryRate)),
-                    status_label: rate,
-                    status_color: tones.mint,
-                    action_id: None,
-                    action_label: None,
-                });
-                for (status, count) in statuses {
-                    blocks.push(FlyoutBlock::GlyphStatRow {
-                        glyph: delivery_status_glyph(status),
-                        glyph_color: delivery_status_tint(status, tones),
-                        icon: None,
-                        label: status_label(status),
-                        detail: None,
-                        value: count.to_string(),
-                    });
-                }
-            }
+            blocks.push(FlyoutBlock::ShareBarRow {
+                label: loc::t(loc::Key::DeveloperDelivered).to_owned(),
+                value: delivered.to_string(),
+                share: *delivered as f32 / total,
+                accent: tones.mint,
+            });
+            blocks.push(FlyoutBlock::ShareBarRow {
+                label: loc::t(loc::Key::DeveloperBounced).to_owned(),
+                value: bounced.to_string(),
+                share: bounced as f32 / total,
+                accent: tones.amber,
+            });
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: Cow::Borrowed(loc::t(loc::Key::NetworkSessionSent)),
+                value: sent.to_string(),
+            });
+            blocks.push(FlyoutBlock::StatRow {
+                label: Cow::Borrowed(loc::t(loc::Key::DeveloperDomains)),
+                value: domains.map_or_else(|| "–".to_owned(), |d| d.to_string()),
+            });
             blocks.push(FlyoutBlock::ButtonBar(vec![
                 FlyoutButton::new(ACTION_REFRESH, loc::t(loc::Key::AiUsageRefresh), false)
                     .with_glyph(0xE72C),
@@ -1315,41 +1217,27 @@ pub(crate) fn build_flyout_blocks(
             requests,
             region,
         } => {
-            let healthy = project_state == "ACTIVE_HEALTHY";
             let requests_text = requests.map_or_else(|| "–".to_owned(), format::compact_count);
+            let subtitle = match region {
+                Some(reg) if !reg.is_empty() => format!("{name} · {reg}"),
+                _ => name.clone(),
+            };
             blocks.push(FlyoutBlock::HeroHeader {
                 glyph: 0xE81E,
                 glyph_color: tones.mint,
-                title: Cow::Owned(project_status(project_state)),
-                subtitle: Some(name.clone()),
-                right_value: Some(requests_text.clone()),
+                title: Cow::Owned(requests_text),
+                subtitle: Some(subtitle),
+                right_value: None,
             });
-            blocks.push(FlyoutBlock::IconMetricTiles(vec![
-                (
-                    0xE9D9,
-                    tones.mint,
-                    loc::t(loc::Key::DeveloperRequests).to_owned(),
-                    requests_text,
-                ),
-                (
-                    0xE73E,
-                    if healthy { tones.mint } else { tones.amber },
-                    loc::t(loc::Key::WidgetDetailStatus).to_owned(),
-                    project_status(project_state),
-                ),
-                (
-                    0xE774,
-                    tones.blue,
-                    loc::t(loc::Key::DeveloperRegion).to_owned(),
-                    region.clone().unwrap_or_else(|| "–".to_owned()),
-                ),
-                (
-                    0xE8B7,
-                    tones.accent,
-                    loc::t(loc::Key::DeveloperProjectRef).to_owned(),
-                    project_ref.clone(),
-                ),
-            ]));
+            blocks.push(FlyoutBlock::Separator);
+            blocks.push(FlyoutBlock::StatRow {
+                label: Cow::Borrowed(loc::t(loc::Key::WidgetDetailStatus)),
+                value: project_status(project_state),
+            });
+            blocks.push(FlyoutBlock::StatRow {
+                label: Cow::Borrowed(loc::t(loc::Key::DeveloperProjectRef)),
+                value: project_ref.clone(),
+            });
             blocks.push(FlyoutBlock::ButtonBar(vec![
                 FlyoutButton::new(ACTION_REFRESH, loc::t(loc::Key::AiUsageRefresh), false)
                     .with_glyph(0xE72C),
@@ -1975,9 +1863,16 @@ pub fn island_dev_detail_from_data(
 
 pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDetailSpec {
     let (data, error) = snapshot(widget, settings);
-    let dev = island_dev_detail_from_data(widget, data.as_deref(), error);
+    island_from_data(widget, data.as_deref(), error)
+}
+
+pub(super) fn island_from_data(
+    widget: Widget,
+    data: Option<&Data>,
+    error: Option<Error>,
+) -> super::IslandDetailSpec {
+    let dev = island_dev_detail_from_data(widget, data, error);
     let mut rows: Vec<_> = data
-        .as_deref()
         .map_or_else(Vec::new, |data| match data {
             Data::LeetCode {
                 solved,
@@ -2033,11 +1928,11 @@ pub(super) fn island(widget: Widget, settings: &DockSettings) -> super::IslandDe
     super::IslandDetailSpec {
         widget_id: widget.id().to_owned(),
         title: widget_name(widget.id()),
-        headline: data.as_deref().map_or_else(|| "–".to_owned(), summary),
+        headline: data.map_or_else(|| "–".to_owned(), summary),
         subtitle: if error.is_some() || data.is_none() {
             status(error, data.is_some())
         } else {
-            data.as_deref().and_then(subtitle).unwrap_or_default()
+            data.and_then(subtitle).unwrap_or_default()
         },
         stats: None,
         live: None,
@@ -2269,11 +2164,10 @@ mod tests {
             b,
             FlyoutBlock::HeroHeader { glyph: 0xE9D9, right_value: Some(right), .. } if right == "5/12"
         )));
-        assert!(
-            blocks
-                .iter()
-                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(t) if t.len() == 4))
-        );
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            FlyoutBlock::ProgressBar { value_text, .. } if value_text == "5/12"
+        )));
         assert!(blocks.iter().any(|b| matches!(
             b,
             FlyoutBlock::ButtonBar(buttons)
@@ -2296,17 +2190,16 @@ mod tests {
         );
         assert!(blocks.iter().any(|b| matches!(
             b,
-            FlyoutBlock::HeroHeader { glyph: 0xE715, right_value: Some(right), .. } if right == "98%"
+            FlyoutBlock::HeroHeader { glyph: 0xE715, title, .. } if title == "98%"
         )));
         assert!(blocks.iter().any(|b| matches!(
             b,
-            FlyoutBlock::GlyphStatRow { label, value, .. } if label == "Bounced" && value == "4"
+            FlyoutBlock::ShareBarRow { label, value, .. } if label == "Bounced" && value == "4"
         )));
-        assert!(
-            blocks
-                .iter()
-                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(t) if t.len() == 4))
-        );
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            FlyoutBlock::StatRow { label, value } if label == "Domains" && value == "2"
+        )));
 
         let supabase = Data::Supabase {
             name: "Project".to_owned(),
@@ -2324,13 +2217,13 @@ mod tests {
         );
         assert!(blocks.iter().any(|b| matches!(
             b,
-            FlyoutBlock::HeroHeader { glyph: 0xE81E, right_value: Some(right), .. } if right == "42K"
+            FlyoutBlock::HeroHeader { glyph: 0xE81E, title, subtitle: Some(sub), .. }
+                if title == "42K" && sub.contains("eu-central-1")
         )));
-        assert!(
-            blocks
-                .iter()
-                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(t) if t.len() == 4))
-        );
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            FlyoutBlock::StatRow { value, .. } if value == "abcdefghijklmnopqrst"
+        )));
     }
 
     #[test]
@@ -2489,22 +2382,23 @@ mod tests {
             &mut lc_blocks,
             crate::flyout_detail::gallery_tones(true),
         );
-        assert!(
+        assert!(lc_blocks.iter().any(|b| matches!(
+            b,
+            FlyoutBlock::HeroHeader { glyph: 0xE943, title, .. } if title == "412"
+        )));
+        assert_eq!(
             lc_blocks
                 .iter()
-                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(t) if t.len() == 4))
-        );
-        assert!(
-            lc_blocks
-                .iter()
-                .any(|b| matches!(b, FlyoutBlock::IconMetricTiles(t) if t.len() == 3))
+                .filter(|b| matches!(b, FlyoutBlock::ShareBarRow { .. }))
+                .count(),
+            3
         );
         assert!(lc_blocks.iter().any(|b| matches!(
             b,
             FlyoutBlock::HeatmapGrid {
                 palette: opentaskbar_design::HeatmapPalette::LeetCodeAmber,
                 rows: 7,
-                cols: 16,
+                cols: 20,
                 ..
             }
         )));

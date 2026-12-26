@@ -1764,6 +1764,8 @@ impl DcompEngine {
         } else {
             spec.atmosphere()
         };
+        // `has_sky_chrome` ensures standard card chrome (`draw_card`) runs for these chips.
+        // `atmosphere()` itself stays restricted to `Twitch` and `Kick` live cards.
         let has_sky_chrome = matches!(
             spec,
             WidgetChipSpec::Prayer { .. }
@@ -3664,24 +3666,7 @@ impl DcompEngine {
                         };
                         let well_t = cy - well_sz * 0.5;
                         let well_rect = mrect(well_l, well_t, well_l + well_sz, well_t + well_sz);
-                        let well_b = dc.CreateSolidColorBrush(
-                            &color_rgba(
-                                weather_col.0,
-                                weather_col.1,
-                                weather_col.2,
-                                if dark_sky { 0.18 } else { 0.13 },
-                            ),
-                            None,
-                        )?;
-                        dc.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: well_rect,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
-                            },
-                            &well_b,
-                        );
-                        draw_glyph(glyph, well_rect, 15.0, weather_col, 0.98)?;
+                        draw_glyph(glyph, well_rect, 17.0, weather_col, 0.98)?;
                         let temp_l = well_l + well_sz + 6.0;
                         let temp_r = if *icon_only { width_dips - 8.0 } else { temp_l + temp_w + 2.0 };
                         draw_text(
@@ -3844,44 +3829,6 @@ impl DcompEngine {
                     text,
                 } => {
                     draw_card(border_rgb)?;
-                    if *is_focus && chrome != ChipChrome::Bare {
-                        // Subtle left-to-right accent wash (`wash-focus` from `dock-chips-v4.html`).
-                        let stops = [
-                            D2D1_GRADIENT_STOP {
-                                position: 0.0,
-                                color: color_rgba(pal.accent.0,pal.accent.1,pal.accent.2, if is_dark { 0.16 } else { 0.12 }),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 0.70,
-                                color: color_rgba(pal.accent.0,pal.accent.1,pal.accent.2, 0.0),
-                            },
-                        ];
-                        if let Ok(stop_col) =
-                            windows::Win32::Graphics::Direct2D::ID2D1RenderTarget::CreateGradientStopCollection(
-                                dc,
-                                &stops,
-                                windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2,
-                                D2D1_EXTEND_MODE_CLAMP,
-                            )
-                            && let Ok(wash_brush) = dc.CreateLinearGradientBrush(
-                            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                                startPoint: Vector2 { X: 0.0, Y: cy },
-                                endPoint: Vector2 { X: width_dips, Y: cy },
-                            },
-                            None,
-                            &stop_col,
-                        ) {
-                            let radius = match chrome {
-                                ChipChrome::FrostedPill => height_dips.min(width_dips) * 0.5,
-                                ChipChrome::Glass => GLASS_CHIP_RADIUS_DIPS.min(height_dips * 0.5),
-                                _ => card_style.radius(height_dips),
-                            };
-                            dc.FillRoundedRectangle(
-                                &rrect(1.0, 1.0, width_dips - 1.0, height_dips - 1.0, radius),
-                                &wash_brush,
-                            );
-                        }
-                    }
                     let is_stopwatch = !*is_focus && text.contains('.');
                     let glyph = if *is_focus {
                         let (is_break, _) = crate::widgets::chip_focus_hint();

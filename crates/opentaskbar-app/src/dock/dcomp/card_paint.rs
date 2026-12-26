@@ -29,8 +29,7 @@ impl Ink<'_> {
         let width = message.2 - message.0;
         unsafe {
             if let [badge, meta] = *layout.rows.as_slice() {
-                self.fill(badge, 8.0, accent, 0.20)?;
-                self.glyph(empty.glyph, badge, 15.0, accent, 1.0)?;
+                self.glyph(empty.glyph, badge, 17.0, accent, 1.0)?;
                 self.text(&empty.meta, EMPTY_CAPTION_PT, false, 2, meta, muted, 0.92)?;
             }
             self.text(title, 13.0, true, 1, layout.title, fg, 0.98)?;
@@ -131,7 +130,6 @@ impl Ink<'_> {
         let mid = (row.0 + row.2) * 0.5;
         let text_left = badge.2 + 10.0;
         unsafe {
-            self.fill(badge, 14.0, self.theme_ink(), 0.07)?;
             let logo = (widget_id == "crypto")
                 .then(|| crypto_brand_path(&quote.ticker))
                 .flatten();

@@ -571,6 +571,9 @@ pub struct WidgetRuntime {
     pub screen_time_icon_rev: Arc<AtomicU64>,
     /// Last periodic idle/rollover/flush check timestamp for Screen Time.
     pub screen_time_last_check: Option<Instant>,
+    /// Deterministic developer widget snapshots strictly for Preview Studio (never set in production).
+    pub(crate) preview_dev_data:
+        Option<HashMap<telemetry::DeveloperWidget, telemetry::DeveloperData>>,
     pub(crate) screen_time_chip: Mutex<crate::screen_time::ChipCache>,
     /// Notification-driven Power Mode overlay & power plan controller.
     pub power_mode: Arc<Mutex<power_mode::PowerModeController>>,
@@ -1702,6 +1705,7 @@ impl WidgetRuntime {
             screen_time_icons: Arc::default(),
             screen_time_icon_rev: Arc::new(AtomicU64::new(0)),
             screen_time_last_check: None,
+            preview_dev_data: None,
             screen_time_chip: Mutex::default(),
         };
         if shared.is_some() {
