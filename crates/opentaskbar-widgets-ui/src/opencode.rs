@@ -450,6 +450,59 @@ mod tests {
         assert_eq!(weekly.4, "4d 11h");
     }
 
+    fn island_for_snapshot(mut snap: telemetry::AiUsageSnapshot) -> crate::IslandDetailSpec {
+        let mut runtime = crate::WidgetRuntime::default();
+        let meta = telemetry::ai_provider_meta("aiusage_opencode").unwrap();
+        snap.has_cred = true;
+        runtime
+            .ai_usage
+            .lock()
+            .unwrap()
+            .providers
+            .insert(meta.id.to_owned(), snap);
+        runtime.build_ai_island_detail(meta, &DockSettings::default())
+    }
+
+    #[test]
+    fn island_refreshes_expired_resets_and_preserves_text_only_windows() {
+        use opentaskbar_core::i18n as loc;
+
+        let mut snap = sample_snapshot();
+        snap.windows[0].reset_unix_ms = Some(1_000);
+        snap.windows[2].reset_text = "–".to_owned();
+        let island = island_for_snapshot(snap);
+        assert_eq!(
+            island.rows[0].value,
+            format!("{} · {}", format_percent(18), loc::t(loc::Key::Expired))
+        );
+        assert_eq!(
+            island.rows[1].value,
+            format!("{} · 4d 11h", format_percent(46))
+        );
+        assert_eq!(island.rows[2].value, format_percent(69));
+    }
+
+    #[test]
+    fn island_localizes_the_leading_period_and_window_labels() {
+        let mut snap = sample_snapshot();
+        snap.windows[1].used = 0.89;
+        snap.windows.push(telemetry::AiWindowData {
+            label: "custom".to_owned(),
+            used: 0.1,
+            ..Default::default()
+        });
+        let island = island_for_snapshot(snap);
+        assert_eq!(
+            island.headline,
+            format!("{} · {}", crate::ai_period_label("7d"), format_percent(11))
+        );
+        let labels: Vec<_> = island.rows.iter().map(|row| row.label.as_ref()).collect();
+        assert_eq!(
+            labels,
+            ["7d", "5h", "30d", "custom"].map(crate::ai_period_label)
+        );
+    }
+
     #[test]
     fn missing_period_stays_unknown_and_never_leads_highest_focus() {
         let pal = opentaskbar_design::active_palette(true);

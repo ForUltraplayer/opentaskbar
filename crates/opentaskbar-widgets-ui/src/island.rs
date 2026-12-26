@@ -520,7 +520,7 @@ impl WidgetRuntime {
         } else if let Some(w) = ordered.first() {
             format!(
                 "{} · {}",
-                w.label,
+                ai_period_label(&w.label),
                 format_percent(
                     (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0).round() as u32
                 )
@@ -537,6 +537,7 @@ impl WidgetRuntime {
             .or_else(|| snap.plan.clone())
             .unwrap_or_else(|| ai.name.to_owned());
 
+        let now_secs = telemetry::unix_now_secs();
         let mut rows: Vec<IslandDetailRow> = ordered
             .iter()
             .take(4)
@@ -544,13 +545,14 @@ impl WidgetRuntime {
                 let pct = format_percent(
                     (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0).round() as u32,
                 );
-                let val = if w.reset_text.trim().is_empty() || w.reset_text == "–" {
+                let reset = w.live_reset_text(now_secs);
+                let val = if reset.trim().is_empty() || reset == "–" {
                     pct
                 } else {
-                    format!("{pct} · {}", w.reset_text)
+                    format!("{pct} · {reset}")
                 };
                 Self::island_detail_row(
-                    w.label.clone(),
+                    ai_period_label(&w.label),
                     val,
                     Some(opentaskbar_design::remaining_quota_ratio(w.used)),
                 )
