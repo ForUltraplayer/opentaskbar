@@ -822,8 +822,47 @@ thread_local! {
 
 #[cfg(test)]
 mod escape_hook_tests {
-    use super::{ESCAPE_LONG_HOLD_MS, ESCAPE_REPEAT_GAP_MS, escape_repeat_suppressed};
+    use super::{
+        ESCAPE_LONG_HOLD_MS, ESCAPE_REPEAT_GAP_MS, LAST_ESCAPE_KEYDOWN, escape_repeat_suppressed,
+        record_escape_keydown, record_escape_keyup,
+    };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_a_real_escape_release_ends_the_repeat_burst() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{LLKHF_INJECTED, LLKHF_UP};
+
+        let t = Instant::now();
+        let press = |ms| record_escape_keydown(ms, t + Duration::from_millis(u64::from(ms)));
+        LAST_ESCAPE_KEYDOWN.set(None);
+        assert!(!press(0));
+        record_escape_keyup(u32::from(VK_ESCAPE), LLKHF_UP | LLKHF_INJECTED);
+        assert!(press(30));
+        record_escape_keyup(u32::from(VK_RETURN), LLKHF_UP);
+        assert!(press(60));
+        record_escape_keyup(u32::from(VK_ESCAPE), LLKHF_UP);
+        assert!(!press(90));
+        LAST_ESCAPE_KEYDOWN.set(None);
+    }
+
+    #[test]
+    fn queued_escape_presses_use_the_gap_between_input_events() {
+        let t = Instant::now();
+        let press = |time, ms| record_escape_keydown(time, t + Duration::from_millis(ms));
+        LAST_ESCAPE_KEYDOWN.set(None);
+        assert!(!press(1_000, 0));
+        // With a missed release, two separate presses can arrive back-to-back.
+        assert!(!press(1_220, 10));
+        assert!(press(1_250, 20));
+        assert!(press(1_350, 25));
+        LAST_ESCAPE_KEYDOWN.set(None);
+        assert!(!press(1_380, 27));
+        assert!(!press(u32::MAX - 20, 30));
+        assert!(press(9, 40));
+        assert!(!press(110, 50));
+        LAST_ESCAPE_KEYDOWN.set(None);
+    }
 
     #[test]
     fn escape_repeat_guard_forwards_fresh_taps_and_skips_held_key() {
@@ -1532,9 +1571,8 @@ pub fn sync_escape_hook(enabled: bool) {
 }
 
 thread_local! {
-    /// Stamp of the last routed Escape key-down, used only for the long-hold
-    /// repeat guard of [`escape_cancel_hook`].
-    static LAST_ESCAPE_KEYDOWN: std::cell::Cell<Option<Instant>> =
+    /// Windows event time and local delivery time of the last Escape key-down.
+    static LAST_ESCAPE_KEYDOWN: std::cell::Cell<Option<(u32, Instant)>> =
         const { std::cell::Cell::new(None) };
     /// When the dock last cancelled a gesture for Escape; bounds how long the
     /// release-swallow latch may re-arm itself.
@@ -1554,6 +1592,19 @@ fn escape_repeat_suppressed(previous: Option<(u32, Instant)>, time: u32, now: In
     };
     let queue_delay = now.saturating_duration_since(last_at).as_millis();
     time.wrapping_sub(last_time) <= ESCAPE_REPEAT_GAP_MS && queue_delay <= ESCAPE_LONG_HOLD_MS
+}
+
+/// Records each press, including repeats, and reports whether it continues the burst.
+fn record_escape_keydown(time: u32, now: Instant) -> bool {
+    let previous = LAST_ESCAPE_KEYDOWN.replace(Some((time, now)));
+    escape_repeat_suppressed(previous, time, now)
+}
+
+fn record_escape_keyup(vk_code: u32, flags: u32) {
+    // An injected Escape pair can dismiss a flyout while the user still holds Escape.
+    if vk_code == u32::from(VK_ESCAPE) && !is_injected_key_event(flags) {
+        LAST_ESCAPE_KEYDOWN.set(None);
+    }
 }
 
 /// A low-level hook callback must return well inside Windows'
@@ -1622,11 +1673,7 @@ pub unsafe extern "system" fn escape_cancel_hook(
     let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
     latency.note_event_time(info.time);
     if matches!(msg, WM_KEYUP | WM_SYSKEYUP) {
-        // A completed press ends the burst; the next Escape is a fresh tap even if
-        // a dock rebuild left a stale `Instant` behind.
-        if info.vk_code == VK_ESCAPE as u32 {
-            LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
-        }
+        record_escape_keyup(info.vk_code, info.flags);
         return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
     }
     // SAFETY: modifier probing from a low-level hook only reads the key state.
@@ -1643,13 +1690,7 @@ pub unsafe extern "system" fn escape_cancel_hook(
     ) {
         return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
     }
-    let now = Instant::now();
-    // A key the hook already saw pressed (its previous message was this Escape
-    // key-down) is repeating, not a new tap.
-    let previous = LAST_ESCAPE_KEYDOWN.with(std::cell::Cell::get);
-    let repeat = escape_repeat_suppressed(previous.map(|at| (info.time, at)), info.time, now);
-    LAST_ESCAPE_KEYDOWN.with(|last| last.set(Some(now)));
-    if repeat {
+    if record_escape_keydown(info.time, Instant::now()) {
         return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
     }
     let mut pid = 0u32;
