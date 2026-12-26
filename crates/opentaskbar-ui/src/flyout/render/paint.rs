@@ -3798,27 +3798,180 @@ impl FlyoutState<'_> {
                         }
                         y += block_h;
                     }
-                    FlyoutBlock::ClipboardItemRow { id, text, .. } => {
+                    FlyoutBlock::ClipboardItemRow {
+                        id,
+                        pin_id,
+                        delete_id,
+                        open_id,
+                        kind,
+                        text,
+                        pinned,
+                        copied_feedback,
+                        ..
+                    } => {
                         let bottom = yf + block_h as f32;
-                        if hovered_id == Some(*id) || focused_id == Some(*id) {
+                        let (body_rc, open_rc, pin_rc, del_rc) =
+                            clipboard_row_rects(pad, content_w, y, open_id.is_some(), dpi);
+                        let row_hot = hovered_id == Some(*id)
+                            || hovered_id == Some(*pin_id)
+                            || hovered_id == Some(*delete_id)
+                            || (*open_id).is_some_and(|oid| hovered_id == Some(oid))
+                            || focused_id == Some(*id)
+                            || focused_id == Some(*pin_id)
+                            || focused_id == Some(*delete_id)
+                            || (*open_id).is_some_and(|oid| focused_id == Some(oid));
+                        if row_hot {
                             d2d.fill_rrect(
                                 pad_f,
                                 yf,
                                 pad_f + content_wf,
                                 bottom,
-                                sf(5.0),
+                                sf(6.0),
                                 hover_bg,
                             );
                         }
+                        let mut text_l = pad_f + sf(10.0);
+                        let cy = yf + (bottom - yf) * 0.5;
+                        if *copied_feedback {
+                            d2d.draw_glyph(
+                                '\u{E73E}',
+                                d2d_rect(text_l, yf, text_l + sf(16.0), bottom),
+                                sf(13.0),
+                                d2d_rgba(pal.success, 1.0),
+                            );
+                            text_l += sf(21.0);
+                        } else {
+                            match kind {
+                                ClipboardItemKind::Color { r, g, b } => {
+                                    let sw = sf(13.0);
+                                    let sy = cy - sw * 0.5;
+                                    d2d.fill_rrect_bordered(
+                                        text_l,
+                                        sy,
+                                        text_l + sw,
+                                        sy + sw,
+                                        sf(3.5),
+                                        d2d_rgba((*r, *g, *b), 1.0),
+                                        border_col,
+                                        1.0,
+                                    );
+                                    text_l += sw + sf(8.0);
+                                }
+                                ClipboardItemKind::Link { .. } => {
+                                    d2d.draw_glyph(
+                                        '\u{E71B}',
+                                        d2d_rect(text_l, yf, text_l + sf(15.0), bottom),
+                                        sf(12.5),
+                                        interaction_accent,
+                                    );
+                                    text_l += sf(20.0);
+                                }
+                                ClipboardItemKind::FilePath { glyph, .. } => {
+                                    let ch =
+                                        char::from_u32(u32::from(*glyph)).unwrap_or('\u{E8A5}');
+                                    d2d.draw_glyph(
+                                        ch,
+                                        d2d_rect(text_l, yf, text_l + sf(15.0), bottom),
+                                        sf(12.5),
+                                        muted_fg,
+                                    );
+                                    text_l += sf(20.0);
+                                }
+                                ClipboardItemKind::Code => {
+                                    d2d.draw_glyph(
+                                        '\u{E756}',
+                                        d2d_rect(text_l, yf, text_l + sf(15.0), bottom),
+                                        sf(12.0),
+                                        muted_fg,
+                                    );
+                                    text_l += sf(20.0);
+                                }
+                                ClipboardItemKind::Text => {}
+                            }
+                        }
+                        let text_r = (body_rc.right as f32 - sf(4.0)).max(text_l + sf(20.0));
                         d2d.draw_text(
                             text,
-                            d2d_rect(pad_f + sf(11.0), yf, pad_f + content_wf - sf(11.0), bottom),
-                            sf(14.0),
-                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            d2d_rect(text_l, yf, text_r, bottom),
+                            sf(13.0),
+                            if *copied_feedback {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_MEDIUM
+                            },
                             TextAlign::Start,
-                            text_fg,
+                            if *copied_feedback {
+                                d2d_rgba(pal.success, 1.0)
+                            } else {
+                                text_fg
+                            },
                             false,
                         );
+                        let draw_act = |d2d: &mut DcD2d,
+                                        rc: RECT,
+                                        aid: u32,
+                                        glyph: char,
+                                        col: D2D1_COLOR_F| {
+                            let hot = hovered_id == Some(aid) || focused_id == Some(aid);
+                            if hot {
+                                let inset = sf(4.0);
+                                d2d.fill_rrect(
+                                    rc.left as f32 + sf(1.0),
+                                    rc.top as f32 + inset,
+                                    rc.right as f32 - sf(1.0),
+                                    rc.bottom as f32 - inset,
+                                    sf(5.0),
+                                    card_bg,
+                                );
+                            }
+                            d2d.draw_glyph(
+                                glyph,
+                                d2d_rect(
+                                    rc.left as f32,
+                                    rc.top as f32,
+                                    rc.right as f32,
+                                    rc.bottom as f32,
+                                ),
+                                sf(12.0),
+                                col,
+                            );
+                        };
+                        if let (Some(oid), Some(orc)) = (*open_id, open_rc)
+                            && row_hot
+                        {
+                            let open_col = if hovered_id == Some(oid) || focused_id == Some(oid) {
+                                interaction_accent
+                            } else {
+                                muted_fg
+                            };
+                            draw_act(d2d, orc, oid, '\u{E8A7}', open_col);
+                        }
+                        if *pinned || row_hot {
+                            let pin_col = if *pinned {
+                                interaction_accent
+                            } else if hovered_id == Some(*pin_id) || focused_id == Some(*pin_id) {
+                                text_fg
+                            } else {
+                                muted_fg
+                            };
+                            draw_act(
+                                d2d,
+                                pin_rc,
+                                *pin_id,
+                                if *pinned { '\u{E718}' } else { '\u{E840}' },
+                                pin_col,
+                            );
+                        }
+                        if row_hot {
+                            let del_col = if hovered_id == Some(*delete_id)
+                                || focused_id == Some(*delete_id)
+                            {
+                                danger_fg
+                            } else {
+                                muted_fg
+                            };
+                            draw_act(d2d, del_rc, *delete_id, '\u{E74D}', del_col);
+                        }
                         y += block_h;
                     }
                     FlyoutBlock::StatRow { label, value } => {
@@ -5502,7 +5655,8 @@ impl FlyoutState<'_> {
                                 );
                             }
                             for (index, item) in items.iter().enumerate() {
-                                let (raw_tile, _) = image_strip_tile_rects(index, pad, y, dpi);
+                                let (raw_tile, raw_del) =
+                                    image_strip_tile_rects(index, pad, y, dpi);
                                 let tile_left = raw_tile.left - strip_scroll_x;
                                 let tile_right = raw_tile.right - strip_scroll_x;
                                 if tile_right <= pad || tile_left >= pad + content_w {
@@ -5511,8 +5665,11 @@ impl FlyoutState<'_> {
                                 let tl = tile_left as f32;
                                 let tr = tile_right as f32;
                                 let tb = yf + tile_hf;
-                                let tile_hot =
-                                    hovered_id == Some(item.id) || focused_id == Some(item.id);
+                                let del_hot = hovered_id == Some(item.delete_id)
+                                    || focused_id == Some(item.delete_id);
+                                let tile_hot = hovered_id == Some(item.id)
+                                    || focused_id == Some(item.id)
+                                    || del_hot;
                                 d2d.fill_rrect_bordered(
                                     tl,
                                     yf,
@@ -5570,6 +5727,28 @@ impl FlyoutState<'_> {
                                         ),
                                         sf(24.0),
                                         muted_fg,
+                                    );
+                                }
+                                if tile_hot {
+                                    let dl = (raw_del.left - strip_scroll_x) as f32;
+                                    let dt = raw_del.top as f32;
+                                    let dr = (raw_del.right - strip_scroll_x) as f32;
+                                    let db = raw_del.bottom as f32;
+                                    d2d.fill_rrect_bordered(
+                                        dl,
+                                        dt,
+                                        dr,
+                                        db,
+                                        sf(5.0),
+                                        d2d_rgba(pal.surface, 0.90),
+                                        if del_hot { danger_fg } else { border_col },
+                                        1.0,
+                                    );
+                                    d2d.draw_glyph(
+                                        '\u{E711}',
+                                        d2d_rect(dl, dt, dr, db),
+                                        sf(10.0),
+                                        if del_hot { danger_fg } else { text_fg },
                                     );
                                 }
                             }

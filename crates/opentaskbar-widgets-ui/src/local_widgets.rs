@@ -1070,9 +1070,9 @@ pub fn clipboard_history_spec(
         glyph_color: blue,
         title: Cow::Borrowed(loc::t(loc::Key::WidgetClipboard)),
         subtitle: None,
-        action_id: None,
-        action_glyph: None,
-        action_active: false,
+        action_id: (!entries.is_empty()).then_some(CLIPBOARD_CLEAR_ID),
+        action_glyph: (!entries.is_empty()).then_some(0xE74D),
+        action_active: view.confirm_clear,
     });
     if view.confirm_clear {
         blocks.push(FlyoutBlock::Note(Cow::Borrowed(loc::t(
@@ -1236,6 +1236,21 @@ pub fn clipboard_history_spec(
                 if let Some(pixels) = enlarged_pixels {
                     blocks.push(FlyoutBlock::Spacer(9.0));
                     blocks.push(FlyoutBlock::ClipboardPreview(pixels));
+                    blocks.push(FlyoutBlock::Spacer(6.0));
+                    blocks.push(FlyoutBlock::ButtonBar(vec![
+                        FlyoutButton::new(
+                            CLIPBOARD_ENLARGED_COPY_ID,
+                            loc::t(loc::Key::ClipboardCopyImage),
+                            true,
+                        )
+                        .with_glyph(0xE8C8),
+                        FlyoutButton::new(
+                            CLIPBOARD_ENLARGED_CLOSE_ID,
+                            loc::t(loc::Key::Close),
+                            false,
+                        )
+                        .with_glyph(0xE711),
+                    ]));
                 }
             }
             if show_text {

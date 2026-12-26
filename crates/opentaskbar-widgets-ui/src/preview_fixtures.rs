@@ -81,6 +81,10 @@ impl PreviewRenderConfig {
     }
 }
 
+/// Deterministic 24x16 slate-indigo gradient PNG encoded as base64 for isolated
+/// Clipboard History Media previews (zero disk or user-data access).
+const PREVIEW_CLIPBOARD_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAACvklEQVR42g3MwQZoRQAA0PmiJyIiIpMbQyPD0MjEMHTlxnDlxiwiWkS8xSNaxOMtIlpEtIh4X9Y5H3DCi/hteCd+F96NO7wXvw/vxx/CB/HH8GH8KXwUfw4fx5fhk/gqpPhL+DT+Gj6Lv4USX4ca34TP4+/hi/hH+DL+GUb8K8z4d/gq/hO+jv+Gb+J/YcW34cXhP/yH//Af/sN/+A//4T/8h//wH/7Df/gP/+E//If/8B/+w3/4D3/yJ3/yJ3/yJ3/yJ3/yJ3/yJ3/yJ3/yJ3/yJ3/yJ3/yJ3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/2Z3/xF3/xF3/xF3/xF3/xF3/xF3/xF3/xF3/xF3/xF3/xF3/xF3/1V3/1V3/1V3/1V3/1V3/1V3/1V3/1V3/1V3/1V3/1V3/1V3/zN3/zN3/zN3/zN3/zN3/zN3/zN3/zN3/zN3/zN3/zN3/zN3/3d3/3d3/3d3/3d3/3d3/3d3/3d3/3d3/3d3/3d3/3d3/3d//wD//wD//wD//wD//wD//wD//wD//wD//wD//wD//wD//wD//0T//0T//0T//0T//0T//0T//0T//0T//0T//0T//0T//0T//pP/2n//Sf/tN/+k//6T/9p//0n/7Tf/pP/+k//af/9J/+03/6T//lv/yX//Jf/st/+S//5b/8l//yX/7Lf/kv/+W//Jf/8l/+y3/5L//yL//yL//yL//yL//yL//yL//yL//yL//yL//yL//yL//yL//tv/23//bf/tt/+2//7b/9t//23/7bf/tv/+2//bf/9t/+23/7b//jf/yP//E//sf/+B//43/8j//xP/7H//gf/+N//I//8T/+x//4H//2b//2b//2b//2b//2b//2b//2b//2b//2b//2b//2b//277f/A9YE8FAt5AScAAAAAElFTkSuQmCC";
+
 /// Returns an isolated `DockSettings` built strictly from `DockSettings::default()`
 /// plus only non-personal display overrides (`language`, `theme`), so real user
 /// cities, social handles, channels, repository paths, AI consent flags, clipboard
@@ -515,14 +519,16 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 now_ms.saturating_sub(30_000),
                 10,
             );
-            let _ = data.add_clipboard_entry(
+            if let Ok(link_id) = data.add_clipboard_entry(
                 opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
                     "https://github.com/alztrk/opentaskbar".to_owned(),
                 ),
                 Some("Browser".to_owned()),
                 now_ms,
                 10,
-            );
+            ) {
+                let _ = data.set_clipboard_entry_pinned(link_id, true);
+            }
             let _ = data.add_clipboard_entry(
                 opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
                     "#18181C".to_owned(),
@@ -537,6 +543,22 @@ pub fn seed_preview_studio_runtime(runtime: &mut WidgetRuntime, settings: &DockS
                 ),
                 Some("Terminal".to_owned()),
                 now_ms.saturating_sub(50_000),
+                10,
+            );
+            let _ = data.add_clipboard_entry(
+                opentaskbar_core::local_widget_data::ClipboardEntryContent::Text(
+                    "Ship V8 flyout polish before release".to_owned(),
+                ),
+                Some("Notes".to_owned()),
+                now_ms.saturating_sub(75_000),
+                10,
+            );
+            let _ = data.add_clipboard_entry(
+                opentaskbar_core::local_widget_data::ClipboardEntryContent::PngBase64(
+                    PREVIEW_CLIPBOARD_PNG_B64.to_owned(),
+                ),
+                Some("Snipping Tool".to_owned()),
+                now_ms.saturating_sub(90_000),
                 10,
             );
             Ok(())
@@ -1286,12 +1308,14 @@ pub fn preview_studio_extra_flyouts(
         now_ms.saturating_sub(30_000),
         10,
     );
-    let _ = local_data.add_clipboard_entry(
+    if let Ok(link_id) = local_data.add_clipboard_entry(
         ClipboardEntryContent::Text("https://github.com/alztrk/opentaskbar".to_owned()),
         Some("Browser".to_owned()),
         now_ms,
         10,
-    );
+    ) {
+        let _ = local_data.set_clipboard_entry_pinned(link_id, true);
+    }
     let _ = local_data.add_clipboard_entry(
         ClipboardEntryContent::Text("#18181C".to_owned()),
         Some("Design Studio".to_owned()),
@@ -1302,6 +1326,18 @@ pub fn preview_studio_extra_flyouts(
         ClipboardEntryContent::Text("cargo xtask gate source".to_owned()),
         Some("Terminal".to_owned()),
         now_ms.saturating_sub(50_000),
+        10,
+    );
+    let _ = local_data.add_clipboard_entry(
+        ClipboardEntryContent::Text("Ship V8 flyout polish before release".to_owned()),
+        Some("Notes".to_owned()),
+        now_ms.saturating_sub(75_000),
+        10,
+    );
+    let _ = local_data.add_clipboard_entry(
+        ClipboardEntryContent::PngBase64(PREVIEW_CLIPBOARD_PNG_B64.to_owned()),
+        Some("Snipping Tool".to_owned()),
+        now_ms.saturating_sub(90_000),
         10,
     );
     let mem_store = crate::local_widgets::LocalWidgetStore::in_memory(local_data);

@@ -1010,6 +1010,37 @@ pub fn action_row_badge_width(badge: &str, content_wf: f32, dpi: f32) -> f32 {
     estimated.clamp(min_w, max_w)
 }
 
+/// Geometry tokens (DIP) for [`FlyoutBlock::ClipboardItemRow`] action buttons.
+pub const CLIPBOARD_ROW_HEIGHT_DIPS: f32 = 42.0;
+pub const CLIPBOARD_ACTION_W_DIPS: f32 = 26.0;
+
+/// Disjoint hit/paint rects `(body, open, pin, delete)` for a [`FlyoutBlock::ClipboardItemRow`].
+#[must_use]
+pub fn clipboard_row_rects(
+    pad: i32,
+    content_w: i32,
+    y: i32,
+    has_open: bool,
+    dpi: f32,
+) -> (RECT, Option<RECT>, RECT, RECT) {
+    let s = |v: f32| (v * dpi).round() as i32;
+    let h = s(CLIPBOARD_ROW_HEIGHT_DIPS);
+    let act_w = s(CLIPBOARD_ACTION_W_DIPS);
+    let right = pad + content_w;
+    let del_l = right - act_w;
+    let pin_l = del_l - act_w;
+    let (body_r, open_rc) = if has_open {
+        let open_l = pin_l - act_w;
+        (open_l, Some(rect_i32(open_l, y, pin_l, y + h)))
+    } else {
+        (pin_l, None)
+    };
+    let body = rect_i32(pad, y, body_r.max(pad + s(40.0)), y + h);
+    let pin = rect_i32(pin_l, y, del_l, y + h);
+    let del = rect_i32(del_l, y, right, y + h);
+    (body, open_rc, pin, del)
+}
+
 /// Geometry tokens (DIP) for [`FlyoutBlock::ImageStrip`].
 pub const IMAGE_STRIP_TILE_W_DIPS: f32 = 88.0;
 pub const IMAGE_STRIP_TILE_H_DIPS: f32 = 64.0;
@@ -2880,12 +2911,22 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::EmptyState { detail, .. } => {
                 y += if detail.is_some() { s(98.0) } else { s(84.0) };
             }
-            FlyoutBlock::ClipboardItemRow { id, .. } => {
+            FlyoutBlock::ClipboardItemRow {
+                id,
+                pin_id,
+                delete_id,
+                open_id,
+                ..
+            } => {
                 let h = s(42.0);
-                targets.push(HitTarget::click(
-                    *id,
-                    rect_i32(pad, y, pad + content_w, y + h),
-                ));
+                let (body, open_rc, pin_rc, del_rc) =
+                    clipboard_row_rects(pad, content_w, y, open_id.is_some(), dpi);
+                targets.push(HitTarget::click(*id, body));
+                if let (Some(oid), Some(rc)) = (*open_id, open_rc) {
+                    targets.push(HitTarget::click(oid, rc));
+                }
+                targets.push(HitTarget::click(*pin_id, pin_rc));
+                targets.push(HitTarget::click(*delete_id, del_rc));
                 y += h;
             }
             FlyoutBlock::StatRow { .. } => y += s(24.0),
@@ -3034,8 +3075,8 @@ pub fn layout_flyout(spec: &FlyoutSpec, width_px: i32, dpi: f32) -> (i32, i32, V
             FlyoutBlock::ImageStrip(items) => {
                 if !items.is_empty() {
                     for (index, item) in items.iter().enumerate() {
-                        let (tile_rect, _) = image_strip_tile_rects(index, pad, y, dpi);
-
+                        let (tile_rect, del_rect) = image_strip_tile_rects(index, pad, y, dpi);
+                        targets.push(HitTarget::h_scroll_click(item.delete_id, del_rect));
                         targets.push(HitTarget::h_scroll_click(item.id, tile_rect));
                     }
                     y += image_strip_height_px(items.len(), dpi);
