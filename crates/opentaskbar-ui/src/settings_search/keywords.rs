@@ -2914,19 +2914,34 @@ const TERM_TRANSLATIONS: &[(&str, [&str; 24])] = &[
     ),
 ];
 
-/// Appends the localized form of `token` for `lang` (active UI language) to
-/// `out`, when the table has one. `en-US` and unknown languages are ignored.
-pub(super) fn expand_token(lang: &str, token: &str, out: &mut String) {
-    let Some(index) = KEYWORD_LANGUAGES.iter().position(|tag| *tag == lang) else {
-        return;
-    };
-    let Ok(row) = TERM_TRANSLATIONS.binary_search_by_key(&token, |(english, _)| *english) else {
-        return;
-    };
-    let translated = TERM_TRANSLATIONS[row].1[index];
-    if !translated.is_empty() && translated != token {
-        out.push(' ');
-        out.push_str(translated);
+/// The translation column stays the same for every entry in one search.
+pub(super) struct Translations {
+    column: Option<usize>,
+}
+
+impl Translations {
+    pub(super) fn new(lang: &str) -> Self {
+        Self {
+            column: KEYWORD_LANGUAGES.iter().position(|tag| *tag == lang),
+        }
+    }
+
+    /// Skip tokenization entirely for English and unsupported languages.
+    pub(super) fn append(&self, keywords: &str, out: &mut String) {
+        let Some(column) = self.column else {
+            return;
+        };
+        for token in keywords.split_whitespace() {
+            let Ok(row) = TERM_TRANSLATIONS.binary_search_by_key(&token, |(english, _)| *english)
+            else {
+                continue;
+            };
+            let translated = TERM_TRANSLATIONS[row].1[column];
+            if !translated.is_empty() && translated != token {
+                out.push(' ');
+                out.push_str(translated);
+            }
+        }
     }
 }
 
@@ -2937,26 +2952,40 @@ mod tests {
     #[test]
     fn expands_known_terms_to_other_languages() {
         let mut out = String::new();
-        expand_token("tr-TR", "animation", &mut out);
+        Translations::new("tr-TR").append("animation", &mut out);
         assert!(out.contains("animasyon"), "{out}");
         let mut out = String::new();
-        expand_token("de-DE", "volume", &mut out);
+        Translations::new("de-DE").append("volume", &mut out);
         assert!(out.contains("Lautstärke"), "{out}");
         let mut out = String::new();
-        expand_token("ja-JP", "brightness", &mut out);
+        Translations::new("ja-JP").append("brightness", &mut out);
         assert!(out.contains("明るさ"), "{out}");
     }
 
     #[test]
     fn leaves_unknown_and_english_tokens_alone() {
         let mut out = String::new();
-        expand_token("tr-TR", "definitely-not-a-term", &mut out);
+        Translations::new("tr-TR").append("definitely-not-a-term", &mut out);
         assert!(out.is_empty(), "{out}");
-        expand_token("en-US", "animation", &mut out);
+        Translations::new("en-US").append("animation", &mut out);
         assert!(out.is_empty(), "{out}");
         // `dock` is a loanword in every covered locale: no row, no expansion.
-        expand_token("de-DE", "dock", &mut out);
+        Translations::new("de-DE").append("dock", &mut out);
         assert!(out.is_empty(), "{out}");
+    }
+
+    #[test]
+    fn a_search_reuses_its_language_across_mixed_keyword_lists() {
+        let german = Translations::new("de-DE");
+        let mut out = String::new();
+        german.append("volume\tdock\u{2003}brightness", &mut out);
+        assert_eq!(out, " Lautstärke Helligkeit");
+        out.clear();
+        german.append("unknown-token color", &mut out);
+        assert_eq!(out, " Farbe");
+        Translations::new("en-US").append("volume brightness", &mut out);
+        Translations::new("unknown").append("volume brightness", &mut out);
+        assert_eq!(out, " Farbe");
     }
 
     #[test]

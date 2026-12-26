@@ -68,6 +68,21 @@ fn empty_query_returns_nothing() {
 }
 
 #[test]
+fn normalizing_ascii_only_folds_the_appended_text() {
+    let ascii: String = (0u8..=127).map(char::from).collect();
+    let mut out = String::from("ÖNCE 前缀 ");
+    normalize_into(&ascii, &mut out);
+    normalize_into("", &mut out);
+    assert_eq!(out, format!("ÖNCE 前缀 {}", ascii.to_ascii_lowercase()));
+
+    out.clear();
+    normalize_into("ICON ", &mut out);
+    normalize_into("Iİıi\u{307} Ş", &mut out);
+    normalize_into(" DOCK", &mut out);
+    assert_eq!(out, "icon iiii ş dock");
+}
+
+#[test]
 fn all_terms_must_match() {
     let entries = fixture();
     let hits = search(&entries, "dock bottom");
