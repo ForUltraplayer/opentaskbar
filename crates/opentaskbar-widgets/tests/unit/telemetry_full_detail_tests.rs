@@ -118,12 +118,48 @@ fn copilot_uses_the_reset_date_when_the_utc_field_is_unusable() {
         None,
         Some(""),
         Some("invalid"),
+        Some("2030-05-01T12:34:00+05:"),
+        Some("2030-05-01T12:34-02x"),
         Some("1970-01-01T00:00:00Z"),
     ] {
         root["quota_reset_date_utc"] = serde_json::json!(utc);
         assert_ne!(copilot_reset_text(&root), "–", "{utc:?}");
         let detail = parse_full_detail(&root.to_string(), "aiusage_copilot").unwrap();
         assert_eq!(detail.reset_unix_ms, Some(reset), "{utc:?}");
+    }
+}
+
+#[test]
+fn opencode_skips_a_partial_timestamp_before_the_next_reset_field() {
+    let detail = parse_full_detail(
+        r#"{"usage":{"rolling":{"percent":14,
+            "resetsAt":"2030-05-01T12:34:56.000+05:30Z",
+            "reset_at":"2030-05-01T12:00:00Z"}}}"#,
+        "opencode",
+    )
+    .unwrap();
+    assert_eq!(detail.windows[0].reset_unix_ms, Some(1_903_867_200_000));
+}
+
+#[test]
+fn reset_timestamps_require_digits_and_a_complete_offset() {
+    for stamp in [
+        "1970-01-01T00:00:00Z",
+        "1970-01-01t05:30:00.123456+05:30",
+        "1970-01-01 05:30+0530",
+        "1969-12-31T21:00:00-03",
+    ] {
+        assert_eq!(parse_reset_ms(Some(stamp)), Some(0), "{stamp}");
+    }
+    for stamp in [
+        "2030-+5-01T12:34:56Z",
+        "2030-05-01T+1:34:56Z",
+        "2030-05-01T12:34:56.Z",
+        "2030-05-01T12:34:56++1",
+        "2030-05-01T12:34:56-0800extra",
+        "2030-05-01T12:34:56+01:6",
+    ] {
+        assert_eq!(parse_reset_ms(Some(stamp)), None, "{stamp}");
     }
 }
 

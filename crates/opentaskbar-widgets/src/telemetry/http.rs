@@ -247,6 +247,14 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> Option<i64> {
 /// Parses an ISO-8601 date or timestamp (`YYYY-MM-DD`, `...Z`, `...+HH:MM`, `...-HH:MM`) into UTC Unix seconds.
 #[must_use]
 pub fn parse_iso8601_unix_secs(raw: &str) -> Option<i64> {
+    // Integer parsing alone accepts a leading sign even inside a date or time.
+    fn digits<T: std::str::FromStr>(part: &str) -> Option<T> {
+        if !part.as_bytes().iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        part.parse().ok()
+    }
+
     let s = raw.trim();
     // ISO-8601 is ASCII. Rejecting anything else up front keeps every byte-index slice
     // below on a char boundary; provider JSON can contain multi-byte characters.
@@ -257,9 +265,9 @@ pub fn parse_iso8601_unix_secs(raw: &str) -> Option<i64> {
     if bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
-    let year: i32 = s[0..4].parse().ok()?;
-    let month: u32 = s[5..7].parse().ok()?;
-    let day: u32 = s[8..10].parse().ok()?;
+    let year = digits(&s[0..4])?;
+    let month = digits(&s[5..7])?;
+    let day = digits(&s[8..10])?;
     let days = days_from_civil(year, month, day)?;
     if s.len() == 10 {
         return Some(days * 86_400);
@@ -270,31 +278,32 @@ pub fn parse_iso8601_unix_secs(raw: &str) -> Option<i64> {
     if bytes[13] != b':' || bytes[16] != b':' {
         return None;
     }
-    let hour: i64 = s[11..13].parse().ok()?;
-    let minute: i64 = s[14..16].parse().ok()?;
-    let second: i64 = s[17..19].parse().ok()?;
+    let hour: i64 = digits(&s[11..13])?;
+    let minute: i64 = digits(&s[14..16])?;
+    let second: i64 = digits(&s[17..19])?;
     if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
         return None;
     }
     let mut rest = &s[19..];
     // Skip optional fractional seconds `.123456`.
     if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        rest = &after_dot[digits..];
+        let fraction_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if fraction_len == 0 {
+            return None;
+        }
+        rest = &after_dot[fraction_len..];
     }
     let tz_offset_secs: i64 = if rest.is_empty() || rest.eq_ignore_ascii_case("z") {
         0
     } else if rest.starts_with('+') || rest.starts_with('-') {
         let sign = if rest.starts_with('-') { -1i64 } else { 1i64 };
         let tz = &rest[1..];
-        let (th, tm) = if tz.len() >= 5 && tz.as_bytes()[2] == b':' {
-            (tz[0..2].parse::<i64>().ok()?, tz[3..5].parse::<i64>().ok()?)
-        } else if tz.len() >= 4 {
-            (tz[0..2].parse::<i64>().ok()?, tz[2..4].parse::<i64>().ok()?)
-        } else if tz.len() >= 2 {
-            (tz[0..2].parse::<i64>().ok()?, 0)
-        } else {
-            return None;
+        let th: i64 = digits(tz.get(..2)?)?;
+        let tm: i64 = match &tz[2..] {
+            "" => 0,
+            mm if mm.len() == 2 => digits(mm)?,
+            mm if mm.len() == 3 && mm.starts_with(':') => digits(&mm[1..])?,
+            _ => return None,
         };
         if !(0..=23).contains(&th) || !(0..=59).contains(&tm) {
             return None;
