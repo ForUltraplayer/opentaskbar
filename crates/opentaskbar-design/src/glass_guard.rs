@@ -193,38 +193,46 @@ fn evaluate_session_end(
 
 /// One wait for a presented compositor frame. It runs on its own short-lived
 /// thread because the wait never returns while the compositor is frozen.
+#[derive(Clone)]
 struct FrameProbe {
     started: Instant,
-    presented: Arc<AtomicBool>,
+    /// Unset only while the worker is blocked. A failed wait is inconclusive.
+    presented: Arc<OnceLock<bool>>,
 }
 
 impl FrameProbe {
-    fn start() -> Self {
-        let presented = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&presented);
-        let spawned = std::thread::Builder::new()
-            .name("otb-glass-probe".to_owned())
-            .spawn(move || {
-                wait_for_compositor_frame();
-                signal.store(true, Ordering::Release);
-            });
-        if spawned.is_err() {
-            // Without a thread the process id check alone decides.
-            presented.store(true, Ordering::Release);
-        }
+    fn pending() -> Self {
         Self {
             started: Instant::now(),
-            presented,
+            presented: Arc::new(OnceLock::new()),
         }
+    }
+
+    fn start() -> Self {
+        let probe = Self::pending();
+        let worker = probe.clone();
+        let spawned = std::thread::Builder::new()
+            .name("otb-glass-probe".to_owned())
+            .spawn(move || worker.finish(Some(wait_for_compositor_frame())));
+        if let Err(err) = spawned {
+            probe.finish(None);
+            opentaskbar_core::log::warn(format!("Glass frame probe could not start: {err}"));
+        }
+        probe
+    }
+
+    fn finish(&self, hr: Option<i32>) {
+        // Only S_OK confirms presentation. A missing worker has no HRESULT.
+        let _ = self.presented.set(hr == Some(0));
     }
 
     fn presented(&self) -> bool {
-        self.presented.load(Ordering::Acquire)
+        self.presented.get() == Some(&true)
     }
 
-    /// Time spent waiting so far, zero once the frame was presented.
+    /// Only a wait that is still outstanding can indicate a freeze at sign-out.
     fn waited(&self) -> Duration {
-        if self.presented() {
+        if self.presented.get().is_some() {
             Duration::ZERO
         } else {
             self.started.elapsed()
@@ -347,17 +355,17 @@ fn compositor_pid() -> u32 {
 }
 
 /// Returns after the next presented frame, or at once when the compositor reports
-/// an error. A crashed compositor is caught by its new process id instead.
+/// an error. The caller needs the HRESULT to tell these apart.
 #[cfg(windows)]
-fn wait_for_compositor_frame() {
+fn wait_for_compositor_frame() -> i32 {
     // SAFETY: `DwmFlush` takes no arguments and only blocks the calling thread.
-    unsafe {
-        windows_sys::Win32::Graphics::Dwm::DwmFlush();
-    }
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() }
 }
 
 #[cfg(not(windows))]
-fn wait_for_compositor_frame() {}
+fn wait_for_compositor_frame() -> i32 {
+    0
+}
 
 struct GuardState {
     path: PathBuf,
@@ -839,6 +847,26 @@ mod tests {
             evaluate_startup(Some(&cut(MAX_CUT_TRIALS)), APP_VERSION, 8),
             StartupDecision::Allow
         );
+    }
+
+    #[test]
+    fn failed_probe_neither_proves_the_look_nor_counts_as_a_frozen_frame() {
+        for (hr, presented) in [(Some(0), true), (Some(-1), false), (None, false)] {
+            let mut probe = FrameProbe::pending();
+            probe.started -= FROZEN_AFTER;
+            assert!(!probe.presented());
+            assert_eq!(
+                evaluate_session_end(TRIAL_DURATION, Some(probe.waited())),
+                SessionEndDecision::Hold
+            );
+
+            probe.clone().finish(hr);
+            assert_eq!(probe.presented(), presented);
+            assert_eq!(
+                evaluate_session_end(TRIAL_DURATION, Some(probe.waited())),
+                SessionEndDecision::Forget
+            );
+        }
     }
 
     #[test]
