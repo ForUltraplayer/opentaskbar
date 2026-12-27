@@ -17,6 +17,7 @@
     clippy::redundant_closure_for_method_calls
 )]
 
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 use opentaskbar_core::threads::WorkerSlot;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HWND};
+use windows_sys::Win32::System::Power::SYSTEM_POWER_CAPABILITIES;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_QWORD, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
     RegQueryValueExW,
@@ -254,22 +256,74 @@ pub fn lock_workstation() -> bool {
     unsafe { LockWorkStation() != 0 }
 }
 
-/// Puts the system to sleep and returns after resume. Call on a worker thread.
-pub fn sleep_system() -> bool {
+/// Whether the PC can only sleep through Modern Standby (S0 low power idle).
+fn sleeps_only_in_modern_standby(capabilities: &SYSTEM_POWER_CAPABILITIES) -> bool {
+    capabilities.AoAc && !(capabilities.SystemS1 || capabilities.SystemS2 || capabilities.SystemS3)
+}
+
+/// Turns the display off, which is how a Modern Standby PC enters sleep.
+fn turn_display_off() -> io::Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, SC_MONITORPOWER, WM_SYSCOMMAND,
+    };
+    const DISPLAY_OFF: isize = 2;
+    /// Lets the click or key that chose Sleep end first; its release would wake the display.
+    const INPUT_SETTLE: Duration = Duration::from_millis(500);
+
+    std::thread::sleep(INPUT_SETTLE);
+    let class = wide("STATIC");
+    // SAFETY: the class name is NUL-terminated and the hidden window is created, used and
+    // destroyed on this thread.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        DefWindowProcW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER as usize, DISPLAY_OFF);
+        DestroyWindow(hwnd);
+    }
+    Ok(())
+}
+
+/// Puts the system to sleep. Call on a worker thread: where Windows suspends the PC
+/// directly, this returns only after resume.
+pub fn sleep_system() -> io::Result<()> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Security::{
         AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
         SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
     };
-    use windows_sys::Win32::System::Power::SetSuspendState;
+    use windows_sys::Win32::System::Power::{GetPwrCapabilities, SetSuspendState};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     // The shutdown privilege belongs to the process token. Serialize its temporary use so
     // repeated clicks cannot restore one another's privilege state.
     static SUSPEND: Mutex<()> = Mutex::new(());
     let Ok(_suspend) = SUSPEND.try_lock() else {
-        return false;
+        return Err(io::ErrorKind::WouldBlock.into());
     };
+
+    let mut capabilities = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: capabilities is a writable output of the expected type.
+    if unsafe { GetPwrCapabilities(&raw mut capabilities) }
+        && sleeps_only_in_modern_standby(&capabilities)
+    {
+        // `SetSuspendState` fails on these PCs.
+        return turn_display_off();
+    }
 
     struct ProcessToken(windows_sys::Win32::Foundation::HANDLE);
     impl Drop for ProcessToken {
@@ -289,7 +343,7 @@ pub fn sleep_system() -> bool {
         )
     } == 0
     {
-        return false;
+        return Err(io::Error::last_os_error());
     }
     let token = ProcessToken(token);
     let mut privilege = LUID_AND_ATTRIBUTES::default();
@@ -297,7 +351,7 @@ pub fn sleep_system() -> bool {
     if unsafe { LookupPrivilegeValueW(std::ptr::null(), SE_SHUTDOWN_NAME, &raw mut privilege.Luid) }
         == 0
     {
-        return false;
+        return Err(io::Error::last_os_error());
     }
     privilege.Attributes = SE_PRIVILEGE_ENABLED;
     let requested = TOKEN_PRIVILEGES {
@@ -307,7 +361,7 @@ pub fn sleep_system() -> bool {
     let mut previous = TOKEN_PRIVILEGES::default();
     let mut size = 0;
     // SAFETY: both TOKEN_PRIVILEGES buffers have space for the one requested privilege.
-    let enabled = unsafe {
+    let status = unsafe {
         AdjustTokenPrivileges(
             token.0,
             0,
@@ -315,14 +369,19 @@ pub fn sleep_system() -> bool {
             size_of::<TOKEN_PRIVILEGES>() as u32,
             &raw mut previous,
             &raw mut size,
-        ) != 0
-            && GetLastError() == ERROR_SUCCESS
+        );
+        // Also reports a privilege that was not assigned although the call succeeded.
+        GetLastError()
     };
-    if !enabled {
-        return false;
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status as i32));
     }
     // SAFETY: requests suspend with wake events enabled and preserves Windows' power policy.
-    let suspended = unsafe { SetSuspendState(false, false, false) };
+    let suspended = if unsafe { SetSuspendState(false, false, false) } {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    };
     // SAFETY: previous contains the original state of the privilege, if it changed.
     let restored = unsafe {
         AdjustTokenPrivileges(

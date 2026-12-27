@@ -88,6 +88,7 @@ gated against it by `cargo xtask gate version`.
 
 - Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.
 - Wait for the taskbar content on the logon launch instead of only a responsive `Shell_TrayWnd`.
+- At sign-in, wait until Explorer has finished launching the other startup apps (10 seconds without a new one, 60 seconds at most) before replacing the taskbar. This also covers the launch from the Run key, which did not wait at all.
 - Record monotonic startup marks for the logon wait, tray spy start, replacement start and process start.
 - Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.
 - Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
@@ -102,6 +103,7 @@ gated against it by `cargo xtask gate version`.
 - Removing an extra weather, prayer time, repository, GitHub account or city chip from its right-click menu drops only that chip.
 - Removing the chip of an email account, from the menu or in edit mode, keeps the account connected. Turning the Email widget off and on brings the chip back; only Settings disconnects accounts.
 - Background Apps is a single icon grid without buttons below it. Hold `Ctrl` while right-clicking an icon to pin, close or end an app that has its own menu; the button's tooltip says so.
+- **Sleep** in the power menu now works on PCs that only support Modern Standby (S0), where Windows rejects the classic suspend request. A failed attempt logs the Windows error.
 - The line between pull request and issue counts is quieter. High contrast keeps it unchanged.
 - Labels use plain punctuation instead of em dashes, and missing values share one short dash.
 - Hover over a running app while dragging to activate its window. For apps with multiple windows, hover over a thumbnail to activate the selected window.

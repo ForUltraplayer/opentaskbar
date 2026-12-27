@@ -27,6 +27,8 @@ use super::logon_task;
 mod consent;
 pub use consent::{PROMPT_ARG, acquire_dock, elevated, set_elevated, supports_elevated_startup};
 use consent::{prompt_requested, run_command};
+mod startup_apps;
+pub use startup_apps::wait_for_startup_apps;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_RUN_KEY: &str =

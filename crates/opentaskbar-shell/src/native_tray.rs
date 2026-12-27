@@ -597,12 +597,16 @@ pub const fn startup_settle_remaining(
 /// Returns how long the current Explorer process owning `Shell_TrayWnd` has
 /// been running, or `None` if it cannot be queried.
 pub fn explorer_process_age() -> Option<std::time::Duration> {
+    process_age(find()?.pid)
+}
+
+/// Returns how long process `pid` has been running, or `None` if it cannot be queried.
+pub fn process_age(pid: u32) -> Option<std::time::Duration> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
-    let pid = find()?.pid;
     if pid == 0 {
         return None;
     }
