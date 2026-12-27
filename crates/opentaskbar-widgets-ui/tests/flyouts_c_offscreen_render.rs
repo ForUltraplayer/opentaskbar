@@ -90,9 +90,9 @@ const GOLDEN: &[Fingerprint] = &[
     ),
     (
         "02-quicknetworkwifi-dark",
-        0x22b8_cf61_36f6_6576,
+        0xd45c_1225_5fec_e94c,
         (570, 701),
-        &[(1, 1, 1), (1, 2, 2)],
+        &[(1, 1, 1), (1, 2, 3)],
     ),
     (
         "02-quicknetworkwifi-expanded-dark",
@@ -108,8 +108,8 @@ const GOLDEN: &[Fingerprint] = &[
     ),
     (
         "04-audio-dark",
-        0xdb9b_aa71_362f_8431,
-        (570, 810),
+        0x5b03_f1f0_99c1_48e7,
+        (570, 666),
         &[(1, 1, 1), (3, 3, 3), (3, 11, 15)],
     ),
     (
