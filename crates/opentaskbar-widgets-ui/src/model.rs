@@ -1375,6 +1375,20 @@ impl WidgetRuntime {
             .map_or_else(Instant::now, |clock| clock.instant)
     }
 
+    /// Wall-clock UTC Unix seconds (signed) respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn now_unix_secs_i64(&self) -> i64 {
+        self.preview_clock
+            .map_or_else(telemetry::unix_now_secs_i64, |clock| clock.utc_unix_secs)
+    }
+
+    /// Wall-clock UTC Unix seconds (unsigned) respecting [`Self::preview_clock`] in preview mode.
+    #[must_use]
+    pub fn now_unix_secs(&self) -> u64 {
+        self.preview_clock
+            .map_or_else(telemetry::unix_now_secs, PreviewClock::utc_unix_secs_u64)
+    }
+
     /// Wall-clock `LocalClockInfo` respecting [`Self::preview_clock`] in preview mode.
     #[must_use]
     pub fn local_clock_info(&self) -> telemetry::LocalClockInfo {

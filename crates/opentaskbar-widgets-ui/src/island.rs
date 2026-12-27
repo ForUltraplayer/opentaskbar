@@ -547,7 +547,7 @@ impl WidgetRuntime {
             .or_else(|| snap.plan.clone())
             .unwrap_or_else(|| ai.name.to_owned());
 
-        let now_secs = telemetry::unix_now_secs();
+        let now_secs = self.now_unix_secs();
         let mut rows: Vec<IslandDetailRow> = ordered
             .iter()
             .take(4)

@@ -629,19 +629,11 @@ impl WidgetRuntime {
         Some(match LivePlatform::from_widget_id(id)? {
             LivePlatform::Twitch => {
                 let cache = self.twitch.lock().map(|g| g.clone()).unwrap_or_default();
-                twitch_live_detail(
-                    &twitch_channels(settings),
-                    &cache,
-                    telemetry::unix_now_secs_i64(),
-                )
+                twitch_live_detail(&twitch_channels(settings), &cache, self.now_unix_secs_i64())
             }
             LivePlatform::Kick => {
                 let cache = self.kick.lock().map(|g| g.clone()).unwrap_or_default();
-                kick_live_detail(
-                    &kick_channels(settings),
-                    &cache,
-                    telemetry::unix_now_secs_i64(),
-                )
+                kick_live_detail(&kick_channels(settings), &cache, self.now_unix_secs_i64())
             }
             LivePlatform::YouTube => {
                 let configured = telemetry::social_is_configured(

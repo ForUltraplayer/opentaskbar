@@ -728,7 +728,7 @@ impl WidgetRuntime {
                             used.map_or(pal.text_secondary, bar_accent),
                             win.map_or_else(
                                 || "–".to_owned(),
-                                |w| w.live_reset_text(telemetry::unix_now_secs()),
+                                |w| w.live_reset_text(self.now_unix_secs()),
                             ),
                         )],
                         session_row: 0,
@@ -747,7 +747,7 @@ impl WidgetRuntime {
                                 (opentaskbar_design::remaining_quota_ratio(w.used) * 100.0).round()
                                     as u32,
                             ),
-                            meta_text: w.live_reset_text(telemetry::unix_now_secs()),
+                            meta_text: w.live_reset_text(self.now_unix_secs()),
                             used: Some(w.used),
                             bar_color: col,
                         }
@@ -1573,11 +1573,8 @@ impl WidgetRuntime {
                         .unwrap_or_default();
                     let live_count = cache.live_count();
                     let label = twitch_primary_label(&configured_channels, &cache);
-                    let detail = twitch_live_detail(
-                        &configured_channels,
-                        &cache,
-                        telemetry::unix_now_secs_i64(),
-                    );
+                    let detail =
+                        twitch_live_detail(&configured_channels, &cache, self.now_unix_secs_i64());
                     (live_count, label, live_channel_pill(&detail))
                 };
                 WidgetChipSpec::Twitch {
@@ -1594,8 +1591,7 @@ impl WidgetRuntime {
                 let (live_count, primary_viewers, primary_followers, live) =
                     self.kick.lock().map_or((0, None, None, None), |cache| {
                         let primary = cache.primary_channel();
-                        let detail =
-                            kick_live_detail(&channels, &cache, telemetry::unix_now_secs_i64());
+                        let detail = kick_live_detail(&channels, &cache, self.now_unix_secs_i64());
                         (
                             cache.live_count(),
                             primary
