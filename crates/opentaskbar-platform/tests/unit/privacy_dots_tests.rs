@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn only_pcs_without_classic_sleep_states_use_modern_standby() {
+    let caps = |modern, s3| SYSTEM_POWER_CAPABILITIES {
+        AoAc: modern,
+        SystemS3: s3,
+        ..Default::default()
+    };
+    assert!(sleeps_only_in_modern_standby(&caps(true, false)));
+    assert!(!sleeps_only_in_modern_standby(&caps(true, true)));
+    assert!(!sleeps_only_in_modern_standby(&caps(false, true)));
+    assert!(!sleeps_only_in_modern_standby(&caps(false, false)));
+}
+
+#[test]
 fn bitmask_encodes_mic_and_camera() {
     let mut state = PrivacyState::default();
     assert_eq!(state.bitmask(), 0);
