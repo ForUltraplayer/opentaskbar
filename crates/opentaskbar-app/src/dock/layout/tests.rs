@@ -839,6 +839,45 @@ fn no_overlap_max_scale_never_exceeds_configured() {
 }
 
 #[test]
+fn constrained_hover_preserves_icon_spacing_between_centers() {
+    let mut settings = DockSettings {
+        size: DockSize::Medium,
+        dock_icon_scale: 1.2,
+        dock_icon_padding: -16,
+        magnification_enabled: true,
+        magnification_expands_dock: false,
+        animations_enabled: true,
+        ..DockSettings::default()
+    };
+    settings.icon_animations.magnify_size = Some(150);
+    let peak =
+        crate::dock::slots::profile_max_scale_with_animations(&settings, &settings.icon_animations);
+    for (padding, reach) in [(-16, 100), (-9, 200), (0, 200)] {
+        settings.dock_icon_padding = padding;
+        settings.icon_animations.magnify_range = reach;
+        let profile = size_profile(&settings);
+        let stride = profile.cell + slot_gap(&settings);
+        let budget = capture_expansion_budget(stride, profile.icon, peak, 0.0, 0.0, 0.0, peak);
+        let target = |center| {
+            fisheye_target_scale(
+                &settings,
+                Some(stride * 0.5),
+                center,
+                budget.effective_max_scale,
+                budget.fraction,
+            )
+        };
+        let gap = stride - profile.icon * (target(0.0) + target(stride)) * 0.5;
+        assert!(gap >= MIN_ICON_SEPARATION_DIPS - 1e-4, "{padding}: {gap}");
+        if padding == 0 {
+            assert!(target(0.0) > 1.0);
+        }
+        let free = capture_expansion_budget(stride, profile.icon, peak, 500.0, 0.0, 0.0, peak);
+        assert_eq!(free.effective_max_scale, peak);
+    }
+}
+
+#[test]
 fn no_overlap_max_scale_handles_small_peaks_and_non_finite_values() {
     // Regression test for #653: peaks in (1.0, 1.08) previously inverted
     // clamp(1.08, configured_max) and panicked on hover.

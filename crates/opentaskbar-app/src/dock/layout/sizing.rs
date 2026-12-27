@@ -52,10 +52,11 @@ pub fn compute_no_overlap_max_scale(
     let combined_slope = 0.5 * (1.0 + neighbour_falloff);
     let margin = (cell_size - MIN_NO_OVERLAP_GAP_DIPS - visual_icon_size).max(0.0);
     let safe_delta = margin / (visual_icon_size * combined_slope);
-    // A user-sized peak below the default no-overlap floor must yield the
-    // requested scale, not invert the clamp bounds (which panics).
-    let floor = 1.08_f32.min(configured_max);
-    (1.0 + safe_delta).clamp(floor, configured_max)
+    // Both neighbours can approach the peak when the pointer is between them.
+    // Even the usual 1.08 floor must fit the space left by negative spacing.
+    let fit = ((cell_size - MIN_ICON_SEPARATION_DIPS) / visual_icon_size).max(1.0);
+    let ceiling = configured_max.min(fit);
+    (1.0 + safe_delta).clamp(1.08_f32.min(ceiling), ceiling)
 }
 
 pub fn free_expansion(maximum: f32, used: f32, scrollable_overflow: f32) -> f32 {
