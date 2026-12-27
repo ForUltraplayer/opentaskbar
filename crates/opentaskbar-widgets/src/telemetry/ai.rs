@@ -2105,16 +2105,18 @@ pub fn copilot_reset_text(root: &serde_json::Value) -> String {
     format_reset_from_ms_or_dash(copilot_reset_ms(root))
 }
 
+pub(super) fn copilot_used(root: &serde_json::Value) -> Option<f32> {
+    let premium = root.get("quota_snapshots")?.get("premium_interactions")?;
+    let remaining = full_num(premium, "percent_remaining").filter(|n| n.is_finite())?;
+    Some(((100.0 - remaining) / 100.0).clamp(0.0, 1.0) as f32)
+}
+
 pub(super) fn copilot_window(root: &serde_json::Value) -> Option<AiWindowData> {
-    let rem = root
-        .get("quota_snapshots")?
-        .get("premium_interactions")?
-        .get("percent_remaining")?
-        .as_f64()?;
+    let used = copilot_used(root)?;
     let reset_unix_ms = copilot_reset_ms(root);
     Some(AiWindowData {
         label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
-        used: ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32,
+        used,
         reset_text: format_reset_from_ms_or_dash(reset_unix_ms),
         reset_unix_ms,
     })
