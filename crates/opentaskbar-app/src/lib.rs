@@ -969,6 +969,8 @@ pub fn run() {
             is_logon_launch,
             platform::logon_task::should_continue_logon_launch,
             || {
+                // The Run entry starts the dock in the middle of Explorer's startup apps.
+                platform::startup_registration::wait_for_startup_apps(is_logon_launch);
                 let acquire =
                     || platform::startup_registration::acquire_dock(is_logon_launch, &args);
                 if is_logon_launch {

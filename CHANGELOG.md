@@ -88,6 +88,7 @@ gated against it by `cargo xtask gate version`.
 
 - Sequence the live-tray spy and taskbar reconciliation behind Explorer's taskbar content, and never broadcast `TaskbarCreated` without a real relay target.
 - Wait for the taskbar content on the logon launch instead of only a responsive `Shell_TrayWnd`.
+- At sign-in, wait until Explorer has finished launching the other startup apps (10 seconds without a new one, 60 seconds at most) before replacing the taskbar. This also covers the launch from the Run key, which did not wait at all.
 - Record monotonic startup marks for the logon wait, tray spy start, replacement start and process start.
 - Verify native taskbar content before replacement and after restoration, including the Windows 11 XAML Start button.
 - Re-assert the recorded taskbar state after the final restore reveal and invalidate the taskbar and its children, so a verified restore cannot leave a stale, unrendered bar.
