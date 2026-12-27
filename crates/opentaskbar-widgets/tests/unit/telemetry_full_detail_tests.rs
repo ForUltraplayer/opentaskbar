@@ -141,6 +141,48 @@ fn copilot_and_cursor_reset_time_uses_real_provider_data_only() {
 }
 
 #[test]
+fn copilot_percent_remaining_agrees_across_usage_views() {
+    for (remaining, expected) in [
+        ("-1", 1.0),
+        ("0", 1.0),
+        (" 0.5 ", 0.995),
+        ("1", 0.99),
+        ("75.5", 0.245),
+        ("100", 0.0),
+        ("101", 0.0),
+    ] {
+        let root = serde_json::json!({
+            "quota_snapshots": { "premium_interactions": { "percent_remaining": remaining } },
+            "quota_reset_date_utc": "2030-05-01T12:00:00Z",
+            "copilot_plan": "business"
+        });
+        let detail = parse_full_detail(&root.to_string(), "copilot").unwrap();
+        assert_eq!(detail.used, expected, "{remaining}");
+        assert_eq!(detail.limit_reached, expected >= 1.0);
+        assert_eq!(detail.plan.as_deref(), Some("business"));
+        assert_eq!(detail.reset_text, "05-01 12:00");
+        let window = ai::copilot_window(&root).unwrap();
+        assert_eq!(window.used, detail.used, "{remaining}");
+        assert_eq!(window.label, detail.label);
+        assert_eq!(window.reset_unix_ms, detail.reset_unix_ms);
+    }
+}
+
+#[test]
+fn copilot_rejects_unusable_remaining_percentages_in_both_views() {
+    for remaining in ["NaN", "infinity", "-inf", "1e999", "", "bad"] {
+        let root = serde_json::json!({
+            "quota_snapshots": { "premium_interactions": { "percent_remaining": remaining } }
+        });
+        assert!(ai::copilot_window(&root).is_none(), "{remaining}");
+        assert!(
+            parse_full_detail(&root.to_string(), "aiusage_copilot").is_none(),
+            "{remaining}"
+        );
+    }
+}
+
+#[test]
 fn copilot_uses_the_reset_date_when_the_utc_field_is_unusable() {
     let mut root = serde_json::json!({
         "quota_snapshots": { "premium_interactions": { "percent_remaining": 75.0 } },

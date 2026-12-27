@@ -356,18 +356,13 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 || out.used >= 1.0;
         }
         "aiusage_copilot" | "copilot" => {
-            let premium = full_obj(&root, "quota_snapshots")
-                .and_then(|q| full_obj(q, "premium_interactions"));
-            let used = premium
-                .and_then(|p| full_num(p, "percent_remaining"))
-                .map(|rem| ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32)?;
-            out.used = used;
+            out.used = super::ai::copilot_used(&root)?;
             out.label = loc::t(loc::Key::AiUsageMonthly).to_owned();
             let ms = super::ai::copilot_reset_ms(&root);
             out.reset_unix_ms = ms;
             out.reset_text = full_reset_from_ms(ms);
             out.plan = full_plan_label(full_str(&root, "copilot_plan"));
-            out.limit_reached = used >= 1.0;
+            out.limit_reached = out.used >= 1.0;
         }
         "aiusage_kimi" | "kimi" => {
             if root["status"] == false || full_num(&root, "code").is_some_and(|code| code != 0.0) {
