@@ -8,8 +8,10 @@
 #include <UIAutomationClient.h>
 #include <oleauto.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #define ABS_AUTOHIDE    0x0000001
@@ -397,7 +399,7 @@ static BOOL GetJournalPath(LPCWSTR fileName, WCHAR *path, DWORD capacity) {
 // Returns Start/Search/Control Center to the positions recorded before the dock anchored them. The journal is
 // atomic (written via flyout-positions.txt.tmp by BOTH the reference writer and Rust flyout_writer) and PID-checked
 // so a recycled HWND can never be moved by a stale entry. The four scanned fields are the shared wire format
-// "<hwnd> <pid> <left> <top>"; Rust may append generation/seq tokens, which fwscanf intentionally ignores.
+// "<hwnd> <pid> <left> <top>" with optional generation/seq tokens on the same line.
 // The journal is deleted later only when every entry was restored: a not-yet-created HWND (shell flyout host
 // starts late) or a foreign owner keeps the only recovery clue for a later pass, matching flyout_writer.rs.
 static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
@@ -405,15 +407,23 @@ static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
     if (!GetJournalPath(L"flyout-positions.txt", path, WATCHDOG_PATH_CAPACITY)) {
         return FLYOUT_JOURNAL_CLEAN;
     }
-    FILE *file = _wfopen(path, L"r");
-    if (!file) return FLYOUT_JOURNAL_CLEAN;
+    FILE *file = _wfopen(path, L"rb");
+    if (!file) return errno == ENOENT ? FLYOUT_JOURNAL_CLEAN : FLYOUT_JOURNAL_DEFERRED;
 
+    // Both Rust writers emit at most 16 rows. Scan one at a time so metadata
+    // cannot stop the next read or a short row consume the next window handle.
     FlyoutRestoreStatus status = FLYOUT_JOURNAL_CLEAN;
-    unsigned long long handleValue = 0;
-    unsigned int processId = 0;
-    int left = 0;
-    int top = 0;
-    while (fwscanf(file, L"%llu %u %d %d", &handleValue, &processId, &left, &top) == 4) {
+    char line[256];
+    for (int row = 0; row < 16 && fgets(line, sizeof(line), file); ++row) {
+        if (!strchr(line, '\n') && !feof(file)) {
+            status = FLYOUT_JOURNAL_DEFERRED;
+            break;
+        }
+        unsigned long long handleValue;
+        unsigned int processId;
+        int left, top;
+        if (sscanf_s(line, "%llu %u %d %d", &handleValue, &processId, &left, &top) != 4 ||
+            !handleValue || (UINT_PTR)handleValue != handleValue) continue;
         HWND handle = (HWND)(UINT_PTR)handleValue;
         if (!IsWindow(handle)) {
             status = FLYOUT_JOURNAL_DEFERRED;
@@ -436,6 +446,7 @@ static FlyoutRestoreStatus RestoreFlyoutPositions(void) {
             status = FLYOUT_JOURNAL_DEFERRED;
         }
     }
+    if (ferror(file)) status = FLYOUT_JOURNAL_DEFERRED;
     fclose(file);
     return status;
 }
