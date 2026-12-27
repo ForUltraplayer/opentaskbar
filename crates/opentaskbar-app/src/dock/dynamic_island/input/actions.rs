@@ -56,6 +56,126 @@ fn collapse_keeps_its_scale_until_settled() {
     assert!(morph.is_none());
 }
 
+fn minimal_ai_text(spec: &WidgetChipSpec) -> Option<String> {
+    let line = |label: &str, value: &str| Some(truncate_line(&format!("{label} {value}"), 32));
+    // Some OpenCode looks print usage. The closed line always shows quota left.
+    let (label, used) = match spec.unstyled() {
+        WidgetChipSpec::AiDual { rows, .. } => rows.first().map(|row| (&row.0, row.1))?,
+        WidgetChipSpec::AiOpenCode { columns, .. } => columns.first().map(|col| (&col.0, col.2))?,
+        WidgetChipSpec::AiCopilot { value_text, .. } => {
+            let provider = widgets::telemetry::ai_provider_meta("aiusage_copilot")?;
+            return line(provider.short, value_text);
+        }
+        WidgetChipSpec::AiBalance {
+            name, value_text, ..
+        } => return line(name, value_text),
+        _ => return None,
+    };
+    let value = used.map_or_else(
+        || "–".to_owned(),
+        |used| widgets::format_percent((design::remaining_quota_ratio(used) * 100.0).round() as u32),
+    );
+    line(label, &value)
+}
+
+#[test]
+fn minimal_ai_text_uses_the_focused_opencode_period_and_remaining_quota() {
+    use settings::{OpenCodeAppearance, OpenCodeFocusPeriod};
+    use widgets::telemetry::{AiUsageSnapshot, AiWindowData};
+
+    let _guard = design::theme::theme_test_guard();
+    let snap = AiUsageSnapshot {
+        windows: vec![AiWindowData {
+            label: "7d".into(),
+            used: 0.25,
+            reset_text: "4d".into(),
+            reset_unix_ms: None,
+        }],
+        ..Default::default()
+    };
+    let pal = design::active_palette(true);
+    for appearance in OpenCodeAppearance::ALL {
+        let line = |focus| {
+            let settings = DockSettings {
+                opencode_focus_period: focus,
+                opencode_appearance: appearance,
+                ..Default::default()
+            };
+            minimal_ai_text(&widgets::opencode::build_opencode_chip_spec_at(
+                &snap, &settings, &pal, 0,
+            ))
+        };
+        assert_eq!(
+            line(OpenCodeFocusPeriod::Highest),
+            Some(format!(
+                "{} {}",
+                widgets::ai_period_label("7d"),
+                widgets::format_percent(75)
+            ))
+        );
+        assert_eq!(
+            line(OpenCodeFocusPeriod::Session),
+            Some(format!("{} –", widgets::ai_period_label("5h")))
+        );
+    }
+}
+
+#[test]
+fn minimal_ai_text_keeps_the_copilot_reading_without_the_reset() {
+    let _guard = design::theme::theme_test_guard();
+    let value = widgets::format_percent(100);
+    let spec = WidgetChipSpec::AiStyled {
+        base: Box::new(WidgetChipSpec::AiCopilot {
+            value_text: value.clone(),
+            meta_text: "4d".into(),
+            used: Some(0.0),
+            bar_color: (0, 0, 0),
+        }),
+        appearance: settings::AiChipAppearance::Rings,
+        show_reset: true,
+    };
+    assert_eq!(minimal_ai_text(&spec), Some(format!("Copilot {value}")));
+}
+
+#[test]
+fn minimal_ai_text_keeps_the_provider_and_formatted_balance() {
+    let balance = |value: &str| WidgetChipSpec::AiBalance {
+        provider_id: "aiusage_openrouter",
+        name: "OpenRouter",
+        brand_color: (0, 0, 0),
+        credit_ratio: None,
+        value_text: value.into(),
+    };
+    assert_eq!(
+        minimal_ai_text(&balance("$0.00")),
+        Some("OpenRouter $0.00".into())
+    );
+    assert_eq!(minimal_ai_text(&balance("–")), Some("OpenRouter –".into()));
+}
+
+#[test]
+fn minimal_ai_text_preserves_the_leading_dual_row_under_a_custom_look() {
+    let _guard = design::theme::theme_test_guard();
+    let spec = WidgetChipSpec::AiStyled {
+        base: Box::new(WidgetChipSpec::AiDual {
+            provider_id: "aiusage_claude",
+            brand_color: None,
+            rows: vec![
+                ("7d".into(), Some(1.0), (0, 0, 0), "2d".into()),
+                ("5h".into(), None, (0, 0, 0), "–".into()),
+            ],
+            session_row: 1,
+            percent: widgets::telemetry::AiPercentMode::Used,
+        }),
+        appearance: settings::AiChipAppearance::Focus,
+        show_reset: false,
+    };
+    assert_eq!(
+        minimal_ai_text(&spec),
+        Some(format!("7d {}", widgets::format_percent(0)))
+    );
+}
+
 impl DynamicIslandWindow {
     /// Attaches the visuals of `presentation`: page viewport + detail card for Full, the
     /// overlay node for Overlay, chrome only for Minimal. The overlay surface is released as
@@ -484,26 +604,7 @@ impl DynamicIslandWindow {
                     .runtime
                     .get()
                     .chip_spec(&id, &self.settings, self.is_dark);
-                // The closed line prints the data, whatever the chip appearance is.
-                let spec = match spec {
-                    WidgetChipSpec::AiStyled { base, .. } => *base,
-                    spec => spec,
-                };
-                match spec {
-                    WidgetChipSpec::AiDual { rows, .. } => rows.first().map(|row| {
-                        let value = row.1.map_or_else(
-                            || "–".to_owned(),
-                            |used| {
-                                crate::widgets::format_percent(
-                                    (crate::design::remaining_quota_ratio(used) * 100.0).round()
-                                        as u32,
-                                )
-                            },
-                        );
-                        truncate_line(&format!("{} {value}", row.0), 32)
-                    }),
-                    _ => None,
-                }
+                minimal_ai_text(&spec)
             }
         };
         (text, false)
