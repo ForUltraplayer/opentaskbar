@@ -913,6 +913,7 @@ impl LockedCanvasPanel {
     fn from_region(host: RECT, region: RECT) -> Option<Self> {
         let width = host.right.checked_sub(host.left)?;
         let height = host.bottom.checked_sub(host.top)?;
+        let region = clip_corner_frame(region, width, height);
         let panel = Self {
             local_x: region.left,
             local_y: region.top,
@@ -951,6 +952,25 @@ impl LockedCanvasPanel {
             x.saturating_sub(self.local_x),
             y.saturating_sub(self.local_y),
         )
+    }
+}
+
+/// Windows 10 docks Start in a corner of its canvas and includes the resize
+/// frame in the region, so the region overhangs both canvas edges that meet
+/// there. The overhang is never drawn. Any other overhang is a transient rect
+/// and stays untouched for the caller to reject.
+fn clip_corner_frame(region: RECT, width: i32, height: i32) -> RECT {
+    let overhang_x = region.left.saturating_neg().max(region.right - width);
+    let overhang_y = region.top.saturating_neg().max(region.bottom - height);
+    let frame = 1..=PANEL_HOST_OVERHANG;
+    if !frame.contains(&overhang_x) || !frame.contains(&overhang_y) {
+        return region;
+    }
+    RECT {
+        left: region.left.max(0),
+        top: region.top.max(0),
+        right: region.right.min(width),
+        bottom: region.bottom.min(height),
     }
 }
 
@@ -2337,6 +2357,46 @@ mod correction_tests {
             ] {
                 assert_eq!(LockedCanvasPanel::from_region(host, bad), None);
             }
+        }
+    }
+
+    #[test]
+    fn windows_10_region_with_a_resize_frame_is_anchored_above_the_dock() {
+        // Measured on build 19045: the frame overhangs the canvas' left and bottom.
+        let host = rect(0, 0, 2560, 1386);
+        let panel = LockedCanvasPanel::from_region(host, rect(-11, 719, 660, 1398)).unwrap();
+        assert_eq!(
+            (panel.local_x, panel.local_y, panel.width, panel.height),
+            (0, 719, 660, 667)
+        );
+
+        let work = Anchor {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1386,
+        };
+        let placement = |button_left| StartPlacement {
+            anchor: Anchor {
+                left: button_left,
+                top: 1390,
+                right: button_left + 38,
+                bottom: 1430,
+            },
+            edge: DockEdge::Bottom,
+            work,
+            original: (0, 0),
+            pid: 1,
+            canvas: true,
+        };
+        // Centred 12 px above the Start button, or kept on screen beside a far-left one.
+        for (button_left, expected) in [(900, (589, -8)), (210, (8, -8))] {
+            let target = panel.target_host_origin(placement(button_left), 96);
+            assert_eq!(target, expected);
+            assert!(panel_target_within_work_bounds(work, target, panel));
+        }
+        for bad in [rect(-65, 719, 660, 1398), rect(-11, 719, 660, 1451)] {
+            assert_eq!(LockedCanvasPanel::from_region(host, bad), None);
         }
     }
 
