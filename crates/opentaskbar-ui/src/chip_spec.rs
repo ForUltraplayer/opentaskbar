@@ -1173,6 +1173,12 @@ impl WidgetChipSpec {
                 u8::from(*show_reset),
                 u8::from(*compact),
             );
+            // A hidden period can be the only reading keeping the compact
+            // chip out of the all-missing placeholder.
+            if *compact && self.empty_quota_provider().is_some() {
+                out.push_str("|empty");
+                return;
+            }
             let limit = match resolved {
                 OpenCodeAppearance::Focus | OpenCodeAppearance::Reset => 1,
                 _ if *compact => 1,
@@ -3394,6 +3400,34 @@ mod count_chip_layout_tests {
             })
             .sum();
         Some(width)
+    }
+
+    #[test]
+    fn compact_opencode_cache_tracks_the_last_reading_outside_the_pinned_period() {
+        for appearance in opentaskbar_core::settings::OpenCodeAppearance::ALL {
+            let key = |usage: Option<f32>| {
+                let text = usage.map_or_else(
+                    || "–".to_owned(),
+                    |used| format_percent((used * 100.0).round() as u32),
+                );
+                let spec = WidgetChipSpec::AiOpenCode {
+                    columns: vec![
+                        ("5h".into(), "–".into(), None, (0, 0, 0), "–".into()),
+                        ("7d".into(), text, usage, (0, 0, 0), "–".into()),
+                    ],
+                    appearance,
+                    warning_threshold: 75,
+                    show_reset: true,
+                    compact: true,
+                };
+                assert_eq!(spec.empty_quota_provider().is_some(), usage.is_none());
+                let mut key = String::new();
+                spec.write_cache_key(&mut key);
+                key
+            };
+            assert_ne!(key(None), key(Some(0.0)), "{appearance:?}");
+            assert_eq!(key(Some(0.0)), key(Some(0.5)), "{appearance:?}");
+        }
     }
 
     #[test]
