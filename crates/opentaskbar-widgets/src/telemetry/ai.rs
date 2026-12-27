@@ -2159,10 +2159,7 @@ pub(super) fn opencode_windows(root: &serde_json::Value) -> impl Iterator<Item =
                 .or_else(|| full_pct(window, &["usagePercent", "used_percent", "utilization"]))?;
             let keys = &["resetsAt", "reset_at", "resetTime"];
             let reset_unix_ms = full_unix_ms(window, keys)
-                .or_else(|| {
-                    keys.iter()
-                        .find_map(|key| parse_reset_ms(window.get(*key)?.as_str()))
-                })
+                .or_else(|| super::detail::first_reset_ms(window, keys))
                 .or_else(|| {
                     let seconds = full_num(window, "resetInSec")?;
                     const MAX_OFFSET_SECS: f64 = 10.0 * 365.0 * 86_400.0;

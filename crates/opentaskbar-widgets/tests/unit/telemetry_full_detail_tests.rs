@@ -217,6 +217,33 @@ fn opencode_skips_a_partial_timestamp_before_the_next_reset_field() {
 }
 
 #[test]
+fn opencode_skips_nonpositive_resets_and_keeps_the_next_valid_time() {
+    let root = serde_json::json!({"usage": {
+        "rolling": {"percent": 14, "resetsAt": "1970-01-01T05:30:00+05:30",
+                    "reset_at": "2030-05-01T12:00:00Z"},
+        "weekly": {"percent": 89, "resetsAt": "1969-12-31T23:59:59Z",
+                   "resetTime": "2030-05-02"},
+        "monthly": {"percent": 0, "resetsAt": "1970-01-01"}
+    }});
+    let detail = parse_full_detail(&root.to_string(), "opencode").unwrap();
+    assert_eq!(detail.windows[0].reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(detail.reset_unix_ms, Some(1_903_910_400_000));
+    assert_eq!(detail.windows[2].reset_unix_ms, None);
+    assert_eq!(detail.windows[2].used, 0.0);
+}
+
+#[test]
+fn opencode_skips_numeric_resets_that_truncate_to_zero_milliseconds() {
+    let root = serde_json::json!({
+        "rolling": {"percent": 14, "resetsAt": 0.0001, "reset_at": 1_903_867_200},
+        "weekly": {"percent": 89, "resetsAt": 0.001}
+    });
+    let windows: Vec<_> = ai::opencode_windows(&root).collect();
+    assert_eq!(windows[0].reset_unix_ms, Some(1_903_867_200_000));
+    assert_eq!(windows[1].reset_unix_ms, Some(1));
+}
+
+#[test]
 fn reset_timestamps_require_digits_and_a_complete_offset() {
     for stamp in [
         "1970-01-01T00:00:00Z",

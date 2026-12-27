@@ -118,7 +118,7 @@ pub fn full_unix_ms(v: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     for k in keys {
         if let Some(n) = full_num(v, k) {
             let ms = if n > 1e12 { n } else { n * 1000.0 };
-            if ms > 0.0 && ms <= MAX_MS as f64 {
+            if (1.0..=MAX_MS as f64).contains(&ms) {
                 return Some(ms as i64);
             }
         }
@@ -126,7 +126,7 @@ pub fn full_unix_ms(v: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     None
 }
 
-fn first_reset_ms(obj: &serde_json::Value, keys: &[&str]) -> Option<i64> {
+pub(super) fn first_reset_ms(obj: &serde_json::Value, keys: &[&str]) -> Option<i64> {
     keys.iter()
         .find_map(|key| parse_reset_ms(obj.get(*key)?.as_str()).filter(|&ms| ms > 0))
 }
