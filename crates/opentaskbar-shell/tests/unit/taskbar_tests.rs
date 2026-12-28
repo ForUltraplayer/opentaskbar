@@ -448,3 +448,9 @@ fn a_session_baseline_beats_the_dock_own_auto_hide() {
     assert_eq!(restore_target(None, Some(0), Some(1), true), Some(0));
     assert_eq!(restore_target(None, None, None, true), None);
 }
+
+#[test]
+fn notifications_chord_falls_back_to_win_a_on_windows_10() {
+    assert_eq!(notifications_chord(true), [VK_LWIN, u16::from(b'N')]);
+    assert_eq!(notifications_chord(false), [VK_LWIN, u16::from(b'A')]);
+}

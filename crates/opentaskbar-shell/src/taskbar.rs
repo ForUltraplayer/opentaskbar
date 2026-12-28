@@ -1592,8 +1592,50 @@ pub fn open_control_center() {
     schedule_chord([VK_LWIN, u16::from(b'A')]);
 }
 
+/// Returns the shell shortcut that opens Notification Center on the given OS.
+/// Windows 11 separates Notification Center (`Win+N`) from Quick Settings (`Win+A`),
+/// while Windows 10 hosts notifications inside Action Center (`Win+A`).
+fn notifications_chord(is_win11: bool) -> [u16; 2] {
+    if is_win11 {
+        [VK_LWIN, u16::from(b'N')]
+    } else {
+        [VK_LWIN, u16::from(b'A')]
+    }
+}
+
+/// Returns `true` on Windows 11 or newer (version >= 10.0.22000), cached per process.
+fn is_windows_11() -> bool {
+    static IS_WIN11: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_WIN11.get_or_init(|| {
+        use windows_sys::Win32::System::SystemInformation::{
+            OSVERSIONINFOEXW, VER_BUILDNUMBER, VER_MAJORVERSION, VER_MINORVERSION,
+            VerSetConditionMask, VerifyVersionInfoW,
+        };
+        const VER_GREATER_EQUAL: u8 = 3;
+        let mut info: OSVERSIONINFOEXW = unsafe { std::mem::zeroed() };
+        info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+        info.dwMajorVersion = 10;
+        info.dwMinorVersion = 0;
+        info.dwBuildNumber = 22000;
+        // SAFETY: pure bit packing of the version condition mask; no pointers involved.
+        let mut mask: u64 = unsafe { VerSetConditionMask(0, VER_MAJORVERSION, VER_GREATER_EQUAL) };
+        // SAFETY: same pure bit packing as above.
+        mask = unsafe { VerSetConditionMask(mask, VER_MINORVERSION, VER_GREATER_EQUAL) };
+        // SAFETY: same pure bit packing as above.
+        mask = unsafe { VerSetConditionMask(mask, VER_BUILDNUMBER, VER_GREATER_EQUAL) };
+        // SAFETY: `info` is properly initialized with its struct size.
+        unsafe {
+            VerifyVersionInfoW(
+                &raw mut info,
+                VER_MAJORVERSION | VER_MINORVERSION | VER_BUILDNUMBER,
+                mask,
+            ) != 0
+        }
+    })
+}
+
 pub fn open_notifications() {
-    schedule_chord([VK_LWIN, u16::from(b'N')]);
+    schedule_chord(notifications_chord(is_windows_11()));
 }
 
 /// Opens Windows' hidden background-apps tray overflow popup.
