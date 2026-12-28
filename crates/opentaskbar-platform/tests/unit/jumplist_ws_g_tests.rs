@@ -36,3 +36,24 @@ fn explorer_select_uses_shell_execute() {
     assert!(info.arguments.starts_with("/select,"));
     assert_eq!(info.display_name, "file.txt");
 }
+
+#[test]
+fn resolve_packaged_target_preserves_document_and_maps_task_or_empty() {
+    let aumid = "Vendor.App_1234567890abc!App";
+    assert_eq!(
+        resolve_packaged_target(r"C:\Docs\notes.txt".to_owned(), aumid, false),
+        r"C:\Docs\notes.txt"
+    );
+    assert_eq!(
+        resolve_packaged_target(r"C:\Apps\app.exe".to_owned(), aumid, true),
+        format!(r"shell:AppsFolder\{aumid}")
+    );
+    assert_eq!(
+        resolve_packaged_target(String::new(), aumid, false),
+        format!(r"shell:AppsFolder\{aumid}")
+    );
+    assert_eq!(
+        resolve_packaged_target(r"C:\Docs\notes.txt".to_owned(), "PlainAppId", true),
+        r"C:\Docs\notes.txt"
+    );
+}

@@ -1989,6 +1989,17 @@ fn add_group(
     Ok(())
 }
 
+/// Preserves resolved document/destination targets even when a packaged app's
+/// AUMID is attached via `PKEY_AppUserModel_ID`; uses `shell:AppsFolder` only
+/// for app tasks or entries with no resolved destination path.
+fn resolve_packaged_target(target: String, item_aumid: &str, is_task: bool) -> String {
+    if item_aumid.contains('!') && (is_task || target.trim().is_empty()) {
+        format!("shell:AppsFolder\\{item_aumid}")
+    } else {
+        target
+    }
+}
+
 /// Extracts an owned launch description and icon source metadata from a Jump List item
 /// (`IShellLinkW`, `IShellItem`, and `IPropertyStore`).
 fn read_launch_and_icon(
@@ -2109,9 +2120,7 @@ fn read_launch_and_icon(
 
     let icon_path = normalize_icon_path(&raw_icon_path, &working_dir, &target);
 
-    if item_aumid.contains('!') {
-        target = format!("shell:AppsFolder\\{item_aumid}");
-    }
+    target = resolve_packaged_target(target, &item_aumid, is_task);
 
     if target.trim().is_empty() {
         target = icon_executable_fallback(&icon_path);

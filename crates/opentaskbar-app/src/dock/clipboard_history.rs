@@ -109,31 +109,35 @@ impl DockState {
     }
 }
 
+fn source_app_excluded(source_app: Option<&str>, excluded_apps: &[String]) -> bool {
+    !excluded_apps.is_empty()
+        && source_app.is_none_or(|source| {
+            excluded_apps
+                .iter()
+                .any(|excluded| excluded.eq_ignore_ascii_case(source))
+        })
+}
+
 fn capture_clipboard(
     owner: HWND,
     excluded_apps: &[String],
 ) -> Option<(ClipboardEntryContent, Option<String>)> {
-    let source_path = crate::dock::exe_path_from_hwnd(unsafe { GetClipboardOwner() });
-    let source_app = std::path::Path::new(&source_path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_owned);
-    if !excluded_apps.is_empty()
-        && (source_app.is_none()
-            || source_app.as_ref().is_some_and(|source| {
-                excluded_apps
-                    .iter()
-                    .any(|excluded| excluded.eq_ignore_ascii_case(source))
-            }))
-    {
-        return None;
-    }
     // SAFETY: the owner HWND is live on the dock thread. CloseClipboard is called
     // below before any data is persisted or another window operation runs.
     if unsafe { OpenClipboard(owner) } == 0 {
         return None;
     }
     let _guard = ClipboardGuard;
+    // Read the clipboard owner only after opening the clipboard so the exclusion
+    // check matches the same contents we are about to read.
+    let source_path = crate::dock::exe_path_from_hwnd(unsafe { GetClipboardOwner() });
+    let source_app = std::path::Path::new(&source_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned);
+    if source_app_excluded(source_app.as_deref(), excluded_apps) {
+        return None;
+    }
     let formats = (*PROTECTED_FORMATS.get_or_init(register_protected_formats))?;
     // SAFETY: the clipboard is open and these IDs were registered by this process.
     if unsafe { IsClipboardFormatAvailable(formats.exclude_monitor_processing) } != 0
@@ -523,5 +527,14 @@ mod tests {
             )
             .expect("oversized test image should encode");
         assert!(decode_bounded_png(&png).is_none());
+    }
+
+    #[test]
+    fn source_app_excluded_matches_case_insensitively_and_rejects_unknown() {
+        let excluded = vec!["KeePass.exe".to_owned()];
+        assert!(source_app_excluded(Some("keepass.exe"), &excluded));
+        assert!(source_app_excluded(None, &excluded));
+        assert!(!source_app_excluded(Some("notepad.exe"), &excluded));
+        assert!(!source_app_excluded(None, &[]));
     }
 }

@@ -242,13 +242,26 @@ impl LaunchOptions {
     }
 }
 
+/// Creates the parent directory of the default CLI diagnostic export path so a
+/// fresh profile succeeds without requiring the user to pre-create it.
+pub fn ensure_default_export_dir(path: &Path, is_default: bool) -> std::io::Result<()> {
+    if is_default && let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
 /// Whether a requested export path can be created without surprising the
 /// user: the file must not be an existing directory and its parent must exist
-/// (the Settings picker guarantees this; the CLI does not create directories
-/// silently).
+/// (the Settings picker guarantees this; bare relative filenames use the
+/// current directory).
 #[must_use]
 pub fn export_path_is_usable(path: &Path) -> bool {
-    !path.is_dir() && path.parent().is_none_or(Path::exists)
+    !path.is_dir()
+        && path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .is_none_or(Path::exists)
 }
 
 /// Subset of the launch flags the dock runtime needs after settings have been
@@ -442,9 +455,20 @@ mod tests {
         assert!(export_path_is_usable(
             &dir.join("opentaskbar-test-export.zip")
         ));
+        assert!(export_path_is_usable(Path::new("out.zip")));
         assert!(!export_path_is_usable(Path::new(
             r"Z:\definitely-missing\out.zip"
         )));
+
+        let temp_root = dir.join(format!("opentaskbar-diag-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let default_file = temp_root.join("diagnostics").join("out.zip");
+        assert!(!export_path_is_usable(&default_file));
+        ensure_default_export_dir(&default_file, false).unwrap();
+        assert!(!export_path_is_usable(&default_file));
+        ensure_default_export_dir(&default_file, true).unwrap();
+        assert!(export_path_is_usable(&default_file));
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 
     #[test]

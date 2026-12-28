@@ -230,25 +230,33 @@ pub fn native_app_menu_entries(target_hwnd: usize) -> Vec<MenuEntry> {
     }
     let hwnd = target_hwnd as HWND;
     let mut nodes = Vec::new();
+    let mut budget = NATIVE_MENU_MAX_ITEMS;
     // SAFETY: `hwnd` is a caller-supplied live window; menu handles belong to it.
     // Menu handles are only used synchronously while the window is alive.
     unsafe {
         for (menu, system) in [(GetMenu(hwnd), false), (GetSystemMenu(hwnd, 0), true)] {
-            if menu.is_null() {
+            if menu.is_null() || budget == 0 {
                 continue;
             }
-            nodes.extend(read_native_menu_nodes(menu, system, 0));
+            nodes.extend(read_native_menu_nodes(menu, system, 0, &mut budget));
         }
     }
     build_native_entries(nodes)
 }
 
-/// Reads one Win32 menu (and its popups) into the pure node tree.
+/// Reads one Win32 menu (and its popups) into the pure node tree while sharing
+/// `budget` across the entire traversal so deep/wide trees stop before extra
+/// Win32 queries or allocations.
 ///
 /// # Safety
 /// `menu` must be a live HMENU (or popup) belonging to the target window.
-unsafe fn read_native_menu_nodes(menu: HWND, system: bool, depth: usize) -> Vec<NativeMenuNode> {
-    if menu.is_null() || depth > NATIVE_MENU_MAX_DEPTH {
+unsafe fn read_native_menu_nodes(
+    menu: HWND,
+    system: bool,
+    depth: usize,
+    budget: &mut usize,
+) -> Vec<NativeMenuNode> {
+    if menu.is_null() || depth > NATIVE_MENU_MAX_DEPTH || *budget == 0 {
         return Vec::new();
     }
     // SAFETY: all calls below operate on `menu` (or a popup obtained from it),
@@ -257,6 +265,9 @@ unsafe fn read_native_menu_nodes(menu: HWND, system: bool, depth: usize) -> Vec<
         let mut out = Vec::new();
         let count = GetMenuItemCount(menu).max(0) as usize;
         for pos in 0..count.min(64) {
+            if *budget == 0 {
+                break;
+            }
             let mut label = vec![0u16; 128];
             let len = GetMenuStringW(
                 menu,
@@ -270,14 +281,18 @@ unsafe fn read_native_menu_nodes(menu: HWND, system: bool, depth: usize) -> Vec<
                 // SAFETY: `pos` was validated by GetMenuItemCount on the same menu.
                 let submenu = GetSubMenu(menu, pos as i32);
                 if !submenu.is_null() {
-                    // SAFETY: popup handles returned by GetSubMenu belong to the same live menu tree.
-                    let children = read_native_menu_nodes(submenu, system, depth + 1);
                     if let Some(label) = clean_native_label(&label[..len.max(0) as usize]) {
+                        *budget -= 1;
+                        // SAFETY: popup handles returned by GetSubMenu belong to the same live menu tree.
+                        let children = read_native_menu_nodes(submenu, system, depth + 1, budget);
                         out.push(NativeMenuNode::Popup { label, children });
                     } else {
+                        // SAFETY: popup handles returned by GetSubMenu belong to the same live menu tree.
+                        let children = read_native_menu_nodes(submenu, system, depth + 1, budget);
                         out.extend(children);
                     }
                 } else if len == 0 {
+                    *budget -= 1;
                     out.push(NativeMenuNode::Separator);
                 }
                 continue;
@@ -285,6 +300,7 @@ unsafe fn read_native_menu_nodes(menu: HWND, system: bool, depth: usize) -> Vec<
             let Some(label) = clean_native_label(&label[..len.max(0) as usize]) else {
                 continue;
             };
+            *budget -= 1;
             out.push(NativeMenuNode::Command { id, label, system });
         }
         out

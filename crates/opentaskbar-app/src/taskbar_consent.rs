@@ -191,6 +191,32 @@ fn record_flyout_opt_in(settings: &mut DockSettings) {
     }
 }
 
+/// Persists only the consent fields against the latest on-disk settings so a
+/// concurrent Settings save made while the modal was open is preserved.
+fn persist_consent_answer(
+    path: &std::path::Path,
+    fallback: &DockSettings,
+    answer: ConsentAnswer,
+) -> std::io::Result<Option<DockSettings>> {
+    opentaskbar_core::settings::update_settings(path, |latest| {
+        let mut next = match latest {
+            Ok(current) => current,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => fallback.clone(),
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "settings file is unreadable; refusing to overwrite it",
+                ));
+            }
+        };
+        if matches!(answer, ConsentAnswer::Accepted) {
+            record_flyout_opt_in(&mut next);
+        }
+        apply_consent_answer(&mut next, answer);
+        Ok(Some(next))
+    })
+}
+
 /// Resolves the session's taskbar-replacement decision before the dock starts,
 /// asking the user on a brand-new install. `settings` is updated in place so
 /// the dock runs with the recorded answer.
@@ -212,12 +238,14 @@ pub(crate) fn resolve_at_startup(settings: &mut DockSettings) {
         ));
         if outcome.persist {
             let path = opentaskbar_core::paths::settings_path();
-            if let Err(error) =
-                opentaskbar_core::settings::save_preserving_unreadable(&path, settings)
-            {
-                opentaskbar_core::log::warn(format!(
-                    "Could not save the taskbar replacement answer: {error}"
-                ));
+            match persist_consent_answer(&path, settings, answer) {
+                Ok(Some(persisted)) => *settings = persisted,
+                Ok(None) => {}
+                Err(error) => {
+                    opentaskbar_core::log::warn(format!(
+                        "Could not save the taskbar replacement answer: {error}"
+                    ));
+                }
             }
         }
         outcome.replace_taskbar
@@ -302,5 +330,39 @@ mod tests {
             }
         );
         assert!(settings.taskbar_replacement_consent_required());
+    }
+
+    #[test]
+    fn persist_consent_answer_preserves_concurrent_settings_edits() {
+        let dir =
+            std::env::temp_dir().join(format!("opentaskbar-consent-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        // Startup read an older snapshot before Settings saved a newer edit.
+        let mut stale_startup = DockSettings::default();
+        let mut concurrent = DockSettings {
+            weather_city: "Izmir".to_owned(),
+            ..DockSettings::default()
+        };
+        concurrent
+            .extra
+            .insert("native_flyout_reposition".to_owned(), false.into());
+        opentaskbar_core::settings::write_settings_to(&path, &concurrent).unwrap();
+
+        apply_consent_answer(&mut stale_startup, ConsentAnswer::Accepted);
+        let saved = persist_consent_answer(&path, &stale_startup, ConsentAnswer::Accepted)
+            .unwrap()
+            .expect("settings written");
+        assert_eq!(saved.weather_city, "Izmir");
+        assert_eq!(
+            saved.extra.get("native_flyout_reposition"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert!(saved.taskbar_replacement_consented);
+        assert!(saved.replace_windows_taskbar);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
