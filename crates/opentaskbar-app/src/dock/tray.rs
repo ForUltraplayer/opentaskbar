@@ -39,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
 
+use crate::design::{Rgb, tokens::Rgba};
 use crate::platform::explorer_tray::{self, ExplorerTrayTarget};
 use crate::platform::live_tray::{self, LiveTrayIcon, TrayContextMenuResult};
 use crate::platform::tray_host::{self, TrayIconInfo};
@@ -3069,6 +3070,7 @@ fn stop_status_note(status: &StopStatus) -> Option<String> {
 fn build_live_tray_spec(
     state: &Mutex<TrayDiscoveryState>,
     stop_status: &Mutex<StopStatus>,
+    is_dark: bool,
 ) -> FlyoutSpec {
     let state = state
         .lock()
@@ -3077,7 +3079,7 @@ fn build_live_tray_spec(
         TrayDiscoveryState::Ready(snapshot) => Some(snapshot),
         _ => None,
     };
-    let mut spec = build_tray_flyout_spec(snapshot, &state);
+    let mut spec = build_tray_flyout_spec(snapshot, &state, is_dark);
     drop(state);
     let status = stop_status
         .lock()
@@ -3153,6 +3155,67 @@ fn row_icon(
         .or_else(|| snapshot.icons.get(&row.path).cloned())
 }
 
+/// Largest per-pixel channel difference before a pixel counts as coloured. Leaves room for
+/// rounding and slight neutral tinting.
+const MAX_GREY_CHROMA: u8 = 8;
+/// Largest channel difference within a glyph of a single grey tone. Leaves room for
+/// resampling noise.
+const MAX_TONE_SPREAD: u8 = 32;
+/// Pixels with less alpha show too little of their colour to count.
+const MIN_TONE_ALPHA: u8 = 32;
+/// A glyph with less contrast than this is hard to find on the panel.
+const MIN_GLYPH_CONTRAST: f64 = 2.0;
+
+/// The grey tone all visible pixels share. `None` for artwork with colours or several tones,
+/// such as a logo with a status badge.
+fn single_grey_tone(bgra: &[u8]) -> Option<u8> {
+    let mut darkest = u8::MAX;
+    let mut lightest = u8::MIN;
+    for &[b, g, r, alpha] in bgra.as_chunks::<4>().0 {
+        if alpha < MIN_TONE_ALPHA {
+            continue;
+        }
+        let low = b.min(g).min(r);
+        let high = b.max(g).max(r);
+        if high - low > MAX_GREY_CHROMA {
+            return None;
+        }
+        darkest = darkest.min(low);
+        lightest = lightest.max(high);
+    }
+    let spread = lightest.checked_sub(darkest)?;
+    (spread <= MAX_TONE_SPREAD).then(|| darkest.midpoint(lightest))
+}
+
+/// Repaints a glyph of a single grey tone in the text colour when it would vanish into the
+/// panel, such as a black logo on a dark one. Other artwork stays as the app drew it.
+fn readable_icon(icon: FlyoutIcon, is_dark: bool) -> FlyoutIcon {
+    // A contrast theme sets the colours of the panel whatever the app theme is.
+    let (ink, panel) = crate::platform::win32::forced_window_colors().unwrap_or_else(|| {
+        let palette = crate::design::active_palette(is_dark);
+        (palette.text_primary, palette.surface)
+    });
+    readable_on(icon, ink, panel)
+}
+
+fn readable_on(icon: FlyoutIcon, ink: Rgb, panel: Rgb) -> FlyoutIcon {
+    let vanishes = single_grey_tone(&icon.bgra).is_some_and(|tone| {
+        Rgba::from_rgb(tone, tone, tone).contrast_ratio(Rgba::from_rgb(panel.0, panel.1, panel.2))
+            < MIN_GLYPH_CONTRAST
+    });
+    if !vanishes {
+        return icon;
+    }
+    let mut bgra = icon.bgra.to_vec();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel[..3].copy_from_slice(&[ink.2, ink.1, ink.0]);
+    }
+    FlyoutIcon {
+        bgra: bgra.into(),
+        ..icon
+    }
+}
+
 fn row_title(row: &TrayFlyoutRow) -> String {
     row.app
         .as_ref()
@@ -3162,6 +3225,7 @@ fn row_title(row: &TrayFlyoutRow) -> String {
 fn tray_grid_cells(
     snapshot: &TrayFlyoutSnapshot,
     live_icons: &[LiveTrayIcon],
+    is_dark: bool,
 ) -> Vec<TrayIconCell> {
     let titles: Vec<String> = snapshot.rows.iter().map(row_title).collect();
     snapshot
@@ -3182,7 +3246,7 @@ fn tray_grid_cells(
                 id: APP_ICON_ID_BASE + index as u32,
                 identity: Some(row.gesture_identity()),
                 name: tooltip.unwrap_or_else(|| title.clone()),
-                icon: row_icon(row, live_icons, snapshot),
+                icon: row_icon(row, live_icons, snapshot).map(|icon| readable_icon(icon, is_dark)),
             }
         })
         .collect()
@@ -3209,13 +3273,15 @@ pub(super) fn button_tooltip() -> String {
 fn build_tray_flyout_spec(
     snapshot: Option<&TrayFlyoutSnapshot>,
     state: &TrayDiscoveryState,
+    is_dark: bool,
 ) -> FlyoutSpec {
-    let content = match snapshot {
-        Some(snapshot) if !snapshot.rows.is_empty() => {
-            FlyoutBlock::TrayIconGrid(tray_grid_cells(snapshot, &live_tray::cached_snapshot()))
-        }
-        _ => tray_note(snapshot, state),
-    };
+    let content =
+        match snapshot {
+            Some(snapshot) if !snapshot.rows.is_empty() => FlyoutBlock::TrayIconGrid(
+                tray_grid_cells(snapshot, &live_tray::cached_snapshot(), is_dark),
+            ),
+            _ => tray_note(snapshot, state),
+        };
     FlyoutSpec {
         atmosphere: None,
         title: Cow::Borrowed(""),
@@ -3258,7 +3324,8 @@ pub(super) fn open_background_apps_flyout(
             .as_ref()
             .map_or_else(Vec::new, |snap| snap.rows.clone()),
     ));
-    let initial_spec = build_tray_flyout_spec(cached.as_ref(), &TrayDiscoveryState::Loading);
+    let initial_spec =
+        build_tray_flyout_spec(cached.as_ref(), &TrayDiscoveryState::Loading, is_dark);
     let initial_state = cached.map_or(TrayDiscoveryState::Loading, TrayDiscoveryState::Ready);
     let state = Arc::new(Mutex::new(initial_state));
     let stop_status: Arc<Mutex<StopStatus>> = Arc::new(Mutex::new(StopStatus::default()));
@@ -3511,7 +3578,7 @@ pub(super) fn open_background_apps_flyout(
                         .clone_from(&snapshot.rows);
                 }
             }
-            flyout::LiveOutcome::Update(build_live_tray_spec(&live_state, &stop_status))
+            flyout::LiveOutcome::Update(build_live_tray_spec(&live_state, &stop_status, is_dark))
         }
         _ => flyout::LiveOutcome::Close,
     };

@@ -12,13 +12,13 @@ fn tray_flyout_options_arm_external_native_menu_retention() {
 
 #[test]
 fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
-    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading);
+    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, true);
     assert!(loading.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::QuickLoading)
     )));
 
-    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed);
+    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed, true);
     assert!(unavailable.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::SystemDataUnavailable)
@@ -29,7 +29,7 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
         rows: Vec::new(),
         icons: HashMap::new(),
     };
-    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading);
+    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading, true);
     assert!(ready.blocks.iter().any(|block| matches!(
         block,
         FlyoutBlock::Note(text) if text == loc::t(loc::Key::TrayEmpty)
@@ -74,7 +74,7 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
             rows: build_tray_flyout_rows(apps, &[], false),
             icons: HashMap::new(),
         };
-        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading)
+        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, true)
     };
     let initial = spec_for(&[first.clone(), second.clone()]);
     let refreshed = spec_for(&[second.clone(), first.clone()]);
@@ -1026,7 +1026,7 @@ fn the_flyout_is_one_icon_grid_without_heading_or_buttons() {
         named_app("Alpha", 1, None),
         named_app("Beta", 1, None),
     ]);
-    let spec = build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading);
+    let spec = build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, true);
     assert_eq!(spec.title, "");
     assert_eq!(spec.subtitle, None);
     assert!(matches!(
@@ -1043,7 +1043,7 @@ fn a_single_note_stands_in_for_the_grid_while_there_is_nothing_to_show() {
         (None, TrayDiscoveryState::Failed, "SystemDataUnavailable"),
         (Some(&empty), TrayDiscoveryState::Loading, "TrayEmpty"),
     ] {
-        let spec = build_tray_flyout_spec(snapshot, &state);
+        let spec = build_tray_flyout_spec(snapshot, &state, true);
         assert_eq!(spec.blocks, [FlyoutBlock::Note(Cow::Borrowed(loc::t(key)))]);
     }
 }
@@ -1057,7 +1057,7 @@ fn stop_feedback_appears_below_the_grid() {
         running: None,
         last: Some(("Alpha".to_owned(), StopOutcome::Stopped)),
     });
-    let spec = build_live_tray_spec(&state, &status);
+    let spec = build_live_tray_spec(&state, &status, true);
     assert!(matches!(
         spec.blocks.as_slice(),
         [FlyoutBlock::TrayIconGrid(_), FlyoutBlock::Note(_)]
@@ -1077,7 +1077,7 @@ fn grid_icons_follow_the_row_order_with_pins_first() {
         apps,
         icons: HashMap::new(),
     };
-    let cells = tray_grid_cells(&snapshot, &[]);
+    let cells = tray_grid_cells(&snapshot, &[], true);
     let names: Vec<_> = cells.iter().map(|cell| cell.name.as_str()).collect();
     assert_eq!(names, ["Gamma", "Alpha", "Beta"]);
     for (index, (cell, row)) in cells.iter().zip(&snapshot.rows).enumerate() {
@@ -1093,11 +1093,105 @@ fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
         named_app("Sync", 2, Some("Sync - personal")),
         named_app("Chat", 1, Some("Chat - 3 unread")),
     ]);
-    let names: Vec<_> = tray_grid_cells(&snapshot, &[])
+    let names: Vec<_> = tray_grid_cells(&snapshot, &[], true)
         .into_iter()
         .map(|cell| cell.name)
         .collect();
     assert_eq!(names, ["Sync - work", "Sync - personal", "Chat"]);
+}
+
+#[test]
+fn a_glyph_the_panel_would_swallow_takes_the_text_colour_and_keeps_its_shape() {
+    let icon = |visible: [u8; 4]| FlyoutIcon {
+        width: 2,
+        height: 2,
+        bgra: [
+            visible,
+            [0; 4],
+            [visible[0], visible[1], visible[2], 90],
+            [0; 4],
+        ]
+        .concat()
+        .into(),
+    };
+    let palette_for = |is_dark| {
+        let palette = crate::design::palette(is_dark);
+        (palette.text_primary, palette.surface)
+    };
+    let (dark_ink, dark_panel) = palette_for(true);
+    let (light_ink, light_panel) = palette_for(false);
+    let (black, white, red) = (
+        icon([0, 0, 0, 255]),
+        icon([255, 255, 255, 255]),
+        icon([40, 40, 230, 255]),
+    );
+    for ((ink, panel), hidden, visible) in [
+        ((dark_ink, dark_panel), &black, &white),
+        ((light_ink, light_panel), &white, &black),
+    ] {
+        let shown = readable_on(hidden.clone(), ink, panel);
+        assert_eq!(shown.bgra[..4], [ink.2, ink.1, ink.0, 255]);
+        let alpha = |icon: &FlyoutIcon| icon.bgra.iter().skip(3).step_by(4).copied().collect();
+        let (before, after): (Vec<u8>, Vec<u8>) = (alpha(hidden), alpha(&shown));
+        assert_eq!(before, after);
+        // What already stands out, and artwork with a colour of its own, is left alone.
+        assert_eq!(&readable_on(visible.clone(), ink, panel), visible);
+        assert_eq!(readable_on(red.clone(), ink, panel), red);
+    }
+
+    // Saturated blue and yellow, including dark/light tints within MAX_TONE_SPREAD, stay untouched.
+    let (blue, yellow) = (icon([255, 0, 0, 255]), icon([0, 255, 255, 255]));
+    let (dark_blue, light_blue) = (icon([32, 0, 0, 255]), icon([255, 240, 223, 255]));
+    assert_eq!(readable_on(blue.clone(), dark_ink, dark_panel), blue);
+    assert_eq!(readable_on(yellow.clone(), light_ink, light_panel), yellow);
+    assert_eq!(
+        readable_on(dark_blue.clone(), dark_ink, dark_panel),
+        dark_blue
+    );
+    assert_eq!(
+        readable_on(light_blue.clone(), light_ink, light_panel),
+        light_blue
+    );
+    // A black or white logo keeps its status badge, but noise in a faint edge is no colour.
+    let with_corner = |glyph: [u8; 4], corner: [u8; 4]| {
+        let mut pixels = [glyph; 36];
+        pixels[..12].fill([0; 4]);
+        pixels[35] = corner;
+        FlyoutIcon {
+            width: 6,
+            height: 6,
+            bgra: pixels.concat().into(),
+        }
+    };
+    for ((ink, panel), glyph) in [
+        ((dark_ink, dark_panel), [0, 0, 0, 255]),
+        ((light_ink, light_panel), [255; 4]),
+    ] {
+        for badge in [[40, 40, 230, 255], [128, 128, 128, 255]] {
+            let badged = with_corner(glyph, badge);
+            assert_eq!(readable_on(badged.clone(), ink, panel), badged);
+        }
+        let noisy = with_corner(glyph, [40, 40, 230, 8]);
+        assert_ne!(readable_on(noisy.clone(), ink, panel), noisy);
+    }
+
+    // Anti-aliased greyscale glyphs within neutral chroma and spread still take the text colour.
+    let aa_dark = with_corner([0, 0, 0, 255], [24, 24, 27, 255]);
+    assert_ne!(readable_on(aa_dark.clone(), dark_ink, dark_panel), aa_dark);
+
+    // A glyph may fill nearly the whole icon. The colours of the panel decide, not the theme.
+    let mut pixels = [[0, 0, 0, 255]; 256];
+    pixels[..16].fill([0; 4]);
+    let full = FlyoutIcon {
+        width: 16,
+        height: 16,
+        bgra: pixels.concat().into(),
+    };
+    let (yellow, black, white) = ((255, 255, 0), (0, 0, 0), (255, 255, 255));
+    let shown = readable_on(full.clone(), yellow, black);
+    assert_eq!(shown.bgra[1020..], [0, 255, 255, 255]);
+    assert_eq!(readable_on(full.clone(), black, white), full);
+    assert_eq!(single_grey_tone(&[0; 16]), None);
 }
 
 #[test]
