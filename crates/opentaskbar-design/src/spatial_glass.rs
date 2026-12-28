@@ -1860,7 +1860,9 @@ mod imp {
             if hwnd == 0 || is_glass_disabled() {
                 return None;
             }
-            crate::glass_guard::begin_trial();
+            if !crate::glass_guard::begin_trial() {
+                return None;
+            }
             match Self::try_attach(hwnd, is_topmost, config) {
                 Ok(host) => Some(host),
                 Err(err) => {

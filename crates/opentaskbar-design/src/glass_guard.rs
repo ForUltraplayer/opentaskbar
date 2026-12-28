@@ -492,33 +492,43 @@ pub(crate) fn on_host_reuse(enabled: bool) {
 
 /// Flushes a trial marker before live glass attaches so a compositor crash or
 /// hard reboot during the first frames breaks the loop on the next start.
-/// No-op when [`init`] was not called (tests and helper processes).
-pub(crate) fn begin_trial() {
+/// Marks the start of a live-glass trial. Returns `false` (and leaves the
+/// trial inactive) when a fresh trial marker cannot be durably persisted, so
+/// callers fail safe instead of attaching unguarded glass.
+/// Returns `true` when [`init`] was not called (tests and helper processes).
+pub(crate) fn begin_trial() -> bool {
     let Some(mutex) = GUARD.get() else {
-        return;
+        return true;
     };
     let mut state = mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if state.safe_mode || state.record.held {
-        return;
+        return false;
     }
     state.record.remember_dwm_pid(compositor_pid());
-    state.live_attached = true;
     if state.proven_this_session || state.record.trial_active {
-        return;
+        state.live_attached = true;
+        return true;
     }
     state.record.trial_active = true;
     state.trial_started = Some(Instant::now());
     let result = write_record_synced(&state.path, &state.record);
+    if let Err(err) = result {
+        state.record.trial_active = false;
+        state.trial_started = None;
+        state.live_attached = false;
+        drop(state);
+        opentaskbar_core::log::warn(format!(
+            "glass-guard.json trial marker could not be saved; suppressing live glass: {err}"
+        ));
+        return false;
+    }
+    state.live_attached = true;
+    drop(state);
     // Clear the flag under the lock so we cannot lose a newer look change.
     REARM_ON_REUSE.store(false, Ordering::Release);
-    drop(state);
-    if let Err(err) = result {
-        opentaskbar_core::log::warn(format!(
-            "glass-guard.json trial marker could not be saved: {err}"
-        ));
-    }
+    true
 }
 
 /// Polls the guard on the existing dock timer (no background polling thread).

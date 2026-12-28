@@ -236,10 +236,11 @@ fn replay_cached_body<F: FnMut(&[u8]) -> bool>(
     let Some(body) = conditional_cache().body(key) else {
         return false;
     };
-    let body = match limit {
-        Some(limit) if body.len() > limit => &body[..limit],
-        _ => &body[..],
-    };
+    if let Some(limit) = limit
+        && body.len() > limit
+    {
+        return false;
+    }
     for chunk in body.chunks(64 * 1024) {
         if !sink(chunk) {
             break;
@@ -425,12 +426,17 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                 (None, None)
             };
             let mut total = 0usize;
-            let mut truncated = false;
+            let mut read_failed = false;
             let mut buffer = Vec::new();
             let mut captured = cache_key.as_ref().map(|_| Vec::new());
             'read: loop {
                 let mut available = 0u32;
-                if WinHttpQueryDataAvailable(request, &mut available) == 0 || available == 0 {
+                if WinHttpQueryDataAvailable(request, &mut available) == 0 {
+                    read_failed = true;
+                    captured = None;
+                    break 'read;
+                }
+                if available == 0 {
                     break;
                 }
                 let to_read = (available as usize).min(64 * 1024);
@@ -440,7 +446,7 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                     // The cap exists so callers never parse a partial body: a
                     // response that does not fit is a transport failure, not
                     // data that happens to miss its tail.
-                    truncated = true;
+                    read_failed = true;
                     captured = None;
                     break 'read;
                 }
@@ -453,8 +459,9 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                     &mut read,
                 ) == 0
                 {
+                    read_failed = true;
                     captured = None;
-                    break;
+                    break 'read;
                 }
                 if read == 0 {
                     break;
@@ -472,10 +479,10 @@ fn request_inner<F: FnMut(&[u8]) -> bool>(
                     break 'read;
                 }
             }
-            if truncated {
-                // Report the truncation instead of a status the body cannot
-                // satisfy: callers turn `None` into their failure state rather
-                // than parsing bytes that stopped mid-document.
+            if read_failed {
+                // Report read failure or truncation instead of a status the
+                // body cannot satisfy: callers turn `None` into their failure
+                // state rather than parsing bytes that stopped mid-document.
                 return None;
             }
             if received_status == 304

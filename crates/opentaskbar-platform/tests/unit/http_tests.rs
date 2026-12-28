@@ -412,6 +412,25 @@ fn a_body_that_fits_the_cap_comes_through_untouched() {
 }
 
 #[test]
+fn replay_cached_body_rejects_entries_larger_than_current_cap() {
+    let key = "test://oversized-replay-cap";
+    conditional_cache().store(
+        key.to_owned(),
+        Some("\"v1\"".to_owned()),
+        None,
+        vec![b'x'; 64],
+    );
+    let mut out = Vec::new();
+    let replayed = replay_cached_body(key, Some(16), &mut |chunk| {
+        out.extend_from_slice(chunk);
+        true
+    });
+    assert!(!replayed);
+    assert_eq!(out, Vec::<u8>::new());
+    conditional_cache().remove(key);
+}
+
+#[test]
 fn different_authorization_headers_do_not_share_cached_bodies() {
     let server = LoopbackServer::spawn(vec![
         ScriptedResponse::ok_with_etag("\"a\"", "account a"),

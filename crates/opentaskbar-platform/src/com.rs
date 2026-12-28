@@ -7,6 +7,7 @@
 //! own that initialization. The guard records exactly that, so every caller
 //! balances its own initialization without disturbing a caller's apartment.
 
+use std::marker::PhantomData;
 use std::ptr::null;
 
 use windows_sys::Win32::System::Com::{
@@ -21,6 +22,8 @@ const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
 #[derive(Debug)]
 pub struct ComApartment {
     owns: bool,
+    /// Keeps `CoUninitialize` on the exact thread that called `CoInitializeEx`.
+    _not_send: PhantomData<*mut ()>,
 }
 
 impl ComApartment {
@@ -42,7 +45,10 @@ impl ComApartment {
         if hr < 0 && hr != RPC_E_CHANGED_MODE {
             return None;
         }
-        Some(Self { owns: hr >= 0 })
+        Some(Self {
+            owns: hr >= 0,
+            _not_send: PhantomData,
+        })
     }
 
     /// Whether this guard performed (and will balance) the initialization.
