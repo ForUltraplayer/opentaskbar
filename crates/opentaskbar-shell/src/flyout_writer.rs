@@ -221,11 +221,11 @@ pub fn temp_path(path: &Path) -> PathBuf {
 /// and the generation/seq writer can never drift apart: extended lines
 /// (`... generation=N seq=M`) are accepted here too.
 pub fn read() -> Vec<FlyoutPosition> {
-    read_from(&journal_path())
+    read_from(&journal_path()).unwrap_or_default()
 }
 
-fn read_from(path: &Path) -> Vec<FlyoutPosition> {
-    flyout_journal::read_from_with_meta(path)
+fn read_from(path: &Path) -> Option<Vec<FlyoutPosition>> {
+    let positions = flyout_journal::read_for_recovery(path)?
         .into_iter()
         .map(|(position, _)| FlyoutPosition {
             hwnd: position.handle,
@@ -233,7 +233,8 @@ fn read_from(path: &Path) -> Vec<FlyoutPosition> {
             left: position.left,
             top: position.top,
         })
-        .collect()
+        .collect();
+    Some(positions)
 }
 
 pub fn clear() {
@@ -339,7 +340,10 @@ pub fn restore() -> bool {
         positions
     };
     let mut positions = if positions.is_empty() {
-        read()
+        let Some(saved) = read_from(&journal_path()) else {
+            return false;
+        };
+        saved
     } else {
         positions
     };
@@ -365,7 +369,7 @@ pub fn restore_from_journal() -> bool {
     if let Ok(mut registry) = REGISTRY.lock() {
         registry.positions.clear();
     }
-    restore_positions(read())
+    read_from(&journal_path()).is_some_and(restore_positions)
 }
 
 // ---- Window discovery -----------------------------------------------------------

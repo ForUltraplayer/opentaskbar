@@ -94,6 +94,34 @@ fn round_trip_and_upsert() {
 }
 
 #[test]
+fn recovery_defers_on_invalid_data_from_the_reader() {
+    struct FailingReader;
+
+    impl io::Read for FailingReader {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+    }
+
+    // Even a complete first row cannot authorize recovery after a failed read.
+    let partial = b"1234 56 -320 17\n".as_slice().chain(FailingReader);
+    assert_eq!(read_positions(partial), None);
+    assert_eq!(read_positions(FailingReader), None);
+    assert_eq!(read_positions([0xff].as_slice()), Some(Vec::new()));
+}
+
+#[test]
+fn recovery_reads_at_most_the_journal_limit() {
+    let mut bytes = b"1234 56 -320 17\n".to_vec();
+    bytes.resize(usize::try_from(MAX_JOURNAL_READ_BYTES).unwrap(), b' ');
+    bytes.push(0xff);
+    let mut reader = bytes.as_slice();
+    let positions = read_positions(&mut reader).unwrap();
+    assert_eq!(positions.len(), 1);
+    assert_eq!(reader, &[0xff]);
+}
+
+#[test]
 fn malformed_lines_are_skipped() {
     let path = test_path("malformed");
     let bad = "bogus line\n\

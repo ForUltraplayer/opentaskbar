@@ -17,7 +17,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Read as _;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,16 +114,13 @@ const MAX_ENTRIES: usize = 16;
 /// not drive an unbounded allocation before the line limit applies.
 const MAX_JOURNAL_READ_BYTES: u64 = 64 * 1024;
 
-/// Reads at most [`MAX_JOURNAL_READ_BYTES`] from `path` instead of trusting the
-/// file size like `fs::read_to_string` does. Invalid UTF-8 keeps the previous
-/// fail-closed behavior (an empty journal, recovered from defaults).
-fn read_bounded(path: &Path) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
-    let mut text = String::new();
-    file.take(MAX_JOURNAL_READ_BYTES)
-        .read_to_string(&mut text)
-        .ok()?;
-    Some(text)
+fn read_bounded(reader: impl io::Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_JOURNAL_READ_BYTES)
+        .read_to_end(&mut bytes)?;
+    // Decode separately so an InvalidData I/O error cannot look like malformed UTF-8.
+    Ok(String::from_utf8(bytes).unwrap_or_default())
 }
 
 /// Tag-keyed positions for our own flyouts (dock flyouts are not shell flyouts, so the
@@ -178,7 +175,7 @@ fn warn_write_failure(path: &Path, operation: &str, err: &std::io::Error) {
 }
 
 fn read_tags_inner(path: &Path) -> Vec<(String, i32, i32)> {
-    let Some(text) = read_bounded(path) else {
+    let Ok(text) = fs::File::open(path).and_then(read_bounded) else {
         return Vec::new();
     };
     text.lines()
@@ -238,7 +235,7 @@ pub fn write_kind_records_to(path: &Path, records: &[FlyoutKindRecord]) {
 /// Reads the reference-style flyout intent lines, skipping malformed ones.
 #[must_use]
 pub fn read_kind_records_from(path: &Path) -> Vec<FlyoutKindRecord> {
-    let Some(raw) = read_bounded(path) else {
+    let Ok(raw) = fs::File::open(path).and_then(read_bounded) else {
         return Vec::new();
     };
     raw.lines()
@@ -394,13 +391,27 @@ pub fn read_with_meta() -> Vec<(FlyoutPosition, JournalMeta)> {
 /// Injectable-path variant of [`read_with_meta`].
 #[must_use]
 pub fn read_from_with_meta(path: &Path) -> Vec<(FlyoutPosition, JournalMeta)> {
-    let Some(raw) = read_bounded(path) else {
-        return Vec::new();
-    };
-    raw.lines()
+    read_for_recovery(path).unwrap_or_default()
+}
+
+/// An absent file or invalid UTF-8 still yields no positions. Other I/O errors
+/// must defer recovery so a sharing violation cannot authorize deletion.
+pub(crate) fn read_for_recovery(path: &Path) -> Option<Vec<(FlyoutPosition, JournalMeta)>> {
+    match fs::File::open(path) {
+        Ok(file) => read_positions(file),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+fn read_positions(reader: impl io::Read) -> Option<Vec<(FlyoutPosition, JournalMeta)>> {
+    let raw = read_bounded(reader).ok()?;
+    let positions = raw
+        .lines()
         .take(MAX_ENTRIES)
         .filter_map(parse_position_line)
-        .collect()
+        .collect();
+    Some(positions)
 }
 
 fn parse_position_line(line: &str) -> Option<(FlyoutPosition, JournalMeta)> {

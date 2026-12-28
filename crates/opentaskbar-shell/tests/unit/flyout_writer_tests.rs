@@ -62,6 +62,32 @@ fn generation_only_advances_on_restore() {
 }
 
 #[test]
+fn locked_flyout_journal_is_distinct_from_an_absent_journal() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+
+    let path = std::env::temp_dir().join(format!("ot-flyout-{}-locked.txt", std::process::id()));
+    let absent = read_from(&path);
+    fs::write(&path, "1234 56 -320 17 generation=11 seq=29\n").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(&path)
+        .unwrap();
+    let locked = read_from(&path);
+    drop(lock);
+    let retried = read_from(&path);
+    fs::write(&path, [0xff]).unwrap();
+    let invalid_utf8 = read_from(&path);
+    fs::remove_file(&path).unwrap();
+
+    assert_eq!(absent, Some(Vec::new()));
+    assert!(locked.is_none(), "a denied read must defer recovery");
+    assert_eq!(retried.unwrap()[0].left, -320);
+    assert_eq!(invalid_utf8, Some(Vec::new()));
+}
+
+#[test]
 fn recovery_reader_accepts_extended_generation_lines() {
     let path = std::env::temp_dir().join(format!(
         "ot-flyout-writer-{}-extended.txt",
@@ -72,7 +98,7 @@ fn recovery_reader_accepts_extended_generation_lines() {
         "1234 56 -320 17\n9876 42 10 20 generation=11 seq=29\n0 1 2 3\nbroken line\n",
     )
     .expect("temp journal must be writable");
-    let positions = read_from(&path);
+    let positions = read_from(&path).expect("the extended journal can be read");
     assert_eq!(
         positions,
         vec![
