@@ -1016,3 +1016,53 @@ fn frame_host_cache_entries_expire_with_the_pass() {
     cache.end_pass();
     assert!(cache.frames.is_empty());
 }
+
+#[test]
+fn terminate_verified_uses_one_handle_and_rejects_replaced_process() {
+    let mut terminated = Vec::new();
+    // Same retained handle matches expected exe (case-insensitive) -> terminates that handle.
+    assert!(terminate_verified_with(
+        r"C:\Apps\Target.exe",
+        || true,
+        || Some(42u32),
+        |handle| Some(format!(r"c:\apps\target.exe#{handle}"))
+            .map(|s| s[..s.find('#').unwrap()].to_owned()),
+        |handle| terminated.push(*handle),
+    ));
+    assert_eq!(terminated, vec![42]);
+
+    // Simulated PID reuse: handle opened after identity check belongs to another executable.
+    terminated.clear();
+    assert!(!terminate_verified_with(
+        r"C:\Apps\Target.exe",
+        || true,
+        || Some(99u32),
+        |_| Some(r"C:\Windows\System32\Other.exe".to_owned()),
+        |handle| terminated.push(*handle),
+    ));
+    assert_eq!(terminated, Vec::<u32>::new());
+
+    // Empty expected path or stale window identity never opens a process handle.
+    let mut opened = false;
+    assert!(!terminate_verified_with(
+        "",
+        || true,
+        || {
+            opened = true;
+            Some(1u32)
+        },
+        |_| Some(String::new()),
+        |_| {},
+    ));
+    assert!(!terminate_verified_with(
+        r"C:\Apps\Target.exe",
+        || false,
+        || {
+            opened = true;
+            Some(1u32)
+        },
+        |_| Some(r"C:\Apps\Target.exe".to_owned()),
+        |_| {},
+    ));
+    assert!(!opened);
+}

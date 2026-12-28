@@ -374,6 +374,8 @@ int main(void) {
     xamlStart = FALSE;
 
     check_damaged_journal("5", "3", TRUE, "unknown state bits");
+    check_damaged_journal("4294967296", "3", TRUE, "32-bit state overflow wrapping to zero");
+    check_damaged_journal("4294967295", "3", TRUE, "u32 max state");
     check_damaged_journal("0bad", "3", TRUE, "trailing state data");
     check_damaged_journal("-1", "3", TRUE, "signed state");
     check_damaged_journal("0", "3bad", FALSE, "trailing content data");

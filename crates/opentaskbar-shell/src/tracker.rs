@@ -1561,25 +1561,74 @@ pub fn request_window_close(hwnd_val: usize, pid: u32) -> Result<(), WindowClose
     Ok(())
 }
 
-/// Terminates the captured process only when the HWND still belongs to it and its image path
-/// still matches the app represented by the dock button.
+fn process_image_path_from_handle(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: caller provides a live process handle opened with query access.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+    (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// Validates and terminates a process through one retained handle so a PID reuse
+/// between the image-path check and `TerminateProcess` cannot hit another process.
+fn terminate_verified_with<H>(
+    expected_exe: &str,
+    identity_ok: impl FnOnce() -> bool,
+    open_process: impl FnOnce() -> Option<H>,
+    query_exe: impl FnOnce(&H) -> Option<String>,
+    terminate: impl FnOnce(&H),
+) -> bool {
+    if expected_exe.is_empty() || !identity_ok() {
+        return false;
+    }
+    let Some(handle) = open_process() else {
+        return false;
+    };
+    if !query_exe(&handle).is_some_and(|path| path.eq_ignore_ascii_case(expected_exe)) {
+        return false;
+    }
+    terminate(&handle);
+    true
+}
+
+/// Terminates the captured process only when the HWND still belongs to it and the
+/// same retained process handle still matches the expected executable path.
 pub fn terminate_window_process_verified(hwnd_val: usize, pid: u32, expected_exe: &str) {
-    if !identity_matches(hwnd_val, pid) {
-        return;
-    }
-    if expected_exe.is_empty()
-        || !process_image_path(pid).is_some_and(|path| path.eq_ignore_ascii_case(expected_exe))
-    {
-        return;
-    }
-    // SAFETY: verified PID; only this process handle is opened and closed.
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !handle.is_null() {
-            let _ = TerminateProcess(handle, 1);
-            CloseHandle(handle);
+    struct OwnedProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for OwnedProcessHandle {
+        fn drop(&mut self) {
+            // SAFETY: handle is owned exclusively by this guard and non-null.
+            unsafe {
+                CloseHandle(self.0);
+            }
         }
     }
+
+    let _ = terminate_verified_with(
+        expected_exe,
+        || identity_matches(hwnd_val, pid),
+        || {
+            // SAFETY: requests query + terminate on a single handle so the path check
+            // and termination refer to the exact same kernel process object.
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    0,
+                    pid,
+                )
+            };
+            (!handle.is_null()).then_some(OwnedProcessHandle(handle))
+        },
+        |handle| process_image_path_from_handle(handle.0),
+        |handle| {
+            // SAFETY: `handle.0` was just verified to match `expected_exe`.
+            unsafe {
+                let _ = TerminateProcess(handle.0, 1);
+            }
+        },
+    );
 }
 
 /// Requests a graceful close (`WM_CLOSE`) for a specific window.

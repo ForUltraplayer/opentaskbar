@@ -82,12 +82,11 @@ mod imp {
     #[cfg(test)]
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-        DispatchMessageW, EnumChildWindows, GetClassNameW, GetMessageW, GetPropW,
-        GetWindowThreadProcessId, IsChild, IsWindow, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW,
-        PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
-        SendMessageTimeoutW, SetPropW, SetTimer, WM_CLOSE, WM_DESTROY, WM_NULL, WM_TIMER, WM_USER,
-        WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
+        GetClassNameW, GetMessageW, GetPropW, GetWindowThreadProcessId, IsChild, IsWindow,
+        KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetPropW, SetTimer, WM_CLOSE, WM_DESTROY, WM_NULL,
+        WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     use super::OverlayIcon;
@@ -367,13 +366,10 @@ mod imp {
             ));
             return;
         }
-        for msg in TASKBAR_LIST_MESSAGES {
-            // SAFETY: `hwnd` is our live window. Without this an elevated dock would make
-            // every normal app's `ITaskbarList` call fail (UIPI).
-            unsafe {
-                ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut());
-            }
-        }
+        // The tap only runs while OpenTaskbar is not elevated, so normal (medium-integrity)
+        // apps can already send `ITaskbarList` messages under default UIPI. Do not relax
+        // UIPI with `MSGFLT_ALLOW`: that would let lower-integrity senders relay unvalidated
+        // pointer-bearing `WM_USER` messages to Explorer.
         let taskbar_created = wide("TaskbarCreated");
         // SAFETY: NUL-terminated name buffer.
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(taskbar_created.as_ptr()) };

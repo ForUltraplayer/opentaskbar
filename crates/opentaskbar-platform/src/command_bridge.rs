@@ -120,13 +120,17 @@ pub fn send_command_to_running_dock(command: &ExternalCommand) -> bool {
 
 /// Validates and parses an incoming `WM_COPYDATA` `lParam` carrying an external command.
 /// Returns `None` when the magic tag does not match or the payload fails strict validation.
+///
+/// # Safety
+/// `lparam` must be either `0` or a valid pointer to a readable `CopyDataStruct` whose
+/// `payload` points to at least `size` readable bytes (as guaranteed by Win32 for the
+/// synchronous duration of a `WM_COPYDATA` message).
 #[must_use]
-pub fn parse_copydata_command(lparam: LPARAM) -> Option<ExternalCommand> {
+pub unsafe fn parse_copydata_command(lparam: LPARAM) -> Option<ExternalCommand> {
     if lparam == 0 {
         return None;
     }
-    // SAFETY: Win32 guarantees `lparam` points to a readable `COPYDATASTRUCT` for the
-    // duration of `WM_COPYDATA`.
+    // SAFETY: caller upholds the Win32 `WM_COPYDATA` validity contract for `lparam`.
     let cds = unsafe { &*(lparam as *const CopyDataStruct) };
     parse_copydata_struct(cds)
 }
@@ -237,6 +241,7 @@ mod tests {
         assert_eq!(parse_copydata_struct(&disallowed), None);
 
         // Null lParam
-        assert_eq!(parse_copydata_command(0), None);
+        // SAFETY: `0` is explicitly accepted as a null pointer by `parse_copydata_command`.
+        assert_eq!(unsafe { parse_copydata_command(0) }, None);
     }
 }

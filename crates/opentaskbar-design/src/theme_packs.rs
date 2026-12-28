@@ -1264,15 +1264,20 @@ pub fn validate_manifest(manifest: &ThemePackManifest) -> Option<&'static str> {
 }
 
 /// Recursive copy helper from `ThemePackTransfer.CopyDirectory`.
+/// Skips symbolic links so saving/copying a theme cannot disclose files outside its folder.
 pub fn copy_directory(source: &Path, destination: &Path) -> std::io::Result<()> {
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
         let from = entry.path();
         let to = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        if file_type.is_dir() {
             copy_directory(&from, &to)?;
-        } else if from.is_file() {
+        } else if file_type.is_file() {
             fs::copy(&from, &to)?;
         }
     }

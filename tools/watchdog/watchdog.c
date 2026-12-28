@@ -486,8 +486,9 @@ static BOOL ReadTaskbarValue(LPCWSTR path, DWORD maximum, DWORD *value) {
     DWORD parsed = 0;
     for (; pos < length; pos++) {
         if (bytes[pos] < '0' || bytes[pos] > '9') return FALSE;
-        parsed = parsed * 10 + (bytes[pos] - '0');
-        if (parsed > maximum) return FALSE;
+        DWORD digit = (DWORD)(bytes[pos] - '0');
+        if (digit > maximum || parsed > (maximum - digit) / 10) return FALSE;
+        parsed = parsed * 10 + digit;
     }
     *value = parsed;
     return TRUE;

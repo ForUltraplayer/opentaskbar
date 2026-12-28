@@ -294,7 +294,10 @@ unsafe extern "system" fn dock_wnd_proc(
     // immediately (`1` = accepted, `0` = ignored/rejected) without blocking on modal UI or
     // aliasing `&mut DockState`.
     if msg == WM_COPYDATA {
-        let Some(command) = crate::platform::command_bridge::parse_copydata_command(lparam) else {
+        // SAFETY: Win32 guarantees `lparam` is valid for the synchronous duration of `WM_COPYDATA`.
+        let Some(command) =
+            (unsafe { crate::platform::command_bridge::parse_copydata_command(lparam) })
+        else {
             return 0;
         };
         if matches!(

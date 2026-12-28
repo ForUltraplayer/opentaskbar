@@ -174,3 +174,44 @@ fn preview_swatches_match_live_resolution_for_every_bundled_pack() {
     }
     crate::theme::sync_from_settings(&DockSettings::default());
 }
+
+#[cfg(windows)]
+#[test]
+fn copy_directory_skips_file_symlinks_outside_source() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("opentaskbar-theme-symlink-{stamp}"));
+    let src = root.join("src");
+    let dst = root.join("dst");
+    let secret = root.join("outside.txt");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&src).expect("create src");
+    fs::write(src.join("ok.txt"), b"theme-data").expect("write ok");
+    fs::write(&secret, b"outside-secret").expect("write secret");
+
+    let link = src.join("escape.txt");
+    let created = std::os::windows::fs::symlink_file(&secret, &link);
+    if let Err(err) = created {
+        // Unprivileged Windows environments without Developer Mode cannot create file symlinks.
+        let _ = fs::remove_dir_all(&root);
+        if err.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("unexpected symlink error: {err}");
+    }
+
+    super::copy_directory(&src, &dst).expect("copy_directory");
+    assert_eq!(
+        fs::read(dst.join("ok.txt")).expect("read ok"),
+        b"theme-data"
+    );
+    assert!(
+        !dst.join("escape.txt").exists(),
+        "symlink must not be copied"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
