@@ -338,6 +338,19 @@ fn zip_unstore_rejects_excessive_entry_count() {
 }
 
 #[test]
+fn inspect_backup_accepts_mixed_case_manifest_keys() {
+    let entries = vec![
+        (
+            "manifest.json".to_owned(),
+            br#"{"fOrMaT":"OpenTaskbarFullBackup","vErSiOn":1}"#.to_vec(),
+        ),
+        ("settings.json".to_owned(), br"{}".to_vec()),
+    ];
+    let preview = inspect_backup(&zip_store(&entries));
+    assert!(preview.valid, "{:?}", preview.error);
+}
+
+#[test]
 fn full_backup_includes_settings_pins_and_theme_files() {
     let mut settings = DockSettings::default();
     settings.user_pinned_apps.push("app.exe".to_owned());

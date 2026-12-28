@@ -1359,6 +1359,7 @@ fn backup_manifest_version_gate_matches_reference() {
         br#"{"Format":"OpenTaskbarFullBackup","Version":1,"CreatedUtc":"2026-01-01T00:00:00Z"}"#
     )));
     assert!(backup_manifest_version_supported(Some(br#"{"version":1}"#)));
+    assert!(backup_manifest_version_supported(Some(br#"{"vErSiOn":1}"#)));
     for raw in [
         br#"{"Version":99}"#.as_slice(),
         br#"{"Version":2}"#,

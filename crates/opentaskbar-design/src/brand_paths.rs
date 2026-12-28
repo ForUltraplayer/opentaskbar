@@ -454,6 +454,8 @@ pub fn parse_stream_geometry(data: &str) -> (bool, Vec<PathOp>, usize) {
             winding = flag;
         }
     }
+    // Hard cap keeps malformed or pathologically long path data from stalling a UI thread.
+    const MAX_PATH_OPS: usize = 8192;
     let mut ops = Vec::with_capacity(64);
     let (mut cx, mut cy) = (0.0f32, 0.0f32);
     let (mut sx, mut sy) = (0.0f32, 0.0f32);
@@ -461,6 +463,9 @@ pub fn parse_stream_geometry(data: &str) -> (bool, Vec<PathOp>, usize) {
     let mut last_cmd = b' ';
 
     while let Some(b) = p.peek() {
+        if ops.len() >= MAX_PATH_OPS {
+            break;
+        }
         let cmd = if b.is_ascii_alphabetic() {
             p.pos += 1;
             b
@@ -612,7 +617,8 @@ pub fn parse_stream_geometry(data: &str) -> (bool, Vec<PathOp>, usize) {
                 ops.push(PathOp::Close);
                 cx = sx;
                 cy = sy;
-                last_cmd = cmd;
+                // Close takes no coordinates and must never repeat implicitly for a trailing number.
+                last_cmd = b' ';
             }
             _ => {
                 if !p.has_number() {

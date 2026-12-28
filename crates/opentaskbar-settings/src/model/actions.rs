@@ -878,6 +878,7 @@ impl SettingsView {
                     toast::show_update_toast(title, &body, &action, &release.url);
                     // Release this process's COM/WinRT/D2D resources before exiting so
                     // `LdrShutdownProcess` never drops them under the loader lock.
+                    crate::release_chip_preview_renderer();
                     view.spatial_glass = None;
                     opentaskbar_design::d2d::release_thread_resources();
                     opentaskbar_design::spatial_glass::release_thread_resources();

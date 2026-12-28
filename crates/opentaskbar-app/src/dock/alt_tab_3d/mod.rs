@@ -1828,6 +1828,7 @@ fn handle(
                 scene.focus(idx, &session.windows[idx])?;
                 scene.arrange(idx, 0.0)?;
             }
+            session.sync_accessible();
         }
         return Ok(None);
     }

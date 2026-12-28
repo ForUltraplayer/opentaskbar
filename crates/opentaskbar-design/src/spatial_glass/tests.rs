@@ -721,6 +721,25 @@ fn adaptive_glass_leaves_calm_backdrops_alone() {
     assert_eq!(body.tint, glass_body_weights(hopeless, true).1);
 }
 
+#[test]
+fn adaptive_glass_tests_max_tint_at_contrast_boundary() {
+    let config = SpatialGlassConfig {
+        saturation: 1.62,
+        ..adaptive(true, 0.20).with_theme_tint(Some((189, 17, 178)), None)
+    };
+    let body = adaptive::adaptive_body(config, true).expect("adaptive body");
+    assert!(
+        (body.tint - 0.85).abs() < 1e-6,
+        "expected MAX_TINT 0.85, got {}",
+        body.tint
+    );
+    assert!(
+        body.worst_contrast(config) >= 4.5,
+        "contrast at MAX_TINT: {}",
+        body.worst_contrast(config)
+    );
+}
+
 /// The compositor checks the whole effect graph here, without showing a window.
 #[cfg(windows)]
 #[test]

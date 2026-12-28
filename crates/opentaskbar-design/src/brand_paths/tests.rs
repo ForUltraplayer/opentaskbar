@@ -95,7 +95,7 @@ fn all_eight_finance_brand_logos_parse_cleanly() {
 fn malformed_path_data_is_rejected_instead_of_drawn_partially() {
     // `build_path_geometry` now refuses input the parser could not fully
     // consume. These all stop early with a partially built op list.
-    for bad in ["M0 0 X10 10", "M0 0 L10 10 Z Q ? 1"] {
+    for bad in ["M0 0 X10 10", "M0 0 L10 10 Z Q ? 1", "M0 0 Z 1"] {
         let (_, _, consumed) = parse_stream_geometry(bad);
         assert!(
             consumed != bad.len(),

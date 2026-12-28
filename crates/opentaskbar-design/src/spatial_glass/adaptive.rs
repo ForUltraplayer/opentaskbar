@@ -99,7 +99,11 @@ pub(super) fn adaptive_body(
             limit: MAX_LIMIT,
             tint: base + 0.02 * f32::from(step),
         })
-        .take_while(|body| body.tint <= MAX_TINT);
+        .take_while(|body| body.tint <= MAX_TINT)
+        .chain((base < MAX_TINT).then_some(AdaptiveBody {
+            limit: MAX_LIMIT,
+            tint: MAX_TINT,
+        }));
     Some(weaker.chain(denser).find(readable).unwrap_or(AdaptiveBody {
         limit: MAX_LIMIT,
         tint: base,

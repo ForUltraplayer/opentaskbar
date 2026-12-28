@@ -51,7 +51,11 @@ impl Pen<'_> {
         else {
             return;
         };
-        let ink = MarkInk::Tone(*tone);
+        let ink = if *attention {
+            MarkInk::Tone(MarkTone::Warn)
+        } else {
+            MarkInk::Tone(*tone)
+        };
         if look == Look::Capsule {
             self.body(fill.map(ratio), ink);
         }
@@ -59,17 +63,12 @@ impl Pen<'_> {
             return self.tiny(value);
         }
         if look == Look::Stripe {
-            let ink = if *attention {
-                MarkInk::Tone(MarkTone::Warn)
-            } else {
-                ink
-            };
             self.icon_ring(*icon, fill.map(ratio), ink);
         } else if detail == Detail::Full || look != Look::Stacked {
             self.icon(*icon, MarkInk::Brand);
         }
         if detail == Detail::Lean {
-            return match look {
+            match look {
                 Look::Stacked => self.detailed(&lines[0], &lines[1], 12.0),
                 Look::Badge => {
                     let value: String = value.chars().take(16).collect();
@@ -77,7 +76,13 @@ impl Pen<'_> {
                 }
                 Look::Capsule => self.main_value(badge.as_ref().unwrap_or(value), 12.0),
                 _ => self.main_value(value, 12.0),
-            };
+            }
+            if *attention {
+                self.x += 7.0;
+                self.dot(MarkInk::Tone(MarkTone::Warn));
+                self.x -= 6.0;
+            }
+            return;
         }
         match look {
             Look::Stacked => self.detailed(&lines[0], &lines[1], 12.5),
@@ -102,16 +107,16 @@ impl Pen<'_> {
                     (Look::Stripe, _) => {
                         self.x += 7.0;
                         self.caption(caption);
-                        if *attention {
-                            // Tells what needs attention apart without a colour.
-                            self.x += 7.0;
-                            self.dot(MarkInk::Tone(MarkTone::Warn));
-                            self.x -= 6.0;
-                        }
                     }
                     _ => {}
                 }
             }
+        }
+        if *attention {
+            // Tells what needs attention apart without a colour across every look.
+            self.x += 7.0;
+            self.dot(MarkInk::Tone(MarkTone::Warn));
+            self.x -= 6.0;
         }
     }
 
@@ -401,13 +406,21 @@ pub(super) mod tests {
         for look in [Look::Stripe, Look::Capsule] {
             assert!(!lit(&calm, look) && lit(&busy, look), "{look:?}");
         }
-        let dot = |attention| {
+        let dot = |look, attention| {
             let data = service("9", Some("99%"), attention, false);
-            layout(&data, Look::Stripe, None, &measure)
+            layout(&data, look, None, &measure)
                 .marks
                 .iter()
                 .any(|mark| matches!(mark, ChipMark::Dot { .. }))
         };
-        assert!(dot(true) && !dot(false));
+        for look in [
+            Look::Stripe,
+            Look::Badge,
+            Look::Stacked,
+            Look::Capsule,
+            Look::Minimal,
+        ] {
+            assert!(dot(look, true) && !dot(look, false), "{look:?}");
+        }
     }
 }

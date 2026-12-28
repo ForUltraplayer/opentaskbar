@@ -488,9 +488,12 @@ pub fn inspect_backup(bytes: &[u8]) -> BackupPreview {
     let manifest_ok = manifest
         .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
         .and_then(|v| {
-            v.get("Format")
-                .and_then(Value::as_str)
-                .map(|s| s == "OpenTaskbarFullBackup")
+            v.as_object().and_then(|map| {
+                map.iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("format"))
+                    .and_then(|(_, val)| val.as_str())
+                    .map(|s| s == "OpenTaskbarFullBackup")
+            })
         })
         .unwrap_or(false);
     if !manifest_ok {

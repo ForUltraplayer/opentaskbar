@@ -1510,8 +1510,12 @@ pub fn backup_manifest_version_supported(manifest: Option<&[u8]>) -> bool {
         return false;
     };
     value
-        .get("Version")
-        .or_else(|| value.get("version"))
+        .as_object()
+        .and_then(|map| {
+            map.iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("version"))
+                .map(|(_, val)| val)
+        })
         .and_then(Value::as_u64)
         == Some(BACKUP_MANIFEST_VERSION)
 }
