@@ -33,9 +33,13 @@ impl JsonDocument for StoredAlertState {
     }
 }
 
+const MAX_PENDING_TOASTS: usize = 32;
+const MAX_TOAST_RETRY_ATTEMPTS: u8 = 3;
+
 #[derive(Default)]
 pub struct State {
     file: Mutex<Option<JsonFile<StoredAlertState>>>,
+    pending_toasts: Mutex<std::collections::VecDeque<(String, u8)>>,
 }
 
 impl State {
@@ -43,6 +47,7 @@ impl State {
     fn with_path(path: std::path::PathBuf) -> Self {
         Self {
             file: Mutex::new(Some(JsonFile::new(path))),
+            pending_toasts: Mutex::new(std::collections::VecDeque::new()),
         }
     }
 }
@@ -131,6 +136,12 @@ fn format_alert_price(value: f64) -> String {
 }
 
 fn clear_state(state: &State) {
+    let mut pending = state
+        .pending_toasts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    pending.clear();
+    drop(pending);
     let mut guard = state.file.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(file) = guard.as_mut()
         && file.loaded().is_some()
@@ -164,6 +175,47 @@ where
     }
     drop(guard);
     fired
+}
+
+fn dispatch_pending_toasts<F>(state: &State, new_messages: Vec<String>, mut spawn: F)
+where
+    F: FnMut(String) -> bool,
+{
+    let batch: Vec<(String, u8)> = {
+        let mut queue = state
+            .pending_toasts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for message in new_messages {
+            while queue.len() >= MAX_PENDING_TOASTS {
+                queue.pop_front();
+            }
+            queue.push_back((message, 0));
+        }
+        queue.drain(..).collect()
+    };
+
+    let mut retry = Vec::new();
+    for (message, attempts) in batch {
+        if !spawn(message.clone()) {
+            let next = attempts.saturating_add(1);
+            if next < MAX_TOAST_RETRY_ATTEMPTS {
+                retry.push((message, next));
+            }
+        }
+    }
+    if !retry.is_empty() {
+        let mut queue = state
+            .pending_toasts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for entry in retry {
+            while queue.len() >= MAX_PENDING_TOASTS {
+                queue.pop_front();
+            }
+            queue.push_back(entry);
+        }
+    }
 }
 
 pub(super) fn poll(rt: &mut WidgetRuntime, settings: &DockSettings, _context: PollContext) {
@@ -218,16 +270,17 @@ pub(super) fn poll(rt: &mut WidgetRuntime, settings: &DockSettings, _context: Po
         })
         .collect();
 
-    for message in messages {
+    dispatch_pending_toasts(&rt.insights.finance, messages, |message| {
         // `show_info_toast` initializes WinRT/COM and writes HKCU on first run, so keep it
-        // off the dock UI thread.
-        let _ = telemetry::spawn_named(
+        // off the dock UI thread. Return `false` on submission failure so the alert retries.
+        telemetry::spawn_named(
             "price-alert-toast".to_owned(),
             Box::new(move || {
                 let _ = opentaskbar_platform::toast::show_info_toast(&message);
             }),
-        );
-    }
+        )
+        .is_ok()
+    });
 }
 
 pub(super) fn blocks(
@@ -573,6 +626,33 @@ mod tests {
         assert_eq!(
             evaluate_and_persist(&restarted, &[alert], |_, _| Some(3_100.0)).len(),
             1
+        );
+    }
+
+    #[test]
+    fn rejected_toast_submission_retries_up_to_cap_without_duplicates() {
+        let state = State::default();
+        let mut seen = Vec::new();
+        dispatch_pending_toasts(&state, vec!["BTC > 100".to_owned()], |msg| {
+            seen.push(msg);
+            false
+        });
+        assert_eq!(seen.len(), 1);
+        assert_eq!(state.pending_toasts.lock().unwrap().len(), 1);
+
+        dispatch_pending_toasts(&state, Vec::new(), |msg| {
+            seen.push(msg);
+            true
+        });
+        assert_eq!(seen, vec!["BTC > 100", "BTC > 100"]);
+        assert!(state.pending_toasts.lock().unwrap().is_empty());
+
+        dispatch_pending_toasts(&state, vec!["ETH > 4k".to_owned()], |_| false);
+        dispatch_pending_toasts(&state, Vec::new(), |_| false);
+        dispatch_pending_toasts(&state, Vec::new(), |_| false);
+        assert!(
+            state.pending_toasts.lock().unwrap().is_empty(),
+            "exhausted retries must not stay queued forever"
         );
     }
 }

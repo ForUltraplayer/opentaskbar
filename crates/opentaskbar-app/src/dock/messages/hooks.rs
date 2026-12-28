@@ -664,8 +664,10 @@ impl DockState {
     pub(crate) fn save_pin_change(&mut self, next: &DockSettings) {
         // `next` already carries only the pin/list edits made here (callers start
         // from a fresh disk read), so it is a direct snapshot, not a partial diff.
+        let previous = self.settings.clone();
         self.settings.clone_from(next);
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+            self.settings = previous;
             opentaskbar_core::log::error(format!("Could not save dock pin change: {error}"));
             tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
             return;
@@ -847,6 +849,7 @@ impl DockState {
         // already launched above, only the remaining launchers are pinned.
         let mut added = false;
         let mut stacks_added = false;
+        let previous = self.settings.clone();
         for path in &files {
             if launched_documents && !is_pinnable_launcher(path) {
                 continue;
@@ -877,7 +880,9 @@ impl DockState {
             self.save_and_reload_settings();
         } else if added {
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                self.settings = previous;
                 opentaskbar_core::log::error(format!("Could not save dock pins: {error}"));
+                return;
             }
             self.pins = load_effective_pins(&self.settings);
             self.sync_slots(false);

@@ -2553,7 +2553,8 @@ impl DockState {
             }
             ContextAction::ApplyProfile(idx) => {
                 if let Some(profile) = self.settings.profiles.get(idx) {
-                    let mut next = self.settings.clone();
+                    let previous = self.settings.clone();
+                    let mut next = previous.clone();
                     apply_dock_profile(&mut next, profile);
                     self.settings.clone_from(&next);
                     match self.save_settings_change(&settings::settings_path()) {
@@ -2574,6 +2575,7 @@ impl DockState {
                             }
                         }
                         Err(error) => {
+                            self.settings = previous;
                             opentaskbar_core::log::error(format!(
                                 "Could not save profile change: {error}"
                             ));

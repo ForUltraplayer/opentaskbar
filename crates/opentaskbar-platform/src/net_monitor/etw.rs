@@ -20,9 +20,27 @@ use windows_sys::core::GUID;
 
 use super::{ProcessTraffic, wide};
 
-/// Stable session name; a session left behind by a crashed helper is stopped
-/// and replaced on the next start.
+/// Base ETW session name; suffixed with the Windows session id so concurrent
+/// interactive/RDP helpers never stop or hijack each other's trace.
 const SESSION_NAME: &str = "OpenTaskbar-NetMonitor";
+
+fn current_session_id() -> Option<u32> {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    unsafe extern "system" {
+        fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+    }
+    let mut session = 0u32;
+    // SAFETY: `session` is a valid aligned out-parameter for the current process id.
+    let ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &raw mut session) };
+    (ok != 0).then_some(session)
+}
+
+fn session_name_for(session_id: Option<u32>) -> String {
+    match session_id {
+        Some(id) => format!("{SESSION_NAME}-{id}"),
+        None => SESSION_NAME.to_owned(),
+    }
+}
 /// Microsoft-Windows-Kernel-Network.
 static KERNEL_NETWORK: GUID = GUID::from_u128(0x7dd4_2a49_5329_4832_8dfd_43d9_7915_3a88);
 /// `KERNEL_NETWORK_KEYWORD_IPV4 | KERNEL_NETWORK_KEYWORD_IPV6`.
@@ -272,8 +290,8 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
 }
 
 /// `EVENT_TRACE_PROPERTIES` followed by room for the session name, 8-byte aligned.
-fn trace_properties() -> Vec<u64> {
-    let name_bytes = (SESSION_NAME.len() + 1) * size_of::<u16>();
+fn trace_properties(session_name: &str) -> Vec<u64> {
+    let name_bytes = (session_name.encode_utf16().count() + 1) * size_of::<u16>();
     let total = size_of::<EVENT_TRACE_PROPERTIES>() + name_bytes;
     let mut buffer = vec![0u64; total.div_ceil(8)];
     // SAFETY: the buffer is zeroed, aligned and large enough for the struct.
@@ -292,9 +310,9 @@ fn trace_properties() -> Vec<u64> {
 }
 
 /// Stops the named session, if any; its real-time consumer then returns.
-fn stop_session() {
-    let mut properties = trace_properties();
-    let name = wide(SESSION_NAME);
+fn stop_session(session_name: &str) {
+    let mut properties = trace_properties(session_name);
+    let name = wide(session_name);
     // SAFETY: properties sized for the struct plus the logger name.
     unsafe {
         ControlTraceW(
@@ -308,6 +326,7 @@ fn stop_session() {
 
 /// A running trace session and its consumer thread; stopped on drop.
 pub(crate) struct Session {
+    name: String,
     trace: PROCESSTRACE_HANDLE,
     consumer: Option<JoinHandle<()>>,
     _counters: Arc<Counters>,
@@ -317,9 +336,10 @@ impl Session {
     /// Starts the session and consumes it on a background thread. The error is
     /// the failing Win32 status (`ERROR_ACCESS_DENIED` without elevation).
     pub(crate) fn start(counters: Arc<Counters>) -> Result<Self, u32> {
-        stop_session();
-        let name = wide(SESSION_NAME);
-        let mut properties = trace_properties();
+        let session_name = session_name_for(current_session_id());
+        stop_session(&session_name);
+        let name = wide(&session_name);
+        let mut properties = trace_properties(&session_name);
         let mut control = CONTROLTRACE_HANDLE::default();
         // SAFETY: properties sized for the struct plus the logger name.
         let status = unsafe {
@@ -346,7 +366,7 @@ impl Session {
             )
         };
         if status != ERROR_SUCCESS {
-            stop_session();
+            stop_session(&session_name);
             return Err(status);
         }
         let mut name = name;
@@ -361,7 +381,7 @@ impl Session {
         // context stays alive in `Session::_counters` until the consumer ends.
         let trace = unsafe { OpenTraceW(&raw mut logfile) };
         if trace.Value == INVALID_HANDLE_VALUE as usize as u64 {
-            stop_session();
+            stop_session(&session_name);
             return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32);
         }
         let consumer = std::thread::Builder::new()
@@ -373,12 +393,13 @@ impl Session {
                 }
             });
         let Ok(consumer) = consumer else {
-            stop_session();
+            stop_session(&session_name);
             // SAFETY: opened above and not processed by any thread.
             unsafe { CloseTrace(trace) };
             return Err(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         };
         Ok(Self {
+            name: session_name,
             trace,
             consumer: Some(consumer),
             _counters: counters,
@@ -390,11 +411,23 @@ impl Drop for Session {
     fn drop(&mut self) {
         // Stopping the session ends ProcessTrace; join before the counters the
         // callback writes to are released.
-        stop_session();
+        stop_session(&self.name);
         // SAFETY: the handle came from OpenTraceW and is closed once.
         unsafe { CloseTrace(self.trace) };
         if let Some(consumer) = self.consumer.take() {
             let _joined = consumer.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_names_are_scoped_per_windows_session() {
+        assert_ne!(session_name_for(Some(1)), session_name_for(Some(2)));
+        assert_eq!(session_name_for(Some(3)), "OpenTaskbar-NetMonitor-3");
+        assert_eq!(session_name_for(None), "OpenTaskbar-NetMonitor");
     }
 }

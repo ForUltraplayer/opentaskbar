@@ -368,6 +368,10 @@ fn uninstall(dir: &Path) -> Result<(), String> {
     stop_and_wait();
     let _com = ComApartment::mta().ok_or("COM initialization failed")?;
     delete_task(&task_name()).map_err(|error| error.to_string())?;
+    if other_user_task_exists() {
+        log::info("Network monitor uninstall: another user's task keeps the shared helper copy.");
+        return Ok(());
+    }
     remove_own_files(dir)
 }
 

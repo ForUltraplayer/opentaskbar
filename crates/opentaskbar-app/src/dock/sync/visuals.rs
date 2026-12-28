@@ -1204,6 +1204,7 @@ impl DockState {
         }
         let dragged_path = dragged.launch_path.clone();
         let target_path = target.launch_path.clone();
+        let previous_groups = self.settings.app_groups.clone();
 
         if let Some(group) = self.settings.app_groups.iter_mut().find(|g| {
             g.executable_paths
@@ -1248,7 +1249,7 @@ impl DockState {
                     executable_paths: vec![target_path, dragged_path],
                 });
         }
-        let group_id = self
+        let Some(group_id) = self
             .settings
             .app_groups
             .iter()
@@ -1259,8 +1260,13 @@ impl DockState {
                     group_member_matches_slot(path, &target, &self.pins, &self.running_windows)
                 })
             })
-            .map(|group| group.id.clone())?;
+            .map(|group| group.id.clone())
+        else {
+            self.settings.app_groups = previous_groups;
+            return None;
+        };
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+            self.settings.app_groups = previous_groups;
             opentaskbar_core::log::error(format!("Could not save app group: {error}"));
             return None;
         }
@@ -1339,8 +1345,10 @@ impl DockState {
                 }
             })
             .collect();
+        let previous_order = self.settings.pin_order.clone();
         self.settings.pin_order = Some(order);
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+            self.settings.pin_order = previous_order;
             opentaskbar_core::log::error(format!("Could not save dock settings: {error}"));
         } else if self.reload_msg != 0 {
             // SAFETY: PostMessageW queues the existing settings-reload notification.
