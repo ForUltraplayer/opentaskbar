@@ -810,12 +810,13 @@ pub fn toggle_grid_layout(content_w: i32, gap: i32, min_tile_w: i32) -> (usize, 
     }
 }
 
-/// Square cell, gap and icon size (DIP) of a `TrayIconGrid`. Six cells and five
-/// gaps fill the 304 DIP content width of the Background Apps flyout.
-pub const TRAY_GRID_CELL_DIPS: f32 = 44.0;
-pub const TRAY_GRID_GAP_DIPS: f32 = 8.0;
-pub const TRAY_GRID_ICON_DIPS: f32 = 24.0;
-pub const TRAY_GRID_MAX_COLS: usize = 6;
+/// Square cell, gap and icon size (DIP) of a `TrayIconGrid`. Seven cells and six
+/// gaps fill the 304 DIP content width of the Background Apps flyout. Apps submit
+/// 16 DIP notification icons, so any larger size would blur them.
+pub const TRAY_GRID_CELL_DIPS: f32 = 40.0;
+pub const TRAY_GRID_GAP_DIPS: f32 = 4.0;
+pub const TRAY_GRID_ICON_DIPS: f32 = 16.0;
+pub const TRAY_GRID_MAX_COLS: usize = 7;
 
 /// Pixel geometry of a `TrayIconGrid`, shared by layout, paint and keyboard
 /// navigation.

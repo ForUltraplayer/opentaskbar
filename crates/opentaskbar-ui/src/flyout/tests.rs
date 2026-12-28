@@ -2404,18 +2404,18 @@ mod tray_grid {
     }
 
     #[test]
-    fn six_columns_fit_the_default_width_at_every_scale() {
+    fn seven_columns_fit_the_default_width_at_every_scale() {
         for dpi in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
             let width = (336.0 * dpi).round() as i32;
             let pad = (16.0 * dpi).round() as i32;
             let metrics = tray_grid_metrics_px(24, width - 2 * pad, dpi);
-            assert_eq!(metrics.cols, 6, "dpi {dpi}");
+            assert_eq!(metrics.cols, 7, "dpi {dpi}");
         }
     }
 
     #[test]
     fn columns_drop_with_the_available_width() {
-        for (content, cols) in [(304, 6), (252, 5), (200, 4), (148, 3), (96, 2), (44, 1)] {
+        for (content, cols) in [(304, 7), (260, 6), (216, 5), (128, 3), (84, 2), (40, 1)] {
             assert_eq!(tray_grid_metrics_px(24, content, 1.0).cols, cols);
         }
         assert_eq!(tray_grid_metrics_px(99, 4000, 1.0).cols, TRAY_GRID_MAX_COLS);
@@ -2463,12 +2463,12 @@ mod tray_grid {
     #[test]
     fn height_grows_by_whole_rows() {
         assert_eq!(tray_grid_metrics_px(0, 304, 1.0).height, 0);
-        assert_eq!(tray_grid_metrics_px(1, 304, 1.0).height, 44 + 6);
-        assert_eq!(tray_grid_metrics_px(6, 304, 1.0).height, 44 + 6);
-        assert_eq!(tray_grid_metrics_px(7, 304, 1.0).height, 2 * 44 + 8 + 6);
+        assert_eq!(tray_grid_metrics_px(1, 304, 1.0).height, 40 + 6);
+        assert_eq!(tray_grid_metrics_px(7, 304, 1.0).height, 40 + 6);
+        assert_eq!(tray_grid_metrics_px(8, 304, 1.0).height, 2 * 40 + 4 + 6);
         assert_eq!(
             tray_grid_metrics_px(24, 304, 1.0).height,
-            4 * 44 + 3 * 8 + 6
+            4 * 40 + 3 * 4 + 6
         );
     }
 
@@ -2522,8 +2522,8 @@ mod tray_grid {
         assert_eq!(hit((first.right + 3, first.top + 10), 0), None);
         assert_eq!(hit((first.left + 10, first.bottom + 3), 0), None);
         assert_eq!(
-            hit((first.left + 10, first.top + 10), 52),
-            Some(100 + 6 * 4)
+            hit((first.left + 10, first.top + 10), 44),
+            Some(100 + 7 * 4)
         );
     }
 

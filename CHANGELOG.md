@@ -102,6 +102,7 @@ gated against it by `cargo xtask gate version`.
 - Removing a widget from its right-click menu no longer blanks the other widgets until the next refresh. Chips that stay keep their painted surface.
 - Removing an extra weather, prayer time, repository, GitHub account or city chip from its right-click menu drops only that chip.
 - Removing the chip of an email account, from the menu or in edit mode, keeps the account connected. Turning the Email widget off and on brings the chip back; only Settings disconnects accounts.
+- Background Apps shows icons at the size apps provide them, so they are no longer blurry, with seven icons per row.
 - Background Apps is a single icon grid without buttons below it. Hold `Ctrl` while right-clicking an icon to pin, close or end an app that has its own menu; the button's tooltip says so.
 - **Sleep** in the power menu now works on PCs that only support Modern Standby (S0), where Windows rejects the classic suspend request. A failed attempt logs the Windows error.
 - The line between pull request and issue counts is quieter. High contrast keeps it unchanged.
