@@ -731,8 +731,23 @@ fn is_own_process(exe_path: &str) -> bool {
         || current_exe_lower().is_some_and(|current| exe_lower(exe_path) == current)
 }
 
+#[must_use]
+fn is_spawned_helper_host(exe_path: &str) -> bool {
+    matches!(
+        file_lower(exe_path).as_str(),
+        "powershell.exe"
+            | "pwsh.exe"
+            | "conhost.exe"
+            | "cmd.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "mshta.exe"
+            | "rundll32.exe"
+    )
+}
+
 /// Returns `true` when a background-app candidate belongs to OpenTaskbar:
-/// the current process, any of its descendant processes, the current executable
+/// the current process, any of its spawned helper hosts, the current executable
 /// path, or a known OpenTaskbar binary name.
 #[must_use]
 fn is_own_process_entry(
@@ -742,7 +757,17 @@ fn is_own_process_entry(
     self_exe_lower: Option<&str>,
     parent_by_pid: &HashMap<u32, u32>,
 ) -> bool {
-    if pid != 0 && (pid == self_pid || is_descendant_of(pid, self_pid, parent_by_pid)) {
+    if pid != 0 && pid == self_pid {
+        return true;
+    }
+    // Complement to #787: parentage only counts for rows without a
+    // registered icon, and among those only script/console helper hosts
+    // (custom-widget sidecars) are excluded, so a registry-only row for
+    // an app launched from a pin still shows.
+    if pid != 0
+        && is_descendant_of(pid, self_pid, parent_by_pid)
+        && is_spawned_helper_host(exe_path)
+    {
         return true;
     }
     if self_exe_lower.is_some_and(|current| !current.is_empty() && exe_lower(exe_path) == current) {
@@ -1395,10 +1420,123 @@ fn enumerate_background_apps_with_artwork(with_artwork: bool) -> Vec<BackgroundA
     let mut processes = RunningProcessMap::capture();
     let self_pid = std::process::id();
     let self_exe = current_exe_lower();
-    enumerate_background_apps_unfiltered(&mut processes, with_artwork)
+    let apps: Vec<BackgroundApp> =
+        enumerate_background_apps_unfiltered(&mut processes, with_artwork)
+            .into_iter()
+            .filter(|app| !is_own_background_app(app, self_pid, self_exe, &processes.parent_by_pid))
+            .collect();
+    dedupe_background_rows(apps)
+}
+
+/// Final duplicate removal across live and registry rows.
+///
+/// Candidates are ordered by descending score first (with live rows strictly
+/// ahead of registry-only rows) so the first accepted row in each duplicate
+/// group is always the winner and discarded rows never mutate index maps or
+/// overwrite a winner's tooltip.
+fn dedupe_background_rows(apps: Vec<BackgroundApp>) -> Vec<BackgroundApp> {
+    let is_live = |app: &BackgroundApp| app.tray_hwnd != 0 && app.callback_message != 0;
+    let has_tooltip = |app: &BackgroundApp| {
+        app.tooltip
+            .as_deref()
+            .is_some_and(|tooltip| !tooltip.trim().is_empty())
+    };
+    let score = |app: &BackgroundApp| {
+        (
+            u8::from(is_live(app)),
+            u8::from(app.tray_hwnd != 0),
+            u8::from(app.callback_message != 0),
+            u8::from(app.hwnd != 0),
+            u8::from(app.tray_guid.is_some()),
+            u8::from(has_tooltip(app)),
+            u8::from(app.tray_version.is_some()),
+            u8::from(app.key.is_some()),
+        )
+    };
+
+    let mut ranked: Vec<_> = apps
         .into_iter()
-        .filter(|app| !is_own_background_app(app, self_pid, self_exe, &processes.parent_by_pid))
-        .collect()
+        .enumerate()
+        .map(|(order, app)| (score(&app), order, app))
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut out: Vec<BackgroundApp> = Vec::with_capacity(ranked.len());
+    let mut live_seen: std::collections::HashSet<(String, usize, Option<u32>, Option<String>)> =
+        std::collections::HashSet::new();
+    let mut guid_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut exe_tooltip_seen: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut name_rows: HashMap<String, Vec<String>> = HashMap::new();
+    let mut label_pairs_seen: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut empty_registry_seen: std::collections::HashSet<(String, u32)> =
+        std::collections::HashSet::new();
+
+    for (_, _, app) in ranked {
+        let live = is_live(&app);
+        let exe = exe_lower(&app.exe_path);
+        let name = app.name.trim().to_lowercase();
+        let tooltip = app
+            .tooltip
+            .as_deref()
+            .map(|t| t.trim().to_lowercase())
+            .unwrap_or_default();
+        let guid = app
+            .tray_guid
+            .as_deref()
+            .map(|g| g.trim().to_ascii_lowercase())
+            .filter(|g| !g.is_empty());
+
+        if live {
+            let identity = (exe.clone(), app.tray_hwnd, app.tray_uid, guid.clone());
+            if !live_seen.insert(identity) {
+                continue;
+            }
+        }
+
+        let is_duplicate = guid.as_deref().is_some_and(|g| guid_seen.contains(g))
+            || (!tooltip.is_empty() && exe_tooltip_seen.contains(&(exe.clone(), tooltip.clone())))
+            || (!name.is_empty()
+                && name_rows.get(&name).is_some_and(|kept_tooltips| {
+                    kept_tooltips.iter().any(|kept_tooltip| {
+                        kept_tooltip.is_empty() || tooltip.is_empty() || *kept_tooltip == tooltip
+                    })
+                }))
+            || (!name.is_empty()
+                && !tooltip.is_empty()
+                && label_pairs_seen.contains(&(tooltip.clone(), name.clone())))
+            || (!live
+                && name.is_empty()
+                && tooltip.is_empty()
+                && empty_registry_seen.contains(&(exe.clone(), app.pid)));
+
+        if is_duplicate {
+            continue;
+        }
+
+        if let Some(g) = guid {
+            guid_seen.insert(g);
+        }
+        if !tooltip.is_empty() {
+            exe_tooltip_seen.insert((exe.clone(), tooltip.clone()));
+        }
+        if !name.is_empty() {
+            name_rows
+                .entry(name.clone())
+                .or_default()
+                .push(tooltip.clone());
+        }
+        if !name.is_empty() && !tooltip.is_empty() {
+            label_pairs_seen.insert((name, tooltip));
+        } else if !live && name.is_empty() && tooltip.is_empty() {
+            empty_registry_seen.insert((exe, app.pid));
+        }
+        out.push(app);
+    }
+
+    out.sort_by_key(|app| app.name.to_lowercase());
+    out
 }
 
 fn enumerate_background_apps_unfiltered(
