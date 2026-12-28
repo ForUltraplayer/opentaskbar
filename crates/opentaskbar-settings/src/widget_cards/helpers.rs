@@ -567,27 +567,31 @@ pub fn launch_ai_cli_sign_in(provider_id: &str) -> bool {
         return false;
     }
     let command_line = args.join(" ");
-    if let Some(wt) = find_executable_on_path("wt").filter(|path| path.is_absolute()) {
-        let spawned = std::process::Command::new(wt)
-            .args(["-w", "new", "--", "cmd.exe", "/c"])
-            .args(args.iter().copied())
-            .arg("& pause")
-            .spawn()
-            .is_ok();
-        if spawned {
+    // `cmd.exe /c` treats `& pause` as a literal argument when passed separately.
+    // Pass the full fixed command line via `raw_arg` so `& pause` runs after sign-in.
+    #[cfg(windows)]
+    let shell_command = {
+        use std::os::windows::process::CommandExt;
+        let _ = &command_line;
+        let raw = format!("\"{command_line} & pause\"");
+        let spawn_with = |program: &std::path::Path, prefix: &[&str]| {
+            std::process::Command::new(program)
+                .args(prefix)
+                .raw_arg(&raw)
+                .spawn()
+                .is_ok()
+        };
+        if let Some(wt) = find_executable_on_path("wt").filter(|path| path.is_absolute())
+            && spawn_with(&wt, &["-w", "new", "--", "cmd.exe", "/d", "/c"])
+        {
             return true;
         }
-    }
-    if let Some(cmd) = system_cmd_exe() {
-        let spawned = std::process::Command::new(cmd)
-            .arg("/c")
-            .args(args.iter().copied())
-            .arg("& pause")
-            .spawn()
-            .is_ok();
-        if spawned {
-            return true;
-        }
+        system_cmd_exe().is_some_and(|cmd| spawn_with(&cmd, &["/d", "/c"]))
+    };
+    #[cfg(not(windows))]
+    let shell_command = false;
+    if shell_command {
+        return true;
     }
     // No usable terminal host: leave the command on the clipboard.
     opentaskbar_platform::clipboard::set_text(&command_line)

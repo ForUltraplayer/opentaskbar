@@ -112,15 +112,16 @@ fn notify(change: PinChange) {
     drop(listeners);
 }
 
-/// Reads and parses `HKCU\...\Taskband\Favorites`.
-pub fn read_aumids() -> HashSet<String> {
+/// Reads and parses `HKCU\...\Taskband\Favorites`, returning `None` when the
+/// registry value is unavailable, malformed, or exceeds [`MAX_FAVORITES_BYTES`].
+pub fn read_aumids_checked() -> Option<HashSet<String>> {
     let subkey = wide(TASKBAND_KEY);
     let value = wide(FAVORITES_VALUE);
     // SAFETY: read-only registry access with null-terminated UTF-16 strings.
     unsafe {
         let mut key: HKEY = std::ptr::null_mut();
         if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) != 0 {
-            return HashSet::new();
+            return None;
         }
         let mut size = 0u32;
         if RegQueryValueExW(
@@ -134,7 +135,7 @@ pub fn read_aumids() -> HashSet<String> {
             || size < 4
         {
             RegCloseKey(key);
-            return HashSet::new();
+            return None;
         }
         if size > MAX_FAVORITES_BYTES {
             RegCloseKey(key);
@@ -142,7 +143,7 @@ pub fn read_aumids() -> HashSet<String> {
                 "Taskband Favorites value is {size} bytes (limit {MAX_FAVORITES_BYTES}); \
                  skipping this pin-monitor read."
             ));
-            return HashSet::new();
+            return None;
         }
         let mut buffer = vec![0u8; size as usize];
         let mut kind = 0u32;
@@ -156,10 +157,15 @@ pub fn read_aumids() -> HashSet<String> {
         );
         RegCloseKey(key);
         if status != 0 || kind != REG_BINARY {
-            return HashSet::new();
+            return None;
         }
-        extract_aumids(&buffer).into_iter().collect()
+        Some(extract_aumids(&buffer).into_iter().collect())
     }
+}
+
+/// Reads and parses `HKCU\...\Taskband\Favorites`.
+pub fn read_aumids() -> HashSet<String> {
+    read_aumids_checked().unwrap_or_default()
 }
 
 /// Extracts packaged AUMIDs from the binary Taskband blob. PIDL structures are
@@ -338,20 +344,21 @@ pub fn start_watch() -> bool {
                 if result != WAIT_OBJECT_0 {
                     break;
                 }
-                let current = read_aumids();
-                for aumid in current.difference(&baseline) {
-                    notify(PinChange {
-                        kind: PinChangeKind::Pinned,
-                        app_user_model_id: aumid.clone(),
-                    });
+                if let Some(current) = read_aumids_checked() {
+                    for aumid in current.difference(&baseline) {
+                        notify(PinChange {
+                            kind: PinChangeKind::Pinned,
+                            app_user_model_id: aumid.clone(),
+                        });
+                    }
+                    for aumid in baseline.difference(&current) {
+                        notify(PinChange {
+                            kind: PinChangeKind::Unpinned,
+                            app_user_model_id: aumid.clone(),
+                        });
+                    }
+                    baseline = current;
                 }
-                for aumid in baseline.difference(&current) {
-                    notify(PinChange {
-                        kind: PinChangeKind::Unpinned,
-                        app_user_model_id: aumid.clone(),
-                    });
-                }
-                baseline = current;
                 // RegNotifyChangeKeyValue is one-shot: rearm after every pass.
                 if !arm(key, event) {
                     break;

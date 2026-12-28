@@ -4,11 +4,12 @@
 //! processes: one documented in-process implementation with bounded open
 //! retries, correct `GlobalAlloc` ownership transfer, and no console window.
 
-use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
 
 /// `CF_UNICODETEXT` clipboard format.
 const CF_UNICODETEXT: u32 = 13;
@@ -27,15 +28,63 @@ const OPEN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(1
 ///
 /// Callers on a UI thread should prefer [`set_text_async`] when the caller
 /// cannot tolerate the bounded retry wait.
+/// Owns a short-lived message-only window so `OpenClipboard(owner)` + `EmptyClipboard()`
+/// assigns real clipboard ownership (Microsoft documents that `SetClipboardData` fails
+/// after `OpenClipboard(NULL)` + `EmptyClipboard()`).
+struct ClipboardOwner(HWND);
+
+impl ClipboardOwner {
+    fn create() -> Option<Self> {
+        let class: [u16; 7] = [
+            u16::from(b'S'),
+            u16::from(b'T'),
+            u16::from(b'A'),
+            u16::from(b'T'),
+            u16::from(b'I'),
+            u16::from(b'C'),
+            0,
+        ];
+        // SAFETY: built-in `STATIC` class with `HWND_MESSAGE` parent requires no custom WndProc.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        (!hwnd.is_null()).then_some(Self(hwnd))
+    }
+}
+
+impl Drop for ClipboardOwner {
+    fn drop(&mut self) {
+        // SAFETY: this thread exclusively owns `self.0`.
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+
 #[must_use]
 pub fn set_text(text: &str) -> bool {
+    let Some(owner) = ClipboardOwner::create() else {
+        return false;
+    };
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let byte_len = wide.len() * std::mem::size_of::<u16>();
 
     for attempt in 0..OPEN_ATTEMPTS {
-        // SAFETY: null owner window is valid for a process without a
-        // designated clipboard owner window.
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+        // SAFETY: `owner.0` is a live message-only window owned by this thread.
+        if unsafe { OpenClipboard(owner.0) } != 0 {
             return set_text_locked(&wide, byte_len);
         }
         if attempt + 1 < OPEN_ATTEMPTS {

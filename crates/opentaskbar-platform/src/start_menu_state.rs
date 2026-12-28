@@ -894,9 +894,9 @@ unsafe extern "system" fn on_foreground_event(
     }
 }
 
-fn install_hook_handle(min: u32, max: u32, callback: WinEventProc, slot: &AtomicIsize) {
+fn install_hook_handle(min: u32, max: u32, callback: WinEventProc, slot: &AtomicIsize) -> bool {
     if slot.load(Ordering::SeqCst) != 0 {
-        return;
+        return true;
     }
     // SAFETY: out-of-context hook with a callback whose body never panics.
     let hook = unsafe {
@@ -912,6 +912,9 @@ fn install_hook_handle(min: u32, max: u32, callback: WinEventProc, slot: &Atomic
     };
     if !hook.is_null() {
         slot.store(hook as isize, Ordering::SeqCst);
+        true
+    } else {
+        false
     }
 }
 
@@ -921,19 +924,24 @@ pub fn install_hook() {
     let _guard = INSTALL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    install_hook_handle(
+    let cloak_ok = install_hook_handle(
         EVENT_OBJECT_CLOAKED,
         EVENT_OBJECT_UNCLOAKED,
         on_cloak_event,
         &CLOAK_HOOK,
     );
-    install_hook_handle(
+    let foreground_ok = install_hook_handle(
         EVENT_SYSTEM_FOREGROUND,
         EVENT_SYSTEM_FOREGROUND,
         on_foreground_event,
         &FOREGROUND_HOOK,
     );
-    log::info("Start menu cloak and foreground hooks installed.");
+    match (cloak_ok, foreground_ok) {
+        (true, true) => log::info("Start menu cloak and foreground hooks installed."),
+        (cloak, foreground) => log::warn(format!(
+            "Start menu WinEvent hooks partially or fully unavailable (cloak={cloak}, foreground={foreground})."
+        )),
+    }
 }
 
 fn unhook(slot: &AtomicIsize) {

@@ -6,10 +6,43 @@
 //! path (explicit release, timed expiry, `Drop` during shutdown) restores
 //! `ES_CONTINUOUS` so the PC can never stay stuck awake.
 
+use std::cell::Cell;
+use std::marker::PhantomData;
+
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
     SetThreadExecutionState,
 };
+
+thread_local! {
+    /// Per-thread refcounts `(system_only_or_display, display_required)` so overlapping
+    /// guards on one thread never clear each other's active `SetThreadExecutionState`.
+    static HELD_COUNTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+fn desired_flags(counts: (usize, usize)) -> EXECUTION_STATE {
+    match counts {
+        (_, d) if d > 0 => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+        (s, _) if s > 0 => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+        _ => RELEASED_EXECUTION_FLAGS,
+    }
+}
+
+fn with_scope_added(counts: (usize, usize), scope: KeepAwakeScope) -> (usize, usize) {
+    match scope {
+        KeepAwakeScope::SystemAndDisplay => (counts.0 + 1, counts.1 + 1),
+        KeepAwakeScope::SystemOnly => (counts.0 + 1, counts.1),
+    }
+}
+
+fn with_scope_removed(counts: (usize, usize), scope: KeepAwakeScope) -> (usize, usize) {
+    match scope {
+        KeepAwakeScope::SystemAndDisplay => {
+            (counts.0.saturating_sub(1), counts.1.saturating_sub(1))
+        }
+        KeepAwakeScope::SystemOnly => (counts.0.saturating_sub(1), counts.1),
+    }
+}
 
 /// What a running Keep Awake session holds on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,17 +74,30 @@ impl KeepAwakeScope {
 /// Flags that clear every continuous requirement set by this thread.
 pub const RELEASED_EXECUTION_FLAGS: EXECUTION_STATE = ES_CONTINUOUS;
 
-/// An active `SetThreadExecutionState` request. Dropping it releases the request.
+/// An active `SetThreadExecutionState` request. Thread-bound (`!Send`, `!Sync`) and
+/// refcounted per thread so overlapping guards never release each other prematurely.
 #[derive(Debug)]
 pub struct KeepAwakeRequest {
     scope: KeepAwakeScope,
+    _not_send: PhantomData<*mut ()>,
 }
 
 impl KeepAwakeRequest {
     /// Applies `scope` on the current thread. Returns `None` when Windows rejected the call,
     /// in which case nothing is held and no cleanup is needed.
     pub fn acquire(scope: KeepAwakeScope) -> Option<Self> {
-        set_execution_state(scope.execution_flags()).then_some(Self { scope })
+        let current = HELD_COUNTS.with(Cell::get);
+        let next = with_scope_added(current, scope);
+        if desired_flags(next) != desired_flags(current)
+            && !set_execution_state(desired_flags(next))
+        {
+            return None;
+        }
+        HELD_COUNTS.with(|cell| cell.set(next));
+        Some(Self {
+            scope,
+            _not_send: PhantomData,
+        })
     }
 
     pub fn scope(&self) -> KeepAwakeScope {
@@ -63,19 +109,29 @@ impl KeepAwakeRequest {
         if scope == self.scope {
             return true;
         }
-        let applied = set_execution_state(scope.execution_flags());
-        if applied {
-            self.scope = scope;
+        let current = HELD_COUNTS.with(Cell::get);
+        let next = with_scope_added(with_scope_removed(current, self.scope), scope);
+        if desired_flags(next) != desired_flags(current)
+            && !set_execution_state(desired_flags(next))
+        {
+            return false;
         }
-        applied
+        HELD_COUNTS.with(|cell| cell.set(next));
+        self.scope = scope;
+        true
     }
 }
 
 impl Drop for KeepAwakeRequest {
     fn drop(&mut self) {
-        // Best effort: if this ever failed, the OS still releases the request when the
-        // owning thread or process exits.
-        let _ = set_execution_state(RELEASED_EXECUTION_FLAGS);
+        let current = HELD_COUNTS.with(Cell::get);
+        let next = with_scope_removed(current, self.scope);
+        HELD_COUNTS.with(|cell| cell.set(next));
+        if desired_flags(next) != desired_flags(current) {
+            // Best effort: if this ever failed, the OS still releases the request when the
+            // owning thread or process exits.
+            let _ = set_execution_state(desired_flags(next));
+        }
     }
 }
 
