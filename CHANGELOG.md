@@ -111,6 +111,7 @@ gated against it by `cargo xtask gate version`.
 - Dragging a widget from a Dock onto the Dynamic Island now works while the island rests hidden: it reveals on approach, stays open until the drop, and the drag activates on either axis.
 - Keep a loaded icon while a better source is still resolving, publish each icon as soon as it is ready and stop reloading failed icons on every poll.
 - Pick sharper window and file icons before falling back to a scaled one.
+- With **Reveal dock on Win key** enabled, the first `Win` shortcut (such as `Win+E`) after unlocking Windows, dismissing a UAC prompt, or switching away from an elevated window now works on the first press.
 
 ### Multi-monitor behavior
 

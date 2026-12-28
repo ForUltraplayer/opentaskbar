@@ -1821,23 +1821,40 @@ fn replayed_win_bit(vk_code: u16) -> u8 {
     }
 }
 
-fn inject_win_key_down(vk_code: u16) {
+fn inject_win_key_down_with(
+    vk_code: u16,
+    system_down: impl Fn(u32) -> bool,
+    send_down: impl FnOnce(u16) -> bool,
+) -> bool {
     let bit = replayed_win_bit(vk_code);
     if bit == 0 {
-        return;
+        return false;
     }
-    // Never send another DOWN while the earlier injected press is still
-    // owned. A failed UP must remain recorded for the shutdown drain.
     if REPLAYED_WIN_DOWN.with(|held| held.get() & bit != 0) {
-        return;
+        // Never send a duplicate DOWN while the earlier injected press is still
+        // active in the OS. If the OS already released it (e.g. lock screen,
+        // UAC secure desktop, or UIPI blocking an earlier release), drop the
+        // stale ownership bit so the next Win shortcut works on the first press.
+        if system_down(u32::from(vk_code)) {
+            return false;
+        }
+        REPLAYED_WIN_DOWN.with(|held| held.set(held.get() & !bit));
     }
-    if send_win_inputs(&[win_input(vk_code, false)]) == 1 {
+    if send_down(vk_code) {
         REPLAYED_WIN_DOWN.with(|held| held.set(held.get() | bit));
+        true
     } else {
         opentaskbar_core::log::warn(format!(
             "Could not replay swallowed Win DOWN (vk=0x{vk_code:02X})."
         ));
+        false
     }
+}
+
+fn inject_win_key_down(vk_code: u16) {
+    let _ = inject_win_key_down_with(vk_code, win_side_down, |vk| {
+        send_win_inputs(&[win_input(vk, false)]) == 1
+    });
 }
 
 /// Finish only the synthetic Win DOWN actually injected by this hook.
@@ -3959,7 +3976,7 @@ mod run_fix_tests {
     use super::{
         BUFFERED_WIN_KEY, BufferedWinKey, HOOK_CALLBACK_WARN, REPLAYED_WIN_DOWN, VK_LWIN, VK_RWIN,
         answering_docks, buffered_win_press, group_editor_dock_reserve, hotkey_signature,
-        replace_volume_osd_enabled, replayed_win_bit, slow_hook_warning,
+        inject_win_key_down_with, replace_volume_osd_enabled, replayed_win_bit, slow_hook_warning,
         win_key_reveal_debounce_allowed,
     };
     use opentaskbar_core::hotkey::HotkeyChoice;
@@ -4026,6 +4043,56 @@ mod run_fix_tests {
         assert_eq!(buffered_win_press(12_000, |_| false), Some(press(false)));
         assert_eq!(buffered_win_press(14_000, |_| false), None);
         assert_eq!(BUFFERED_WIN_KEY.get(), None);
+        REPLAYED_WIN_DOWN.set(0);
+    }
+
+    #[test]
+    fn stale_replayed_win_down_recovers_on_next_shortcut_when_os_key_is_up() {
+        let (left, right) = (replayed_win_bit(VK_LWIN), replayed_win_bit(VK_RWIN));
+        REPLAYED_WIN_DOWN.set(left | right);
+
+        let mut injected = Vec::new();
+        assert!(inject_win_key_down_with(
+            VK_LWIN,
+            |_| false,
+            |vk| {
+                injected.push(vk);
+                true
+            }
+        ));
+        assert_eq!(injected, vec![VK_LWIN]);
+        assert_eq!(REPLAYED_WIN_DOWN.get(), left | right);
+
+        // If re-injection fails after dropping the stale bit, keep the bit cleared.
+        REPLAYED_WIN_DOWN.set(left);
+        assert!(!inject_win_key_down_with(VK_LWIN, |_| false, |_| false));
+        assert_eq!(REPLAYED_WIN_DOWN.get(), 0);
+
+        // Non-Win virtual keys are ignored without invoking send_down.
+        assert!(!inject_win_key_down_with(
+            0,
+            |_| false,
+            |_| { panic!("non-Win vk must not emit input") }
+        ));
+        REPLAYED_WIN_DOWN.set(0);
+    }
+
+    #[test]
+    fn replayed_win_down_is_not_duplicated_while_os_reports_key_down() {
+        let left = replayed_win_bit(VK_LWIN);
+        REPLAYED_WIN_DOWN.set(left);
+
+        let mut downs = 0usize;
+        assert!(!inject_win_key_down_with(
+            VK_LWIN,
+            |_| true,
+            |_| {
+                downs += 1;
+                true
+            }
+        ));
+        assert_eq!(downs, 0);
+        assert_eq!(REPLAYED_WIN_DOWN.get(), left);
         REPLAYED_WIN_DOWN.set(0);
     }
 
