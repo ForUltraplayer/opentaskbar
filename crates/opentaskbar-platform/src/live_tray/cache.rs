@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_USER;
 
 use super::super::{
     LiveTrayIcon, MAX_LIVE_TRAY_ICONS, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    ParsedTrayEvent, is_live_icon_valid, process_image_path, tray_host,
+    ParsedTrayEvent, is_live_icon_valid, process_image_path,
 };
 
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -166,6 +166,43 @@ impl Cache {
         (matches.next().is_none() && !first.hidden && first.usable()).then(|| first.clone())
     }
 
+    fn declared_version(&self, event: &ParsedTrayEvent, pid: u32, path: &str) -> Option<u32> {
+        self.entries
+            .iter()
+            .find(|r| {
+                r.matches(
+                    pid,
+                    path,
+                    event.hwnd,
+                    Some(event.uid),
+                    event.guid.as_deref(),
+                )
+            })?
+            .version
+    }
+
+    fn owns_guid(
+        &self,
+        guid: &str,
+        owner: Instance,
+        explorer: Instance,
+        path: &str,
+        hwnd: usize,
+    ) -> bool {
+        hwnd != 0
+            && !path.is_empty()
+            && self.entries.iter().any(|r| {
+                r.callback != 0
+                    && r.owner == owner
+                    && r.explorer == explorer
+                    && r.hwnd == hwnd
+                    && r.path.eq_ignore_ascii_case(path)
+                    && r.guid
+                        .as_deref()
+                        .is_some_and(|known| known.eq_ignore_ascii_case(guid))
+            })
+    }
+
     fn changed(&self) {
         if let Some(tx) = &self.dirty {
             // One pending wakeup covers all changes until the writer snapshots.
@@ -290,6 +327,23 @@ pub(super) fn observe(
     lock().update(event, path, owner, shell, accepted);
 }
 
+/// Protocol the app itself declared for this icon, now or before the Dock restarted.
+pub(super) fn declared_version(event: &ParsedTrayEvent, pid: u32, path: &str) -> Option<u32> {
+    lock().declared_version(event, pid, path)
+}
+
+/// Whether an accepted registration in this Explorer session already proves `guid`
+/// belongs to `(pid, hwnd, path)` (avoids registry scans and covers dock restarts on Windows 10).
+pub(super) fn owns_guid(guid: &str, pid: u32, explorer: u32, path: &str, hwnd: usize) -> bool {
+    if pid == 0 || hwnd == 0 || path.is_empty() {
+        return false;
+    }
+    let (Some(owner), Some(shell)) = (instance(pid), instance(explorer)) else {
+        return false;
+    };
+    lock().owns_guid(guid, owner, shell, path, hwnd)
+}
+
 pub(super) fn clear() {
     let mut cache = lock();
     cache.entries.clear();
@@ -308,11 +362,7 @@ pub fn recovered_callback(
     // GetRect can synchronously re-enter the observer. Never hold a lock
     // across Shell calls, and recheck for a concurrent delete or replacement.
     if !record.current(instance(native_tray::find()?.pid)?)
-        || !tray_host::notification_icon_exists(
-            record.hwnd,
-            Some(record.uid),
-            record.guid.as_deref(),
-        )
+        || super::icon_is_gone(record.hwnd, Some(record.uid), record.guid.as_deref())
         || !lock().entries.contains(&record)
     {
         return None;

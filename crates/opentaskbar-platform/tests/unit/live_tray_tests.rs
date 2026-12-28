@@ -366,6 +366,111 @@ fn registration_version_is_preserved_on_modify_and_reset_on_add() {
 }
 
 #[test]
+fn a_repeated_add_lists_the_icon_and_keeps_its_protocol() {
+    let mut store = LiveTrayStore::default();
+    let mut send = |message, version| {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE | NIF_TIP,
+            callback_message: 0x8001,
+            tooltip: Some("Running before the dock"),
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        if message == NIM_ADD {
+            store.apply_repeated_add(event, 1234, "example.exe".into());
+        } else {
+            store.apply(event, 1234, "example.exe".into());
+        }
+        store.visible_icons()[0].clone()
+    };
+    let icon = send(NIM_ADD, None);
+    assert_eq!(icon.tooltip, "Running before the dock");
+    assert_eq!((icon.callback_message, icon.version), (0x8001, None));
+    assert_eq!(send(NIM_SETVERSION, Some(4)).version, Some(4));
+    assert_eq!(send(NIM_ADD, None).version, Some(4));
+}
+
+#[test]
+fn a_repeated_add_only_fills_in_what_is_unknown() {
+    let guid = Some("01234567-89ab-cdef-0123-456789abcdef".to_owned());
+    let add = |hwnd, callback_message, tooltip: Option<&str>| ParsedTrayEvent {
+        message: NIM_ADD,
+        hwnd,
+        uid: 1,
+        guid: guid.clone(),
+        callback_message,
+        tooltip: tooltip.map(str::to_owned),
+        hidden: Some(callback_message == Some(0x9999)),
+        ..Default::default()
+    };
+    let mut store = LiveTrayStore::default();
+    store.apply(add(0x1000, Some(0x8001), None), 1234, "a.exe".into());
+    // Explorer still posts to the first callback and still shows the icon.
+    let refused = add(0x1000, Some(0x9999), Some("Name"));
+    assert!(store.apply_repeated_add(refused, 1234, "a.exe".into()));
+    let icon = store.visible_icons()[0].clone();
+    assert_eq!((icon.callback_message, &*icon.tooltip), (0x8001, "Name"));
+
+    // The GUID stays with the window that registered it, whoever else asks for it.
+    for (hwnd, pid) in [(0x2000, 5678), (0x2000, 1234)] {
+        let refused = add(hwnd, Some(0x9999), Some("Other"));
+        assert!(!store.apply_repeated_add(refused, pid, "a.exe".into()));
+        assert_eq!(store.visible_icons(), std::slice::from_ref(&icon));
+    }
+}
+
+#[test]
+fn an_icon_older_than_the_observer_reveals_its_protocol_in_an_update() {
+    let first_update = |flags, version| {
+        let mut store = LiveTrayStore::default();
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message: NIM_MODIFY,
+            hwnd: 0x1000,
+            uid: 1,
+            flags: NIF_MESSAGE | flags,
+            callback_message: 0x8001,
+            version,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+        store
+    };
+    let version = |flags, version| first_update(flags, version).visible_icons()[0].version;
+    assert_eq!(version(0, Some(4)), Some(4));
+    assert_eq!(version(0, Some(3)), Some(3));
+    assert_eq!(version(NIF_SHOWTIP, None), Some(4));
+    // Zero is what an app leaves behind that never fills the field in.
+    assert_eq!(version(0, Some(0)), None);
+    // With a balloon the field is its timeout.
+    assert_eq!(version(NIF_INFO, Some(4)), None);
+
+    // What the app declares itself wins over the hint.
+    let mut store = first_update(0, Some(4));
+    for (message, declared, expected) in [
+        (NIM_SETVERSION, Some(3), 3),
+        (NIM_MODIFY, Some(4), 3),
+        (NIM_ADD, Some(4), 0),
+        (NIM_MODIFY, Some(4), 0),
+    ] {
+        let event = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 1,
+            version: declared,
+            ..Default::default()
+        }))
+        .unwrap();
+        store.apply(event, 1234, "example.exe".into());
+        assert_eq!(store.visible_icons()[0].version, Some(expected));
+    }
+}
+
+#[test]
 fn primary_activation_uses_registered_icon_id_and_protocol() {
     let point = POINT { x: -120, y: 840 };
     assert_eq!(
@@ -375,6 +480,14 @@ fn primary_activation_uses_registered_icon_id_and_protocol() {
     assert_eq!(
         primary_activation_messages(42, 0, point, true),
         vec![(42, WM_LBUTTONDBLCLK as isize), (42, WM_LBUTTONUP as isize)],
+    );
+    assert_eq!(
+        primary_activation_messages(42, NOTIFYICON_VERSION_3, point, false),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (42, WM_USER as isize),
+        ],
     );
     let packed = pack_point_wparam(point);
     assert_eq!(
@@ -404,6 +517,14 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
         legacy,
         vec![(42, WM_RBUTTONDOWN as isize), (42, WM_RBUTTONUP as isize),]
     );
+    assert_eq!(
+        context_menu_messages(42, NOTIFYICON_VERSION_3, pt),
+        vec![
+            (42, WM_RBUTTONDOWN as isize),
+            (42, WM_RBUTTONUP as isize),
+            (42, WM_CONTEXTMENU as isize),
+        ]
+    );
 
     let v4 = context_menu_messages(42, NOTIFYICON_VERSION_4, pt);
     let expected_wp = pack_point_wparam(pt);
@@ -414,6 +535,137 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
             (expected_wp, pack_v4_lparam(WM_RBUTTONUP, 42)),
             (expected_wp, pack_v4_lparam(WM_CONTEXTMENU, 42)),
         ]
+    );
+}
+
+#[test]
+fn known_versions_send_only_their_protocol_and_unknown_keeps_v4_encoding() {
+    let pt = POINT { x: -120, y: 840 };
+    let menu =
+        |version| messages_for_version(version, |version| context_menu_messages(42, version, pt));
+    // Known versions (including true v0) must send only their own sequence.
+    for version in [0, NOTIFYICON_VERSION_3, NOTIFYICON_VERSION_4] {
+        assert_eq!(menu(Some(version)), context_menu_messages(42, version, pt));
+    }
+    // Truly unknown protocol gets legacy v0 plus the v4-encoded trailing event.
+    assert_eq!(
+        menu(None),
+        vec![
+            (42, WM_RBUTTONDOWN as isize),
+            (42, WM_RBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_CONTEXTMENU, 42)),
+        ]
+    );
+    // Primary and keyboard activation stay strictly v0 for Some(0) and include v4 for None.
+    let primary = |version| {
+        messages_for_version(version, |version| {
+            primary_activation_messages(42, version, pt, false)
+        })
+    };
+    assert_eq!(
+        primary(Some(0)),
+        primary_activation_messages(42, 0, pt, false)
+    );
+    assert_eq!(
+        primary(None),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_USER, 42)),
+        ]
+    );
+    let keyboard = |version| {
+        messages_for_version(version, |version| {
+            if version >= NOTIFYICON_VERSION_4 {
+                vec![(pack_point_wparam(pt), pack_v4_lparam(WM_USER + 1, 42))]
+            } else if version >= NOTIFYICON_VERSION_3 {
+                vec![(42, (WM_USER + 1) as isize)]
+            } else {
+                primary_activation_messages(42, version, pt, false)
+            }
+        })
+    };
+    assert_eq!(
+        keyboard(Some(0)),
+        primary_activation_messages(42, 0, pt, false)
+    );
+    assert_eq!(
+        keyboard(Some(NOTIFYICON_VERSION_3)),
+        vec![(42, (WM_USER + 1) as isize)]
+    );
+    assert_eq!(
+        keyboard(None),
+        vec![
+            (42, WM_LBUTTONDOWN as isize),
+            (42, WM_LBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_USER + 1, 42)),
+        ]
+    );
+    // Middle-click for an unknown protocol must keep the v4-encoded WM_MBUTTONUP
+    // (with HIWORD(lParam) == uID) instead of stripping it on the low word alone.
+    let middle = |version, uid: u32, point: POINT| {
+        messages_for_version(version, |version| {
+            [WM_MBUTTONDOWN, WM_MBUTTONUP]
+                .into_iter()
+                .map(|event| {
+                    if version >= NOTIFYICON_VERSION_4 {
+                        (pack_point_wparam(point), pack_v4_lparam(event, uid))
+                    } else {
+                        (uid as usize, event as isize)
+                    }
+                })
+                .collect()
+        })
+    };
+    assert_eq!(
+        middle(Some(0), 42, pt),
+        vec![(42, WM_MBUTTONDOWN as isize), (42, WM_MBUTTONUP as isize)]
+    );
+    assert_eq!(
+        middle(None, 42, pt),
+        vec![
+            (42, WM_MBUTTONDOWN as isize),
+            (42, WM_MBUTTONUP as isize),
+            (pack_point_wparam(pt), pack_v4_lparam(WM_MBUTTONUP, 42)),
+        ]
+    );
+    // Only an exact `(wParam, lParam)` duplicate is skipped.
+    assert_eq!(
+        middle(None, 0, POINT { x: 0, y: 0 }),
+        vec![(0, WM_MBUTTONDOWN as isize), (0, WM_MBUTTONUP as isize)]
+    );
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
+fn store_guid_owner_matches_checks_pid_hwnd_and_path() {
+    let guid = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut store = LiveTrayStore::default();
+    assert_eq!(store.guid_owner_matches(guid, 1234, 0x1000, "a.exe"), None);
+    let event = ParsedTrayEvent {
+        message: NIM_ADD,
+        hwnd: 0x1000,
+        uid: 1,
+        guid: Some(guid.to_owned()),
+        callback_message: Some(0x8001),
+        ..Default::default()
+    };
+    store.apply(event, 1234, r"C:\Apps\A.exe".into());
+    assert_eq!(
+        store.guid_owner_matches(guid, 1234, 0x1000, r"c:\apps\a.exe"),
+        Some(true)
+    );
+    assert_eq!(
+        store.guid_owner_matches(guid, 5678, 0x1000, r"C:\Apps\A.exe"),
+        Some(false)
+    );
+    assert_eq!(
+        store.guid_owner_matches(guid, 1234, 0x2000, r"C:\Apps\A.exe"),
+        Some(false)
+    );
+    assert_eq!(
+        store.guid_owner_matches(guid, 1234, 0x1000, r"C:\Apps\Other.exe"),
+        Some(false)
     );
 }
 

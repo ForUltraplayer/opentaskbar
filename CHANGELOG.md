@@ -100,6 +100,7 @@ gated against it by `cargo xtask gate version`.
 ### Dock interaction
 
 - Removing a widget from its right-click menu no longer blanks the other widgets until the next refresh. Chips that stay keep their painted surface.
+- Background Apps lists apps that were already running when the dock started (on Windows 10, non-GUID icons and GUID icons previously observed in the same Explorer session; unseen GUID icons appear after their next update because Windows 10 does not expose a GUID-to-app registry mapping). A click there opens the app's own window or menu, also for apps that place it next to their icon.
 - Removing an extra weather, prayer time, repository, GitHub account or city chip from its right-click menu drops only that chip.
 - Removing the chip of an email account, from the menu or in edit mode, keeps the account connected. Turning the Email widget off and on brings the chip back; only Settings disconnects accounts.
 - Background Apps shows icons at the size apps provide them, so they are no longer blurry, with seven icons per row.

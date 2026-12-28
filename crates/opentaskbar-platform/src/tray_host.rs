@@ -417,6 +417,115 @@ fn normalize_guid(raw: &str) -> Option<String> {
     ))
 }
 
+/// Bounded subkey scan limit for direct GUID ownership checks on the spy thread.
+const MAX_GUID_SCAN_SUBKEYS: u32 = 2048;
+
+/// Outcome of verifying a notification icon GUID against `NotifyIconSettings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuidOwnership {
+    /// `NotifyIconSettings` records this GUID for the given executable path.
+    Confirmed,
+    /// Invalid input, no matching entry, or recorded for a different executable path.
+    Denied,
+    /// `HKCU\Control Panel\NotifyIconSettings` is absent (for example on Windows 10)
+    /// or exceeded the bounded scan cap, so ownership cannot be verified from the registry.
+    Unavailable,
+}
+
+/// Lightweight, bounded check of whether Explorer recorded `guid` for `path`
+/// under `HKCU\Control Panel\NotifyIconSettings`, without calling
+/// [`enumerate_tray_icons`] or enumerating `User Shell Folders`.
+///
+/// Windows 10 has no `NotifyIconSettings` key, so this returns
+/// [`GuidOwnership::Unavailable`] there rather than fabricating ownership.
+pub fn guid_ownership(guid: &str, path: &str) -> GuidOwnership {
+    let path = path.trim();
+    let Some(guid) = normalize_guid(guid) else {
+        return GuidOwnership::Denied;
+    };
+    if path.is_empty() {
+        return GuidOwnership::Denied;
+    }
+    let Some(root) = open_key(SETTINGS_KEY) else {
+        return GuidOwnership::Unavailable;
+    };
+    // Older layouts may use the GUID directly as the subkey name (with or without braces).
+    for subkey in [format!("{{{guid}}}"), guid.clone()] {
+        if let Some(child) = open_key(&format!("{SETTINGS_KEY}\\{subkey}")) {
+            let raw_path = read_reg_string(child, "ExecutablePath");
+            // SAFETY: `child` was opened once above and is closed before continuing.
+            unsafe { RegCloseKey(child) };
+            if guid_record_ownership(raw_path.as_deref(), path) == GuidOwnership::Confirmed {
+                // SAFETY: `root` was opened once above and is closed before returning.
+                unsafe { RegCloseKey(root) };
+                return GuidOwnership::Confirmed;
+            }
+        }
+    }
+
+    let (subkey_count, _) = key_counts(root);
+    let scan_limit = subkey_count.min(MAX_GUID_SCAN_SUBKEYS);
+    let mut name = [0u16; 256];
+    for index in 0..scan_limit {
+        let mut name_len = name.len() as u32;
+        // SAFETY: `name` stays valid for the duration of the call and `name_len` is checked.
+        let status = unsafe {
+            RegEnumKeyExW(
+                root,
+                index,
+                name.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if status != 0 || name_len == 0 {
+            continue;
+        }
+        let subkey = String::from_utf16_lossy(&name[..name_len as usize]);
+        let Some(child) = open_key(&format!("{SETTINGS_KEY}\\{subkey}")) else {
+            continue;
+        };
+        let confirmed = read_reg_string(child, "IconGuid")
+            .and_then(|raw| normalize_guid(&raw))
+            .is_some_and(|known| known == guid)
+            && guid_record_ownership(read_reg_string(child, "ExecutablePath").as_deref(), path)
+                == GuidOwnership::Confirmed;
+        // SAFETY: `child` was opened once for this loop iteration.
+        unsafe { RegCloseKey(child) };
+        if confirmed {
+            // SAFETY: `root` was opened once above and is closed before returning.
+            unsafe { RegCloseKey(root) };
+            return GuidOwnership::Confirmed;
+        }
+    }
+    // SAFETY: `root` was opened once above and is closed before returning.
+    unsafe { RegCloseKey(root) };
+    if subkey_count > scan_limit {
+        GuidOwnership::Unavailable
+    } else {
+        GuidOwnership::Denied
+    }
+}
+
+fn guid_record_ownership(raw_path: Option<&str>, expected_path: &str) -> GuidOwnership {
+    let expected_path = expected_path.trim();
+    if expected_path.is_empty() {
+        return GuidOwnership::Denied;
+    }
+    let Some(raw_path) = raw_path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return GuidOwnership::Denied;
+    };
+    let resolved = resolve_path(raw_path, &HashMap::new());
+    if !resolved.is_empty() && resolved.eq_ignore_ascii_case(expected_path) {
+        GuidOwnership::Confirmed
+    } else {
+        GuidOwnership::Denied
+    }
+}
+
 /// Confirms that the Shell still has the notification icon registered.
 /// A successful query can also identify an icon in the collapsed overflow.
 pub fn notification_icon_exists(hwnd: usize, uid: Option<u32>, guid: Option<&str>) -> bool {

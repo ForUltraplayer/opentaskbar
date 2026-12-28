@@ -206,6 +206,38 @@ fn duplicate_icon_keeps_promotion_and_first_nonempty_tooltip() {
 }
 
 #[test]
+fn a_guid_belongs_to_the_recorded_executable_only() {
+    assert_eq!(
+        guid_record_ownership(Some(r"C:\Apps\Chat.exe"), r"c:\apps\chat.exe"),
+        GuidOwnership::Confirmed
+    );
+    assert_eq!(
+        guid_record_ownership(Some(r"C:\Apps\Chat.exe"), r"C:\Apps\Other.exe"),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_record_ownership(Some(r"C:\Apps\Chat.exe"), ""),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_record_ownership(None, r"C:\Apps\Chat.exe"),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_record_ownership(
+            Some(r"{11111111-2222-3333-4444-555555555555}\app.exe"),
+            r"C:\Apps\Chat.exe"
+        ),
+        GuidOwnership::Denied
+    );
+    assert_eq!(
+        guid_ownership("not-a-guid", r"C:\Apps\Chat.exe"),
+        GuidOwnership::Denied
+    );
+    assert_eq!(guid_ownership(GUID, ""), GuidOwnership::Denied);
+}
+
+#[test]
 fn canonical_pin_key_unifies_raw_paths_and_legacy_keys() {
     let expected = r"path:c:\apps\tray.exe";
     assert_eq!(canonical_pin_key(r"C:\Apps\Tray.EXE"), expected);

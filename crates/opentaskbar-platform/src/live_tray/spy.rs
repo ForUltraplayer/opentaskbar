@@ -37,18 +37,18 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM,
-    HWND_BROADCAST, HWND_TOPMOST, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST, SMTO_ABORTIFHUNG,
-    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
-    SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_COPYDATA, WM_DESTROY,
-    WM_NULL, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST,
+    SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SendNotifyMessageW, SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW,
+    WM_COPYDATA, WM_DESTROY, WM_NULL, WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::{
-    LiveTrayIcon, LiveTrayStore, NIM_DELETE, SHELL_TRAY_MIN_BYTES, TrayValidationCandidate,
-    parse_shell_tray_data, process_image_path, process_image_path_from_handle,
-    validated_visible_icons,
+    LiveTrayIcon, LiveTrayStore, NIM_ADD, NIM_DELETE, ParsedTrayEvent, SHELL_TRAY_MIN_BYTES,
+    TrayValidationCandidate, parse_shell_tray_data, process_image_path,
+    process_image_path_from_handle, validated_visible_icons,
 };
 use crate::win32_helpers::wide;
 
@@ -96,9 +96,14 @@ fn tray_process_image_path(pid: u32) -> String {
 #[path = "cache.rs"]
 mod cache;
 pub use cache::recovered_callback;
+#[path = "clicked_icon.rs"]
+mod clicked_icon;
+pub use clicked_icon::remember_click;
 
 /// `COPYDATASTRUCT.dwData` value for `Shell_NotifyIconW` packets.
 const COPYDATA_TRAY_NOTIFY: usize = 1;
+/// The same for `Shell_NotifyIconGetRect`.
+const COPYDATA_ICON_RECT: usize = 3;
 
 /// Upper bound for a `SHELLTRAYDATA` payload. The largest documented
 /// `NOTIFYICONDATAW` (Vista+, 64-bit) is under 1 KiB; 4 KiB leaves room for
@@ -212,6 +217,50 @@ thread_local! {
     static REASSERT_BUDGET: RefCell<ReassertBudget> = RefCell::new(ReassertBudget::default());
     static STARTUP: Cell<Option<Instant>> = const { Cell::new(None) };
     static RETRY_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether Explorer refused `event` because it already shows the icon. An app that was
+/// running before the observer answers `TaskbarCreated` this way, and nothing else may ever
+/// announce its icon. A GUID can also be refused for belonging to another executable, so
+/// `owns_guid` has to confirm that it is the sender's (on Windows 10, where
+/// `NotifyIconSettings` is absent, only already-tracked or cached registrations confirm it).
+#[must_use]
+pub(super) fn is_repeated_add(
+    event: &ParsedTrayEvent,
+    owns_guid: impl FnOnce(&str) -> bool,
+) -> bool {
+    event.message == NIM_ADD && event.guid.as_deref().is_none_or(owns_guid)
+}
+
+/// Checks GUID ownership for a rejected `NIM_ADD` without scanning the registry
+/// when the live store or same-session registration cache already knows the owner.
+fn owns_rejected_guid(
+    guid: &str,
+    pid: u32,
+    explorer_pid: u32,
+    exe_path: &str,
+    hwnd: usize,
+) -> bool {
+    let tracked = store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .guid_owner_matches(guid, pid, hwnd, exe_path);
+    if let Some(matches) = tracked {
+        return matches;
+    }
+    if cache::owns_guid(guid, pid, explorer_pid, exe_path, hwnd) {
+        return true;
+    }
+    crate::tray_host::guid_ownership(guid, exe_path) == crate::tray_host::GuidOwnership::Confirmed
+}
+
+/// Whether Explorer denies knowing the icon. It fails every position request while its taskbar
+/// is hidden, so the failure only means something while the taskbar is visible.
+fn icon_is_gone(hwnd: usize, uid: Option<u32>, guid: Option<&str>) -> bool {
+    native_tray::find().is_some_and(|tray| {
+        // SAFETY: read-only query of a window handle.
+        unsafe { IsWindowVisible(tray.hwnd as HWND) != 0 }
+    }) && !crate::tray_host::notification_icon_exists(hwnd, uid, guid)
 }
 
 /// Whether `TaskbarCreated` announced another taskbar than the one observed so far.
@@ -635,10 +684,20 @@ unsafe extern "system" fn spy_wnd_proc(
 
     if msg == WM_COPYDATA {
         let mut observed_event = None;
+        let mut icon_rect_request = None;
         if lparam != 0 {
             // SAFETY: `lparam` is a valid `COPYDATASTRUCT` pointer for the
             // duration of `WM_COPYDATA`.
             let cds = unsafe { &*(lparam as *const CopyDataStruct) };
+            if cds.tag == COPYDATA_ICON_RECT
+                && !cds.payload.is_null()
+                && cds.size <= SHELL_TRAY_MAX_BYTES
+            {
+                // SAFETY: `payload` holds `size` readable bytes until this message returns.
+                icon_rect_request = Some(unsafe {
+                    std::slice::from_raw_parts(cds.payload.cast::<u8>(), cds.size as usize)
+                });
+            }
             // Cap WM_COPYDATA payload before forming a slice (max valid
             // SHELLTRAYDATA layout is < 1 KiB; avoids UB on x86 and huge reads).
             if cds.tag == COPYDATA_TRAY_NOTIFY
@@ -711,20 +770,36 @@ unsafe extern "system" fn spy_wnd_proc(
                 )
             };
             if ok != 0 {
-                // A duplicate or otherwise rejected NIM_ADD must not reset
-                // the observed protocol for an existing Explorer registration.
-                if let Some((event, pid, exe_path)) = observed_event {
-                    cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
-                    if result == 0 {
+                if let Some((mut event, pid, exe_path)) = observed_event {
+                    if result == 0
+                        && !is_repeated_add(&event, |guid| {
+                            owns_rejected_guid(guid, pid, explorer.pid, &exe_path, event.hwnd)
+                        })
+                    {
                         return 0;
                     }
-                    let changed = store()
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .apply(event, pid, exe_path);
+                    cache::observe(&event, pid, &exe_path, explorer.pid, result != 0);
+                    if event.message == NIM_DELETE {
+                        clicked_icon::forget(&event);
+                    }
+                    // A declared protocol outranks the one this update suggests.
+                    event.implied_version =
+                        cache::declared_version(&event, pid, &exe_path).or(event.implied_version);
+                    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+                    let changed = if result == 0 {
+                        store.apply_repeated_add(event, pid, exe_path)
+                    } else {
+                        store.apply(event, pid, exe_path)
+                    };
+                    drop(store);
                     if changed {
                         notify_updates();
                     }
+                }
+                if result == 0
+                    && let Some(corner) = icon_rect_request.and_then(clicked_icon::corner)
+                {
+                    return corner as LRESULT;
                 }
                 return result as LRESULT;
             }
