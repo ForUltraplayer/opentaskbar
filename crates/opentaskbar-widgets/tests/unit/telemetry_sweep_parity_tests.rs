@@ -80,18 +80,18 @@ fn chinese_calendar_dates_follow_year_month_day_weekday_order() {
 
 #[test]
 fn chinese_month_day_weekday_spells_the_weekday_out() {
-    // The short weekday alone is a bare numeral in Chinese ("五"), not a weekday.
-    for culture in ["zh-CN", "zh-TW"] {
+    // zh-TW keeps the 星期 prefix around the bare numeral ("五"); zh-CN omits it.
+    for (culture, friday, sunday_expected) in [
+        ("zh-CN", "12/11 五", "1/3 日"),
+        ("zh-TW", "12/11 星期五", "1/3 星期日"),
+    ] {
         let short = opentaskbar_core::i18n::weekday_short(culture, 5);
         assert_eq!(short, "五");
-        assert_eq!(
-            format_month_day_weekday(culture, 12, 11, &short),
-            "12/11 星期五"
-        );
+        assert_eq!(format_month_day_weekday(culture, 12, 11, &short), friday);
         let sunday = opentaskbar_core::i18n::weekday_short(culture, 0);
         assert_eq!(
             format_month_day_weekday(culture, 1, 3, &sunday),
-            "1/3 星期日"
+            sunday_expected
         );
     }
     assert_eq!(

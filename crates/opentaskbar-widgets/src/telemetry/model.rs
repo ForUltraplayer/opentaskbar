@@ -786,7 +786,7 @@ pub fn format_short_date_with_weekday(culture: &str, date: &str, weekday: &str) 
     )
 }
 
-/// Localized month/day and short weekday. Chinese adds the word 星期 to the short form.
+/// Localized month/day and short weekday. `zh-TW` adds 星期 to the short form; `zh-CN` omits it.
 pub fn format_month_day_weekday(culture: &str, month: u32, day: u32, weekday: &str) -> String {
     loc::t(loc::Key::ClockMonthDayWeekdayFormat.locale(culture).args(&[
         &month.to_string(),

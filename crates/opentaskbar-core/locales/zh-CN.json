@@ -56,7 +56,7 @@
     "LanguageDescription": "选择 OpenTaskbar 使用的语言。",
     "ClockDateFormat": "日期格式",
     "ClockDayAndShortDateFormat": "{1} 周{0}",
-    "ClockMonthDayWeekdayFormat": "{0}/{1} 星期{2}",
+    "ClockMonthDayWeekdayFormat": "{0}/{1} {2}",
     "SettingsPageDockDescription": "调整程序坞布局及其在各显示器上的行为。",
     "SettingsPageWidgetsDescription": "选择显示在程序坞上的小组件并进行配置。",
     "SettingsPageThemesDescription": "自定义程序坞的颜色、材质、主题和动画。",

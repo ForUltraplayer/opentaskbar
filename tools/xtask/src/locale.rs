@@ -690,7 +690,7 @@ const ENGLISH_IDENTICAL_BUDGET: [(&str, usize); 24] = [
     ("tr-TR", 53),
     ("uk-UA", 57),
     ("yue-Hant-HK", 152),
-    ("zh-CN", 51),
+    ("zh-CN", 52),
     ("zh-TW", 50),
 ];
 
