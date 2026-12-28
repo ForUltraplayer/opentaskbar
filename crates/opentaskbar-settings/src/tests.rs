@@ -323,6 +323,21 @@ fn stored_zip_round_trips_entries() {
 }
 
 #[test]
+fn zip_unstore_rejects_excessive_entry_count() {
+    let at_limit: Vec<(String, Vec<u8>)> = (0..crate::backup::MAX_BACKUP_ENTRIES)
+        .map(|i| (format!("e{i}"), Vec::new()))
+        .collect();
+    assert_eq!(
+        zip_unstore(&zip_store(&at_limit)).unwrap().len(),
+        crate::backup::MAX_BACKUP_ENTRIES
+    );
+
+    let mut over_limit = at_limit;
+    over_limit.push(("extra".to_owned(), Vec::new()));
+    assert!(zip_unstore(&zip_store(&over_limit)).is_err());
+}
+
+#[test]
 fn full_backup_includes_settings_pins_and_theme_files() {
     let mut settings = DockSettings::default();
     settings.user_pinned_apps.push("app.exe".to_owned());

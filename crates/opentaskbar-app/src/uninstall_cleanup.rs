@@ -54,6 +54,17 @@ fn wait_for<T>(
     }
 }
 
+/// Only replays the taskbar recovery journal once the dock no longer owns
+/// its single-instance mutex; otherwise the live dock could fight the restore.
+fn restore_if_dock_stopped<T>(lock: Option<&T>, restore: impl FnOnce()) -> bool {
+    if lock.is_some() {
+        restore();
+        true
+    } else {
+        false
+    }
+}
+
 pub(crate) fn run() {
     use opentaskbar_core::single_instance::{MUTEX_NAME, SingleInstance};
 
@@ -66,13 +77,15 @@ pub(crate) fn run() {
         DOCK_EXIT_TIMEOUT,
         DOCK_EXIT_POLL,
     );
-    if lock.is_none() {
+    if !restore_if_dock_stopped(
+        lock.as_ref(),
+        opentaskbar_shell::taskbar::restore_from_journal,
+    ) {
         opentaskbar_core::log::warn(format!(
-            "Uninstall cleanup: OpenTaskbar did not exit within {} s (close requested: {requested}).",
+            "Uninstall cleanup: OpenTaskbar did not exit within {} s (close requested: {requested}); skipping journal restore while the dock session is still active.",
             DOCK_EXIT_TIMEOUT.as_secs()
         ));
     }
-    opentaskbar_shell::taskbar::restore_from_journal();
     if let Some(error) = crate::platform::startup_registration::set_enabled(false) {
         opentaskbar_core::log::warn(format!(
             "Uninstall cleanup: startup registration not removed ({error})."
@@ -122,6 +135,16 @@ mod tests {
             Duration::from_millis(1),
         );
         assert_eq!(value, Some(3));
+    }
+
+    #[test]
+    fn restore_if_dock_stopped_skips_when_lock_is_absent() {
+        let mut restored = 0;
+        assert!(!restore_if_dock_stopped::<()>(None, || restored += 1));
+        assert_eq!(restored, 0);
+
+        assert!(restore_if_dock_stopped(Some(&()), || restored += 1));
+        assert_eq!(restored, 1);
     }
 
     #[test]

@@ -214,26 +214,26 @@ fn persisted_ai_local_consent_providers() -> std::collections::HashSet<String> {
             return providers.clone();
         }
     }
-    let providers: std::collections::HashSet<String> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|root| root.get(AI_LOCAL_CONSENT_SETTING).cloned())
-        .and_then(|value| value.as_object().cloned())
-        .map(|map| {
-            map.iter()
-                .filter_map(|(key, granted)| {
-                    let granted = granted.as_bool() == Some(true)
-                        || granted
-                            .as_str()
-                            .is_some_and(|text| text.eq_ignore_ascii_case("true"));
-                    granted
-                        .then(|| canonical_ai_provider_id(key))
-                        .flatten()
-                        .map(str::to_owned)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let providers: std::collections::HashSet<String> =
+        read_bounded_utf8(&path, opentaskbar_core::settings::MAX_SETTINGS_FILE_BYTES)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|root| root.get(AI_LOCAL_CONSENT_SETTING).cloned())
+            .and_then(|value| value.as_object().cloned())
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(key, granted)| {
+                        let granted = granted.as_bool() == Some(true)
+                            || granted
+                                .as_str()
+                                .is_some_and(|text| text.eq_ignore_ascii_case("true"));
+                        granted
+                            .then(|| canonical_ai_provider_id(key))
+                            .flatten()
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
     if let Ok(mut guard) = persisted_ai_local_consent_cache().lock() {
         *guard = Some((stamp.0, stamp.1, providers.clone()));
     }
@@ -645,7 +645,7 @@ pub fn load_ai_refresh_records_from(path: &Path) -> HashMap<String, AiProviderRe
     if meta.len() == 0 || meta.len() > MAX_AI_REFRESH_STATE_BYTES {
         return HashMap::new();
     }
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Some(raw) = read_bounded_utf8(path, MAX_AI_REFRESH_STATE_BYTES) else {
         return HashMap::new();
     };
     serde_json::from_str::<HashMap<String, AiProviderRefreshRecord>>(&raw)
@@ -1167,6 +1167,18 @@ pub fn claude_cli_file_has_token(home: Option<&Path>) -> bool {
     home.is_some_and(|path| read_active_claude_token(path, unix_now_ms()).is_some())
 }
 
+const MAX_AUTH_FILE_BYTES: u64 = 256 * 1024;
+
+fn read_bounded_utf8(path: &Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= max_bytes).then_some(text)
+}
+
 pub fn codex_cli_file_has_token(home: Option<&Path>) -> bool {
     let paths = [
         home.map(|h| h.join(".codex").join("auth.json")),
@@ -1178,7 +1190,7 @@ pub fn codex_cli_file_has_token(home: Option<&Path>) -> bool {
         }),
     ];
     paths.into_iter().flatten().any(|path| {
-        let Ok(raw) = std::fs::read_to_string(path) else {
+        let Some(raw) = read_bounded_utf8(&path, MAX_AUTH_FILE_BYTES) else {
             return false;
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -1258,16 +1270,7 @@ fn opencode_token_from_files_with_source(
     xdg: Option<&Path>,
 ) -> Option<(String, OpenCodeTokenSource)> {
     fn read_auth(dir: &Path) -> Option<serde_json::Value> {
-        use std::io::Read as _;
-        const MAX_AUTH_FILE_BYTES: u64 = 256 * 1024;
-        let file = std::fs::File::open(dir.join("auth.json")).ok()?;
-        let mut text = String::new();
-        file.take(MAX_AUTH_FILE_BYTES + 1)
-            .read_to_string(&mut text)
-            .ok()?;
-        if text.len() as u64 > MAX_AUTH_FILE_BYTES {
-            return None;
-        }
+        let text = read_bounded_utf8(&dir.join("auth.json"), MAX_AUTH_FILE_BYTES)?;
         serde_json::from_str(&text).ok()
     }
 
@@ -1361,7 +1364,7 @@ pub fn copilot_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opti
         local.map(|l| l.join("github-copilot").join("apps.json")),
     ];
     for path in paths.into_iter().flatten() {
-        if let Ok(raw) = std::fs::read_to_string(path)
+        if let Some(raw) = read_bounded_utf8(&path, MAX_AUTH_FILE_BYTES)
             && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw)
         {
             for val in map.values() {
@@ -1384,7 +1387,7 @@ pub fn gh_hosts_has_auth(home: Option<&PathBuf>, appdata: Option<&PathBuf>) -> b
     paths
         .into_iter()
         .flatten()
-        .any(|p| std::fs::read_to_string(p).is_ok_and(|s| !s.trim().is_empty()))
+        .any(|p| read_bounded_utf8(&p, MAX_AUTH_FILE_BYTES).is_some_and(|s| !s.trim().is_empty()))
 }
 
 /// Fast, non-blocking probe of credential sources and CLI availability for `provider_id`.
@@ -1728,7 +1731,7 @@ pub(crate) fn read_claude_cli_token(home: &Path, now_ms: i64) -> Option<(String,
 /// Reads the access token stored in the Claude Code config folder `dir`.
 pub(crate) fn read_claude_token_in(dir: &Path, now_ms: i64) -> Option<(String, Option<String>)> {
     let path = dir.join(".credentials.json");
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = read_bounded_utf8(&path, MAX_AUTH_FILE_BYTES)?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let auth = value.get("claudeAiOauth").unwrap_or(&value);
     if claude_oauth_expired(auth, now_ms) {
@@ -1848,7 +1851,7 @@ fn read_provider_token_inner(
                     }),
                 ];
                 for path in paths.into_iter().flatten() {
-                    let Ok(raw) = std::fs::read_to_string(path) else {
+                    let Some(raw) = read_bounded_utf8(&path, MAX_AUTH_FILE_BYTES) else {
                         continue;
                     };
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -1957,7 +1960,7 @@ fn string_field(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
 }
 
 fn read_json_file(path: &Path) -> Option<serde_json::Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    serde_json::from_str(&read_bounded_utf8(path, MAX_AUTH_FILE_BYTES)?).ok()
 }
 
 /// Decodes the (unverified) payload of a local JWT so account labels can be shown.

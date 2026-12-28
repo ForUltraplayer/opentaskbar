@@ -34,6 +34,10 @@ pub fn zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
 pub const MAX_BACKUP_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
 /// Largest single entry accepted from a `.otbackup` archive.
 pub const MAX_BACKUP_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest number of central-directory entries accepted from a `.otbackup` archive.
+/// Covers `manifest.json`, `settings.json`, `pins.json`, up to `MAX_THEME_FILES`
+/// theme files, and directory entries with headroom while bounding map/metadata work.
+pub const MAX_BACKUP_ENTRIES: usize = 1024;
 
 fn read_bounded(mut reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
@@ -70,6 +74,9 @@ pub fn zip_unstore(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     }
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    if archive.len() > MAX_BACKUP_ENTRIES {
+        return Err(loc::t(loc::Key::BackupInvalidArchive).to_owned());
+    }
     let mut out = BTreeMap::new();
     let mut remaining = MAX_BACKUP_ARCHIVE_BYTES;
     for i in 0..archive.len() {

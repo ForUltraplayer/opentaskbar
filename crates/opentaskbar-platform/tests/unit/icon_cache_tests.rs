@@ -697,6 +697,31 @@ fn an_app_updated_during_the_extraction_does_not_keep_its_old_icon() {
 }
 
 #[test]
+fn read_cached_sized_rejects_oversized_file() {
+    let dir = std::env::temp_dir().join(format!(
+        "opentaskbar-icon-oversized-{}-{:x}",
+        std::process::id(),
+        hash_key(&format!("{:?}", std::time::SystemTime::now()))
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("app.exe");
+    fs::write(&exe, b"binary").unwrap();
+    let spec = exe.to_string_lossy().into_owned();
+    let fp = fingerprint(&spec).expect("source state");
+    let icon = test_square(16);
+    let mut bytes = encode_cache_bytes(&icon, fp).expect("encode");
+    bytes.push(0xAA);
+    let cache_path = cache_path_for_size(&spec, 16);
+    if let Some(parent) = cache_path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&cache_path, &bytes).unwrap();
+    assert!(read_cached_sized(&spec, 16).is_none());
+    let _ = fs::remove_file(&cache_path);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_failed_row_icon_is_asked_for_again_after_a_while() {
     let start = Instant::now();
     let missing = ProcessIconSlot::Missing(start);

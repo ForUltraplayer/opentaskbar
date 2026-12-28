@@ -1082,9 +1082,21 @@ fn encode_cache_bytes(icon: &RawIcon, fp: u64) -> Option<Vec<u8>> {
 }
 
 fn read_cached_sized(spec: &str, size: u32) -> Option<RawIcon> {
+    if size == 0 || size > MAX_DIM {
+        return None;
+    }
     // Open the cache file first: on a miss this avoids stat-ing the source executable
     // (the UI thread and the worker both probe the same cache during startup).
-    let bytes = fs::read(cache_path_for_size(spec, size)).ok()?;
+    let file = fs::File::open(cache_path_for_size(spec, size)).ok()?;
+    let expected_bytes = CACHE_HEADER_LEN as u64 + u64::from(size) * u64::from(size) * 4;
+    let mut bytes = Vec::new();
+    // Read at most one byte past the exact size so corrupt or growing files are
+    // rejected without allocating more than the requested icon payload.
+    use std::io::Read as _;
+    file.take(expected_bytes + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != expected_bytes {
+        return None;
+    }
     let expected_fp = fingerprint(spec)?;
     decode_cache_bytes(bytes, expected_fp, Some(size))
 }

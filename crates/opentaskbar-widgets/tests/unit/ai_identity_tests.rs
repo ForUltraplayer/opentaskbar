@@ -512,3 +512,60 @@ fn opencode_usage_diagnostic_formats_and_deduplicates_with_source() {
         Some(first)
     );
 }
+
+#[test]
+fn bounded_auth_readers_reject_oversized_files() {
+    let home = temp_home_with("oversized-auth");
+    let oversized_len = (MAX_AUTH_FILE_BYTES + 1) as usize;
+    let pad = " ".repeat(oversized_len);
+
+    let codex_dir = home.join(".codex");
+    std::fs::create_dir_all(&codex_dir).unwrap();
+    std::fs::write(
+        codex_dir.join("auth.json"),
+        format!(r#"{{"tokens":{{"access_token":"secret"}}}}{pad}"#),
+    )
+    .unwrap();
+    assert!(!codex_cli_file_has_token(Some(&home)));
+    assert_ne!(
+        read_provider_token_inner("aiusage_codex", Some(&home), None, true)
+            .as_ref()
+            .map(|(t, _)| t.as_str()),
+        Some("secret")
+    );
+
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).unwrap();
+    std::fs::write(
+        claude_dir.join(".credentials.json"),
+        format!(r#"{{"claudeAiOauth":{{"accessToken":"secret"}}}}{pad}"#),
+    )
+    .unwrap();
+    assert!(read_claude_token_in(&claude_dir, 0).is_none());
+    assert!(claude_identity(Some(&home)).is_empty());
+
+    let copilot_dir = home.join(".config").join("github-copilot");
+    std::fs::create_dir_all(&copilot_dir).unwrap();
+    std::fs::write(
+        copilot_dir.join("apps.json"),
+        format!(r#"{{"github.com":{{"oauth_token":"secret"}}}}{pad}"#),
+    )
+    .unwrap();
+    assert!(copilot_cli_file_token(Some(&home), None).is_none());
+
+    let gh_dir = home.join(".config").join("gh");
+    std::fs::create_dir_all(&gh_dir).unwrap();
+    std::fs::write(gh_dir.join("hosts.yml"), format!("github.com:\n{pad}")).unwrap();
+    assert!(!gh_hosts_has_auth(Some(&home), None));
+
+    let opencode_dir = home.join(".opencode");
+    std::fs::create_dir_all(&opencode_dir).unwrap();
+    std::fs::write(
+        opencode_dir.join("auth.json"),
+        format!(r#"{{"opencode":{{"type":"api","key":"secret"}}}}{pad}"#),
+    )
+    .unwrap();
+    assert!(opencode_token_from_files(Some(&home), None, None).is_none());
+
+    let _ = std::fs::remove_dir_all(&home);
+}

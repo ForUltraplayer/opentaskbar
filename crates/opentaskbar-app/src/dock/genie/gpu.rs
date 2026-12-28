@@ -286,11 +286,20 @@ impl Gpu {
             };
         // WGC's `CreateFreeThreaded` accesses the underlying DXGI/D3D11 device
         // from WinRT threadpool workers concurrently with our own context calls.
-        if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
-            // SAFETY: `device` is live and multithread protection is enabled before
-            // any concurrent capture or rendering work starts.
-            unsafe {
-                let _: BOOL = multithread.SetMultithreadProtected(true);
+        // `ID3D11Multithread` must be queried from the immediate device context.
+        match context.cast::<ID3D11Multithread>() {
+            Ok(multithread) => {
+                // SAFETY: `context` is the live immediate D3D11 context and multithread
+                // protection is enabled before any concurrent capture or rendering starts.
+                unsafe {
+                    let _: BOOL = multithread.SetMultithreadProtected(true);
+                }
+            }
+            Err(error) => {
+                opentaskbar_core::log::warn(format!(
+                    "Genie: ID3D11Multithread unavailable on immediate D3D11 context ({error}); disabling GPU genie renderer"
+                ));
+                return Err(error);
             }
         }
         let allow_tearing = query_allow_tearing(&device);
