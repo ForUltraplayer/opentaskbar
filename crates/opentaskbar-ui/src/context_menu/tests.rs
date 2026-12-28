@@ -302,8 +302,34 @@ fn existing_groups_are_listed_for_management_and_app_assignment() {
             if *id == MENU_GROUP_EDIT_BASE && label == "Creative apps"
     )));
     assert_eq!(
+        super::dock_menu_identity_action(MENU_GROUP_EDIT_BASE, &[], &[], &["grp-1".to_owned()]),
+        Some(ContextAction::EditAppGroup {
+            index: 0,
+            id: "grp-1".to_owned()
+        })
+    );
+    assert_eq!(
+        super::dock_menu_identity_action(MENU_PROFILE_APPLY_BASE, &["Work".to_owned()], &[], &[]),
+        Some(ContextAction::ApplyProfile {
+            index: 0,
+            name: "Work".to_owned()
+        })
+    );
+    assert_eq!(
+        super::dock_menu_identity_action(
+            MENU_STACK_REMOVE_BASE,
+            &[],
+            &[r"C:\Temp\Docs".to_owned()],
+            &[]
+        ),
+        Some(ContextAction::RemoveStack {
+            index: 0,
+            path: r"C:\Temp\Docs".to_owned()
+        })
+    );
+    assert_eq!(
         super::map_context_action(MENU_GROUP_EDIT_BASE),
-        ContextAction::EditAppGroup(0)
+        ContextAction::None
     );
 
     let (_, app_actions) = build_app_context_menu_sections(
@@ -327,11 +353,14 @@ fn existing_groups_are_listed_for_management_and_app_assignment() {
                 ))
     )));
     assert_eq!(
-        super::map_add_group_action(APP_MENU_ADD_GROUP_BASE),
-        Some(AppContextAction::AddToGroup(0))
+        super::app_menu_add_group_action(APP_MENU_ADD_GROUP_BASE, &["grp-1".to_owned()]),
+        Some(AppContextAction::AddToGroup {
+            index: 0,
+            id: "grp-1".to_owned()
+        })
     );
     assert_eq!(
-        super::map_add_group_action(APP_MENU_ADD_GROUP_BASE - 1),
+        super::app_menu_add_group_action(APP_MENU_ADD_GROUP_BASE - 1, &["grp-1".to_owned()]),
         None
     );
 }

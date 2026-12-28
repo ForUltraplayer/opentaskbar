@@ -2385,8 +2385,14 @@ impl DockState {
                     // old partner picker; the editor owns naming and selection.
                     self.open_app_group_editor(None, vec![slot.launch_path.clone()]);
                 }
-                AppContextAction::AddToGroup(group_index) => {
-                    if let Some(group) = self.settings.app_groups.get(group_index).cloned() {
+                AppContextAction::AddToGroup { id, .. } => {
+                    if let Some(group) = self
+                        .settings
+                        .app_groups
+                        .iter()
+                        .find(|group| group.id == id)
+                        .cloned()
+                    {
                         let mut members = group.executable_paths.clone();
                         let already_member = members.iter().any(|path| {
                             group_member_matches_slot(
@@ -2551,8 +2557,13 @@ impl DockState {
                 self.request_flyout_anchor(FlyoutKind::Search);
                 opentaskbar_shell::taskbar::open_search_with_owner(self.hwnd);
             }
-            ContextAction::ApplyProfile(idx) => {
-                if let Some(profile) = self.settings.profiles.get(idx) {
+            ContextAction::ApplyProfile { name, .. } => {
+                if let Some(profile) = self
+                    .settings
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.name == name)
+                {
                     let previous = self.settings.clone();
                     let mut next = previous.clone();
                     apply_dock_profile(&mut next, profile);
@@ -2675,8 +2686,13 @@ impl DockState {
                 }
             }
             ContextAction::AddCustomFolderStack => self.add_custom_folder_stack(),
-            ContextAction::RemoveStack(idx) => {
-                if idx < self.settings.stack_folders.len() {
+            ContextAction::RemoveStack { path, .. } => {
+                if let Some(idx) = self
+                    .settings
+                    .stack_folders
+                    .iter()
+                    .position(|folder| folder.eq_ignore_ascii_case(&path))
+                {
                     self.settings.stack_folders.remove(idx);
                     if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                         opentaskbar_core::log::error(format!(
@@ -2694,8 +2710,8 @@ impl DockState {
                 self.reload_settings_live();
             }
             ContextAction::NewGroup => self.open_app_group_editor(None, Vec::new()),
-            ContextAction::EditAppGroup(group_index) => {
-                if let Some(group) = self.settings.app_groups.get(group_index) {
+            ContextAction::EditAppGroup { id, .. } => {
+                if let Some(group) = self.settings.app_groups.iter().find(|group| group.id == id) {
                     self.open_app_group_editor(Some(group.id.clone()), Vec::new());
                 }
             }

@@ -3330,7 +3330,15 @@ impl DockState {
         self.hover_flyout_open = false;
         match action {
             win32::FolderStackAction::OpenInExplorer => open_folder_in_explorer(&path),
-            win32::FolderStackAction::ShowContents => self.open_stack_flyout(index),
+            win32::FolderStackAction::ShowContents => {
+                if let Some(current_index) = self
+                    .stack_visuals
+                    .iter()
+                    .position(|visual| visual.path.eq_ignore_ascii_case(&path))
+                {
+                    self.open_stack_flyout(current_index);
+                }
+            }
             win32::FolderStackAction::AddFolder => self.add_custom_folder_stack(),
             win32::FolderStackAction::ManageInSettings => settings_ui::spawn_settings_window(),
             win32::FolderStackAction::RemoveFromDock => {

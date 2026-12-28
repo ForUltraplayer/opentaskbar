@@ -404,7 +404,11 @@ pub fn show_widget_context_menu(
 pub enum ContextAction {
     None,
     Search,
-    ApplyProfile(usize),
+    /// Applies the profile named `name`; `index` is only the menu-time position.
+    ApplyProfile {
+        index: usize,
+        name: String,
+    },
     SaveNewProfile,
     /// Deletes the profile named `name`; `index` is only the menu-time position and is
     /// re-verified against the name before anything is removed.
@@ -414,12 +418,19 @@ pub enum ContextAction {
     },
     AddStack(&'static str),
     AddCustomFolderStack,
-    RemoveStack(usize),
+    /// Removes the stack folder matching `path`; `index` is only the menu-time position.
+    RemoveStack {
+        index: usize,
+        path: String,
+    },
     ToggleFocusMode,
     /// Opens the app-group editor to create a new group.
     NewGroup,
-    /// Opens the app-group editor for an existing group from the dock menu.
-    EditAppGroup(usize),
+    /// Opens the app-group editor for the group with `id`.
+    EditAppGroup {
+        index: usize,
+        id: String,
+    },
     /// Enters dock edit mode on the dock that opened the menu.
     EditDock,
     Settings,
@@ -456,8 +467,11 @@ pub enum AppContextAction {
     RunAsAdmin,
     TogglePin,
     CreateGroup,
-    /// Adds the clicked app to an existing group selected in its context menu.
-    AddToGroup(usize),
+    /// Adds the clicked app to the existing group with `id`.
+    AddToGroup {
+        index: usize,
+        id: String,
+    },
     /// Opens the app-group editor in edit mode for the clicked group tile.
     EditGroup,
     RenameGroup,
@@ -483,10 +497,17 @@ pub enum TaskViewAction {
     TaskView,
 }
 
-fn map_add_group_action(id: u32) -> Option<AppContextAction> {
-    (APP_MENU_ADD_GROUP_BASE..=APP_MENU_ADD_GROUP_MAX)
-        .contains(&id)
-        .then(|| AppContextAction::AddToGroup((id - APP_MENU_ADD_GROUP_BASE) as usize))
+fn app_menu_add_group_action(id: u32, group_ids: &[String]) -> Option<AppContextAction> {
+    let index = id.checked_sub(APP_MENU_ADD_GROUP_BASE)? as usize;
+    if index > (APP_MENU_ADD_GROUP_MAX - APP_MENU_ADD_GROUP_BASE) as usize {
+        return None;
+    }
+    group_ids
+        .get(index)
+        .map(|group_id| AppContextAction::AddToGroup {
+            index,
+            id: group_id.clone(),
+        })
 }
 
 fn map_icon_style_action(id: u32) -> Option<AppContextAction> {
@@ -503,25 +524,19 @@ fn map_icon_style_action(id: u32) -> Option<AppContextAction> {
 fn map_context_action(id: u32) -> ContextAction {
     match id {
         MENU_SEARCH => ContextAction::Search,
-        MENU_PROFILE_APPLY_BASE..=MENU_PROFILE_APPLY_MAX => {
-            ContextAction::ApplyProfile((id - MENU_PROFILE_APPLY_BASE) as usize)
-        }
+        // Positional ranges carry menu-time identities resolved in
+        // `show_dock_context_menu_with_entries` against the displayed snapshot.
+        MENU_PROFILE_APPLY_BASE..=MENU_PROFILE_APPLY_MAX
+        | MENU_PROFILE_DELETE_BASE..=MENU_PROFILE_DELETE_MAX
+        | MENU_STACK_REMOVE_BASE..=MENU_STACK_REMOVE_MAX
+        | MENU_GROUP_EDIT_BASE..=MENU_GROUP_EDIT_MAX => ContextAction::None,
         MENU_PROFILE_SAVE_NEW => ContextAction::SaveNewProfile,
-        // Profile deletion carries the profile name, which this id-only mapper does not
-        // know; `show_dock_context_menu_with_entries` resolves it from the displayed snapshot.
-        MENU_PROFILE_DELETE_BASE..=MENU_PROFILE_DELETE_MAX => ContextAction::None,
         MENU_STACK_ADD_DOWNLOADS => ContextAction::AddStack("Downloads"),
         MENU_STACK_ADD_DESKTOP => ContextAction::AddStack("Desktop"),
         MENU_STACK_ADD_DOCUMENTS => ContextAction::AddStack("Documents"),
         MENU_STACK_ADD_CUSTOM => ContextAction::AddCustomFolderStack,
-        MENU_STACK_REMOVE_BASE..=MENU_STACK_REMOVE_MAX => {
-            ContextAction::RemoveStack((id - MENU_STACK_REMOVE_BASE) as usize)
-        }
         MENU_FOCUS_MODE => ContextAction::ToggleFocusMode,
         MENU_NEW_GROUP => ContextAction::NewGroup,
-        MENU_GROUP_EDIT_BASE..=MENU_GROUP_EDIT_MAX => {
-            ContextAction::EditAppGroup((id - MENU_GROUP_EDIT_BASE) as usize)
-        }
         MENU_EDIT_DOCK => ContextAction::EditDock,
         MENU_SETTINGS => ContextAction::Settings,
         MENU_TASKMGR => ContextAction::TaskManager,
@@ -896,13 +911,25 @@ pub fn show_dock_context_menu_with_entries(
     anchor: Option<crate::menu::MenuAnchor>,
 ) -> (u32, ContextAction) {
     let entries = build_dock_menu_entries(settings, extra);
-    // The modal menu pumps messages, so a reload can change `settings.profiles`
-    // before it returns. Snapshot the names the menu displays first.
-    let delete_names: Vec<String> = settings
+    // The modal menu pumps messages, so a reload can reorder or remove items
+    // before it returns. Snapshot the identities the menu displays first.
+    let profile_names: Vec<String> = settings
         .profiles
         .iter()
         .take(MENU_PROFILE_LIMIT)
         .map(|profile| profile.name.clone())
+        .collect();
+    let stack_paths: Vec<String> = settings
+        .stack_folders
+        .iter()
+        .take((MENU_STACK_REMOVE_MAX - MENU_STACK_REMOVE_BASE + 1) as usize)
+        .cloned()
+        .collect();
+    let group_ids: Vec<String> = settings
+        .app_groups
+        .iter()
+        .take((MENU_GROUP_EDIT_MAX - MENU_GROUP_EDIT_BASE + 1) as usize)
+        .map(|group| group.id.clone())
         .collect();
     let chosen = menu::show_popup_menu_with_anchor(
         hwnd,
@@ -912,24 +939,57 @@ pub fn show_dock_context_menu_with_entries(
         anchor,
     )
     .unwrap_or(0);
-    let action =
-        profile_delete_action(chosen, &delete_names).unwrap_or_else(|| map_context_action(chosen));
+    let action = dock_menu_identity_action(chosen, &profile_names, &stack_paths, &group_ids)
+        .unwrap_or_else(|| map_context_action(chosen));
     (chosen, action)
 }
 
-/// Resolves a profile-delete menu id against the names the menu displayed
-/// (snapshotted before the modal). A reload during the menu can therefore only make the
-/// action fail safely as `NotFound`, never delete a shifted neighbour; the confirmation
-/// dialog's reload is covered by `remove_profile`'s name re-resolution.
-fn profile_delete_action(id: u32, names: &[String]) -> Option<ContextAction> {
-    let index = id.checked_sub(MENU_PROFILE_DELETE_BASE)? as usize;
-    if index > (MENU_PROFILE_DELETE_MAX - MENU_PROFILE_DELETE_BASE) as usize {
-        return None;
+/// Resolves positional dock-menu ids against the identities snapshotted before
+/// the modal menu opened so a concurrent settings reload cannot shift a choice
+/// onto a neighbouring profile, folder stack, or app group.
+fn dock_menu_identity_action(
+    id: u32,
+    profile_names: &[String],
+    stack_paths: &[String],
+    group_ids: &[String],
+) -> Option<ContextAction> {
+    if (MENU_PROFILE_APPLY_BASE..=MENU_PROFILE_APPLY_MAX).contains(&id) {
+        let index = (id - MENU_PROFILE_APPLY_BASE) as usize;
+        return profile_names
+            .get(index)
+            .map(|name| ContextAction::ApplyProfile {
+                index,
+                name: name.clone(),
+            });
     }
-    names.get(index).map(|name| ContextAction::DeleteProfile {
-        index,
-        name: name.clone(),
-    })
+    if (MENU_PROFILE_DELETE_BASE..=MENU_PROFILE_DELETE_MAX).contains(&id) {
+        let index = (id - MENU_PROFILE_DELETE_BASE) as usize;
+        return profile_names
+            .get(index)
+            .map(|name| ContextAction::DeleteProfile {
+                index,
+                name: name.clone(),
+            });
+    }
+    if (MENU_STACK_REMOVE_BASE..=MENU_STACK_REMOVE_MAX).contains(&id) {
+        let index = (id - MENU_STACK_REMOVE_BASE) as usize;
+        return stack_paths
+            .get(index)
+            .map(|path| ContextAction::RemoveStack {
+                index,
+                path: path.clone(),
+            });
+    }
+    if (MENU_GROUP_EDIT_BASE..=MENU_GROUP_EDIT_MAX).contains(&id) {
+        let index = (id - MENU_GROUP_EDIT_BASE) as usize;
+        return group_ids
+            .get(index)
+            .map(|group_id| ContextAction::EditAppGroup {
+                index,
+                id: group_id.clone(),
+            });
+    }
+    None
 }
 
 /// Outcome of [`show_app_jump_list_menu`].
@@ -1520,6 +1580,12 @@ pub fn show_app_context_menu(
             }
         }))
     };
+    let group_ids: Vec<String> = settings
+        .app_groups
+        .iter()
+        .take((APP_MENU_ADD_GROUP_MAX - APP_MENU_ADD_GROUP_BASE + 1) as usize)
+        .map(|group| group.id.clone())
+        .collect();
     let chosen = menu::show_popup_menu_with_sections_and_icons(
         hwnd,
         is_dark,
@@ -1536,8 +1602,8 @@ pub fn show_app_context_menu(
         APP_MENU_ADMIN => AppContextAction::RunAsAdmin,
         APP_MENU_TOGGLE_PIN => AppContextAction::TogglePin,
         APP_MENU_CREATE_GROUP => AppContextAction::CreateGroup,
-        id if map_add_group_action(id).is_some() => {
-            map_add_group_action(id).unwrap_or(AppContextAction::None)
+        id if app_menu_add_group_action(id, &group_ids).is_some() => {
+            app_menu_add_group_action(id, &group_ids).unwrap_or(AppContextAction::None)
         }
         APP_MENU_EDIT_GROUP => AppContextAction::EditGroup,
         APP_MENU_RENAME_GROUP => AppContextAction::RenameGroup,
