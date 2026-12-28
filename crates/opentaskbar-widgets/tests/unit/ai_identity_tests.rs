@@ -382,3 +382,133 @@ fn opencode_go_nested_percent_windows_agree_with_full_detail() {
             .is_none()
     );
 }
+
+#[test]
+fn opencode_token_sources_are_labeled_without_leaking_secrets_or_paths() {
+    let cases = [
+        (OpenCodeTokenSource::Env, "env"),
+        (OpenCodeTokenSource::Dpapi, "dpapi"),
+        (OpenCodeTokenSource::AuthContentEnv, "auth_content_env"),
+        (OpenCodeTokenSource::XdgAuthJson, "xdg_auth_json"),
+        (
+            OpenCodeTokenSource::LocalShareAuthJson,
+            "local_share_auth_json",
+        ),
+        (
+            OpenCodeTokenSource::DotOpencodeAuthJson,
+            "dot_opencode_auth_json",
+        ),
+        (
+            OpenCodeTokenSource::LocalAppDataAuthJson,
+            "local_appdata_auth_json",
+        ),
+    ];
+    for (source, label) in cases {
+        assert_eq!(source.as_str(), label);
+    }
+
+    let secret = "fixture-secret-value-never-log";
+    let auth_content = serde_json::json!({"opencode-go": {"type": "api", "key": secret}});
+    let (token, source) =
+        opencode_token_from_auth_content(std::ffi::OsStr::new(&auth_content.to_string())).unwrap();
+    assert_eq!(token, secret);
+    assert_eq!(source, OpenCodeTokenSource::AuthContentEnv);
+    assert!(!source.as_str().contains(secret));
+
+    let root = temp_home_with("opencode-source");
+    let home = root.join("home");
+    let local = root.join("local");
+    let xdg = root.join("xdg");
+    let local_share_dir = home.join(".local/share/opencode");
+    let dot_dir = home.join(".opencode");
+    let local_appdata_dir = local.join("opencode");
+    let xdg_dir = xdg.join("opencode");
+    for dir in [&local_share_dir, &dot_dir, &local_appdata_dir, &xdg_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let root_text = root.to_string_lossy().into_owned();
+    let assert_clean_source = |source: OpenCodeTokenSource, expected: OpenCodeTokenSource| {
+        assert_eq!(source, expected);
+        let msg = format_opencode_usage_diagnostic(source, "HTTP 401 from the usage endpoint.");
+        assert!(msg.contains(expected.as_str()));
+        assert!(!msg.contains(secret));
+        assert!(!msg.contains(&root_text));
+    };
+
+    let json = auth_content.to_string();
+    std::fs::write(local_appdata_dir.join("auth.json"), &json).unwrap();
+    let (_, source) =
+        opencode_token_from_files_with_source(Some(&home), Some(&local), None).unwrap();
+    assert_clean_source(source, OpenCodeTokenSource::LocalAppDataAuthJson);
+
+    std::fs::write(dot_dir.join("auth.json"), &json).unwrap();
+    let (_, source) =
+        opencode_token_from_files_with_source(Some(&home), Some(&local), None).unwrap();
+    assert_clean_source(source, OpenCodeTokenSource::DotOpencodeAuthJson);
+
+    std::fs::write(local_share_dir.join("auth.json"), &json).unwrap();
+    let (_, source) =
+        opencode_token_from_files_with_source(Some(&home), Some(&local), None).unwrap();
+    assert_clean_source(source, OpenCodeTokenSource::LocalShareAuthJson);
+
+    // Non-Go fallback in ~/.local/share/opencode/auth.json still reports local_share_auth_json
+    // once ~/.opencode/auth.json is absent.
+    let generic_json = serde_json::json!({"opencode": {"type": "api", "key": secret}}).to_string();
+    std::fs::remove_file(dot_dir.join("auth.json")).unwrap();
+    std::fs::write(local_share_dir.join("auth.json"), &generic_json).unwrap();
+    let (_, source) =
+        opencode_token_from_files_with_source(Some(&home), Some(&local), None).unwrap();
+    assert_clean_source(source, OpenCodeTokenSource::LocalShareAuthJson);
+
+    std::fs::write(xdg_dir.join("auth.json"), &json).unwrap();
+    let (_, source) =
+        opencode_token_from_files_with_source(Some(&home), Some(&local), Some(&xdg)).unwrap();
+    assert_clean_source(source, OpenCodeTokenSource::XdgAuthJson);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn opencode_usage_diagnostic_formats_and_deduplicates_with_source() {
+    let mut last = None;
+    let first = format_opencode_usage_diagnostic(
+        OpenCodeTokenSource::DotOpencodeAuthJson,
+        "HTTP 401 from the usage endpoint.",
+    );
+    assert_eq!(
+        first,
+        "OpenCode usage (source=dot_opencode_auth_json): HTTP 401 from the usage endpoint."
+    );
+    assert_eq!(
+        record_opencode_usage_diagnostic(&mut last, first.clone()),
+        Some(first.clone())
+    );
+    assert_eq!(
+        record_opencode_usage_diagnostic(&mut last, first.clone()),
+        None
+    );
+
+    let switched_source = format_opencode_usage_diagnostic(
+        OpenCodeTokenSource::LocalShareAuthJson,
+        "HTTP 401 from the usage endpoint.",
+    );
+    assert_eq!(
+        record_opencode_usage_diagnostic(&mut last, switched_source.clone()),
+        Some(switched_source)
+    );
+
+    let changed_detail = format_opencode_usage_diagnostic(
+        OpenCodeTokenSource::LocalShareAuthJson,
+        OPENCODE_DIAG_NO_WINDOWS,
+    );
+    assert_eq!(
+        record_opencode_usage_diagnostic(&mut last, changed_detail.clone()),
+        Some(changed_detail)
+    );
+
+    last = None;
+    assert_eq!(
+        record_opencode_usage_diagnostic(&mut last, first.clone()),
+        Some(first)
+    );
+}
