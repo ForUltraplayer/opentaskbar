@@ -2173,9 +2173,14 @@ struct FileStamp {
 }
 
 fn file_stamp(path: &std::path::Path) -> FileStamp {
-    FileStamp {
-        bytes: std::fs::read(path).ok(),
-    }
+    use std::io::Read;
+    let max_bytes = crate::theme_packs::MAX_MANIFEST_BYTES;
+    let bytes = std::fs::File::open(path).ok().and_then(|file| {
+        let mut buf = Vec::new();
+        file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+        (buf.len() as u64 <= max_bytes).then_some(buf)
+    });
+    FileStamp { bytes }
 }
 
 struct PackCacheEntry {

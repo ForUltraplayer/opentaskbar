@@ -389,12 +389,20 @@ pub fn save_tokens(access: &str, refresh: Option<&str>) -> Result<(), String> {
     result
 }
 
-/// Reads the decrypted token pair. Never panics; malformed blobs are ignored.
+/// Reads the decrypted token pair. Never panics; malformed or oversized blobs are ignored.
 pub fn load_tokens() -> (Option<String>, Option<String>) {
-    let Ok(bytes) = std::fs::read(token_path()) else {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(token_path()) else {
         return (None, None);
     };
-    if bytes.is_empty() || bytes.len() > MAX_FILE_BYTES {
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.is_empty()
+        || bytes.len() > MAX_FILE_BYTES
+    {
         return (None, None);
     }
     match unprotect(&bytes).and_then(|p| String::from_utf8(p).ok()) {

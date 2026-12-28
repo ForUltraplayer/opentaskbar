@@ -450,8 +450,24 @@ fn countries_cache_file() -> PathBuf {
     cache_dir().join("countries-cache.json")
 }
 
+const MAX_CITY_CACHE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_COUNTRIES_CACHE_BYTES: usize = 512 * 1024;
+
+fn read_bounded_utf8(path: &std::path::Path, max_bytes: usize) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn load_city_cache() -> HashMap<String, Vec<String>> {
-    let Ok(raw) = std::fs::read_to_string(cache_file()) else {
+    let Some(raw) = read_bounded_utf8(&cache_file(), MAX_CITY_CACHE_BYTES) else {
         return HashMap::new();
     };
     let mut cache: HashMap<String, Vec<String>> = serde_json::from_str(&raw).unwrap_or_default();
@@ -463,7 +479,7 @@ fn load_city_cache() -> HashMap<String, Vec<String>> {
 }
 
 fn load_countries_cache() -> Vec<(String, String)> {
-    let Ok(raw) = std::fs::read_to_string(countries_cache_file()) else {
+    let Some(raw) = read_bounded_utf8(&countries_cache_file(), MAX_COUNTRIES_CACHE_BYTES) else {
         return Vec::new();
     };
     parse_countries_payload(&raw)
@@ -789,7 +805,7 @@ pub fn fetch_cities(country: &str) -> Vec<String> {
     let _guard = CACHE_FILE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Ok(existing) = std::fs::read_to_string(&path) {
+    if let Some(existing) = read_bounded_utf8(&path, MAX_CITY_CACHE_BYTES) {
         let mut merged: serde_json::Value =
             serde_json::from_str(&existing).unwrap_or_else(|_| serde_json::json!({}));
         if let Some(obj) = merged.as_object_mut() {

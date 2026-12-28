@@ -232,15 +232,20 @@ impl WidgetTokenResolution {
 impl WidgetPackManifest {
     /// Loads a widget pack from a directory. Errors mention the offending path.
     pub fn load(directory: &Path) -> Result<Self, String> {
+        use std::io::Read;
         let path = directory.join(MANIFEST_FILE_NAME);
-        let meta = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if meta.len() > MAX_MANIFEST_BYTES {
+        let file = fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if bytes.len() as u64 > MAX_MANIFEST_BYTES {
             return Err(format!(
                 "{} exceeds the {MAX_MANIFEST_BYTES}-byte limit.",
                 path.display()
             ));
         }
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 

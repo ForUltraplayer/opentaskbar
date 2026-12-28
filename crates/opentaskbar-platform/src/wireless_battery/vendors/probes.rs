@@ -192,7 +192,21 @@ pub fn probe_steelseries_loopback(cancel: &AtomicBool) -> Vec<WirelessReading> {
         .join("SteelSeries")
         .join("SteelSeries Engine 3")
         .join("coreProps.json");
-    let Ok(json) = std::fs::read_to_string(path) else {
+    const MAX_COREPROPS_BYTES: usize = 64 * 1024;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut bytes = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_COREPROPS_BYTES as u64 + 1),
+        &mut bytes,
+    )
+    .is_err()
+        || bytes.len() > MAX_COREPROPS_BYTES
+    {
+        return Vec::new();
+    }
+    let Ok(json) = String::from_utf8(bytes) else {
         return Vec::new();
     };
     let Some(url) = parse_coreprops_endpoint(&json) else {

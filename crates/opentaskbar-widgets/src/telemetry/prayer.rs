@@ -900,14 +900,25 @@ pub fn prayer_meta_path() -> PathBuf {
     opentaskbar_core::paths::shared_app_data_dir().join("prayer_meta.json")
 }
 
+const MAX_PRAYER_META_BYTES: usize = 2048;
+
 pub fn load_prayer_meta() -> PrayerMeta {
-    std::fs::read_to_string(prayer_meta_path())
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(prayer_meta_path()) else {
+        return PrayerMeta::default();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(MAX_PRAYER_META_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MAX_PRAYER_META_BYTES
+    {
+        return PrayerMeta::default();
+    }
+    String::from_utf8(bytes)
         .ok()
-        .and_then(|raw| {
-            (raw.len() <= 2048)
-                .then(|| serde_json::from_str(&raw).ok())
-                .flatten()
-        })
+        .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 

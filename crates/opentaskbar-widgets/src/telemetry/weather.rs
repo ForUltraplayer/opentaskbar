@@ -894,6 +894,8 @@ pub fn fetch_city_districts(city: &str, country_code: Option<&str>) -> Vec<Place
 
 /// Upper bound of cities kept in the on-disk district cache.
 const DISTRICT_CACHE_MAX_CITIES: usize = 32;
+/// Hard byte ceiling for the on-disk district cache before reading/parsing.
+const DISTRICT_CACHE_MAX_BYTES: usize = 1024 * 1024;
 
 /// `country-code|city` key shared by the in-memory and on-disk district caches.
 #[must_use]
@@ -913,7 +915,7 @@ fn load_districts_cache() -> std::collections::HashMap<String, Vec<PlaceSuggesti
     let Some(path) = districts_cache_path() else {
         return std::collections::HashMap::new();
     };
-    load_json_cache(&path, usize::MAX, |raw| {
+    load_json_cache(&path, DISTRICT_CACHE_MAX_BYTES, |raw| {
         let mut cache: std::collections::HashMap<String, Vec<PlaceSuggestion>> =
             serde_json::from_str(raw).ok()?;
         for places in cache.values_mut() {
@@ -926,6 +928,13 @@ fn load_districts_cache() -> std::collections::HashMap<String, Vec<PlaceSuggesti
             });
         }
         cache.retain(|_, places| !places.is_empty());
+        if cache.len() > DISTRICT_CACHE_MAX_CITIES {
+            let mut keys: Vec<String> = cache.keys().cloned().collect();
+            keys.sort();
+            for key in keys.into_iter().skip(DISTRICT_CACHE_MAX_CITIES) {
+                cache.remove(&key);
+            }
+        }
         Some(cache)
     })
     .unwrap_or_default()
