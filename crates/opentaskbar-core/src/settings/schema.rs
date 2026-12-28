@@ -1442,6 +1442,7 @@ pub fn backup_invalid_settings(path: &Path) {
             || "settings.json".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
+        let mut wrote_backup = false;
         for _ in 0..16 {
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1454,12 +1455,31 @@ pub fn backup_invalid_settings(path: &Path) {
                 .open(&backup)
             {
                 Ok(mut file) => {
-                    let _ = file.write_all(&bytes);
+                    match write_invalid_backup_file(&mut file, &bytes) {
+                        Ok(()) => {
+                            wrote_backup = true;
+                        }
+                        Err(error) => {
+                            drop(file);
+                            let _ = fs::remove_file(&backup);
+                            crate::log::warn(format!(
+                                "Failed to write rejected-settings backup: {error}"
+                            ));
+                        }
+                    }
                     break;
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(_) => break,
+                Err(error) => {
+                    crate::log::warn(format!(
+                        "Failed to create rejected-settings backup: {error}"
+                    ));
+                    break;
+                }
             }
+        }
+        if !wrote_backup {
+            return;
         }
     }
     prune_invalid_backups(path);
@@ -1472,6 +1492,11 @@ pub fn backup_invalid_settings(path: &Path) {
             hash,
         });
     }
+}
+
+fn write_invalid_backup_file(file: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.flush()
 }
 
 /// Mirrors the `FullBackupArchive` manifest gate: `inspect_backup` must reject archives whose
@@ -2034,7 +2059,7 @@ pub fn overwrite_rejected_settings(path: &Path, settings: &DockSettings) -> std:
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         let backup = path.with_file_name(format!("settings.json.replaced-{stamp}"));
-        let _ = fs::copy(path, backup);
+        fs::copy(path, &backup)?;
     }
     write_settings_to_locked(path, settings)
 }
@@ -2087,7 +2112,24 @@ pub fn merge_edited_settings(
                     match baseline.get(&key) {
                         Some(old) if old == &value => {}
                         Some(old) => {
-                            apply_edits(old, value, latest.entry(key).or_insert(Value::Null));
+                            if let (
+                                "PinOrder" | "UserPinnedApps",
+                                Value::Array(base),
+                                Value::Array(edit),
+                                Value::Array(current),
+                            ) = (
+                                key.as_str(),
+                                old,
+                                &value,
+                                latest.entry(key.clone()).or_insert(Value::Null),
+                            ) && base.iter().all(Value::is_string)
+                                && edit.iter().all(Value::is_string)
+                                && current.iter().all(Value::is_string)
+                            {
+                                *current = merge_string_array(base, edit.clone(), current, true);
+                            } else {
+                                apply_edits(old, value, latest.entry(key).or_insert(Value::Null));
+                            }
                         }
                         None if value.is_object() => {
                             apply_edits(
@@ -2107,7 +2149,7 @@ pub fn merge_edited_settings(
                     && edited.iter().all(Value::is_string)
                     && latest.iter().all(Value::is_string) =>
             {
-                *latest = merge_string_array(baseline, edited, latest);
+                *latest = merge_string_array(baseline, edited, latest, false);
             }
             (Value::Array(baseline), Value::Array(edited), Value::Array(latest)) => {
                 match merge_object_array(baseline, &edited, latest) {
@@ -2121,14 +2163,15 @@ pub fn merge_edited_settings(
 
     /// Stable per-element identity for object arrays: non-empty `Id` when
     /// present (`AppGroups`), otherwise non-empty `Name` (`Profiles`),
-    /// otherwise non-empty `App` (`AppIconStyles`).
+    /// otherwise non-empty `App` (`AppIconStyles`), normalized to match each
+    /// field's case-insensitive uniqueness policy.
     fn object_identity(value: &Value) -> Option<String> {
         let object = value.as_object()?;
         for key in ["Id", "Name", "App"] {
             if let Some(text) = object.get(key).and_then(Value::as_str)
                 && !text.is_empty()
             {
-                return Some(format!("{key}:{text}"));
+                return Some(format!("{key}:{}", ordinal_ignore_case_key(text)));
             }
         }
         None
@@ -2234,13 +2277,30 @@ pub fn merge_edited_settings(
 ///
 /// `enabled_widgets`/`installed_widgets` keep their dedicated canonical,
 /// case-insensitive membership merge in `merge_widget_membership` instead.
-fn merge_string_array(baseline: &[Value], edited: Vec<Value>, latest: &[Value]) -> Vec<Value> {
+fn merge_string_array(
+    baseline: &[Value],
+    edited: Vec<Value>,
+    latest: &[Value],
+    case_insensitive: bool,
+) -> Vec<Value> {
+    let contains = |list: &[Value], item: &Value| {
+        if case_insensitive && let Some(needle) = item.as_str() {
+            let key = ordinal_ignore_case_key(needle);
+            list.iter().any(|known| {
+                known
+                    .as_str()
+                    .is_some_and(|text| ordinal_ignore_case_key(text) == key)
+            })
+        } else {
+            list.contains(item)
+        }
+    };
     let mut merged: Vec<Value> = edited
         .into_iter()
-        .filter(|item| !baseline.contains(item) || latest.contains(item))
+        .filter(|item| !contains(baseline, item) || contains(latest, item))
         .collect();
     for item in latest {
-        if !baseline.contains(item) && !merged.contains(item) {
+        if !contains(baseline, item) && !contains(&merged, item) {
             merged.push(item.clone());
         }
     }

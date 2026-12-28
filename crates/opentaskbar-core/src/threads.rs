@@ -265,15 +265,14 @@ impl WorkerPool {
                 state.workers += 1;
                 state.jobs.push_back(Box::new(work));
                 drop(state);
-                self.start_worker();
-                return Ok(());
+                return self.start_worker();
             }
         }
         drop(state);
         self.spawn_dedicated(Box::new(work))
     }
 
-    fn start_worker(&self) {
+    fn start_worker(&self) -> std::io::Result<()> {
         let inner = Arc::clone(&self.inner);
         let id = {
             let mut state = self.state();
@@ -288,18 +287,22 @@ impl WorkerPool {
             let mut state = self.state();
             reap_finished(&mut state);
             state.handles.push(handle);
+            drop(state);
+            Ok(())
         } else {
             // No worker will drain the job we queued for it: hand one queued
-            // job to a dedicated thread so the action is not lost.
+            // job to a dedicated thread so the action is not lost, and surface
+            // the error if even the fallback thread cannot start.
             let fallback = {
                 let mut state = self.state();
                 state.workers = state.workers.saturating_sub(1);
                 state.jobs.pop_front()
             };
-            if let Some(job) = fallback
-                && let Err(error) = self.spawn_dedicated(job)
-            {
-                crate::log::warn(format!("Worker fallback spawn failed: {error}"));
+            match fallback {
+                Some(job) => self.spawn_dedicated(job).inspect_err(|error| {
+                    crate::log::warn(format!("Worker fallback spawn failed: {error}"));
+                }),
+                None => Ok(()),
             }
         }
     }
