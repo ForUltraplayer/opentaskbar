@@ -357,7 +357,10 @@ pub(crate) fn end_replacement_for_shutdown() {
     design::glass_guard::shutdown();
     hide_dock_windows_for_shutdown();
     opentaskbar_shell::taskbar::end_replacement();
-    if !opentaskbar_shell::journal::has_pending() {
+    if opentaskbar_shell::taskbar::should_clear_shutdown_marker(
+        opentaskbar_shell::journal::has_pending(),
+        opentaskbar_shell::taskbar::final_shutdown_verified(),
+    ) {
         let _ = std::fs::remove_file(opentaskbar_core::paths::journal_path(SHUTDOWN_MARKER));
     }
 }

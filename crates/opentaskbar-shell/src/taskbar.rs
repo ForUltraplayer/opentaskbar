@@ -47,6 +47,15 @@ static BROADCAST_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 /// Prevents duplicate restore/cleanup passes when both a UI exit handler and
 /// `main()` invoke `end_replacement()`. Reset by `begin_replacement()`.
 static END_REPLACEMENT_DONE: AtomicBool = AtomicBool::new(false);
+/// Set once a real final-shutdown restore is verified and settled (or when no
+/// restore was owed at shutdown). Reset by `begin_replacement()`.
+///
+/// Final shutdown intentionally leaves `taskbar-state.txt` on disk so the
+/// out-of-process watchdog can re-verify after exit; tracking verified final
+/// shutdown separately prevents subsequent `end_replacement()` calls from
+/// re-running Explorer restore and allows the app to clear its forensic
+/// `shutdown-in-progress.txt` marker on clean exit.
+static FINAL_SHUTDOWN_VERIFIED: AtomicBool = AtomicBool::new(false);
 /// Result of the most recent restore attempt. Kept internal because app call
 /// sites use `restore_from_journal()` as a statement; only `end_replacement`
 /// consumes it to authorize the clean-exit signal.
@@ -512,6 +521,7 @@ pub fn begin_replacement(
         return ReplacementStart::Unavailable;
     }
     END_REPLACEMENT_DONE.store(false, Ordering::SeqCst);
+    FINAL_SHUTDOWN_VERIFIED.store(false, Ordering::SeqCst);
     let prev = if session::replacement_active() {
         replacement_baseline()
     } else {
@@ -1083,6 +1093,53 @@ pub fn hide_observation() -> session::HideObservation {
     classify_hide_observation(true, was_visible, hid)
 }
 
+/// Distinguishes an intermediate in-process teardown from final process exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FinishKind {
+    Intermediate,
+    FinalShutdown,
+}
+
+/// Pure policy for skipping a redundant [`finish_replacement`] pass.
+///
+/// Once a final shutdown restore has been verified, later shutdown paths (for
+/// example `dock::run` teardown and `main()` final cleanup) must skip even
+/// though `taskbar-state.txt` stays on disk for the watchdog's post-exit check.
+/// An unverified intermediate teardown or failed first shutdown attempt still
+/// allows a real final shutdown call to retry while the journal is pending.
+#[must_use]
+pub(crate) const fn should_skip_redundant_finish(
+    already_done: bool,
+    kind: FinishKind,
+    final_verified: bool,
+    journal_pending: bool,
+) -> bool {
+    let final_shutdown = matches!(kind, FinishKind::FinalShutdown);
+    already_done && (final_verified || !(final_shutdown && journal_pending))
+}
+
+/// Pure policy for clearing the app's forensic `shutdown-in-progress.txt`
+/// marker once [`end_replacement`] returns.
+///
+/// Clears the marker when no recovery journal is pending or when the final
+/// shutdown restore has already been verified (leaving the journal solely for
+/// the watchdog's post-exit double-check). Unverified or crashed shutdowns keep
+/// the marker intact.
+#[must_use]
+pub const fn should_clear_shutdown_marker(
+    journal_pending: bool,
+    final_shutdown_verified: bool,
+) -> bool {
+    !journal_pending || final_shutdown_verified
+}
+
+/// True when the current process has verified its final-shutdown taskbar
+/// restore (or owed no restore at shutdown).
+#[must_use]
+pub fn final_shutdown_verified() -> bool {
+    FINAL_SHUTDOWN_VERIFIED.load(Ordering::SeqCst)
+}
+
 fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
     // Always tear the replacement session down first (hide timers and
     // reconcile workers) before restoring: otherwise the SHOW event of the
@@ -1103,17 +1160,29 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
         session::shutdown_shell_hooks();
     }
     // Idempotent: a second shutdown path (e.g. ContextAction::Exit followed by
-    // main() cleanup) must not run a redundant journal restore, unless an
-    // earlier intermediate teardown left the restore unverified (journal
-    // still pending), in which case a real shutdown gets one fresh attempt
-    // instead of relying on the watchdog heartbeat timeout.
-    if END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst)
-        && !(final_shutdown && journal::has_pending())
-    {
+    // main() cleanup) must not run a redundant journal restore once a final
+    // shutdown restore has already been verified, even though the journal file
+    // stays on disk for the watchdog. An earlier unverified teardown or failed
+    // restore still gets one fresh attempt during final shutdown.
+    let already_done = END_REPLACEMENT_DONE.swap(true, Ordering::SeqCst);
+    let kind = if final_shutdown {
+        FinishKind::FinalShutdown
+    } else {
+        FinishKind::Intermediate
+    };
+    if should_skip_redundant_finish(
+        already_done,
+        kind,
+        FINAL_SHUTDOWN_VERIFIED.load(Ordering::SeqCst),
+        journal::has_pending(),
+    ) {
         return;
     }
     if !owes_restore() {
         let _ = flyout_writer::restore();
+        if final_shutdown && !journal::has_pending() {
+            FINAL_SHUTDOWN_VERIFIED.store(true, Ordering::SeqCst);
+        }
         return;
     }
     // Restore first, verify second, signal third. The legacy notify call in
@@ -1121,8 +1190,12 @@ fn finish_replacement(wait_for_workers: bool, final_shutdown: bool) {
     restore_from_journal();
     let verified = LAST_RESTORE_VERIFIED.swap(false, Ordering::SeqCst);
     let flyouts_restored = flyout_writer::restore();
-    watchdog::set_restore_verified(verified && flyouts_restored && session::shell_restore_idle());
+    let fully_verified = verified && flyouts_restored && session::shell_restore_idle();
+    watchdog::set_restore_verified(fully_verified);
     if final_shutdown {
+        if fully_verified {
+            FINAL_SHUTDOWN_VERIFIED.store(true, Ordering::SeqCst);
+        }
         watchdog::notify_final_exit();
     } else {
         watchdog::notify_clean_exit();

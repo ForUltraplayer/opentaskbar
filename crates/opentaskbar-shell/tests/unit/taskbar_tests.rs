@@ -454,3 +454,70 @@ fn notifications_chord_falls_back_to_win_a_on_windows_10() {
     assert_eq!(notifications_chord(true), [VK_LWIN, u16::from(b'N')]);
     assert_eq!(notifications_chord(false), [VK_LWIN, u16::from(b'A')]);
 }
+
+#[test]
+fn verified_final_shutdown_skips_redundant_restores_while_journal_stays_for_watchdog() {
+    // First call always runs regardless of journal state.
+    assert!(!should_skip_redundant_finish(
+        false,
+        FinishKind::FinalShutdown,
+        false,
+        true
+    ));
+    assert!(!should_skip_redundant_finish(
+        false,
+        FinishKind::Intermediate,
+        false,
+        true
+    ));
+
+    // Once final shutdown has verified the restore, later shutdown calls must
+    // skip even though `taskbar-state.txt` intentionally stays for the watchdog.
+    assert!(should_skip_redundant_finish(
+        true,
+        FinishKind::FinalShutdown,
+        true,
+        true
+    ));
+    assert!(should_skip_redundant_finish(
+        true,
+        FinishKind::FinalShutdown,
+        true,
+        false
+    ));
+
+    // If an intermediate teardown or first shutdown attempt left the journal
+    // pending without verification, final shutdown still gets a fresh retry.
+    assert!(!should_skip_redundant_finish(
+        true,
+        FinishKind::FinalShutdown,
+        false,
+        true
+    ));
+
+    // Non-final duplicate calls or shutdowns with no pending journal stay skipped.
+    assert!(should_skip_redundant_finish(
+        true,
+        FinishKind::Intermediate,
+        false,
+        true
+    ));
+    assert!(should_skip_redundant_finish(
+        true,
+        FinishKind::FinalShutdown,
+        false,
+        false
+    ));
+}
+
+#[test]
+fn shutdown_marker_clears_after_verified_final_shutdown_even_with_watchdog_journal() {
+    // Verified final shutdown clears `shutdown-in-progress.txt` even while
+    // `taskbar-state.txt` remains on disk for the watchdog's post-exit check.
+    assert!(should_clear_shutdown_marker(true, true));
+    // Clean shutdown when no journal is pending (e.g. replacement disabled).
+    assert!(should_clear_shutdown_marker(false, false));
+    assert!(should_clear_shutdown_marker(false, true));
+    // Unverified shutdown with a pending recovery journal keeps the marker.
+    assert!(!should_clear_shutdown_marker(true, false));
+}
