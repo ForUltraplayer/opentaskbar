@@ -1054,6 +1054,7 @@ impl WidgetRuntime {
             }
             "keyboard" => {
                 let active_code = self.current_keyboard_code();
+                let active_lookup_code = telemetry::keyboard_layout_lookup_code(&active_code);
                 let active_hkl = if self.is_preview() {
                     0
                 } else {
@@ -1064,17 +1065,19 @@ impl WidgetRuntime {
                     .into_iter()
                     .take(4)
                     .map(|(hkl, code, display_name)| IslandKeyboardRow {
-                        active: (active_hkl != 0 && hkl == active_hkl) || code == active_code,
+                        active: (active_hkl != 0 && hkl == active_hkl)
+                            || code == active_lookup_code,
                         hkl,
                         code,
                         display_name,
                     })
                     .collect();
                 if rows.is_empty() {
+                    let display_name = active_lookup_code.to_owned();
                     rows.push(IslandKeyboardRow {
                         hkl: active_hkl,
-                        code: active_code.clone(),
-                        display_name: active_code,
+                        code: active_code,
+                        display_name,
                         active: true,
                     });
                 }
@@ -2694,6 +2697,7 @@ impl WidgetRuntime {
             ),
             "keyboard" => {
                 let code = self.current_keyboard_code();
+                let lookup_code = telemetry::keyboard_layout_lookup_code(&code);
                 let active_hkl = if self.is_preview() {
                     0
                 } else {
@@ -2702,12 +2706,12 @@ impl WidgetRuntime {
                 let layouts = self.cached_keyboard_layouts();
                 let active_name = layouts
                     .iter()
-                    .find(|(hkl, c, _)| (active_hkl != 0 && *hkl == active_hkl) || c == &code)
-                    .map_or_else(|| code.clone(), |(_, _, d)| d.clone());
+                    .find(|(hkl, c, _)| (active_hkl != 0 && *hkl == active_hkl) || c == lookup_code)
+                    .map_or_else(|| lookup_code.to_owned(), |(_, _, d)| d.clone());
                 let mut rows: Vec<IslandDetailRow> = Vec::new();
                 let mut actions: Vec<IslandDetailAction> = Vec::new();
                 for (hkl, c, d) in layouts.iter().take(4) {
-                    let is_active = (active_hkl != 0 && *hkl == active_hkl) || c == &code;
+                    let is_active = (active_hkl != 0 && *hkl == active_hkl) || c == lookup_code;
                     rows.push(row(c.clone(), d.clone(), None));
                     actions.push(act(format!("select:{hkl}"), d.clone(), is_active));
                 }

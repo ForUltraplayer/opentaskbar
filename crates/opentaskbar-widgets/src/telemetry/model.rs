@@ -1489,7 +1489,199 @@ pub fn active_keyboard_hkl(target_hwnd: Option<usize>) -> isize {
 }
 
 pub fn active_keyboard_code() -> String {
-    hkl_iso_code(active_keyboard_hkl(None))
+    active_keyboard_code_with_previous("")
+}
+
+/// Like [`active_keyboard_code`], keeping the previous Japanese IME
+/// conversion-mode symbol when the mode cannot be read this sample.
+///
+/// The IME window is briefly unreadable around focus changes; falling back
+/// to the language code there makes the chip flicker `あ` -> `JA` -> `あ`.
+/// Only a previous conversion-mode symbol is kept: a language switch is
+/// still reflected on the next sample, and a readable symbol always wins.
+pub fn active_keyboard_code_with_previous(previous: &str) -> String {
+    let code = hkl_iso_code(active_keyboard_hkl(None));
+    // Japanese IME: show the conversion mode like the Windows taskbar
+    // (\u{3042}/\u{30a2}/\u{ff71}/\u{ff21}/A) instead of the language code.
+    let symbol = if code == "JA" {
+        japanese_ime_symbol()
+    } else {
+        None
+    };
+    resolve_keyboard_code(&code, symbol, previous)
+}
+
+/// Whether `code` is one of the Japanese IME conversion-mode glyphs shown on
+/// the keyboard chip (`あ`, `ア`, `ｱ`, `Ａ`, `A`).
+pub fn is_japanese_ime_symbol(code: &str) -> bool {
+    matches!(
+        code,
+        "\u{3042}" | "\u{30a2}" | "\u{ff71}" | "\u{ff21}" | "A"
+    )
+}
+
+/// Whether `code` represents a Japanese layout (ISO `"JA"` or one of its
+/// IME conversion-mode glyphs).
+pub fn is_japanese_keyboard_code(code: &str) -> bool {
+    code == "JA" || is_japanese_ime_symbol(code)
+}
+
+/// Resolves the ISO language code used for layout metadata lookups (display
+/// name, tooltips, active row matching) when the chip badge shows a Japanese
+/// IME conversion-mode symbol.
+pub fn keyboard_layout_lookup_code(code: &str) -> &str {
+    if is_japanese_ime_symbol(code) {
+        "JA"
+    } else {
+        code
+    }
+}
+
+pub(crate) fn resolve_keyboard_code(
+    code: &str,
+    ime_symbol: Option<&str>,
+    previous: &str,
+) -> String {
+    if code != "JA" {
+        return code.to_owned();
+    }
+    if let Some(symbol) = ime_symbol {
+        return symbol.to_owned();
+    }
+    if is_japanese_ime_symbol(previous) {
+        return previous.to_owned();
+    }
+    "JA".to_owned()
+}
+
+type ImmGetDefaultImeWndFn = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
+
+/// Resolves and caches `ImmGetDefaultIMEWnd` from System32 `imm32.dll`.
+/// The module intentionally stays loaded for the process lifetime once resolved.
+fn imm_get_default_ime_wnd() -> Option<ImmGetDefaultImeWndFn> {
+    static FUNC: OnceLock<Option<ImmGetDefaultImeWndFn>> = OnceLock::new();
+    *FUNC.get_or_init(|| {
+        const DLL: [u16; 10] = [
+            b'i' as u16,
+            b'm' as u16,
+            b'm' as u16,
+            b'3' as u16,
+            b'2' as u16,
+            b'.' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            0,
+        ];
+        // SAFETY: `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32` loads only
+        // the OS-provided `imm32.dll`; a null handle means it is unavailable.
+        let module = unsafe {
+            LoadLibraryExW(
+                DLL.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: `module` was returned by `LoadLibraryExW` above and the symbol
+        // name is NUL-terminated.
+        let proc = unsafe { GetProcAddress(module, c"ImmGetDefaultIMEWnd".as_ptr().cast()) };
+        let Some(proc) = proc else {
+            // SAFETY: balances `LoadLibraryExW` above; no pointer into `module` escaped.
+            unsafe {
+                let _ = FreeLibrary(module);
+            }
+            return None;
+        };
+        // SAFETY: `ImmGetDefaultIMEWnd` has signature `HWND (HWND)` using the
+        // system calling convention, and `module` stays loaded for the process.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, ImmGetDefaultImeWndFn>(proc)
+        })
+    })
+}
+
+/// Conversion-mode symbol of the focused (or foreground) window's Japanese IME,
+/// or `None` when it cannot be read (no IME window, hung app, UIPI).
+fn japanese_ime_symbol() -> Option<&'static str> {
+    const WM_IME_CONTROL: u32 = 0x0283;
+    const IMC_GETOPENSTATUS: usize = 0x0005;
+    const IMC_GETCONVERSIONMODE: usize = 0x0001;
+    const IME_CMODE_NATIVE: isize = 0x0001;
+    const IME_CMODE_KATAKANA: isize = 0x0002;
+    const IME_CMODE_FULLSHAPE: isize = 0x0008;
+    const IME_QUERY_TIMEOUT_MS: u32 = 20;
+
+    let get_ime_wnd = imm_get_default_ime_wnd()?;
+    // SAFETY: `GetForegroundWindow`, `GetWindowThreadProcessId`, `GetGUIThreadInfo`,
+    // `ImmGetDefaultIMEWnd`, and `SendMessageTimeoutW` operate on OS window handles;
+    // `gui.cbSize` is initialized before calling `GetGUIThreadInfo`.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return None;
+        }
+        // The conversion mode (katakana/fullshape) lives on the focused
+        // window's input context; querying the top-level window's default
+        // IME window can return a stale mode until reactivation. Pick one
+        // IME window (focused if it has one, else foreground) so a hung app
+        // is never queried across multiple windows on the UI thread.
+        let thread = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let focus = if thread != 0 && GetGUIThreadInfo(thread, &raw mut gui) != 0 {
+            gui.hwndFocus
+        } else {
+            std::ptr::null_mut()
+        };
+        let ime_wnd = if !focus.is_null() {
+            let wnd = get_ime_wnd(focus.cast());
+            if wnd.is_null() {
+                get_ime_wnd(fg.cast())
+            } else {
+                wnd
+            }
+        } else {
+            get_ime_wnd(fg.cast())
+        };
+        if ime_wnd.is_null() {
+            return None;
+        }
+        let query = |command: usize| -> Option<isize> {
+            let mut result: usize = 0;
+            let sent = SendMessageTimeoutW(
+                ime_wnd.cast(),
+                WM_IME_CONTROL,
+                command,
+                0,
+                SMTO_ABORTIFHUNG,
+                IME_QUERY_TIMEOUT_MS,
+                &mut result,
+            );
+            (sent != 0).then_some(result as isize)
+        };
+        // Bail immediately if the first query fails or times out instead of
+        // sending a second blocking message to a busy window.
+        let open = query(IMC_GETOPENSTATUS)?;
+        if open == 0 {
+            return Some("A");
+        }
+        let mode = query(IMC_GETCONVERSIONMODE)?;
+        let native = mode & IME_CMODE_NATIVE != 0;
+        let katakana = mode & IME_CMODE_KATAKANA != 0;
+        let fullshape = mode & IME_CMODE_FULLSHAPE != 0;
+        Some(match (native, katakana, fullshape) {
+            (true, true, true) => "\u{30a2}",
+            (true, true, false) => "\u{ff71}",
+            (true, false, _) => "\u{3042}",
+            (false, _, true) => "\u{ff21}",
+            (false, _, false) => "A",
+        })
+    }
 }
 
 /// Returns `(hkl, short_code, localized_display_name)` matching `KeyboardLayoutWidget`.

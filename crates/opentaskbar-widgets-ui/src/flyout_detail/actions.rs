@@ -1348,6 +1348,7 @@ impl WidgetRuntime {
     ) -> Vec<FlyoutBlock> {
         let active_hkl = active_keyboard_hkl(self.keyboard_target_hwnd);
         let active_code = active_keyboard_code();
+        let active_lookup_code = telemetry::keyboard_layout_lookup_code(&active_code);
         layouts
             .iter()
             .enumerate()
@@ -1358,7 +1359,7 @@ impl WidgetRuntime {
                 active: if active_hkl != 0 {
                     *hkl == active_hkl
                 } else {
-                    code == &active_code
+                    code == active_lookup_code
                 },
             })
             .collect()

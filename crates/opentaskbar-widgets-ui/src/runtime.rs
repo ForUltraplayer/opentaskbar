@@ -1527,11 +1527,81 @@ impl WidgetRuntime {
         }
     }
 
+    /// Refreshes only the keyboard/IME entry in the poll snapshot without
+    /// demand-gating (and thus never clearing) cached drive readings on a
+    /// private snapshot. Returns whether the displayed code changed.
+    fn refresh_keyboard_snapshot(&mut self, now: Instant) -> bool {
+        self.refresh_keyboard_snapshot_with(now, |snapshot, now| {
+            snapshot.refresh_shared_for(false, true, now);
+        })
+    }
+
+    fn refresh_keyboard_snapshot_with(
+        &mut self,
+        now: Instant,
+        sample: impl FnOnce(&mut WidgetPollSnapshot, Instant),
+    ) -> bool {
+        let mut snapshot = self
+            .poll_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = snapshot.keyboard_code.clone();
+        sample(&mut snapshot, now);
+        snapshot.keyboard_code != previous
+    }
+
+    /// Whether the keyboard poll should use the fast IME cadence (150 ms and
+    /// exact timer arming): true only when the keyboard widget is enabled and
+    /// the active layout is Japanese.
+    fn keyboard_fast_poll_active(&self, settings: &DockSettings) -> bool {
+        settings.is_widget_enabled("keyboard")
+            && telemetry::is_japanese_keyboard_code(&self.poll_snapshot().keyboard_code)
+    }
+
     /// Delay until the earliest poll deadline, for the dock's widget timer. Returns
     /// `None` when every deadline already passed (the current tick handles those)
     /// or when nothing is scheduled.
     pub fn next_poll_delay(&self, now: Instant) -> Option<Duration> {
         self.poll_deadlines.next_delay(now)
+    }
+
+    /// Whether the next poll deadline is an active fast Japanese IME sample.
+    pub fn next_poll_is_keyboard(&self, now: Instant, settings: &DockSettings) -> bool {
+        self.keyboard_fast_poll_active(settings) && self.poll_deadlines.next_is_keyboard(now)
+    }
+
+    /// Keyboard-only sample for animation frames: refreshes the IME code
+    /// when its deadline passed and re-arms it, without running the heavy
+    /// provider graph, clearing cached drives, or consuming other sources'
+    /// deadlines. Returns whether the displayed code changed.
+    pub fn tick_keyboard_only(&mut self, settings: &DockSettings) -> bool {
+        let now = Instant::now();
+        self.tick_keyboard_only_at(settings, now, |snapshot, now| {
+            snapshot.refresh_shared_for(false, true, now);
+        })
+    }
+
+    fn tick_keyboard_only_at(
+        &mut self,
+        settings: &DockSettings,
+        now: Instant,
+        sample: impl FnOnce(&mut WidgetPollSnapshot, Instant),
+    ) -> bool {
+        if !settings.is_widget_enabled("keyboard") {
+            return false;
+        }
+        if !self.poll_deadlines.due(now).contains(PollSource::Keyboard) {
+            return false;
+        }
+        let changed = self.refresh_keyboard_snapshot_with(now, sample);
+        let next_ttl = if self.keyboard_fast_poll_active(settings) {
+            widget_snapshot::KEYBOARD_POLL_TTL
+        } else {
+            LIVE_POLL_TTL
+        };
+        self.poll_deadlines
+            .note(PollSource::Keyboard, now + next_ttl);
+        changed
     }
 
     /// Marks every poll source due for the next tick. A settings reload is a
@@ -1550,6 +1620,7 @@ impl WidgetRuntime {
             PollSource::Media => now + self.media_poll_ttl(),
             PollSource::QuickSettings => now + QUICK_SETTINGS_POLL_TTL,
             PollSource::Brightness => now + BRIGHTNESS_POLL_TTL,
+            PollSource::Keyboard => now + widget_snapshot::KEYBOARD_POLL_TTL,
             PollSource::Bluetooth => now + BLUETOOTH_EVENT_POLL_TTL,
             PollSource::Weather => self
                 .weather_retry_at
@@ -1590,10 +1661,18 @@ impl WidgetRuntime {
     }
 
     /// Re-arms every source that ran in this tick.
-    fn advance_poll_deadlines(&mut self, due: PollDue, now: Instant) {
+    fn advance_poll_deadlines(&mut self, due: PollDue, now: Instant, settings: &DockSettings) {
         for source in PollSource::ALL {
             if due.contains(source) {
-                let at = self.next_poll_deadline(source, now);
+                // Fast IME cadence applies only when the keyboard widget is
+                // enabled and a Japanese layout is active.
+                let at = if source == PollSource::Keyboard
+                    && !self.keyboard_fast_poll_active(settings)
+                {
+                    now + LIVE_POLL_TTL
+                } else {
+                    self.next_poll_deadline(source, now)
+                };
                 self.poll_deadlines.note(source, at);
             }
         }
@@ -1686,6 +1765,15 @@ impl WidgetRuntime {
             self.poll_deadlines.due(now)
         };
         if !due.any() {
+            return;
+        }
+        // IME-only tick: refresh just the keyboard code and re-arm, without
+        // running the whole provider graph or clearing cached drives.
+        if due == PollDue::only(PollSource::Keyboard) {
+            if settings.is_widget_enabled("keyboard") {
+                self.refresh_keyboard_snapshot(now);
+            }
+            self.advance_poll_deadlines(due, now, settings);
             return;
         }
 
@@ -1794,6 +1882,9 @@ impl WidgetRuntime {
         // 144 Hz animation path) reads this snapshot instead of touching the disk / locale APIs.
         if due.contains(PollSource::Sensors) {
             self.refresh_poll_snapshot(need_drives, need_keyboard, now);
+            if need_keyboard {
+                let _ = self.cached_keyboard_layouts();
+            }
             let storage_all_count = self.poll_snapshot().fixed_drives().len();
             let storage_shown_count =
                 if settings.normalized_storage_drive_filter().is_some() || storage_primary_only {
@@ -2376,7 +2467,7 @@ impl WidgetRuntime {
                 telemetry::refresh_social_follower(&self.social, platform, handle, false);
             }
         }
-        self.advance_poll_deadlines(due, now);
+        self.advance_poll_deadlines(due, now, settings);
     }
 
     /// A dock tick while the dock is fully hidden: timers, reminders, provider
@@ -4411,5 +4502,162 @@ mod release_tests {
         assert!(first.stats_top.lock().unwrap().is_empty());
         assert!(Arc::ptr_eq(&first.stats_top, &second.stats_top));
         assert!(second.last_stats_top.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn tick_keyboard_only_tracks_changes_respects_enabled_and_preserves_drives() {
+        let drive = telemetry::DriveSpace {
+            letter: 'C',
+            free_gb: 40.0,
+            total_gb: 100.0,
+        };
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("keyboard", false);
+        settings.set_widget_enabled("storage", true);
+        let mut runtime = WidgetRuntime::with_settings(&settings);
+        let now = Instant::now();
+        assert!(!runtime.poll_snapshot_shared);
+        *runtime.poll_snapshot.lock().unwrap() = WidgetPollSnapshot::with_fixed_samples(
+            vec![drive.clone()],
+            vec![drive],
+            "\u{3042}".to_owned(),
+            now,
+        );
+        for source in PollSource::ALL {
+            runtime
+                .poll_deadlines
+                .note(source, now + Duration::from_secs(5));
+        }
+        runtime.poll_deadlines.note(PollSource::Keyboard, now);
+
+        // Disabled keyboard widget never samples and preserves private drives.
+        let mut calls = 0usize;
+        assert!(!runtime.tick_keyboard_only_at(&settings, now, |_, _| calls += 1));
+        assert_eq!(calls, 0);
+        assert_eq!(runtime.poll_snapshot().drives.len(), 1);
+        assert_eq!(runtime.poll_snapshot().fixed_ready_drives.len(), 1);
+
+        // Enabled with unchanged symbol returns false (no repaint) and keeps drives.
+        settings.set_widget_enabled("keyboard", true);
+        assert!(!runtime.tick_keyboard_only_at(&settings, now, |snap, _| {
+            calls += 1;
+            snap.keyboard_code = "\u{3042}".to_owned();
+        }));
+        assert_eq!(calls, 1);
+        assert_eq!(runtime.poll_snapshot().drives.len(), 1);
+        assert_eq!(runtime.poll_snapshot().fixed_ready_drives.len(), 1);
+        assert_eq!(
+            runtime.poll_deadlines.next_delay(now),
+            Some(widget_snapshot::KEYBOARD_POLL_TTL)
+        );
+
+        // Deadline not due yet skips sampling.
+        assert!(!runtime.tick_keyboard_only_at(
+            &settings,
+            now + Duration::from_millis(50),
+            |_, _| calls += 1,
+        ));
+        assert_eq!(calls, 1);
+
+        // Changed Japanese IME symbol returns true, preserves drives, and stays fast.
+        let tick2 = now + widget_snapshot::KEYBOARD_POLL_TTL;
+        assert!(runtime.tick_keyboard_only_at(&settings, tick2, |snap, _| {
+            calls += 1;
+            snap.keyboard_code = "A".to_owned();
+        }));
+        assert_eq!(calls, 2);
+        assert_eq!(runtime.poll_snapshot().keyboard_code, "A");
+        assert_eq!(runtime.poll_snapshot().drives.len(), 1);
+        assert_eq!(runtime.poll_snapshot().fixed_ready_drives.len(), 1);
+        assert_eq!(
+            runtime.poll_deadlines.next_delay(tick2),
+            Some(widget_snapshot::KEYBOARD_POLL_TTL)
+        );
+
+        // Switching to a non-Japanese layout returns true and backs off to LIVE_POLL_TTL.
+        let tick3 = tick2 + widget_snapshot::KEYBOARD_POLL_TTL;
+        assert!(runtime.tick_keyboard_only_at(&settings, tick3, |snap, _| {
+            snap.keyboard_code = "EN".to_owned();
+        }));
+        assert_eq!(runtime.poll_snapshot().keyboard_code, "EN");
+        assert_eq!(runtime.poll_snapshot().drives.len(), 1);
+        assert_eq!(
+            runtime.poll_deadlines.next_delay(tick3),
+            Some(LIVE_POLL_TTL)
+        );
+    }
+
+    #[test]
+    fn refresh_keyboard_snapshot_and_fast_poll_guard_non_ja_and_private_drives() {
+        let now = Instant::now();
+        let drive = telemetry::DriveSpace {
+            letter: 'D',
+            free_gb: 20.0,
+            total_gb: 50.0,
+        };
+        let mut settings = DockSettings::default();
+        settings.set_widget_enabled("keyboard", true);
+        let mut runtime = WidgetRuntime::with_settings(&settings);
+        *runtime.poll_snapshot.lock().unwrap() = WidgetPollSnapshot::with_fixed_samples(
+            vec![drive.clone()],
+            vec![drive],
+            "JA".to_owned(),
+            now,
+        );
+        for source in PollSource::ALL {
+            runtime
+                .poll_deadlines
+                .note(source, now + Duration::from_secs(5));
+        }
+        runtime.poll_deadlines.note(
+            PollSource::Keyboard,
+            now + widget_snapshot::KEYBOARD_POLL_TTL,
+        );
+
+        // Active JA layout with earliest Keyboard deadline arms exact.
+        assert!(runtime.next_poll_is_keyboard(now, &settings));
+
+        // Disabling the widget turns exact arming off even while Keyboard is earliest.
+        settings.set_widget_enabled("keyboard", false);
+        assert!(!runtime.next_poll_is_keyboard(now, &settings));
+        settings.set_widget_enabled("keyboard", true);
+
+        // Refreshing keyboard snapshot alone never clears private drives.
+        assert!(runtime.refresh_keyboard_snapshot_with(now, |snap, _| {
+            snap.keyboard_code = "EN".to_owned();
+        }));
+        assert_eq!(runtime.poll_snapshot().drives.len(), 1);
+        assert_eq!(runtime.poll_snapshot().fixed_ready_drives.len(), 1);
+        // Non-Japanese layout must never arm exact tolerance.
+        assert!(!runtime.next_poll_is_keyboard(now, &settings));
+    }
+
+    #[test]
+    fn ime_symbol_preserves_cached_ja_display_name_without_reloading_layouts() {
+        let cached = vec![
+            (
+                0x0409,
+                "EN".to_owned(),
+                "English (United States)".to_owned(),
+            ),
+            (0x0411, "JA".to_owned(), "Japanese (Japan)".to_owned()),
+        ];
+        for symbol in ["\u{3042}", "\u{30a2}", "\u{ff71}", "\u{ff21}", "A", "JA"] {
+            let mut reloaded = false;
+            let name = crate::chips::keyboard_display_name(Some(&cached), symbol, false, || {
+                reloaded = true;
+                Vec::new()
+            });
+            assert_eq!(name, "Japanese (Japan)");
+            assert!(!reloaded, "cached JA layout must be reused for {symbol:?}");
+        }
+
+        let mut reloaded = false;
+        let name = crate::chips::keyboard_display_name(Some(&cached), "EN", false, || {
+            reloaded = true;
+            Vec::new()
+        });
+        assert_eq!(name, "English (United States)");
+        assert!(!reloaded);
     }
 }

@@ -19,6 +19,34 @@ pub const STOPWATCH_TEXT_GAP_DIPS: f32 = 2.0;
 pub const TIMED_CHIP_BUTTON_MAX_DIPS: f32 = 25.0;
 pub const TIMED_CHIP_BUTTON_INSET_DIPS: f32 = 7.0;
 
+/// Resolves the localized layout display name for a chip badge code.
+/// Japanese IME conversion-mode glyphs map back to ISO `"JA"` so the cached
+/// layout table stays valid without re-querying `installed_keyboard_layouts()`.
+pub(crate) fn keyboard_display_name(
+    cached_layouts: Option<&[(isize, String, String)]>,
+    code: &str,
+    is_preview: bool,
+    load_layouts: impl FnOnce() -> Vec<(isize, String, String)>,
+) -> String {
+    let lookup_code = telemetry::keyboard_layout_lookup_code(code);
+    cached_layouts
+        .and_then(|layouts| {
+            layouts
+                .iter()
+                .find(|(_, c, _)| c == lookup_code)
+                .map(|(_, _, d)| d.clone())
+        })
+        .unwrap_or_else(|| {
+            if is_preview {
+                return lookup_code.to_owned();
+            }
+            load_layouts()
+                .into_iter()
+                .find(|(_, c, _)| c == lookup_code)
+                .map_or_else(|| lookup_code.to_owned(), |(_, _, d)| d)
+        })
+}
+
 fn weather_tooltip(
     cache: &Mutex<telemetry::WeatherCache>,
     settings: &DockSettings,
@@ -1515,25 +1543,16 @@ impl WidgetRuntime {
             }
             "keyboard" => {
                 let code = self.current_keyboard_code();
-                let display_name = self
+                let cached = self
                     .keyboard_layouts_cache
                     .as_ref()
-                    .and_then(|cache| {
-                        cache
-                            .layouts
-                            .iter()
-                            .find(|(_, c, _)| c == &code)
-                            .map(|(_, _, d)| d.clone())
-                    })
-                    .unwrap_or_else(|| {
-                        if self.is_preview() {
-                            return code.clone();
-                        }
-                        telemetry::installed_keyboard_layouts()
-                            .into_iter()
-                            .find(|(_, c, _)| c == &code)
-                            .map_or_else(|| code.clone(), |(_, _, d)| d)
-                    });
+                    .map(|cache| cache.layouts.as_slice());
+                let display_name = keyboard_display_name(
+                    cached,
+                    &code,
+                    self.is_preview(),
+                    telemetry::installed_keyboard_layouts,
+                );
                 WidgetChipSpec::Keyboard { code, display_name }
             }
             "awake" => {
@@ -2331,7 +2350,9 @@ impl WidgetRuntime {
                 .map(|mut ctrl| ctrl.tooltip().to_owned())
                 .unwrap_or_else(|_| loc::t("PowerModeUnavailable").to_owned()),
             "keyboard" => {
-                loc::t(loc::Key::KeyboardLayoutTooltip.arg(&self.current_keyboard_code()))
+                let code = self.current_keyboard_code();
+                let lookup_code = telemetry::keyboard_layout_lookup_code(&code);
+                loc::t(loc::Key::KeyboardLayoutTooltip.arg(lookup_code))
             }
             "storage" => self
                 .poll_snapshot()

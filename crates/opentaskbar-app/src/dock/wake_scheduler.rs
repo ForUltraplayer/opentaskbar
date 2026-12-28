@@ -118,6 +118,9 @@ impl Tolerance {
 struct Wake {
     deadline: Instant,
     source: WakeSource,
+    /// Arm with zero OS tolerance even for a background source (the
+    /// keyboard/IME deadline, where 50 ms of coalescing is visible lag).
+    exact: bool,
 }
 
 /// What the OS timer should be armed with.
@@ -139,9 +142,21 @@ pub(crate) struct WakeScheduler {
 impl WakeScheduler {
     /// Registers or moves a source to an absolute deadline.
     pub(crate) fn set_at(&mut self, source: WakeSource, deadline: Instant) {
+        self.set_at_exact(source, deadline, false);
+    }
+
+    /// Like [`Self::set_at`], with an explicit exactness for this deadline.
+    pub(crate) fn set_at_exact(&mut self, source: WakeSource, deadline: Instant, exact: bool) {
         match self.entries.iter_mut().find(|wake| wake.source == source) {
-            Some(wake) => wake.deadline = deadline,
-            None => self.entries.push(Wake { deadline, source }),
+            Some(wake) => {
+                wake.deadline = deadline;
+                wake.exact = exact;
+            }
+            None => self.entries.push(Wake {
+                deadline,
+                source,
+                exact,
+            }),
         }
         self.entries.sort_unstable_by_key(|wake| wake.deadline);
     }
@@ -238,7 +253,11 @@ impl WakeScheduler {
             .clamp(1, u128::from(u32::MAX)) as u32;
         Some(ArmPlan {
             delay_ms,
-            tolerance_ms: next.source.tolerance().ms(),
+            tolerance_ms: if next.exact {
+                Tolerance::Exact.ms()
+            } else {
+                next.source.tolerance().ms()
+            },
         })
     }
 
@@ -557,6 +576,16 @@ mod tests {
         wakes.set_at(WakeSource::ClockSecond, now + Duration::from_millis(30));
         let plan = wakes.arm_plan(now, WakeBatch::all()).unwrap();
         assert_eq!(plan.delay_ms, 30);
+        assert_eq!(plan.tolerance_ms, 0);
+    }
+
+    #[test]
+    fn exact_deadline_arms_without_background_tolerance() {
+        let now = Instant::now();
+        let mut wakes = WakeScheduler::default();
+        wakes.set_at_exact(WakeSource::Widgets, now + Duration::from_millis(150), true);
+        let plan = wakes.arm_plan(now, WakeBatch::all()).unwrap();
+        assert_eq!(plan.delay_ms, 150);
         assert_eq!(plan.tolerance_ms, 0);
     }
 

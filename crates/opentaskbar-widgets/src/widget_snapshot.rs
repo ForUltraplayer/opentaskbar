@@ -16,12 +16,14 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 
-use super::telemetry::{DriveSpace, active_keyboard_code, sample_drives};
+use super::telemetry::{DriveSpace, active_keyboard_code_with_previous, sample_drives};
 
 /// Floor between event-driven refresh calls (hover, click, animation frames) that
 /// share [`WidgetPollSnapshot`]; the periodic widget tick runs on its own per-source
 /// deadlines.
 pub const POLL_TTL: Duration = Duration::from_secs(1);
+/// Keyboard/IME sample freshness while a Japanese IME layout is active.
+pub const KEYBOARD_POLL_TTL: Duration = Duration::from_millis(150);
 
 /// How long a sampled snapshot stays valid. Strictly longer than [`POLL_TTL`]:
 /// a TTL equal to the poll gate expires exactly when the next poll is accepted,
@@ -219,7 +221,7 @@ impl WidgetPollSnapshot {
             self.fixed_ready_drives.clear();
         }
         self.keyboard_code = if need_keyboard {
-            active_keyboard_code()
+            active_keyboard_code_with_previous(&self.keyboard_code)
         } else {
             String::new()
         };
@@ -277,8 +279,17 @@ impl WidgetPollSnapshot {
                 sampled = true;
             }
         }
-        if need_keyboard && stale(self.keyboard_at) {
-            self.keyboard_code = active_keyboard_code();
+        let keyboard_ttl = if super::telemetry::is_japanese_keyboard_code(&self.keyboard_code) {
+            KEYBOARD_POLL_TTL
+        } else {
+            POLL_TTL
+        };
+        if need_keyboard
+            && self
+                .keyboard_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= keyboard_ttl)
+        {
+            self.keyboard_code = active_keyboard_code_with_previous(&self.keyboard_code);
             self.keyboard_at = Some(now);
             sampled = true;
         }

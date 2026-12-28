@@ -34,11 +34,15 @@ pub(crate) enum PollSource {
     /// crypto, markets, stocks, GitHub, email, AI, analytics, social, custom widgets,
     /// developer feeds).
     Feeds,
+    /// Keyboard layout / IME conversion mode. Polled fast (150 ms) only while
+    /// the keyboard widget is enabled and a Japanese IME layout is active;
+    /// otherwise follows the normal 2 s poll cadence.
+    Keyboard,
 }
 
 impl PollSource {
     /// Every source, in stable order.
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Sensors,
         Self::Media,
         Self::QuickSettings,
@@ -47,16 +51,17 @@ impl PollSource {
         Self::Prayer,
         Self::Bluetooth,
         Self::Feeds,
+        Self::Keyboard,
     ];
 
-    const fn bit(self) -> u8 {
-        1 << (self as u8)
+    const fn bit(self) -> u16 {
+        1 << (self as u16)
     }
 }
 
 /// The set of sources due in one tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PollDue(u8);
+pub(crate) struct PollDue(u16);
 
 impl PollDue {
     pub(crate) const fn contains(self, source: PollSource) -> bool {
@@ -65,6 +70,10 @@ impl PollDue {
 
     pub(crate) const fn any(self) -> bool {
         self.0 != 0
+    }
+
+    pub(crate) const fn only(source: PollSource) -> Self {
+        Self(source.bit())
     }
 
     /// Every source, for an explicit full poll.
@@ -119,6 +128,16 @@ impl PollDeadlines {
     /// Delay until the next deadline, for arming the driving timer.
     pub(crate) fn next_delay(&self, now: Instant) -> Option<Duration> {
         self.next_after(now).map(|at| at.duration_since(now))
+    }
+
+    /// Whether the earliest upcoming deadline is the keyboard/IME poll, so
+    /// the driving timer can arm exactly instead of with background
+    /// tolerance that would add up to 50 ms to the indicator.
+    pub(crate) fn next_is_keyboard(&self, now: Instant) -> bool {
+        self.entries
+            .iter()
+            .find(|&&(at, _)| at > now)
+            .is_some_and(|&(_, source)| source == PollSource::Keyboard)
     }
 
     /// Re-arms one source, replacing its previous deadline: a source is never listed
@@ -200,6 +219,19 @@ mod tests {
             Some(Duration::from_millis(800))
         );
         assert_eq!(deadlines.next_after(at(now, 30_000)), None);
+    }
+
+    #[test]
+    fn next_is_keyboard_only_when_keyboard_deadline_is_earliest() {
+        let now = Instant::now();
+        let mut deadlines = PollDeadlines::all_due(now);
+        for source in PollSource::ALL {
+            deadlines.note(source, at(now, 2000));
+        }
+        deadlines.note(PollSource::Keyboard, at(now, 150));
+        assert!(deadlines.next_is_keyboard(now));
+        deadlines.note(PollSource::Sensors, at(now, 100));
+        assert!(!deadlines.next_is_keyboard(now));
     }
 
     #[test]
