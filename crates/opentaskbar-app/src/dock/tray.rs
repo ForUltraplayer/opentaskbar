@@ -1906,7 +1906,7 @@ fn activate_background_app(
     app.pid = pids.first().copied().unwrap_or(resolved_pid);
 
     let mut hidden_window = None;
-    let mut activate_visible_window = || {
+    let activate_visible_window = |hidden_window: &mut Option<(usize, u32)>| {
         for &pid in &pids {
             let Some(window) = tracker::find_app_window(pid) else {
                 continue;
@@ -1919,13 +1919,38 @@ fn activate_background_app(
                     return true;
                 }
             } else if hidden_window.is_none() {
-                hidden_window = Some((window, pid));
+                *hidden_window = Some((window, pid));
             }
         }
         false
     };
-    if double_click.is_none() && activate_visible_window() {
+    if double_click.is_none() && activate_visible_window(&mut hidden_window) {
         return;
+    }
+    // Open intent with only a hidden frame window (tray-resident apps such
+    // as WinAuth): restore it directly instead of posting tray clicks the
+    // app may ignore and then waiting on the slow Explorer forward / exe
+    // relaunch fallback. find_app_window only returns titled frame windows
+    // with a system menu as the hidden fallback, so this does not surface
+    // helper windows. Gesture clicks (double_click.is_some()) keep the
+    // tray-notification route so toggle-style apps still toggle.
+    if double_click.is_none()
+        && let Some((window, pid)) = hidden_window
+        && try_window_activation(owner, window, pid, &app.exe_path, generation)
+    {
+        // Give the app a moment to actually show; if it re-hides itself
+        // (some apps intercept the show), fall through to the tray route.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if !activation_is_current(generation)
+            || source_flyout
+                .as_ref()
+                .is_some_and(flyout::LiveUpdateHandle::is_closed)
+        {
+            return;
+        }
+        if unsafe { IsWindowVisible(window as HWND) } != 0 {
+            return;
+        }
     }
     // The process is verified running with the matching image path. Normally,
     // activation must reuse that instance (#425/#428).
@@ -2005,7 +2030,7 @@ fn activate_background_app(
         // Explorer can lack a clickable native icon while the Windows taskbar
         // is hidden. Try visible windows first, then any hidden frame window
         // owned by the tray process, without spawning a second instance.
-        if !multiple_icons && activate_visible_window() {
+        if !multiple_icons && activate_visible_window(&mut hidden_window) {
             return;
         }
         if let Some((window, pid)) = hidden_window
@@ -2091,7 +2116,9 @@ fn open_pinned_app_worker(
     point: POINT,
     double_click: Option<bool>,
 ) {
-    if let Some(app) = match_pinned_app(&enumerate_background_apps(), pin_key).cloned() {
+    if let Some(app) =
+        match_pinned_app(&enumerate_background_apps_identity_only(), pin_key).cloned()
+    {
         activate_background_app(owner, app, generation, point, double_click, None);
         return;
     }
@@ -2301,6 +2328,34 @@ fn post_live_tray_context_menu(app: &BackgroundApp, click_point: POINT) -> TrayC
     live_tray::post_tray_context_menu(&live, click_point)
 }
 
+/// Icon rebuilt from the row's own stored registration (`tray_hwnd`,
+/// `tray_uid`, `callback_message`). Used when the live snapshot cannot be
+/// matched to the row (registration predates the spy, or the icon was hydrated
+/// into the row before the gesture). `pid` stays pinned to `app.pid` so
+/// `live_tray::is_live_window_valid` verifies the HWND still belongs to the
+/// same process instead of matching a recycled handle. `version` is kept
+/// verbatim (`Option<u32>`) so legacy v0/v3 apps never receive v4 payloads and
+/// unobserved versions stay `None`. `live_tray::snapshot()` omits `NIS_HIDDEN`
+/// entries, so `hidden` cannot be verified from that snapshot alone; `false`
+/// here represents only the stored registration and not overflow membership.
+fn stored_tray_icon(app: &BackgroundApp) -> Option<LiveTrayIcon> {
+    if app.pid == 0 || app.tray_hwnd == 0 || app.callback_message == 0 {
+        return None;
+    }
+    Some(LiveTrayIcon {
+        hwnd: app.tray_hwnd,
+        uid: app.tray_uid.unwrap_or(0),
+        guid: app.tray_guid.clone(),
+        callback_message: app.callback_message,
+        version: app.tray_version,
+        tooltip: app.tooltip.clone().unwrap_or_default(),
+        image: None,
+        hidden: false,
+        pid: app.pid,
+        exe_path: app.exe_path.clone(),
+    })
+}
+
 /// Only consult the previous Dock instance for a missing or incomplete callback.
 fn gesture_icon(app: &BackgroundApp, icons: &[LiveTrayIcon]) -> Option<LiveTrayIcon> {
     let live = matching_live_tray_icon(app, icons);
@@ -2328,6 +2383,7 @@ fn gesture_icon(app: &BackgroundApp, icons: &[LiveTrayIcon]) -> Option<LiveTrayI
         })
     })
     .or_else(|| live.cloned())
+    .or_else(|| stored_tray_icon(app))
 }
 
 /// Matches a flyout row to a live notification icon without selecting an
@@ -3897,6 +3953,43 @@ mod tray_fix_tests {
             || panic!("visible window"),
             || false
         ));
+    }
+
+    #[test]
+    fn stored_tray_icon_preserves_version_and_requires_pid_and_hwnd() {
+        let base = BackgroundApp {
+            exe_path: r"C:\Apps\Tray.exe".into(),
+            pid: 4242,
+            tray_hwnd: 0x1234,
+            tray_uid: Some(7),
+            tray_guid: Some("tray-guid".into()),
+            callback_message: 0x8001,
+            tooltip: Some("Tray".into()),
+            ..Default::default()
+        };
+        for version in [None, Some(0), Some(3), Some(4)] {
+            let mut app = base.clone();
+            app.tray_version = version;
+            let icon = super::stored_tray_icon(&app).expect("valid stored tray row");
+            assert_eq!(icon.version, version);
+            assert_eq!(icon.pid, 4242);
+            assert_eq!(icon.hwnd, 0x1234);
+            assert_eq!(icon.uid, 7);
+            assert_eq!(icon.callback_message, 0x8001);
+            assert!(!icon.hidden);
+        }
+
+        let mut missing_pid = base.clone();
+        missing_pid.pid = 0;
+        assert!(super::stored_tray_icon(&missing_pid).is_none());
+
+        let mut missing_hwnd = base.clone();
+        missing_hwnd.tray_hwnd = 0;
+        assert!(super::stored_tray_icon(&missing_hwnd).is_none());
+
+        let mut missing_callback = base;
+        missing_callback.callback_message = 0;
+        assert!(super::stored_tray_icon(&missing_callback).is_none());
     }
 
     #[test]

@@ -255,6 +255,15 @@ fn timeout_gate_prevents_late_dispatch_from_competing_with_fallback() {
 }
 
 #[test]
+fn registered_overflow_host_class_rejects_taskbar_chevron() {
+    assert!(is_registered_overflow_host_class(XAML_OVERFLOW_CLASS));
+    assert!(is_registered_overflow_host_class(CLASSIC_OVERFLOW_CLASS));
+    assert!(!is_registered_overflow_host_class(TASKBAR_CLASS));
+    assert!(!is_registered_overflow_host_class(TRAY_NOTIFY_CLASS));
+    assert!(!is_registered_overflow_host_class(""));
+}
+
+#[test]
 fn unmatchable_target_returns_without_touching_explorer() {
     let started = std::time::Instant::now();
     let outcome = forward_explorer_tray_context_menu(&target(None, "", ""));
