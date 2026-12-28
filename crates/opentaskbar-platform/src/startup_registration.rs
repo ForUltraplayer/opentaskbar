@@ -269,6 +269,15 @@ pub fn is_startup_approved_enabled(data: Option<&[u8]>) -> bool {
     data.is_none_or(|data| data.is_empty() || data[0] & 1 == 0)
 }
 
+/// Distinguishes a user disable written by Task Manager / Windows Settings
+/// (12-byte `StartupApproved` value with the disabled bit set and a FILETIME
+/// timestamp in bytes 4..12) from a legacy/malformed entry.
+pub fn is_explicit_startup_approved_disabled(data: Option<&[u8]>) -> bool {
+    data.is_some_and(|bytes| {
+        bytes.len() == 12 && bytes[0] & 1 == 1 && bytes[4..12].iter().any(|&b| b != 0)
+    })
+}
+
 /// Normalizes a fully qualified path and resolves 8.3 short names.
 pub fn try_normalize_path(path: &str) -> Option<String> {
     let trimmed = path.trim();
@@ -673,10 +682,10 @@ fn ensure_startup_approved_byte0() {
     let data = read_binary(approved_key, VALUE_NAME);
     // SAFETY: key handle closed before returning.
     unsafe { RegCloseKey(approved_key) };
-    if data
-        .as_deref()
-        .is_some_and(|bytes| is_startup_approved_enabled(Some(bytes)))
-    {
+    if data.as_deref().is_some_and(|bytes| {
+        is_startup_approved_enabled(Some(bytes))
+            || is_explicit_startup_approved_disabled(Some(bytes))
+    }) {
         return;
     }
     if let Some(key) = open_key(STARTUP_APPROVED_RUN_KEY, true) {

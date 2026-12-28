@@ -422,6 +422,11 @@ pub struct ClipState {
     pub(crate) bounds: [Option<f32>; 4],
     pub(crate) radii: [Option<f32>; 8],
 }
+fn report_visual_error(category: &'static str, error: &windows::core::Error) {
+    log_graphics_error(category, error);
+    recovery::report(recovery::classify(error.code()));
+}
+
 pub fn update_clip_value(
     state: &mut Option<&mut ClipState>,
     slot: impl Fn(&mut ClipState) -> &mut Option<f32>,
@@ -432,14 +437,19 @@ pub fn update_clip_value(
         return;
     }
     if let Some(s) = state.as_deref_mut() {
-        if *slot(s) != Some(value) && submit(value).is_ok() {
-            *slot(s) = Some(value);
-            if let Some(dirty) = s.dirty.upgrade() {
-                dirty.set(true);
+        if *slot(s) != Some(value) {
+            match submit(value) {
+                Ok(()) => {
+                    *slot(s) = Some(value);
+                    if let Some(dirty) = s.dirty.upgrade() {
+                        dirty.set(true);
+                    }
+                }
+                Err(error) => report_visual_error("VisualNode::ClipProperty failed", &error),
             }
         }
-    } else {
-        let _ = submit(value);
+    } else if let Err(error) = submit(value) {
+        report_visual_error("VisualNode::ClipProperty failed", &error);
     }
 }
 
@@ -529,7 +539,7 @@ impl VisualNode {
                     self.dirty.set(true);
                     record(Counter::PropertyUpdated);
                 }
-                Err(error) => log_graphics_error("VisualNode::SetMatrix failed", &error),
+                Err(error) => report_visual_error("VisualNode::SetMatrix failed", &error),
             }
         }
     }
@@ -545,7 +555,7 @@ impl VisualNode {
 
     pub fn set_content(&self, surface: Option<&IDCompositionSurface>) {
         if let Err(error) = self.try_set_content(surface) {
-            log_graphics_error("VisualNode::SetContent failed", &error);
+            report_visual_error("VisualNode::SetContent failed", &error);
         }
     }
     pub fn try_set_content(&self, surface: Option<&IDCompositionSurface>) -> Result<()> {
@@ -585,7 +595,7 @@ impl VisualNode {
                         self.dirty.set(true);
                         record(Counter::PropertyUpdated);
                     }
-                    Err(error) => log_graphics_error("VisualNode::SetOpacity2 failed", &error),
+                    Err(error) => report_visual_error("VisualNode::SetOpacity2 failed", &error),
                 }
             }
         }
@@ -604,7 +614,7 @@ impl VisualNode {
                     self.dirty.set(true);
                     record(Counter::PropertyUpdated);
                 }
-                Err(error) => log_graphics_error("VisualNode::SetClip failed", &error),
+                Err(error) => report_visual_error("VisualNode::SetClip failed", &error),
             }
         }
     }
@@ -613,7 +623,7 @@ impl VisualNode {
         unsafe {
             match self.visual.RemoveAllVisuals() {
                 Ok(()) => self.dirty.set(true),
-                Err(error) => log_graphics_error("VisualNode::RemoveAllVisuals failed", &error),
+                Err(error) => report_visual_error("VisualNode::RemoveAllVisuals failed", &error),
             }
         }
     }
@@ -622,7 +632,7 @@ impl VisualNode {
         unsafe {
             match self.visual.AddVisual(&child.visual, false, None) {
                 Ok(()) => self.dirty.set(true),
-                Err(error) => log_graphics_error("VisualNode::AddVisual failed", &error),
+                Err(error) => report_visual_error("VisualNode::AddVisual failed", &error),
             }
         }
     }
@@ -1232,4 +1242,46 @@ unsafe fn draw_bar_with_policy(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod model_recovery_tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+
+    #[test]
+    fn update_clip_value_reports_device_loss_to_recovery() {
+        let _ = recovery::take_fault();
+        let mut clip_state = ClipState {
+            dirty: Weak::new(),
+            bounds: [None; 4],
+            radii: [None; 8],
+        };
+        let mut slot_ref = Some(&mut clip_state);
+        update_clip_value(
+            &mut slot_ref,
+            |state| &mut state.bounds[0],
+            12.0,
+            |_| {
+                Err(windows::core::Error::from_hresult(
+                    DXGI_ERROR_DEVICE_REMOVED,
+                ))
+            },
+        );
+        assert_eq!(recovery::take_fault(), recovery::Fault::DeviceLost);
+        assert_eq!(clip_state.bounds[0], None);
+
+        let mut none_ref: Option<&mut ClipState> = None;
+        update_clip_value(
+            &mut none_ref,
+            |state| &mut state.bounds[0],
+            12.0,
+            |_| {
+                Err(windows::core::Error::from_hresult(
+                    DXGI_ERROR_DEVICE_REMOVED,
+                ))
+            },
+        );
+        assert_eq!(recovery::take_fault(), recovery::Fault::DeviceLost);
+    }
 }

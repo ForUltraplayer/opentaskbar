@@ -54,6 +54,15 @@ fn startup_approved_flag_uses_low_bit() {
     assert!(is_startup_approved_enabled(None));
     assert!(is_startup_approved_enabled(Some(&[2, 0, 0, 0])));
     assert!(!is_startup_approved_enabled(Some(&[3, 0, 0, 0])));
+    assert!(is_explicit_startup_approved_disabled(Some(&[
+        3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ])));
+    assert!(!is_explicit_startup_approved_disabled(Some(&[
+        3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ])));
+    assert!(!is_explicit_startup_approved_disabled(Some(&[
+        2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8
+    ])));
     assert!(is_startup_path(r"C:\Apps\OpenTaskbar-1.exe"));
     assert!(!is_startup_path(r"C:\Apps\Other.exe"));
 }
