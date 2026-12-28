@@ -193,6 +193,7 @@ typedef struct {
     DWORD reveal;
     DWORD visible;
     BOOL xamlHost;
+    RECT trayRect;
 } TrayContent;
 
 static BOOL CALLBACK ObserveTrayContent(HWND hwnd, LPARAM lParam) {
@@ -204,12 +205,21 @@ static BOOL CALLBACK ObserveTrayContent(HWND hwnd, LPARAM lParam) {
     if (!lstrcmpiW(className, L"Start")) bit = 1;
     else if (!lstrcmpiW(className, L"MSTaskListWClass")) bit = 2;
     else if (!lstrcmpiW(className, L"MSTaskSwWClass")) bit = 4;
-    else if (!lstrcmpiW(className, L"Windows.UI.Composition.DesktopWindowContentBridge")) {
-        if ((content->reveal & 8) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        if (IsWindowVisible(hwnd)) content->xamlHost = TRUE;
+    else if (!lstrcmpiW(className, L"Windows.UI.Composition.DesktopWindowContentBridge")) bit = 8;
+    if (!bit) return TRUE;
+    if (content->reveal) {
+        if ((content->reveal & bit) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        return TRUE;
     }
-    if (bit && (content->reveal & bit) && !IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    if (bit && IsWindowVisible(hwnd)) content->visible |= bit;
+
+    // Match native_tray::enumerate_content: WS_VISIBLE alone also includes
+    // empty children and children that Explorer placed outside the tray.
+    RECT rect, overlap;
+    if (IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rect) &&
+        IntersectRect(&overlap, &rect, &content->trayRect)) {
+        if (bit == 8) content->xamlHost = TRUE;
+        else content->visible |= bit;
+    }
     return TRUE;
 }
 
@@ -299,8 +309,9 @@ static BOOL XamlStartPresent(HWND tray, DWORD pid) {
 }
 
 static DWORD PrimaryContent(HWND primary, DWORD reveal) {
-    TrayContent content = {primary, ShellProcessId(), reveal, 0, FALSE};
-    if (!IsShellTray(primary, L"Shell_TrayWnd", content.pid)) return 0;
+    TrayContent content = {primary, ShellProcessId(), reveal, 0, FALSE, {0}};
+    if (!IsShellTray(primary, L"Shell_TrayWnd", content.pid) ||
+        (!reveal && !GetWindowRect(primary, &content.trayRect))) return 0;
     EnumChildWindows(primary, ObserveTrayContent, (LPARAM)&content);
     // Only a read-only sample uses the result of the bounded UIA query.
     if (!reveal && content.xamlHost && !(content.visible & 1) && (content.visible & (2 | 4)) &&

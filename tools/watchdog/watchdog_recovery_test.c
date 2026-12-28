@@ -29,6 +29,15 @@ static int stateWrites;
 static HWND hideDuringWait;
 static BOOL xamlStart;
 static int xamlQueries;
+static HWND childOverride;
+static RECT childRect;
+static BOOL missingRect;
+
+static BOOL test_window_rect(HWND hwnd, RECT *rect) {
+    if (hwnd == childOverride && missingRect) return FALSE;
+    *rect = hwnd == childOverride ? childRect : testBar;
+    return TRUE;
+}
 
 // Keep the test off the live UI Automation tree. Model a failed worker start.
 static HANDLE test_query_thread(LPTHREAD_START_ROUTINE proc) {
@@ -92,7 +101,7 @@ static UINT_PTR test_appbar_message(DWORD message, const APPBARDATA *data) {
 #define RegisterWindowMessageW(name) 0
 #define Sleep(ms) test_sleep(ms)
 #define CreateThread(attrs, stack, proc, arg, flags, id) test_query_thread(proc)
-#define GetWindowRect(hwnd, rect) (*(rect) = testBar, TRUE)
+#define GetWindowRect(hwnd, rect) test_window_rect(hwnd, rect)
 #define DwmGetWindowAttribute(hwnd, attr, out, size) \
     (*(DWORD *)(out) = (hwnd) == testSecondary ? secondaryCloaked : testCloaked, S_OK)
 #define MonitorFromWindow(hwnd, flags) ((HMONITOR)1)
@@ -313,6 +322,19 @@ int main(void) {
     check_restore(2, 0, FALSE, 3, "a re-hide breaks the clean streak");
     check_restore(7, 0, FALSE, 3, "persistent re-hides retain both journals");
 
+    childOverride = testStart;
+    childRect = (RECT){0, 1000, 40, 1040};
+    check_restore(0, 0, FALSE, 3, "Start only touches the top edge of the tray");
+    childRect.bottom++;
+    check_restore(0, 0, TRUE, 2, "one pixel of Start inside the tray");
+    childOverride = testList;
+    childRect = (RECT){40, 1040, 40, 1080};
+    check_restore(0, 0, FALSE, 3, "empty task list rectangle");
+    missingRect = TRUE;
+    check_restore(0, 0, FALSE, 3, "unavailable task list rectangle");
+    missingRect = FALSE;
+    childOverride = NULL;
+
     check_secondary(2, FALSE, "missing secondary on connected display");
     check_secondary(0, FALSE, "unknown display count keeps the original expectation");
     check_secondary(1, TRUE, "secondary display disconnected");
@@ -342,6 +364,13 @@ int main(void) {
         fprintf(stderr, "FAIL: a visible XAML host without a verified Start is insufficient\n");
         failures++;
     }
+    childOverride = testStart;
+    childRect = (RECT){1920, 1040, 1960, 1080};
+    if (TaskbarsPresented(testTray, 0, 8) || xamlQueries != 1) {
+        fprintf(stderr, "FAIL: an out-of-tray XAML host must not trigger a Start query\n");
+        failures++;
+    }
+    childOverride = NULL;
     xamlStart = FALSE;
 
     check_damaged_journal("5", "3", TRUE, "unknown state bits");
