@@ -300,7 +300,7 @@ jobs:
           cache-bin: true
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-deny
       - name: Dependency policy (licenses, bans, sources, advisories)
@@ -340,7 +340,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Repository source gates
         run: ./artifacts/cargo/debug/opentaskbar-xtask gate source
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         if: needs.changes.outputs.dependencies == 'true'
         with:
           tool: taplo-cli,cargo-machete@0.9.2
