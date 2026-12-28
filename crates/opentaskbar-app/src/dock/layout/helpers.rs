@@ -116,19 +116,19 @@ pub fn fisheye_target_scale_with_profile(
     compute_target_scale((mx - center_x).abs(), radius, configured_max)
 }
 
-/// Springs all three shell glyph scales in one pass. Kept pure so the Start
+/// Springs all shell glyph scales in one pass. Kept pure so the Start
 /// hover / Focus Mode decision table can be tested without a desktop session.
 pub fn step_shell_spring(
-    scales: &mut [f32; 3],
-    velocities: &mut [f32; 3],
-    targets: [f32; 3],
+    scales: &mut [f32; opentaskbar_ui::chip_spec::ShellButton::ALL.len()],
+    velocities: &mut [f32; opentaskbar_ui::chip_spec::ShellButton::ALL.len()],
+    targets: [f32; opentaskbar_ui::chip_spec::ShellButton::ALL.len()],
     dt_seconds: f32,
     max_scale: f32,
     stiffness: f32,
     damping: f32,
 ) -> bool {
     let mut moving = false;
-    for i in 0..3 {
+    for i in 0..opentaskbar_ui::chip_spec::ShellButton::ALL.len() {
         let (scale, velocity, settled) = step_spring_with(
             scales[i],
             targets[i],

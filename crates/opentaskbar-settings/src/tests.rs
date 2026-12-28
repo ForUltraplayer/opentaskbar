@@ -564,7 +564,11 @@ fn settings_window_uses_the_fixed_dialog_size_and_disables_resize() {
             .all(|entry| !entry.row_id.contains("StackFolders"))
     );
     // Both dock hide switches stay discoverable through the live catalogue.
-    for field in ["ShowSearchButton", "ShowTaskViewButton"] {
+    for field in [
+        "ShowSearchButton",
+        "ShowTaskViewButton",
+        "ShowNotificationCenterButton",
+    ] {
         assert!(
             catalog.iter().any(|entry| entry.row_id == field),
             "{field} must be discoverable from the settings search catalogue"
@@ -683,7 +687,11 @@ fn dock_hide_toggle_setting_rows_match_search_row_ids() {
         &crate::search_widget_refs(),
         opentaskbar_platform::uri_protocol::is_supported(),
     );
-    for row_id in ["ShowSearchButton", "ShowTaskViewButton"] {
+    for row_id in [
+        "ShowSearchButton",
+        "ShowTaskViewButton",
+        "ShowNotificationCenterButton",
+    ] {
         assert!(
             rendered_ids.contains(&row_id),
             "{row_id} is not a rendered setting_row id"

@@ -67,6 +67,7 @@ pub fn is_shell_button_visible(settings: &DockSettings, kind: ShellButton) -> bo
         }
         ShellButton::Search => show_search_button(settings),
         ShellButton::TaskView => show_task_view_button(settings),
+        ShellButton::NotificationCenter => settings.show_notification_center_button,
     }
 }
 

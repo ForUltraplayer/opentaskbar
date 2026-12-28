@@ -1036,7 +1036,9 @@ impl SettingsView {
                         color.a, color.r, color.g, color.b
                     )
                 };
-                *shell_color_slot(&mut self.settings, kind) = Some(hex);
+                if let Some(slot) = shell_color_slot(&mut self.settings, kind) {
+                    *slot = Some(hex);
+                }
                 self.close_brush_picker(window, cx);
                 self.auto_save(cx);
             }
@@ -1108,7 +1110,9 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        *shell_color_slot(&mut self.settings, kind) = None;
+        if let Some(slot) = shell_color_slot(&mut self.settings, kind) {
+            *slot = None;
+        }
         self.close_brush_picker(window, cx);
         self.auto_save(cx);
     }

@@ -2453,6 +2453,8 @@ pub struct DockSettings {
     pub show_start_button: bool,
     pub show_search_button: bool,
     pub show_task_view_button: bool,
+    #[serde(default)]
+    pub show_notification_center_button: bool,
     /// `#RRGGBB` / `#AARRGGBB` colours of the Start, Search and Task View
     /// icons. `None` follows the theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2801,6 +2803,7 @@ impl Default for DockSettings {
             show_start_button: true,
             show_search_button: true,
             show_task_view_button: true,
+            show_notification_center_button: false,
             start_button_color: None,
             search_button_color: None,
             task_view_button_color: None,

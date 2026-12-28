@@ -334,6 +334,7 @@ impl DockSettings {
                     self.show_start_button = false;
                     self.show_search_button = false;
                     self.show_task_view_button = false;
+                    self.show_notification_center_button = false;
                     self.show_desktop_button = false;
                     self.show_tray_button = false;
                     self.show_recycle_bin = false;

@@ -1703,6 +1703,21 @@ fn shell_button_colors_are_saved_only_once_chosen() {
 }
 
 #[test]
+fn notification_center_button_defaults_off_and_round_trips() {
+    let default_settings = DockSettings::default();
+    assert!(!default_settings.show_notification_center_button);
+
+    let from_empty: DockSettings = serde_json::from_str("{}").unwrap();
+    assert!(!from_empty.show_notification_center_button);
+
+    let enabled: DockSettings =
+        serde_json::from_str(r#"{"ShowNotificationCenterButton":true}"#).unwrap();
+    assert!(enabled.show_notification_center_button);
+    let saved = serde_json::to_value(enabled).unwrap();
+    assert_eq!(saved["ShowNotificationCenterButton"], true);
+}
+
+#[test]
 fn settings_update_serializes_read_modify_write_across_handles() {
     use opentaskbar_core::settings::update_settings;
 

@@ -707,6 +707,23 @@ impl SettingsView {
                         SettingRowLayout::Inline,
                     ),
                     self.setting_row(
+                        Some("ShowNotificationCenterButton"),
+                        t,
+                        Some("\u{EA8F}"),
+                        loc::t(loc::Key::ShowNotificationCenterButton),
+                        None,
+                        self.bool_switch(
+                            "sw-notification-center-btn",
+                            t,
+                            BoolSwitchBinding::Field {
+                                checked: self.settings.show_notification_center_button,
+                                field: |s| &mut s.show_notification_center_button,
+                            },
+                            cx,
+                        ),
+                        SettingRowLayout::Inline,
+                    ),
+                    self.setting_row(
                         Some("TrayApps"),
                         t,
                         Some("\u{E70E}"),

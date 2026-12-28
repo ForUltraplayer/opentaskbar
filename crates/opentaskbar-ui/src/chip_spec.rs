@@ -2801,16 +2801,23 @@ pub enum ShellButton {
     Start,
     Search,
     TaskView,
+    NotificationCenter,
 }
 
 impl ShellButton {
-    pub const ALL: [Self; 3] = [Self::Start, Self::Search, Self::TaskView];
+    pub const ALL: [Self; 4] = [
+        Self::Start,
+        Self::Search,
+        Self::TaskView,
+        Self::NotificationCenter,
+    ];
 
     pub fn label(self) -> String {
         match self {
             Self::Start => loc::t(loc::Key::Start),
             Self::Search => loc::t(loc::Key::SearchApps),
             Self::TaskView => loc::t(loc::Key::DesktopTaskView),
+            Self::NotificationCenter => loc::t(loc::Key::NotificationCenter),
         }
         .to_owned()
     }
@@ -2820,12 +2827,14 @@ impl ShellButton {
             Self::Start => 0,
             Self::Search => 1,
             Self::TaskView => 2,
+            Self::NotificationCenter => 3,
         }
     }
 }
 
-/// The user's colour for a Start, Search or Task View icon. `None` (unset or
-/// unreadable) follows the theme.
+/// The user's colour for a Start, Search or Task View icon. `None` (unset,
+/// unreadable, or Notification Center which always follows the theme) follows
+/// the theme.
 pub fn shell_button_color(
     settings: &DockSettings,
     kind: ShellButton,
@@ -2834,6 +2843,7 @@ pub fn shell_button_color(
         ShellButton::Start => &settings.start_button_color,
         ShellButton::Search => &settings.search_button_color,
         ShellButton::TaskView => &settings.task_view_button_color,
+        ShellButton::NotificationCenter => return None,
     };
     value
         .as_deref()

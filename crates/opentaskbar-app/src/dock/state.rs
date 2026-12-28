@@ -1673,13 +1673,13 @@ pub struct DockState {
     pub(crate) active_tile: Option<OwnedSurface>,
     /// Amber tile behind an icon whose app asks for attention (any indicator style).
     pub(crate) attention_tile: Option<OwnedSurface>,
-    pub(crate) shell_bgs: [VisualNode; 3],
-    pub(crate) shell_icons: [VisualNode; 3],
+    pub(crate) shell_bgs: [VisualNode; ShellButton::ALL.len()],
+    pub(crate) shell_icons: [VisualNode; ShellButton::ALL.len()],
     /// Long-lived glyph surfaces behind `shell_icons`, repainted in place on a
     /// theme change instead of being reallocated per frame.
-    pub(crate) shell_icon_surfs: [OwnedSurface; 3],
+    pub(crate) shell_icon_surfs: [OwnedSurface; ShellButton::ALL.len()],
     /// Actual device-pixel edge of the bound shell glyph surfaces (Start,
-    /// Search, Task View, and tray chevron), including bubble scaling when active.
+    /// Search, Task View, Notification Center, and tray chevron), including bubble scaling when active.
     pub(crate) shell_glyph_surf_px: u32,
     pub(crate) shell_bg_hover: OwnedSurface,
     pub(crate) shell_bg_press: OwnedSurface,
@@ -1907,12 +1907,12 @@ pub struct DockState {
     pub(crate) wheel_dedup: layout::WheelDedup,
     /// Last foreground window outside OpenTaskbar (Keyboard Layout widget target).
     pub(crate) keyboard_target_hwnd: usize,
-    /// Fisheye scale/velocity of the three shell glyphs (Start/Search/TaskView).
+    /// Fisheye scale/velocity of the shell glyphs (Start/Search/TaskView/NotificationCenter).
     /// They share the app-icon spring and gate but have their own spring state.
-    pub(crate) shell_scales: [f32; 3],
-    pub(crate) shell_velocities: [f32; 3],
-    pub(crate) shell_press_scales: [f32; 3],
-    pub(crate) shell_press_vels: [f32; 3],
+    pub(crate) shell_scales: [f32; ShellButton::ALL.len()],
+    pub(crate) shell_velocities: [f32; ShellButton::ALL.len()],
+    pub(crate) shell_press_scales: [f32; ShellButton::ALL.len()],
+    pub(crate) shell_press_vels: [f32; ShellButton::ALL.len()],
     /// Trailing button (Tray / Recycle Bin) hover and tactile press springs.
     pub(crate) tray_hover_scale: f32,
     pub(crate) tray_hover_vel: f32,
@@ -2227,6 +2227,7 @@ impl DockState {
             dcomp.create_node()?,
             dcomp.create_node()?,
             dcomp.create_node()?,
+            dcomp.create_node()?,
         ];
         let glyph_px = shell_glyph_surface_px(base, pill_h, dpi, icon_bubble.is_some());
         let shell_icon = |glyph: ShellGlyph,
@@ -2250,13 +2251,18 @@ impl DockState {
             (start_node, start_surf),
             (search_node, search_surf),
             (taskview_node, taskview_surf),
+            (notifications_node, notifications_surf),
         ] = [
             shell_icon(ShellGlyph::Start, ShellButton::Start)?,
             shell_icon(ShellGlyph::Search, ShellButton::Search)?,
             shell_icon(ShellGlyph::TaskView, ShellButton::TaskView)?,
+            shell_icon(
+                ShellGlyph::NotificationCenter,
+                ShellButton::NotificationCenter,
+            )?,
         ];
-        let shell_icons = [start_node, search_node, taskview_node];
-        let shell_icon_surfs = [start_surf, search_surf, taskview_surf];
+        let shell_icons = [start_node, search_node, taskview_node, notifications_node];
+        let shell_icon_surfs = [start_surf, search_surf, taskview_surf, notifications_surf];
 
         let div_w_px = (1.5 * dpi).ceil() as u32;
         let div_h_px = (layout::divider_height_dips(pill_h) * dpi).ceil() as u32;
@@ -2756,10 +2762,10 @@ impl DockState {
             hover_rest_sm: None,
             wheel_dedup: layout::WheelDedup::default(),
             keyboard_target_hwnd: 0,
-            shell_scales: [1.0; 3],
-            shell_velocities: [0.0; 3],
-            shell_press_scales: [1.0; 3],
-            shell_press_vels: [0.0; 3],
+            shell_scales: [1.0; ShellButton::ALL.len()],
+            shell_velocities: [0.0; ShellButton::ALL.len()],
+            shell_press_scales: [1.0; ShellButton::ALL.len()],
+            shell_press_vels: [0.0; ShellButton::ALL.len()],
             tray_hover_scale: 1.0,
             tray_hover_vel: 0.0,
             tray_press_scale: 1.0,

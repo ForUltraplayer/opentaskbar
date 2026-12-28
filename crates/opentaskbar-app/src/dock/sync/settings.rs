@@ -246,6 +246,8 @@ impl DockState {
                     edited.show_start_button = baseline.show_start_button;
                     edited.show_search_button = baseline.show_search_button;
                     edited.show_task_view_button = baseline.show_task_view_button;
+                    edited.show_notification_center_button =
+                        baseline.show_notification_center_button;
                     edited.show_desktop_button = baseline.show_desktop_button;
                     edited.show_tray_button = baseline.show_tray_button;
                     edited.show_recycle_bin = baseline.show_recycle_bin;
@@ -595,8 +597,8 @@ impl DockState {
         // magnification at the merge-target floor and keep the spring awake.
         self.session_max_scale = layout::MAX_FISHEYE_SCALE;
         self.hover_rest_sm = None;
-        self.shell_scales = [1.0; 3];
-        self.shell_velocities = [0.0; 3];
+        self.shell_scales = [1.0; ShellButton::ALL.len()];
+        self.shell_velocities = [0.0; ShellButton::ALL.len()];
         self.tray_hover_scale = 1.0;
         self.tray_hover_vel = 0.0;
         self.bin_hover_scale = 1.0;

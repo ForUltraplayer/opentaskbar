@@ -622,6 +622,11 @@ pub fn catalog(
                 "",
                 "task view virtual desktop gizle gorev gorunumu",
             ),
+            (
+                "ShowNotificationCenterButton",
+                "",
+                "notification center notifications action center bell bildirim merkezi gizle",
+            ),
             ("TrayApps", "", "system tray icons apps"),
             (
                 "TrayPinsInFlyoutOnly",

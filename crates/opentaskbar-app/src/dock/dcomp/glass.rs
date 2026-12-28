@@ -759,6 +759,7 @@ impl DcompEngine {
                 ShellGlyph::Start => unreachable!(),
                 ShellGlyph::Search => AppIcon::Search,
                 ShellGlyph::TaskView => AppIcon::TaskView,
+                ShellGlyph::NotificationCenter => AppIcon::Bell,
                 ShellGlyph::TrayChevron => AppIcon::TrayChevron,
                 ShellGlyph::RecycleBinEmpty => AppIcon::RecycleBinEmpty,
                 ShellGlyph::RecycleBinFull => AppIcon::RecycleBinFull,

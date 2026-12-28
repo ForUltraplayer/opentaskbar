@@ -994,7 +994,7 @@ impl DockState {
         root.push(&self.edit_root);
 
         let mut pill: Vec<&VisualNode> = Vec::with_capacity(24);
-        for i in 0..3 {
+        for i in 0..ShellButton::ALL.len() {
             pill.push(&self.shell_bgs[i]);
             pill.push(&self.shell_icons[i]);
         }
@@ -3470,9 +3470,14 @@ impl DockState {
             // Repaint the long-lived glyph/divider surfaces in place: a theme
             // fade changes only colours, so no GPU surface needs reallocating.
             let dcomp = &self.dcomp;
-            for (idx, glyph) in [ShellGlyph::Start, ShellGlyph::Search, ShellGlyph::TaskView]
-                .into_iter()
-                .enumerate()
+            for (idx, glyph) in [
+                ShellGlyph::Start,
+                ShellGlyph::Search,
+                ShellGlyph::TaskView,
+                ShellGlyph::NotificationCenter,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let tint = shell_button_color(&self.settings, ShellButton::ALL[idx]);
                 self.shell_icon_surfs[idx].update(dcomp, glyph_px, glyph_px, |dc, w, h| {

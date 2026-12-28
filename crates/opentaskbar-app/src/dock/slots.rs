@@ -3169,6 +3169,7 @@ fn shell_accessible_key(kind: ShellButton) -> &'static str {
         ShellButton::Start => "shell:start",
         ShellButton::Search => "shell:search",
         ShellButton::TaskView => "shell:task-view",
+        ShellButton::NotificationCenter => "shell:notification-center",
     }
 }
 

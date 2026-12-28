@@ -393,6 +393,7 @@ pub enum ShellGlyph {
     Start,
     Search,
     TaskView,
+    NotificationCenter,
     TrayChevron,
     RecycleBinEmpty,
     RecycleBinFull,

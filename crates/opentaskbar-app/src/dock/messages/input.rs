@@ -1684,6 +1684,7 @@ impl DockState {
             ShellButton::Start => self.toggle_start_menu(false),
             ShellButton::Search => self.toggle_search_menu(),
             ShellButton::TaskView => opentaskbar_shell::taskbar::open_task_view(),
+            ShellButton::NotificationCenter => opentaskbar_shell::taskbar::open_notifications(),
         }
     }
 

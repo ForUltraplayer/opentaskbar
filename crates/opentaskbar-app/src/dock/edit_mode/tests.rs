@@ -586,6 +586,7 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
         show_start_button: true,
         show_search_button: true,
         show_task_view_button: true,
+        show_notification_center_button: true,
         show_tray_button: true,
         show_recycle_bin: true,
         user_pinned_apps: vec![r"C:\Windows\notepad.exe".to_owned()],
@@ -619,6 +620,11 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
         &[],
         &RemovableItem::Shell(ShellButton::TaskView)
     ));
+    assert!(apply_item_removal(
+        &mut settings,
+        &[],
+        &RemovableItem::Shell(ShellButton::NotificationCenter)
+    ));
     assert!(apply_item_removal(&mut settings, &[], &RemovableItem::Tray));
     assert!(apply_item_removal(
         &mut settings,
@@ -649,6 +655,7 @@ fn removing_any_dock_item_persists_across_settings_round_trip() -> std::io::Resu
     assert!(!loaded.show_start_button);
     assert!(!loaded.show_search_button);
     assert!(!loaded.show_task_view_button);
+    assert!(!loaded.show_notification_center_button);
     assert!(!loaded.show_tray_button);
     assert!(!loaded.show_recycle_bin);
     assert!(!loaded.is_widget_enabled("clock"));

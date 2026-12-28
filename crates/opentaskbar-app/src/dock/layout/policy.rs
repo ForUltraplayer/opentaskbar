@@ -455,7 +455,7 @@ pub(crate) fn move_content_token_before_trailing_tray(
     order
 }
 
-pub const PINNED_LEAD_TOKENS: [&str; 3] = ["start", "search", "taskview"];
+pub const PINNED_LEAD_TOKENS: [&str; 4] = ["start", "search", "taskview", "notifications"];
 pub const PINNED_TRAIL_TOKENS: [&str; 2] = ["tray", "bin"];
 
 pub fn is_pinned_token(token: &str) -> bool {
@@ -555,6 +555,9 @@ pub fn apply_pinned_groups(order: &[String], settings: &DockSettings) -> Vec<Str
     }
     if show_task_view_button(settings) {
         lead.push("taskview".to_owned());
+    }
+    if settings.show_notification_center_button {
+        lead.push("notifications".to_owned());
     }
 
     let mut result = lead;

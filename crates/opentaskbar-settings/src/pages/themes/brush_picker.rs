@@ -287,7 +287,9 @@ impl SettingsView {
         let modal_title = match self.brush_picker_target {
             BrushPickerTarget::ThemeToken => loc::t(loc::Key::ThemeBrushPicker),
             BrushPickerTarget::BorderSurface(_) => loc::t(loc::Key::BorderColorLabel),
-            BrushPickerTarget::ShellButton(kind) => loc::t(shell_color_key(kind)),
+            BrushPickerTarget::ShellButton(kind) => {
+                loc::t(shell_color_key(kind).unwrap_or("NotificationCenter"))
+            }
             BrushPickerTarget::DynamicIslandBackground => loc::t(loc::Key::DynamicIslandBackground),
             BrushPickerTarget::WidgetGlass => loc::t(loc::Key::WidgetGlassColor),
         };

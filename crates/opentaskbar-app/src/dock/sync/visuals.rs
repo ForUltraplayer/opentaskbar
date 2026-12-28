@@ -105,8 +105,8 @@ impl DockState {
             self.edit.tray_slide = 0.0;
             self.edit.tray_velocity = 0.0;
             self.hover_effects.clear();
-            self.shell_scales = [1.0; 3];
-            self.shell_velocities = [0.0; 3];
+            self.shell_scales = [1.0; ShellButton::ALL.len()];
+            self.shell_velocities = [0.0; ShellButton::ALL.len()];
             for kind in ShellButton::ALL {
                 let i = kind.index();
                 self.shell_press_scales[i] = if self.pressed_shell == Some(kind) {
@@ -400,7 +400,7 @@ impl DockState {
             }
         }
 
-        // System shell buttons (Start / Search / Task View) deliberately opt out of app-icon
+        // System shell buttons (Start / Search / Task View / Notification Center) deliberately opt out of app-icon
         // fisheye magnification. Instead, direct hover/press drives a crisp in-place spring
         // (gentle centered lift + luminous glass pill reveal) with zero neighbor spillover.
         let shell_targets = ShellButton::ALL.map(|kind| {

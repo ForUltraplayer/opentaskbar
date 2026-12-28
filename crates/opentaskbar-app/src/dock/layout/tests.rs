@@ -2219,6 +2219,18 @@ fn typed_shell_button_flags_drive_pinned_groups_with_legacy_fallback() {
             .iter()
             .any(|token| token == "taskview")
     );
+    assert!(
+        !apply_pinned_groups(&order, &settings)
+            .iter()
+            .any(|token| token == "notifications")
+    );
+
+    settings.show_notification_center_button = true;
+    assert!(
+        apply_pinned_groups(&order, &settings)
+            .iter()
+            .any(|token| token == "notifications")
+    );
 }
 
 #[test]
@@ -2245,14 +2257,15 @@ fn shell_fisheye_gate_decision_table_and_spring() {
         animations_enabled: true,
         ..DockSettings::default()
     };
-    let centers = [100.0_f32, 400.0, 700.0];
+    let centers = [100.0_f32, 400.0, 700.0, 1000.0];
     let targets =
         centers.map(|center| fisheye_target_scale(&settings, Some(100.0), center, 1.5, 1.0));
     assert!(targets[0] > 1.0, "Start hover must magnify the Start glyph");
     assert_eq!(targets[1], 1.0);
     assert_eq!(targets[2], 1.0);
-    let mut scales = [1.0_f32; 3];
-    let mut velocities = [0.0_f32; 3];
+    assert_eq!(targets[3], 1.0);
+    let mut scales = [1.0_f32; 4];
+    let mut velocities = [0.0_f32; 4];
     let (stiffness, damping) = fisheye_spring_params(true);
     step_shell_spring(
         &mut scales,
@@ -2265,13 +2278,14 @@ fn shell_fisheye_gate_decision_table_and_spring() {
     );
     assert!(scales[0] > 1.0);
     assert_eq!(scales[1], 1.0);
+    assert_eq!(scales[3], 1.0);
 
     let focus = DockSettings {
         focus_mode: true,
         ..settings.clone()
     };
     let gated = centers.map(|center| fisheye_target_scale(&focus, Some(100.0), center, 1.5, 1.0));
-    assert_eq!(gated, [1.0; 3]);
+    assert_eq!(gated, [1.0; 4]);
     for _ in 0..120 {
         step_shell_spring(
             &mut scales,

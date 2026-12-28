@@ -479,6 +479,7 @@ pub fn setting_description_key(id: &str) -> Option<&'static str> {
         "ShowStartButton" => "SettingDescShowStartButton",
         "ShowSearchButton" => "SettingDescShowSearchButton",
         "ShowTaskViewButton" => "SettingDescShowTaskViewButton",
+        "ShowNotificationCenterButton" => "SettingDescShowNotificationCenterButton",
         "StartButtonColor" => "SettingDescStartButtonColor",
         "SearchButtonColor" => "SettingDescSearchButtonColor",
         "TaskViewButtonColor" => "SettingDescTaskViewButtonColor",
@@ -1380,22 +1381,29 @@ pub enum BrushPickerTarget {
 }
 
 /// Locale key naming the colour setting of a Start, Search or Task View icon.
-pub(crate) fn shell_color_key(kind: opentaskbar_ui::chip_spec::ShellButton) -> &'static str {
+/// Returns `None` for shell buttons that always follow the theme.
+pub(crate) fn shell_color_key(
+    kind: opentaskbar_ui::chip_spec::ShellButton,
+) -> Option<&'static str> {
     match kind {
-        opentaskbar_ui::chip_spec::ShellButton::Start => "StartButtonColor",
-        opentaskbar_ui::chip_spec::ShellButton::Search => "SearchButtonColor",
-        opentaskbar_ui::chip_spec::ShellButton::TaskView => "TaskViewButtonColor",
+        opentaskbar_ui::chip_spec::ShellButton::Start => Some("StartButtonColor"),
+        opentaskbar_ui::chip_spec::ShellButton::Search => Some("SearchButtonColor"),
+        opentaskbar_ui::chip_spec::ShellButton::TaskView => Some("TaskViewButtonColor"),
+        opentaskbar_ui::chip_spec::ShellButton::NotificationCenter => None,
     }
 }
 
 pub(crate) fn shell_color_slot(
     settings: &mut DockSettings,
     kind: opentaskbar_ui::chip_spec::ShellButton,
-) -> &mut Option<String> {
+) -> Option<&mut Option<String>> {
     match kind {
-        opentaskbar_ui::chip_spec::ShellButton::Start => &mut settings.start_button_color,
-        opentaskbar_ui::chip_spec::ShellButton::Search => &mut settings.search_button_color,
-        opentaskbar_ui::chip_spec::ShellButton::TaskView => &mut settings.task_view_button_color,
+        opentaskbar_ui::chip_spec::ShellButton::Start => Some(&mut settings.start_button_color),
+        opentaskbar_ui::chip_spec::ShellButton::Search => Some(&mut settings.search_button_color),
+        opentaskbar_ui::chip_spec::ShellButton::TaskView => {
+            Some(&mut settings.task_view_button_color)
+        }
+        opentaskbar_ui::chip_spec::ShellButton::NotificationCenter => None,
     }
 }
 

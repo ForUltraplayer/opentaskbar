@@ -296,6 +296,16 @@ fn resting_start_anchor_matches_the_painted_cell_not_a_magnified_one() {
     use crate::dock::sync::shell_button_screen_anchor_in;
     let settings = DockSettings::default();
     assert!(is_shell_button_visible(&settings, ShellButton::Start));
+    assert!(!is_shell_button_visible(
+        &settings,
+        ShellButton::NotificationCenter
+    ));
+    let mut enabled_nc = settings.clone();
+    enabled_nc.show_notification_center_button = true;
+    assert!(is_shell_button_visible(
+        &enabled_nc,
+        ShellButton::NotificationCenter
+    ));
     let base = settings.size_profile().cell;
     let center = 60.0;
     // The resting cell is exactly what `shell_button_anchor_dips` returns
@@ -6018,6 +6028,7 @@ fn shell_button_colors_are_independent_and_fall_back_to_the_theme() {
     assert_eq!(start, Some((0xff, 0x88, 0x00, 0xff)));
     assert!(shell_button_color(&settings, ShellButton::Search).is_none());
     assert!(shell_button_color(&settings, ShellButton::TaskView).is_none());
+    assert!(shell_button_color(&settings, ShellButton::NotificationCenter).is_none());
 }
 
 #[test]

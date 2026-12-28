@@ -246,6 +246,7 @@ fn new_runtime_rows_are_searchable() {
         "CommandPaletteCompat",
         "ShowSearchButton",
         "ShowTaskViewButton",
+        "ShowNotificationCenterButton",
         "LauncherHotkey",
         "DockHotkey",
         "HotkeyIslandToggle",
@@ -275,6 +276,13 @@ fn new_runtime_rows_are_searchable() {
                 .iter()
                 .any(|entry| entry.row_id == "ShowTaskViewButton"),
         "'gizle' must find both hide settings: {:?}",
+        hit_ids(&hits)
+    );
+    let hits = search(&catalog, "notification center");
+    assert!(
+        hits.iter()
+            .any(|entry| entry.row_id == "ShowNotificationCenterButton"),
+        "'notification center' must find the notification-center-button setting: {:?}",
         hit_ids(&hits)
     );
     let hits = search(&catalog, "task view");

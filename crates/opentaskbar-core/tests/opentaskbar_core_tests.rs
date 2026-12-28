@@ -102,6 +102,7 @@ const CS_SETTINGS_KEYS: &[&str] = &[
     "AppGroups",
     "ShowSearchButton",
     "ShowTaskViewButton",
+    "ShowNotificationCenterButton",
     "ShowTrayButton",
     "ShowDesktopButton",
     "DockWidthMode",
@@ -186,6 +187,7 @@ fn representative_value(key: &str) -> Value {
         "ClockShowSeconds",
         "ShowSearchButton",
         "ShowTaskViewButton",
+        "ShowNotificationCenterButton",
         "ShowTrayButton",
         "ShowDesktopButton",
         "FocusModeEnabled",
@@ -318,8 +320,8 @@ fn representative_value(key: &str) -> Value {
 }
 
 #[test]
-fn c1_contract_lists_all_117_reference_keys() {
-    assert_eq!(CS_SETTINGS_KEYS.len(), 117);
+fn c1_contract_lists_all_118_reference_keys() {
+    assert_eq!(CS_SETTINGS_KEYS.len(), 118);
     let unique: BTreeSet<_> = CS_SETTINGS_KEYS.iter().copied().collect();
     assert_eq!(
         unique.len(),

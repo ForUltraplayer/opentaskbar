@@ -512,6 +512,10 @@ pub(super) fn apply_item_removal(
             settings.show_task_view_button = false;
             true
         }
+        RemovableItem::Shell(ShellButton::NotificationCenter) => {
+            settings.show_notification_center_button = false;
+            true
+        }
         RemovableItem::Tray => {
             settings.show_tray_button = false;
             true
