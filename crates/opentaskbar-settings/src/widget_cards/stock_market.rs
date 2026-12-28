@@ -34,8 +34,10 @@ impl SettingsView {
                     t,
                     loc::t(loc::Key::StockMarketOpenProvider),
                     ButtonVariant::Secondary,
-                    cx.listener(|_, _, _, _| {
-                        pins::launch("https://www.marketdata.app".to_owned());
+                    cx.listener(|this, _, _, _| {
+                        if !this.isolated_preview {
+                            pins::launch("https://www.marketdata.app".to_owned());
+                        }
                     }),
                 ),
                 SettingRowLayout::Inline,
@@ -56,8 +58,10 @@ impl SettingsView {
         let raw_buf = self.stock_market_secret_buffer.as_str();
         let has_input = !raw_buf.trim().is_empty();
         // A staged clear hides the stored key immediately without touching DPAPI.
-        let is_saved = widgets::telemetry::has_dpapi_secret(secret_key) && (!pending || has_input);
-        let settings_writable = self.settings_unreadable.is_none();
+        let is_saved = !self.isolated_preview
+            && widgets::telemetry::has_dpapi_secret(secret_key)
+            && (!pending || has_input);
+        let settings_writable = self.settings_unreadable.is_none() && !self.isolated_preview;
         let focus_handle = self.stock_market_secret_focus.clone();
         let placeholder = if is_saved {
             loc::t(loc::Key::AiUsageApiKeySaved)
@@ -92,7 +96,7 @@ impl SettingsView {
                 ButtonVariant::Primary,
                 has_input && settings_writable,
                 cx.listener(move |this, _, _, cx| {
-                    if this.settings_unreadable.is_some() {
+                    if this.isolated_preview || this.settings_unreadable.is_some() {
                         return;
                     }
                     let secret = this.stock_market_secret_buffer.trim().to_owned();
@@ -130,8 +134,9 @@ impl SettingsView {
                 ButtonVariant::Secondary,
                 (is_saved && settings_writable) || has_input,
                 cx.listener(move |this, _, _, cx| {
-                    if this.settings_unreadable.is_some()
-                        && widgets::telemetry::has_dpapi_secret(secret_key)
+                    if this.isolated_preview
+                        || (this.settings_unreadable.is_some()
+                            && widgets::telemetry::has_dpapi_secret(secret_key))
                     {
                         return;
                     }
@@ -167,7 +172,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let current_exchange = self.settings.stock_market_exchange();
-        if opentaskbar_core::settings::is_us_stock_exchange(&current_exchange) {
+        if !self.isolated_preview
+            && opentaskbar_core::settings::is_us_stock_exchange(&current_exchange)
+        {
             widgets::telemetry::ensure_stock_symbol_catalog_loaded();
         }
         let (catalog_status, mut catalog) =

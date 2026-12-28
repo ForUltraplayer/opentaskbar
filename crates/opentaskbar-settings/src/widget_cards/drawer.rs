@@ -848,7 +848,7 @@ impl SettingsView {
                             t,
                             loc::t(loc::Key::CheckForUpdates),
                             ButtonVariant::Secondary,
-                            !self.holiday_busy && report.is_some(),
+                            !self.isolated_preview && !self.holiday_busy && report.is_some(),
                             cx.listener(|this, _, _, cx| this.check_holidays(true, cx)),
                         ),
                         SettingRowLayout::Inline,
@@ -1938,7 +1938,9 @@ impl SettingsView {
                 ]
             }
             "currency" => {
-                widgets::telemetry::ensure_currency_catalog_loaded();
+                if !self.isolated_preview {
+                    widgets::telemetry::ensure_currency_catalog_loaded();
+                }
                 let (catalog_status, mut currencies) =
                     widgets::telemetry::currency_catalog_snapshot();
                 let base = self.settings.currency_base();
@@ -2089,7 +2091,9 @@ impl SettingsView {
                 rows
             }
             "crypto" => {
-                widgets::telemetry::ensure_crypto_catalog_loaded();
+                if !self.isolated_preview {
+                    widgets::telemetry::ensure_crypto_catalog_loaded();
+                }
                 let (catalog_status, catalog) = widgets::telemetry::crypto_catalog_snapshot();
                 let watchlist = self.settings.crypto_watchlist();
                 let quote = self.settings.crypto_quote();
@@ -3126,7 +3130,7 @@ impl SettingsView {
             _ => "",
         };
         let has_target = widgets::telemetry::normalize_social_handle(saved_target).is_some();
-        let has_secret = widgets::telemetry::has_dpapi_secret(secret_key);
+        let has_secret = !self.isolated_preview && widgets::telemetry::has_dpapi_secret(secret_key);
         let configured = has_target && has_secret;
         let is_testing = self.social_testing.contains(wid);
 
@@ -3153,7 +3157,7 @@ impl SettingsView {
                 ButtonVariant::Secondary,
                 configured && !is_testing,
                 cx.listener(move |this, _, _, cx| {
-                    if this.social_testing.contains(wid) {
+                    if this.isolated_preview || this.social_testing.contains(wid) {
                         return;
                     }
                     let target = match wid {
@@ -3353,6 +3357,9 @@ impl SettingsView {
                     ButtonVariant::Primary,
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         let trimmed = this
                             .social_secret_buffers
                             .get(wid)
@@ -3415,6 +3422,9 @@ impl SettingsView {
                     ButtonVariant::DangerSubtle,
                     has_secret || !raw_secret.is_empty(),
                     cx.listener(move |this, _, _, cx| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         widgets::telemetry::clear_dpapi_secret(secret_key);
                         this.social_secret_buffers.remove(wid);
                         this.social_secret_selections.remove(wid);

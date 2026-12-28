@@ -1808,7 +1808,7 @@ impl SettingsView {
 
     pub(crate) fn check_holidays(&mut self, manual: bool, cx: &mut Context<Self>) {
         use widgets::telemetry::holidays;
-        if self.holiday_busy {
+        if self.isolated_preview || self.holiday_busy {
             return;
         }
         self.holiday_busy = true;

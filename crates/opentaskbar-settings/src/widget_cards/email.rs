@@ -72,6 +72,13 @@ fn email_consent_action_button(
 
 impl SettingsView {
     fn refresh_email_account_summary(&mut self) {
+        if self.isolated_preview {
+            self.email_credentials_present = false;
+            self.email_accounts.clear();
+            self.email_client_id_changed = false;
+            self.email_status = Some(loc::t(loc::Key::EmailNotConnected).to_owned());
+            return;
+        }
         self.email_credentials_present = widgets::telemetry::outlook_credentials_present()
             || widgets::telemetry::gmail_credentials_present();
         let client_id = self.settings.email_client_id();
@@ -190,7 +197,7 @@ impl SettingsView {
     }
 
     fn connect_gmail_account_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.email_connecting || self.settings_unreadable.is_some() {
+        if self.isolated_preview || self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
         let client_id = self.settings.google_email_client_id();
@@ -232,7 +239,7 @@ impl SettingsView {
     }
 
     fn begin_email_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.email_connecting || self.settings_unreadable.is_some() {
+        if self.isolated_preview || self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
         if self.email_client_id_changed {
@@ -251,7 +258,7 @@ impl SettingsView {
     }
 
     fn connect_email_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.email_connecting || self.settings_unreadable.is_some() {
+        if self.isolated_preview || self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
         let client_id = self.settings.email_client_id();
@@ -297,7 +304,7 @@ impl SettingsView {
     }
 
     fn disconnect_email_accounts(&mut self, cx: &mut Context<Self>) {
-        if self.email_connecting || self.settings_unreadable.is_some() {
+        if self.isolated_preview || self.email_connecting || self.settings_unreadable.is_some() {
             return;
         }
         let outlook_ok = widgets::telemetry::disconnect_outlook_accounts();
@@ -323,7 +330,7 @@ impl SettingsView {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let writable = self.settings_unreadable.is_none();
+        let writable = self.settings_unreadable.is_none() && !self.isolated_preview;
         let gmail_connect_button =
             Button::with_id("gmail-account-connect", loc::t(loc::Key::EmailConnectGmail))
                 .variant(PlainButtonVariant::Secondary)

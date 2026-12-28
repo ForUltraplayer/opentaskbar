@@ -248,9 +248,9 @@ impl DeveloperField {
         }
     }
 
-    fn placeholder(self, settings: &DockSettings) -> String {
+    fn placeholder(self, settings: &DockSettings, isolated_preview: bool) -> String {
         match self {
-            Self::Secret { key, .. } if telemetry::has_dpapi_secret(key) => {
+            Self::Secret { key, .. } if !isolated_preview && telemetry::has_dpapi_secret(key) => {
                 loc::t(loc::Key::AiUsageApiKeySaved).to_owned()
             }
             Self::ProjectRef if !settings.supabase_project_ref.is_empty() => {
@@ -343,10 +343,12 @@ impl SettingsView {
         let draft = field.normalized(self.text_field_ref(ActiveTextField::WidgetInput(key)).0);
         let has_draft = !draft.is_empty();
         let valid = field.valid(&draft);
-        let placeholder = field.placeholder(&self.settings);
+        let placeholder = field.placeholder(&self.settings, self.isolated_preview);
         let can_clear = has_draft
             || match field {
-                DeveloperField::Secret { .. } => telemetry::has_dpapi_secret(key),
+                DeveloperField::Secret { .. } => {
+                    !self.isolated_preview && telemetry::has_dpapi_secret(key)
+                }
                 DeveloperField::ProjectRef => !self.settings.supabase_project_ref.is_empty(),
                 DeveloperField::Username => !self.settings.leetcode_username.is_empty(),
             };
@@ -408,6 +410,9 @@ impl SettingsView {
         let key = field.key();
         match field {
             DeveloperField::Secret { .. } => {
+                if self.isolated_preview {
+                    return;
+                }
                 let saved = if value.is_empty() {
                     telemetry::clear_dpapi_secret(key)
                 } else {

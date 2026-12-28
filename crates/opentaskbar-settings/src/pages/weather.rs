@@ -93,8 +93,9 @@ impl SettingsView {
         if self.weather_cities.is_empty() {
             self.weather_cities = city_list(&self.weather_country);
         }
-        if self.weather_cities.len() <= 1
-            || !country_city::has_full_city_list(&self.weather_country)
+        if !self.isolated_preview
+            && (self.weather_cities.len() <= 1
+                || !country_city::has_full_city_list(&self.weather_country))
         {
             self.refresh_weather_cities(cx);
         }

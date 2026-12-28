@@ -115,11 +115,12 @@ impl SettingsView {
         let raw_buf = self.github_activity_secret_buffer.as_str();
         let has_input = !raw_buf.trim().is_empty();
         // A staged clear hides the stored token immediately without touching DPAPI.
-        let is_saved = credential_keys
-            .iter()
-            .any(|key| widgets::telemetry::has_dpapi_secret(key))
+        let is_saved = !self.isolated_preview
+            && credential_keys
+                .iter()
+                .any(|key| widgets::telemetry::has_dpapi_secret(key))
             && (!pending || has_input);
-        let settings_writable = self.settings_unreadable.is_none();
+        let settings_writable = self.settings_unreadable.is_none() && !self.isolated_preview;
         let focus_handle = self.github_activity_secret_focus.clone();
         let placeholder = if is_saved {
             loc::t(loc::Key::GitHubActivityTokenStored)
@@ -154,7 +155,7 @@ impl SettingsView {
                 ButtonVariant::Primary,
                 has_input && settings_writable,
                 cx.listener(move |this, _, _, cx| {
-                    if this.settings_unreadable.is_some() {
+                    if this.isolated_preview || this.settings_unreadable.is_some() {
                         return;
                     }
                     let secret = this.github_activity_secret_buffer.trim().to_owned();
@@ -192,10 +193,11 @@ impl SettingsView {
                 ButtonVariant::Secondary,
                 (is_saved && settings_writable) || has_input,
                 cx.listener(move |this, _, _, cx| {
-                    if this.settings_unreadable.is_some()
-                        && credential_keys
-                            .iter()
-                            .any(|key| widgets::telemetry::has_dpapi_secret(key))
+                    if this.isolated_preview
+                        || (this.settings_unreadable.is_some()
+                            && credential_keys
+                                .iter()
+                                .any(|key| widgets::telemetry::has_dpapi_secret(key)))
                     {
                         return;
                     }

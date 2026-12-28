@@ -88,7 +88,9 @@ impl SettingsView {
         } else {
             self.prayer_default_country = None;
         }
-        if country_city::cities(&name).is_empty() || !country_city::has_full_city_list(&name) {
+        if !self.isolated_preview
+            && (country_city::cities(&name).is_empty() || !country_city::has_full_city_list(&name))
+        {
             self.refresh_prayer_cities(code, name, cx);
         }
     }

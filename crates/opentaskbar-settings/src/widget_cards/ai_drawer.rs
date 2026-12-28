@@ -800,7 +800,8 @@ impl SettingsView {
         }
 
         if let Some(secret_key) = widgets::telemetry::ai_secret_key_for_provider(wid) {
-            let has_dpapi = widgets::telemetry::has_dpapi_secret(secret_key);
+            let has_dpapi =
+                !self.isolated_preview && widgets::telemetry::has_dpapi_secret(secret_key);
             let raw_buf = self
                 .widget_input_buffers
                 .get(wid)
@@ -835,6 +836,9 @@ impl SettingsView {
                     ButtonVariant::Primary,
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         let trimmed = this
                             .widget_input_buffers
                             .get(wid)
@@ -884,6 +888,9 @@ impl SettingsView {
                     ButtonVariant::DangerSubtle,
                     has_dpapi || !raw_buf.is_empty(),
                     cx.listener(move |this, _, _, cx| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         widgets::telemetry::clear_dpapi_secret(secret_key);
                         this.widget_input_buffers.remove(wid);
                         this.widget_input_selections.remove(wid);

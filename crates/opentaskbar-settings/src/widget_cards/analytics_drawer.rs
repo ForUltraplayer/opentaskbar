@@ -23,7 +23,8 @@ impl SettingsView {
             return vec![self.account_link_row(wid, meta.name.to_owned(), t, cx)];
         }
         let mut rows: Vec<AnyElement> = Vec::new();
-        let has_dpapi = widgets::telemetry::has_dpapi_secret(meta.secret_key);
+        let has_dpapi =
+            !self.isolated_preview && widgets::telemetry::has_dpapi_secret(meta.secret_key);
         let configured = widgets::telemetry::analytics_is_configured(wid, &self.settings);
         let is_testing = self.analytics_testing.contains(wid);
 
@@ -260,6 +261,9 @@ impl SettingsView {
                     ButtonVariant::Primary,
                     has_input && !is_testing,
                     cx.listener(move |this, _, _, cx| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         let trimmed = this
                             .analytics_secret_buffers
                             .get(wid)
@@ -294,6 +298,9 @@ impl SettingsView {
                     ButtonVariant::DangerSubtle,
                     has_dpapi || !raw_buf.is_empty(),
                     cx.listener(move |this, _, _, cx| {
+                        if this.isolated_preview {
+                            return;
+                        }
                         widgets::telemetry::clear_dpapi_secret(secret_key);
                         this.analytics_secret_buffers.remove(wid);
                         this.analytics_secret_selections.remove(wid);
