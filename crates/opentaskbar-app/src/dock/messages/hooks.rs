@@ -150,6 +150,16 @@ pub(crate) fn escape_click_latch_rearmed(
         && cancel_age < Duration::from_millis(ESCAPE_BURST_GUARD_MS)
 }
 
+fn dispatch_shell_file_op(name: &str, op: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.to_owned()).spawn(op) {
+        Ok(_) => true,
+        Err(error) => {
+            opentaskbar_core::log::warn(format!("Could not start {name} worker: {error}"));
+            false
+        }
+    }
+}
+
 impl DockState {
     /// Handles Win32 `"SHELLHOOK"` messages (`HSHELL_WINDOWDESTROYED` / `HSHELL_FLASH` /
     /// `HSHELL_WINDOWACTIVATED` / `HSHELL_RUDEAPPACTIVATED`) for instant close detection,
@@ -745,9 +755,13 @@ impl DockState {
         if over_desktop_corner {
             let copy = win32::is_ctrl_down();
             let paths: Vec<String> = files.to_vec();
-            if let Err(error) = shell_files::transfer_to_desktop(&paths, copy) {
-                opentaskbar_core::log::warn(format!("Desktop drop failed: {error}"));
-            }
+            let _ = dispatch_shell_file_op("otb-desktop-drop", move || {
+                // `SHFileOperationW` is synchronous and can block on large or
+                // network transfers, so keep it off the dock UI thread.
+                if let Err(error) = shell_files::transfer_to_desktop(&paths, copy) {
+                    opentaskbar_core::log::warn(format!("Desktop drop failed: {error}"));
+                }
+            });
             return;
         }
 
@@ -788,28 +802,65 @@ impl DockState {
                 .cloned()
                 .collect();
             if !sources.is_empty() {
-                let destination = [folder.clone()];
-                let outcome = if win32::is_ctrl_down() {
-                    shell_files::copy_files(
-                        &sources,
-                        &destination,
-                        shell_files::UIOption::AllDialogs,
-                    )
-                } else {
-                    shell_files::move_files(
-                        &sources,
-                        &destination,
-                        shell_files::UIOption::AllDialogs,
-                    )
-                };
-                if let shell_files::FileOperationOutcome::Failed(code) = outcome {
-                    opentaskbar_core::log::warn(format!(
-                        "Folder stack drop failed (0x{code:08X})."
-                    ));
+                let copy = win32::is_ctrl_down();
+                let target_folder = folder.clone();
+                let pending = self.pending_folder_snapshots.clone();
+                let hwnd_val = self.hwnd;
+                self.folder_snapshots.invalidate(&folder);
+                let scan_gen = self.folder_snapshots.mark_in_flight(&folder);
+                let started = dispatch_shell_file_op("otb-stack-drop", move || {
+                    let destination = [target_folder.clone()];
+                    let outcome = if copy {
+                        shell_files::copy_files(
+                            &sources,
+                            &destination,
+                            shell_files::UIOption::AllDialogs,
+                        )
+                    } else {
+                        shell_files::move_files(
+                            &sources,
+                            &destination,
+                            shell_files::UIOption::AllDialogs,
+                        )
+                    };
+                    if let shell_files::FileOperationOutcome::Failed(code) = outcome {
+                        opentaskbar_core::log::warn(format!(
+                            "Folder stack drop failed (0x{code:08X})."
+                        ));
+                    }
+                    if let Some(generation) = scan_gen {
+                        let key = canonical_folder_key(&target_folder);
+                        let result = match read_stack_entries_bounded(
+                            &target_folder,
+                            layout::STACK_FLYOUT_MAX_ITEMS,
+                        ) {
+                            Some((entries, total_count)) => FolderSnapshotResult {
+                                key,
+                                generation,
+                                entries: Some(entries),
+                                total_count,
+                                refreshed_at: Instant::now(),
+                            },
+                            None => FolderSnapshotResult {
+                                key,
+                                generation,
+                                entries: None,
+                                total_count: 0,
+                                refreshed_at: Instant::now(),
+                            },
+                        };
+                        if let Ok(mut queue) = pending.lock() {
+                            queue.push(result);
+                        }
+                        unsafe {
+                            let _ = PostMessageW(hwnd_val as HWND, WM_APP_FOLDER_SNAPSHOT, 0, 0);
+                        }
+                    }
+                });
+                if !started && let Some(generation) = scan_gen {
+                    self.folder_snapshots.clear_in_flight(&folder, generation);
                 }
             }
-            self.folder_snapshots.invalidate(&folder);
-            self.refresh_folder_snapshot_async(&folder);
             self.tooltip_cache = None;
             self.update_visuals();
             return;

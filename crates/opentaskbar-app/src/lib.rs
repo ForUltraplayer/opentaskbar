@@ -780,6 +780,7 @@ pub fn run() {
             opentaskbar_core::external_command::CliAction::None => {}
         }
         platform::render_mode::apply_cli_args(&args);
+        platform::render_mode::apply();
         if let Some(arg) = args
             .iter()
             .find(|a| a.starts_with("--update") || a.starts_with("action=update"))

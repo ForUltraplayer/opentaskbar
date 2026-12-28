@@ -188,15 +188,24 @@ fn check_golden(name: &str, width: u32, height: u32, bgra: &[u8]) -> Result<(), 
         ));
     }
     let actual = dominant_colors(bgra);
-    // Already quantized to 4 bits per channel when recorded.
+    // Already quantized to 4 bits per channel when recorded. Allow a single
+    // bucket of tolerance per channel because live OS accent/D2D rounding can
+    // shift a boundary tint (e.g. `(1, 2, 2)` on CI vs `(1, 1, 2)` locally).
+    let palette_close = |a: (u8, u8, u8), b: (u8, u8, u8)| {
+        a.0.abs_diff(b.0) <= 1 && a.1.abs_diff(b.1) <= 1 && a.2.abs_diff(b.2) <= 1
+    };
     let quantized: Vec<(u8, u8, u8)> = expected_colors.to_vec();
     let missing: Vec<_> = quantized
         .iter()
-        .filter(|c| !actual.iter().any(|(a, share)| a == *c && *share >= 30))
+        .filter(|c| {
+            !actual
+                .iter()
+                .any(|(a, share)| palette_close(*a, **c) && *share >= 30)
+        })
         .collect();
     let unexpected: Vec<_> = actual
         .iter()
-        .filter(|(c, share)| *share >= 80 && !quantized.contains(c))
+        .filter(|(c, share)| *share >= 80 && !quantized.iter().any(|q| palette_close(*c, *q)))
         .collect();
     if missing.is_empty() && unexpected.is_empty() {
         return Ok(());

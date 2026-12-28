@@ -3084,6 +3084,20 @@ impl Drop for DockUiComGuard {
     }
 }
 
+/// Resolves whether the shared D3D11 device should use the WARP software rasterizer.
+fn should_prefer_warp(safe_mode: bool, software_requested: bool, needs_hw: bool) -> bool {
+    safe_mode || software_requested || !needs_hw
+}
+
+#[cfg(test)]
+#[test]
+fn software_render_flag_forces_warp_even_with_glass_and_genie() {
+    assert!(should_prefer_warp(false, true, true));
+    assert!(should_prefer_warp(true, false, true));
+    assert!(should_prefer_warp(false, false, false));
+    assert!(!should_prefer_warp(false, false, true));
+}
+
 pub fn run(
     mut settings: DockSettings,
     startup: settings::LoadedSettings,
@@ -3111,7 +3125,11 @@ pub fn run(
     // dozens of driver worker threads, ~50 MiB private commit, and ~160 ms of startup.
     let glass_needs_hw = settings.dock_background == SurfaceBackground::Glass
         && design::windows_palette::live_backdrop_available();
-    let prefer_warp = runtime.safe_mode || (!glass_needs_hw && !settings.genie_effect);
+    let prefer_warp = should_prefer_warp(
+        runtime.safe_mode,
+        crate::platform::render_mode::software_requested(),
+        glass_needs_hw || settings.genie_effect,
+    );
     design::spatial_glass::set_prefer_warp(prefer_warp);
     // Warm the process-wide Direct3D/Direct2D device in parallel with monitor
     // enumeration and the rest of startup: its first creation is the single
