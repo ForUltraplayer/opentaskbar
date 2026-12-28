@@ -545,7 +545,16 @@ pub fn pinned_slot_identity(
             .iter()
             .any(|existing| existing.eq_ignore_ascii_case(pin_icon))
     {
-        if candidates
+        // A shortcut icon source must not jump ahead of the executable
+        // candidate: shell extraction for a `.lnk` can return a plated
+        // tile where the executable itself has a plain glyph.
+        let pin_icon_is_shortcut = Path::new(pin_icon)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+        if pin_icon_is_shortcut && !candidates.is_empty() {
+            candidates.push(pin_icon.to_owned());
+        } else if candidates
             .first()
             .is_some_and(|first| apps_folder_aumid_from_spec(first).is_some())
         {
@@ -807,6 +816,39 @@ pub fn slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
     slot.icon_key.as_deref().map(Cow::Borrowed)
 }
 
+fn chromium_hwnd_icon_key(
+    pinned_pwa: bool,
+    aumid: Option<&str>,
+    icon_candidates: &[String],
+    rep_hwnd: Option<isize>,
+    rep_title: Option<&str>,
+) -> Option<String> {
+    if pinned_pwa {
+        return None;
+    }
+    let id = aumid?;
+    let hwnd = rep_hwnd.filter(|&hwnd| hwnd != 0)?;
+    let is_pwa = is_chromium_pwa_aumid(id);
+    if !(is_pwa
+        || icon_candidates
+            .iter()
+            .any(|source| is_chromium_browser_exe(source)))
+    {
+        return None;
+    }
+    let id_lower = id.to_ascii_lowercase();
+    // Include the representative window title only for unpinned Chromium
+    // web-app windows: a PWA window first appears with the browser icon and
+    // only later gets its own favicon/title, and a settled hwnd-keyed icon
+    // is never reloaded. Ordinary browser windows keep a title-independent
+    // key so tab switches do not churn extraction, cache, and DComp surfaces.
+    if is_pwa && let Some(title) = rep_title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(format!("hwnd:{hwnd}:{id_lower}:{title}"))
+    } else {
+        Some(format!("hwnd:{hwnd}:{id_lower}"))
+    }
+}
+
 /// Computes [`slot_icon_key`] for `slot`. Chrome exposes profile-badged window
 /// icons, so each live profile needs its own window key even when all profiles
 /// share the same executable icon source. When a slot has no `exe_path` or
@@ -814,20 +856,29 @@ pub fn slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
 /// Manager), falls back to `"hwnd:<handle>"` so `extract_hwnd_icon_bgra` still
 /// runs and caches cleanly.
 pub fn compute_slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
-    if let Some(id) = slot.aumid.as_deref()
-        && let Some(hwnd) = slot.rep_hwnd.filter(|&hwnd| hwnd != 0)
-        && (is_chromium_pwa_aumid(id)
-            || slot
-                .icon_candidates
-                .iter()
-                .any(|source| is_chromium_browser_exe(source)))
-    {
-        return Some(Cow::Owned(format!(
-            "hwnd:{hwnd}:{}",
-            id.to_ascii_lowercase()
-        )));
-    }
     let source = slot.icon_source.trim();
+    // A pinned Chromium PWA keeps its pin artwork while running: the
+    // window's class icon is the browser's, so the hwnd route below would
+    // swap the PWA icon (e.g. X) for the Chrome icon on launch. Unpinned
+    // PWA windows and browser profile slots keep the hwnd route.
+    let pinned_pwa = slot.pinned
+        && slot.aumid.as_deref().is_some_and(is_chromium_pwa_aumid)
+        && !source.is_empty();
+    let rep_title = slot.rep_hwnd.filter(|&hwnd| hwnd != 0).and_then(|hwnd| {
+        slot.windows
+            .iter()
+            .find(|w| w.hwnd as isize == hwnd)
+            .map(|w| w.title.as_str())
+    });
+    if let Some(key) = chromium_hwnd_icon_key(
+        pinned_pwa,
+        slot.aumid.as_deref(),
+        &slot.icon_candidates,
+        slot.rep_hwnd,
+        rep_title,
+    ) {
+        return Some(Cow::Owned(key));
+    }
     // Ordinary running Win32 windows can supply artwork that differs from
     // their executable (for example an Electron window's class HICON).
     if !slot.pinned
@@ -854,20 +905,22 @@ pub fn compute_slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
 /// [`slot_icon_key`]'s Chromium-profile rule for a member that has no slot
 /// of its own in the collapsed strip.
 pub fn group_member_icon_key(member: &GroupMemberIcon) -> Option<Cow<'_, str>> {
-    if let Some(id) = member.aumid.as_deref()
-        && let Some(hwnd) = member.rep_hwnd.filter(|&hwnd| hwnd != 0)
-        && (is_chromium_pwa_aumid(id)
-            || member
-                .icon_candidates
-                .iter()
-                .any(|source| is_chromium_browser_exe(source)))
-    {
-        return Some(Cow::Owned(format!(
-            "hwnd:{hwnd}:{}",
-            id.to_ascii_lowercase()
-        )));
-    }
     let source = member.icon_source.trim();
+    // Group members do not carry a `pinned` flag or window titles. Treat a
+    // Chromium PWA member with non-browser artwork as pinned so it keeps its
+    // pin icon, matching `compute_slot_icon_key`.
+    let pinned_pwa = member.aumid.as_deref().is_some_and(is_chromium_pwa_aumid)
+        && !source.is_empty()
+        && !is_chromium_browser_exe(source);
+    if let Some(key) = chromium_hwnd_icon_key(
+        pinned_pwa,
+        member.aumid.as_deref(),
+        &member.icon_candidates,
+        member.rep_hwnd,
+        None,
+    ) {
+        return Some(Cow::Owned(key));
+    }
     if !source.is_empty() {
         Some(Cow::Borrowed(source))
     } else {
@@ -1637,7 +1690,19 @@ pub(super) fn build_slot_list(
                 // Stickiness: keep the established representative window while
                 // it still exists so the slot icon never flips to a secondary
                 // window's icon.
-                let rep_hwnd = if list.iter().any(|w| Some(w.hwnd as isize) == old.rep_hwnd) {
+                // Stickiness must not keep a parent-browser window as the
+                // representative of a PWA slot (its icon is Chrome's, not
+                // the web app's): only keep the old rep when its AUMID
+                // still matches the slot identity.
+                let rep_hwnd = if list.iter().any(|w| {
+                    Some(w.hwnd as isize) == old.rep_hwnd
+                        && match (&aumid, w.aumid.trim()) {
+                            (Some(id), win_id) if is_chromium_pwa_aumid(id) => {
+                                win_id.eq_ignore_ascii_case(id)
+                            }
+                            _ => true,
+                        }
+                }) {
                     old.rep_hwnd
                 } else {
                     rep_hwnd
@@ -1768,8 +1833,17 @@ pub(super) fn build_slot_list(
                     (old.icon_source.clone(), old.icon_candidates.clone())
                 };
                 // Stickiness: keep the established representative window while
-                // it still exists in this group.
-                let rep_hwnd = if list.iter().any(|w| Some(w.hwnd as isize) == old.rep_hwnd) {
+                // it still exists in this group, unless it is a parent-browser
+                // window standing in for a PWA slot (Chrome icon bug).
+                let rep_hwnd = if list.iter().any(|w| {
+                    Some(w.hwnd as isize) == old.rep_hwnd
+                        && match (&new_aumid, w.aumid.trim()) {
+                            (Some(id), win_id) if is_chromium_pwa_aumid(id) => {
+                                win_id.eq_ignore_ascii_case(id)
+                            }
+                            _ => true,
+                        }
+                }) {
                     old.rep_hwnd
                 } else {
                     rep_hwnd

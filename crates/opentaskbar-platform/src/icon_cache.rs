@@ -678,6 +678,19 @@ fn normalize_to_square_with_upscale(
     target_size: u32,
     allow_upscale: bool,
 ) -> Option<RawIcon> {
+    normalize_to_square_scaled(icon, target_size, allow_upscale, true)
+}
+
+/// Like [`normalize_to_square_with_upscale`]; with `opaque_shrink` false the
+/// 86% optical shrink for near-opaque squares is skipped. A plated tile
+/// whose glyph is already inset in its plate must not be shrunk a second
+/// time (the WinAuth pin rendered as a small glyph in a square).
+fn normalize_to_square_scaled(
+    icon: RawIcon,
+    target_size: u32,
+    allow_upscale: bool,
+    opaque_shrink: bool,
+) -> Option<RawIcon> {
     if target_size == 0
         || target_size > MAX_DIM
         || !has_visible_pixels(&icon.pixels, icon.width, icon.height)
@@ -714,7 +727,11 @@ fn normalize_to_square_with_upscale(
     // comparable optical size. The Recycle Bin (cropped coverage ~0.87)
     // and folder art (~0.73) stay below the threshold and are untouched.
     let coverage = visible as f64 / f64::from(width.max(1) * height.max(1));
-    let square_scale = opaque_square_scale_percent(coverage);
+    let square_scale = if opaque_shrink {
+        opaque_square_scale_percent(coverage)
+    } else {
+        100
+    };
     let out_size = if allow_upscale {
         target_size
     } else {
@@ -1900,11 +1917,13 @@ fn select_best_icon_frame_edge(frames: &[u32], target_size: u32) -> Option<u32> 
     }
 }
 
-/// Reads the `RT_GROUP_ICON` directory of an `.exe`/`.dll` or `.ico` header to
-/// determine the sharpest native frame edge to extract.
-fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> {
+/// Reads the `RT_GROUP_ICON` directory of an `.exe`/`.dll` or `.ico` header
+/// and returns every native frame edge it declares.
+fn native_frame_edges(path: &str, index: i32) -> Vec<u32> {
     if path.to_ascii_lowercase().ends_with(".ico") {
-        let mut file = fs::File::open(path).ok()?;
+        let Ok(mut file) = fs::File::open(path) else {
+            return Vec::new();
+        };
         let mut header = [0u8; 6 + 64 * 16];
         let mut filled = 0usize;
         while filled < header.len() {
@@ -1914,8 +1933,7 @@ fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> 
                 Err(_) => break,
             }
         }
-        let edges = parse_ico_frame_edges(&header[..filled]);
-        return select_best_icon_frame_edge(&edges, target_size);
+        return parse_ico_frame_edges(&header[..filled]);
     }
 
     let wide_path = wide(path);
@@ -1927,7 +1945,7 @@ fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> 
             LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
         );
         if module.is_null() {
-            return None;
+            return Vec::new();
         }
         let hrsrc = if index < 0 {
             index.checked_neg().map_or(std::ptr::null_mut(), |res_id| {
@@ -1970,7 +1988,7 @@ fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> 
         };
 
         let result = if hrsrc.is_null() {
-            None
+            Vec::new()
         } else {
             let size_bytes = SizeofResource(module, hrsrc) as usize;
             let loaded = LoadResource(module, hrsrc);
@@ -1980,11 +1998,10 @@ fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> 
                 LockResource(loaded).cast::<u8>()
             };
             if ptr.is_null() || size_bytes < 6 {
-                None
+                Vec::new()
             } else {
                 let slice = std::slice::from_raw_parts(ptr, size_bytes);
-                let edges = parse_group_icon_frame_edges(slice);
-                select_best_icon_frame_edge(&edges, target_size)
+                parse_group_icon_frame_edges(slice)
             }
         };
         FreeLibrary(module);
@@ -2004,13 +2021,36 @@ fn extract_private_icon_by_path_index(
     if path.is_empty() || !is_private_extract_extension(path) {
         return None;
     }
-    let preferred_px = native_extract_edge(path, index, size).unwrap_or(size);
-    let try_extract = |extract_px: u32| {
-        private_icon_frame(path, index, extract_px)
-            .and_then(|raw| normalize_to_square_with_upscale(raw, size, allow_upscale))
-    };
-    try_extract(preferred_px)
-        .or_else(|| (preferred_px != size).then(|| try_extract(size)).flatten())
+    let edges = native_frame_edges(path, index);
+    let preferred_px = select_best_icon_frame_edge(&edges, size).unwrap_or(size);
+    let raw = private_icon_frame(path, index, preferred_px).or_else(|| {
+        (preferred_px != size)
+            .then(|| private_icon_frame(path, index, size))
+            .flatten()
+    })?;
+    if !is_plated_square_tile(&raw) {
+        return normalize_to_square_with_upscale(raw, size, allow_upscale);
+    }
+    // The largest frame is plated tile art (glyph inset in a solid square)
+    // while smaller frames often carry the plain glyph the window shows
+    // (WinAuth). Prefer the largest non-plated native frame that is still
+    // >= 16px so tiny frames are never accepted as non-plated and upscaled
+    // blurry; only when every eligible frame is plated keep the plate,
+    // without the extra 86% shrink.
+    let mut smaller: Vec<u32> = edges
+        .into_iter()
+        .filter(|&edge| (16..preferred_px).contains(&edge))
+        .collect();
+    smaller.sort_unstable_by(|a, b| b.cmp(a));
+    smaller.dedup();
+    for edge in smaller {
+        if let Some(frame) = private_icon_frame(path, index, edge)
+            && !is_plated_square_tile(&frame)
+        {
+            return normalize_to_square_with_upscale(frame, size, allow_upscale);
+        }
+    }
+    normalize_to_square_scaled(raw, size, allow_upscale, false)
 }
 
 /// One frame of an icon resource exactly as the system loads it at `px`.
@@ -2385,22 +2425,54 @@ fn is_plated_square_tile(icon: &RawIcon) -> bool {
             icon.pixels[idx + 3],
         ]
     };
+    // Judge the visible bounding box, not the whole canvas: an icon that
+    // already went through normalization carries transparent padding
+    // around the plate, and the plate must still be recognized so a
+    // better candidate can replace it.
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0usize, 0usize);
+    let mut visible = 0usize;
+    for (index, px) in icon.pixels.as_chunks::<4>().0.iter().enumerate() {
+        if px[3] != 0 {
+            visible += 1;
+            let (x, y) = (index % w, index / w);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+    }
+    if right <= left || bottom <= top {
+        return false;
+    }
+    let (bw, bh) = (right - left, bottom - top);
+    if bw < 16 || bh < 16 {
+        return false;
+    }
+    // Judge either the full canvas or a uniformly padded centered square
+    // (the shape produced by `normalize_to_square_scaled`). An icon with a
+    // single stripped outer edge or an off-center/rectangular shape (such as
+    // a folder silhouette) must not crop into a false plated tile.
+    let (left_pad, right_pad, top_pad, bottom_pad) = (left, w - right, top, h - bottom);
+    let full_canvas = left_pad == 0 && right_pad == 0 && top_pad == 0 && bottom_pad == 0;
+    let centered_square_padding = left_pad > 0
+        && right_pad > 0
+        && top_pad > 0
+        && bottom_pad > 0
+        && left_pad.abs_diff(right_pad) <= 1
+        && top_pad.abs_diff(bottom_pad) <= 1
+        && bw.min(bh) * 100 >= bw.max(bh) * 90;
+    if !full_canvas && !centered_square_padding {
+        return false;
+    }
     // Near-opaque overall: a rounded tile still covers ~96% of its box,
     // while pictorial art with transparent corners/edges does not.
-    let visible = icon
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|p| p[3] != 0)
-        .count();
-    if (visible as f64) < OPAQUE_SQUARE_MIN_COVERAGE * (w * h) as f64 {
+    if (visible as f64) < OPAQUE_SQUARE_MIN_COVERAGE * (bw * bh) as f64 {
         return false;
     }
     // Reference border colour from the top-middle of the inset ring, where
     // rounded corners cannot reach.
-    let inset = (w.min(h) / 16).max(1);
-    let reference = pixel(w / 2, inset);
+    let inset = (bw.min(bh) / 16).max(1);
+    let reference = pixel(left + bw / 2, top + inset);
     if reference[3] < 250 {
         return false;
     }
@@ -2415,10 +2487,10 @@ fn is_plated_square_tile(icon: &RawIcon) -> bool {
     // glyph) out, while rounded corners, which never reach the midpoints,
     // do not disqualify a real plated tile.
     for midpoint in [
-        pixel(w / 2, 0),
-        pixel(w / 2, h - 1),
-        pixel(0, h / 2),
-        pixel(w - 1, h / 2),
+        pixel(left + bw / 2, top),
+        pixel(left + bw / 2, bottom - 1),
+        pixel(left, top + bh / 2),
+        pixel(right - 1, top + bh / 2),
     ] {
         if !matches_border(midpoint) {
             return false;
@@ -2438,13 +2510,13 @@ fn is_plated_square_tile(icon: &RawIcon) -> bool {
             }
         }
     };
-    for x in inset..w - inset {
-        visit(pixel(x, inset));
-        visit(pixel(x, h - 1 - inset));
+    for x in left + inset..right - inset {
+        visit(pixel(x, top + inset));
+        visit(pixel(x, bottom - 1 - inset));
     }
-    for y in inset..h - inset {
-        visit(pixel(inset, y));
-        visit(pixel(w - 1 - inset, y));
+    for y in top + inset..bottom - inset {
+        visit(pixel(left + inset, y));
+        visit(pixel(right - 1 - inset, y));
     }
     visible_ring > 0 && matching * 100 >= visible_ring * 95
 }
@@ -3478,9 +3550,37 @@ pub fn resolve_ranked(specs: &[String], size: u32) -> Option<(usize, RawIcon)> {
         return None;
     }
     let mut worker = WorkerLease::new();
-    specs.iter().enumerate().find_map(|(rank, spec)| {
-        resolve_single_with_worker(&mut worker, spec, size).map(|icon| (rank, icon))
-    })
+    // A plated tile from an AppsFolder/shell/shortcut candidate must not
+    // win over a later executable or image candidate's plain glyph; keep it
+    // only as the fallback when nothing better resolves. Non-shell specs
+    // (such as `.exe` or `.ico`) are returned directly so genuinely square
+    // brand artwork never triggers needless probing or regresses to a `.lnk`.
+    let mut plated_fallback: Option<(usize, RawIcon)> = None;
+    let mut first_failed: Option<usize> = None;
+    for (rank, spec) in specs.iter().enumerate() {
+        if let Some(icon) = resolve_single_with_worker(&mut worker, spec, size) {
+            let defer_plated = is_shell_spec(spec)
+                || Path::new(spec.trim())
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+            if rank + 1 < specs.len() && defer_plated && is_plated_square_tile(&icon) {
+                plated_fallback.get_or_insert((rank, icon));
+            } else {
+                // Do not report a deferred plated candidate as a missed prefix,
+                // or `sync/icons.rs` would re-query it alone and overwrite this icon.
+                let reported_rank = if plated_fallback.is_some() {
+                    first_failed.unwrap_or(0)
+                } else {
+                    rank
+                };
+                return Some((reported_rank, icon));
+            }
+        } else {
+            first_failed.get_or_insert(rank);
+        }
+    }
+    plated_fallback
 }
 
 pub fn resolve_batch_raw(specs: &[String]) -> HashMap<String, Option<RawIcon>> {
@@ -3834,6 +3934,42 @@ mod bounded_cache_tests {
             pixels: Arc::from(pixels),
         };
         assert!(!is_plated_square_tile(&unplated));
+    }
+
+    #[test]
+    fn plated_detection_handles_normalized_padding_and_rejects_tiny_boxes() {
+        let make_plate = |canvas: usize, start: usize, end: usize| -> RawIcon {
+            let mut pixels = vec![0u8; canvas * canvas * 4];
+            let glyph_pad = (end - start) / 3;
+            for y in start..end {
+                for x in start..end {
+                    let idx = (y * canvas + x) * 4;
+                    let in_glyph = (start + glyph_pad..end - glyph_pad).contains(&x)
+                        && (start + glyph_pad..end - glyph_pad).contains(&y);
+                    let color = if in_glyph {
+                        [255, 255, 255, 255]
+                    } else {
+                        [215, 120, 0, 255]
+                    };
+                    pixels[idx..idx + 4].copy_from_slice(&color);
+                }
+            }
+            RawIcon {
+                width: canvas as u32,
+                height: canvas as u32,
+                pixels: Arc::from(pixels),
+            }
+        };
+
+        // Matches normalize_to_square_scaled(64, 86%): 55x55 plate at offset 4.
+        let normalized_plate = make_plate(64, 4, 59);
+        assert!(is_plated_square_tile(&normalized_plate));
+
+        // Plates smaller than 16x16 must be rejected both by canvas and by bbox.
+        let tiny_canvas = make_plate(15, 0, 15);
+        assert!(!is_plated_square_tile(&tiny_canvas));
+        let tiny_padded_box = make_plate(32, 9, 23);
+        assert!(!is_plated_square_tile(&tiny_padded_box));
     }
 
     #[test]

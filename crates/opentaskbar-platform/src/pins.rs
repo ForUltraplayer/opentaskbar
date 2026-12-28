@@ -578,7 +578,14 @@ fn sibling_icon_for_exe_uncached(exe_path: &str) -> Option<String> {
         .then(|| sibling.to_string_lossy().into_owned())
 }
 
-/// Resolves app artwork in AppsFolder, branded sibling icon, shortcut, executable order.
+/// Resolves app artwork in AppsFolder, branded sibling icon, executable,
+/// shortcut order.
+///
+/// The executable outranks the shortcut: shell image extraction for a
+/// `.lnk` can return a plated tile (small glyph on a square background)
+/// even when the executable's own icon is a plain transparent glyph, and
+/// that tile is not always recognised as plated. The shortcut stays as a
+/// fallback for targets whose executable yields no icon.
 pub fn icon_candidates_for_app(
     aumid: Option<&str>,
     exe_path: &str,
@@ -618,7 +625,7 @@ pub fn icon_candidates_for_app(
     {
         specs.push(icon);
     }
-    for spec in shortcut_path.into_iter().chain([exe_path]).map(str::trim) {
+    for spec in [exe_path].into_iter().chain(shortcut_path).map(str::trim) {
         let normalized = apps_folder_id(spec).map(|id| format!("{APPS_FOLDER_PREFIX}{id}"));
         let spec = normalized.as_deref().unwrap_or(spec);
         if !spec.is_empty()

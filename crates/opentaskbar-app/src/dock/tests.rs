@@ -3308,7 +3308,7 @@ fn chrome_profiles_and_web_apps_keep_distinct_slots_with_default_settings() {
     assert_eq!(icon_keys[1], "hwnd:102:chrome.userdata.profile6");
     assert_eq!(
         icon_keys[2],
-        "hwnd:104:chrome._crx_example.userdata.profile6"
+        "hwnd:104:chrome._crx_example.userdata.profile6:Default profile"
     );
 
     // The runtime avatar overlay must cover the avatar already embedded in
@@ -3475,6 +3475,122 @@ fn deterministic_pin_matching_chrome_and_pwa_never_swap() {
         assert_eq!(chrome_slot.hwnds(), vec![101, 102]);
         assert_eq!(pwa_slot.hwnds(), vec![103]);
     }
+}
+
+#[test]
+fn chromium_icon_keys_only_rekey_titles_for_unpinned_pwas() {
+    let chrome_exe = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+    let pwa_aumid = "Chrome._crx_example.UserData.Profile6";
+    let browser_win = RunningWindow {
+        hwnd: 301,
+        pid: 4100,
+        title: "Tab One - Google Chrome".into(),
+        exe_path: chrome_exe.into(),
+        aumid: "Chrome".into(),
+        is_foreground: false,
+    };
+    let mut browser_win_tab_two = browser_win.clone();
+    browser_win_tab_two.title = "Tab Two - Google Chrome".into();
+
+    let pwa_win = RunningWindow {
+        hwnd: 302,
+        pid: 4101,
+        title: "about:blank".into(),
+        exe_path: chrome_exe.into(),
+        aumid: pwa_aumid.into(),
+        is_foreground: false,
+    };
+    let mut pwa_win_titled = pwa_win.clone();
+    pwa_win_titled.title = "Docs".into();
+    let mut pwa_win_empty = pwa_win.clone();
+    pwa_win_empty.title = "".into();
+
+    let pwa_pin = PinnedApp {
+        name: "Docs PWA".into(),
+        launch_path: r"C:\Users\Test\DocsPWA.lnk".into(),
+        target_exe: Some(chrome_exe.into()),
+        aumid: Some(pwa_aumid.into()),
+        icon_source: r"C:\Users\Test\DocsPWA.ico".into(),
+    };
+
+    let settings = DockSettings::default();
+    let unpinned_one = build_slots_for(&[], &[browser_win, pwa_win], &[], &settings);
+    let unpinned_two = build_slots_for(&[], &[browser_win_tab_two, pwa_win_titled], &[], &settings);
+    let unpinned_empty = build_slots_for(&[], &[pwa_win_empty], &[], &settings);
+
+    assert_eq!(unpinned_one.len(), 2);
+    assert_eq!(unpinned_two.len(), 2);
+    // Ordinary browser tab title switches must keep the exact same icon key.
+    assert_eq!(
+        compute_slot_icon_key(&unpinned_one[0]).as_deref(),
+        Some("hwnd:301:chrome")
+    );
+    assert_eq!(
+        compute_slot_icon_key(&unpinned_two[0]).as_deref(),
+        Some("hwnd:301:chrome")
+    );
+    // Unpinned PWA windows re-key when their title updates and omit empty titles.
+    assert_eq!(
+        compute_slot_icon_key(&unpinned_one[1]).as_deref(),
+        Some("hwnd:302:chrome._crx_example.userdata.profile6:about:blank")
+    );
+    assert_eq!(
+        compute_slot_icon_key(&unpinned_two[1]).as_deref(),
+        Some("hwnd:302:chrome._crx_example.userdata.profile6:Docs")
+    );
+    assert_eq!(
+        compute_slot_icon_key(&unpinned_empty[0]).as_deref(),
+        Some("hwnd:302:chrome._crx_example.userdata.profile6")
+    );
+
+    // A pinned PWA keeps its pin artwork instead of switching to the window HWND icon.
+    let pinned = build_slots_for(
+        &[pwa_pin],
+        &[RunningWindow {
+            hwnd: 303,
+            pid: 4102,
+            title: "Docs".into(),
+            exe_path: chrome_exe.into(),
+            aumid: pwa_aumid.into(),
+            is_foreground: false,
+        }],
+        &[],
+        &settings,
+    );
+    assert_eq!(pinned.len(), 1);
+    let expected_pin_source = pinned[0].icon_source.as_str();
+    assert_ne!(expected_pin_source, "");
+    assert!(!expected_pin_source.starts_with("hwnd:"));
+    assert_eq!(
+        compute_slot_icon_key(&pinned[0]).as_deref(),
+        Some(expected_pin_source)
+    );
+
+    // Group members mirror the same pinned-PWA and browser-profile rules.
+    let pwa_member = GroupMemberIcon {
+        launch_path: pinned[0].launch_path.clone(),
+        aumid: Some(pwa_aumid.into()),
+        icon_source: r"C:\Users\Test\DocsPWA.ico".into(),
+        icon_candidates: vec![r"C:\Users\Test\DocsPWA.ico".into(), chrome_exe.into()],
+        rep_hwnd: Some(303),
+        label: "Docs PWA".into(),
+    };
+    assert_eq!(
+        group_member_icon_key(&pwa_member).as_deref(),
+        Some(r"C:\Users\Test\DocsPWA.ico")
+    );
+    let browser_member = GroupMemberIcon {
+        launch_path: chrome_exe.into(),
+        aumid: Some("Chrome.UserData.Profile6".into()),
+        icon_source: chrome_exe.into(),
+        icon_candidates: vec![chrome_exe.into()],
+        rep_hwnd: Some(301),
+        label: "Chrome".into(),
+    };
+    assert_eq!(
+        group_member_icon_key(&browser_member).as_deref(),
+        Some("hwnd:301:chrome.userdata.profile6")
+    );
 }
 
 #[test]

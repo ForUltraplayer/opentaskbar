@@ -162,8 +162,8 @@ fn icon_candidates_prefer_appsfolder_and_exclude_frame_host() {
         ),
         [
             r"shell:AppsFolder\Microsoft.Windows.Explorer",
-            "Explorer.lnk",
             r"C:\Windows\explorer.exe",
+            "Explorer.lnk",
         ]
     );
     assert_eq!(
@@ -180,7 +180,9 @@ fn icon_candidates_prefer_appsfolder_and_exclude_frame_host() {
             r"C:\Apps\Code\Code.exe",
             Some(r"C:\Links\Code.lnk"),
         ),
-        [r"C:\Links\Code.lnk", r"C:\Apps\Code\Code.exe"]
+        // The executable outranks the shortcut so a plated tile from shell
+        // extraction of the `.lnk` cannot win over the plain exe glyph.
+        [r"C:\Apps\Code\Code.exe", r"C:\Links\Code.lnk"]
     );
 }
 
