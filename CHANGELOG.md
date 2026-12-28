@@ -122,6 +122,10 @@ gated against it by `cargo xtask gate version`.
 - Improve AppBar monitor geometry and use a bounded, process-scoped placement fallback for newly launched windows when the Shell ignores the monitor hint.
 - Align the secondary Dock's bottom reservation with the painted pill and report per-monitor maximized frames and DPI separately from Dock scaling.
 
+### Background Apps
+
+- Background Apps lists the notification icons of apps that were started from the dock.
+
 ### Performance
 
 - Fewer idle wakeups and less polled work by coalescing polls, parking workers and reusing handles across the dock, shell, widgets and platform layers: no idle CPU regression measured against master (p50 unchanged) and fewer worker threads.

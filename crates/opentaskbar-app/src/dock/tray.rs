@@ -750,6 +750,25 @@ fn is_own_process_entry(
     is_own_process_name(exe_path)
 }
 
+/// Whether a row of the panel is OpenTaskbar itself or one of its helpers. Every app started
+/// from the dock is its child process as well, so parentage counts only for a row without a
+/// notification icon that its process registered.
+/// A confirmed icon that is registered by GUID has no known window.
+fn is_own_background_app(
+    app: &BackgroundApp,
+    self_pid: u32,
+    self_exe_lower: Option<&str>,
+    parent_by_pid: &HashMap<u32, u32>,
+) -> bool {
+    let no_parents = HashMap::new();
+    let parents = if app.tray_hwnd == 0 && app.tray_guid.is_none() {
+        parent_by_pid
+    } else {
+        &no_parents
+    };
+    is_own_process_entry(app.pid, &app.exe_path, self_pid, self_exe_lower, parents)
+}
+
 #[must_use]
 fn is_protected_system_process(pid: u32, exe_path: &str) -> bool {
     if pid == 0 || pid == 4 || pid == std::process::id() || is_own_process(exe_path) {
@@ -1377,15 +1396,7 @@ fn enumerate_background_apps_with_artwork(with_artwork: bool) -> Vec<BackgroundA
     let self_exe = current_exe_lower();
     enumerate_background_apps_unfiltered(&mut processes, with_artwork)
         .into_iter()
-        .filter(|app| {
-            !is_own_process_entry(
-                app.pid,
-                &app.exe_path,
-                self_pid,
-                self_exe,
-                &processes.parent_by_pid,
-            )
-        })
+        .filter(|app| !is_own_background_app(app, self_pid, self_exe, &processes.parent_by_pid))
         .collect()
 }
 

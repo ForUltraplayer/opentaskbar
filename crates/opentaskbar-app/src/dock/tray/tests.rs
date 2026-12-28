@@ -909,6 +909,44 @@ fn opentaskbar_helper_processes_are_not_background_apps() {
 }
 
 #[test]
+fn an_app_started_from_the_dock_is_listed_once_it_has_a_tray_icon() {
+    // The dock is process 100. It started Chrome (200) and one of its helpers (300).
+    let parents = HashMap::from([(200, 100), (300, 200)]);
+    let own = |pid, exe_path: &str, tray_hwnd| {
+        let app = BackgroundApp {
+            pid,
+            exe_path: exe_path.into(),
+            tray_hwnd,
+            ..Default::default()
+        };
+        super::is_own_background_app(&app, 100, Some(r"d:\custom\my-renamed-dock.exe"), &parents)
+    };
+    assert!(!own(
+        200,
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        0x10
+    ));
+    assert!(!own(300, r"C:\Apps\Launcher\agent.exe", 0x20));
+    // Without an icon of its own, a child process is a helper of the dock.
+    assert!(own(
+        200,
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        0
+    ));
+    // The Shell confirms an icon registered by GUID without telling its window.
+    let by_guid = BackgroundApp {
+        pid: 200,
+        exe_path: r"C:\Apps\Guid\app.exe".into(),
+        tray_guid: Some("11111111-2222-3333-4444-555555555555".into()),
+        ..Default::default()
+    };
+    assert!(!super::is_own_background_app(&by_guid, 100, None, &parents));
+    // OpenTaskbar's own icons stay out under any name.
+    assert!(own(100, r"C:\Some\other.exe", 0x30));
+    assert!(own(400, r"D:\Custom\My-Renamed-Dock.exe", 0x40));
+}
+
+#[test]
 fn opentaskbar_self_pid_descendants_and_current_exe_are_filtered() {
     let mut parents = HashMap::new();
     parents.insert(200, 100);
