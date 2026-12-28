@@ -81,6 +81,78 @@ fn legacy_pin_json_defaults_aumid_and_omits_it_when_serializing() {
 }
 
 #[test]
+fn tray_wake_target_resolves_plain_shortcuts_only() {
+    // Plain executable pins wake themselves; non-executables never wake.
+    assert_eq!(
+        tray_wake_target_exe(r"C:\Apps\WinAuth.exe").as_deref(),
+        Some(r"C:\Apps\WinAuth.exe")
+    );
+    assert_eq!(tray_wake_target_exe(r"C:\Apps\notes.txt"), None);
+    assert_eq!(
+        tray_wake_target_exe(r"C:\Windows\System32\ApplicationFrameHost.exe"),
+        None
+    );
+
+    // A plain shortcut target is wakeable; arguments, an AUMID, a packaged
+    // target or a non-executable target keep launch semantics instead.
+    assert_eq!(
+        tray_wake_target_from_meta(Some(r"C:\Apps\WinAuth.exe"), false, None).as_deref(),
+        Some(r"C:\Apps\WinAuth.exe")
+    );
+    assert_eq!(
+        tray_wake_target_from_meta(Some(r"C:\Apps\browser.exe"), true, None),
+        None
+    );
+    assert_eq!(
+        tray_wake_target_from_meta(Some(r"C:\Apps\app.exe"), false, Some("Example.App")),
+        None
+    );
+    assert_eq!(
+        tray_wake_target_from_meta(
+            Some(r"C:\Program Files\WindowsApps\Example_1.0\app.exe"),
+            false,
+            None
+        ),
+        None
+    );
+    assert_eq!(
+        tray_wake_target_from_meta(Some(r"C:\Apps\folder"), false, None),
+        None
+    );
+    assert_eq!(tray_wake_target_from_meta(None, false, None), None);
+}
+
+#[test]
+fn tray_wake_target_excludes_browsers_and_shell_hosts() {
+    assert!(can_attempt_tray_wake(r"C:\Apps\WinAuth.exe"));
+    assert!(can_attempt_tray_wake(r"C:\Pins\WinAuth.lnk"));
+    assert!(!can_attempt_tray_wake(r"C:\Apps\notes.txt"));
+    assert!(!can_attempt_tray_wake(
+        r"shell:AppsFolder\Microsoft.Windows.Explorer"
+    ));
+
+    for path in [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"C:\Windows\System32\cmd.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"C:\Users\Me\AppData\Local\Microsoft\WindowsApps\wt.exe",
+        r"C:\Windows\explorer.exe",
+    ] {
+        assert!(!can_attempt_tray_wake(path), "expected excluded: {path}");
+        assert_eq!(tray_wake_target_exe(path), None, "expected None: {path}");
+        assert_eq!(
+            tray_wake_target_from_meta(Some(path), false, None),
+            None,
+            "expected meta None: {path}"
+        );
+    }
+}
+
+#[test]
 fn icon_candidates_prefer_appsfolder_and_exclude_frame_host() {
     assert_eq!(
         icon_candidates_for_app(

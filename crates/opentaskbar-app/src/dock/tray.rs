@@ -2055,6 +2055,163 @@ fn activate_background_app(
     }
 }
 
+/// Normalizes an executable path for exact case-insensitive matching without
+/// touching the filesystem.
+fn normalized_exe_path(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('"');
+    let lower = trimmed.replace('/', "\\").to_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix(r"\\?\unc\")
+        .or_else(|| lower.strip_prefix(r"\??\unc\"))
+    {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = lower
+        .strip_prefix(r"\\?\")
+        .or_else(|| lower.strip_prefix(r"\??\"))
+    {
+        rest.to_owned()
+    } else {
+        lower
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LiveTrayWakeMatch<'a> {
+    None,
+    Unique(&'a LiveTrayIcon),
+    Ambiguous,
+}
+
+fn classify_tray_wake_live_icon<'a>(
+    icons: &'a [LiveTrayIcon],
+    target_exe: &str,
+) -> LiveTrayWakeMatch<'a> {
+    let wanted = normalized_exe_path(target_exe);
+    if wanted.is_empty() {
+        return LiveTrayWakeMatch::None;
+    }
+    let mut matches = icons.iter().filter(|icon| {
+        icon.pid != 0 && !icon.hidden && normalized_exe_path(&icon.exe_path) == wanted
+    });
+    match (matches.next(), matches.next()) {
+        (Some(icon), None) => LiveTrayWakeMatch::Unique(icon),
+        (Some(_), Some(_)) => LiveTrayWakeMatch::Ambiguous,
+        (None, _) => LiveTrayWakeMatch::None,
+    }
+}
+
+fn select_tray_wake_enumerated_app(
+    apps: Vec<BackgroundApp>,
+    target_exe: &str,
+) -> Option<BackgroundApp> {
+    let wanted = normalized_exe_path(target_exe);
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut matches = apps
+        .into_iter()
+        .filter(|app| app.pid != 0 && normalized_exe_path(&app.exe_path) == wanted);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn has_running_process_exact(target_exe: &str) -> bool {
+    let wanted_file = file_lower(target_exe);
+    let wanted_full = normalized_exe_path(target_exe);
+    if wanted_file.is_empty() || wanted_full.is_empty() {
+        return false;
+    }
+    let mut processes = RunningProcessMap::capture();
+    let Some(pids) = processes.by_file.get(&wanted_file).cloned() else {
+        return false;
+    };
+    let current_session = process_session_id(std::process::id());
+    pids.into_iter().any(|pid| {
+        if current_session.is_some() && process_session_id(pid) != current_session {
+            return false;
+        }
+        processes
+            .full_path_lower(pid)
+            .is_some_and(|image| normalized_exe_path(image) == wanted_full)
+    })
+}
+
+/// Dock app-pin click for an app with no visible window: if the exact
+/// executable is already running with a tray icon, wake that instance
+/// through the tray activation route instead of executing the exe again
+/// (which some apps treat as a fresh start). Returns `false` when the pin
+/// cannot be tray-woken or the worker fails to spawn, so the caller launches
+/// normally.
+pub(super) fn try_wake_tray_resident(owner: usize, launch_path: &str) -> bool {
+    if !pins::can_attempt_tray_wake(launch_path) {
+        return false;
+    }
+    let launch_path = launch_path.trim().to_owned();
+    let point = tray_cursor_position();
+    if let Err(error) = std::thread::Builder::new()
+        .name("opentaskbar-pin-wake".into())
+        .spawn(move || {
+            // Resolve `.lnk` shortcuts off the UI thread so slow, offline, or
+            // network shortcuts never stall the dock window procedure.
+            let Some(path) = pins::tray_wake_target_exe(&launch_path) else {
+                launch_app_from_owner(owner, launch_path);
+                return;
+            };
+            // Fast path: a single visible live-observed tray icon for the exact
+            // normalized path needs no process scan or registry/window enumeration.
+            let icons = live_tray::snapshot();
+            let ambiguous_live = match classify_tray_wake_live_icon(&icons, &path) {
+                LiveTrayWakeMatch::Unique(icon) => {
+                    let app = BackgroundApp {
+                        name: friendly_name(&icon.exe_path),
+                        tooltip: Some(icon.tooltip.clone()),
+                        exe_path: icon.exe_path.clone(),
+                        hwnd: 0,
+                        pid: icon.pid,
+                        key: None,
+                        tray_hwnd: icon.hwnd,
+                        tray_uid: Some(icon.uid),
+                        tray_guid: icon.guid.clone(),
+                        callback_message: icon.callback_message,
+                        tray_version: icon.version,
+                        registry_icon: None,
+                    };
+                    // Open intent (None) restores a hidden frame window directly
+                    // before falling back to tray posts, and still launches if the
+                    // process exited after the snapshot.
+                    let generation = next_activation_generation();
+                    activate_background_app(owner, app, generation, point, None, None);
+                    return;
+                }
+                LiveTrayWakeMatch::Ambiguous => true,
+                LiveTrayWakeMatch::None => false,
+            };
+            // Avoid full registry/window enumeration when no exact process is
+            // running or when the executable already has multiple visible icons.
+            if !ambiguous_live
+                && has_running_process_exact(&path)
+                && let Some(app) = select_tray_wake_enumerated_app(
+                    enumerate_background_apps_identity_only(),
+                    &path,
+                )
+            {
+                let generation = next_activation_generation();
+                activate_background_app(owner, app, generation, point, None, None);
+                return;
+            }
+            // Cold launch executes the original pin (shortcut included) so its
+            // working directory and launch semantics are kept. Never gate this
+            // on the shared tray-activation generation: clicking another pin
+            // must not silently drop this pin's launch.
+            launch_app_from_owner(owner, launch_path);
+        })
+    {
+        opentaskbar_core::log::warn(format!("Pin tray-wake worker failed to start: {error}"));
+        return false;
+    }
+    true
+}
+
 pub(super) fn open_pinned_app(owner_hwnd: usize, pin_key: &str) {
     open_pinned_app_for_generation(owner_hwnd, pin_key, next_activation_generation());
 }
@@ -3859,8 +4016,9 @@ mod name_cache_tests {
 #[cfg(test)]
 mod tray_fix_tests {
     use super::{
-        BackgroundApp, LiveTrayIcon, TrayFlyoutRow, TrayIconInfo, apply_promoted_tray_import,
-        collect_promoted_pins, filter_and_deduplicate_live_apps, matching_live_tray_icon,
+        BackgroundApp, LiveTrayIcon, LiveTrayWakeMatch, TrayFlyoutRow, TrayIconInfo,
+        apply_promoted_tray_import, classify_tray_wake_live_icon, collect_promoted_pins,
+        filter_and_deduplicate_live_apps, matching_live_tray_icon, select_tray_wake_enumerated_app,
         sort_pinned_tray_rows_to_front, tray_pins_in_flyout_only,
     };
     use opentaskbar_core::settings::DockSettings;
@@ -4257,6 +4415,87 @@ mod tray_fix_tests {
         assert_eq!(
             settings.user_pinned_background_apps,
             [] as [std::string::String; 0]
+        );
+    }
+
+    fn live_wake_icon(exe_path: &str, pid: u32, uid: u32, hidden: bool) -> LiveTrayIcon {
+        LiveTrayIcon {
+            hwnd: 100,
+            uid,
+            guid: None,
+            callback_message: 0x8001,
+            version: Some(4),
+            tooltip: String::new(),
+            image: None,
+            hidden,
+            pid,
+            exe_path: exe_path.to_owned(),
+        }
+    }
+
+    #[test]
+    fn tray_wake_live_match_requires_exact_visible_unique_path() {
+        let target = r"C:\Apps\WinAuth\app.exe";
+        let other_dir = [live_wake_icon(r"C:\Other\app.exe", 10, 1, false)];
+        assert_eq!(
+            classify_tray_wake_live_icon(&other_dir, target),
+            LiveTrayWakeMatch::None
+        );
+
+        let hidden = [live_wake_icon(target, 10, 1, true)];
+        assert_eq!(
+            classify_tray_wake_live_icon(&hidden, target),
+            LiveTrayWakeMatch::None
+        );
+
+        let normalized = [live_wake_icon(r"\\?\c:/apps/winauth/app.exe", 10, 1, false)];
+        assert!(matches!(
+            classify_tray_wake_live_icon(&normalized, target),
+            LiveTrayWakeMatch::Unique(icon) if icon.uid == 1
+        ));
+
+        let mixed_visibility = [
+            live_wake_icon(target, 10, 1, true),
+            live_wake_icon(target, 10, 2, false),
+        ];
+        assert!(matches!(
+            classify_tray_wake_live_icon(&mixed_visibility, target),
+            LiveTrayWakeMatch::Unique(icon) if icon.uid == 2
+        ));
+
+        let multiple_visible = [
+            live_wake_icon(target, 10, 1, false),
+            live_wake_icon(target, 10, 2, false),
+        ];
+        assert_eq!(
+            classify_tray_wake_live_icon(&multiple_visible, target),
+            LiveTrayWakeMatch::Ambiguous
+        );
+    }
+
+    #[test]
+    fn tray_wake_enumerated_match_requires_unique_exact_running_path() {
+        let target = r"C:\Apps\Notes\notes.exe";
+        let row = |exe_path: &str, pid: u32, uid: u32| BackgroundApp {
+            exe_path: exe_path.to_owned(),
+            pid,
+            tray_uid: Some(uid),
+            ..Default::default()
+        };
+
+        assert!(
+            select_tray_wake_enumerated_app(vec![row(r"C:\Other\notes.exe", 10, 1)], target)
+                .is_none()
+        );
+        assert!(select_tray_wake_enumerated_app(vec![row(target, 0, 1)], target).is_none());
+        assert_eq!(
+            select_tray_wake_enumerated_app(vec![row(r"c:/apps/notes/notes.exe", 42, 7)], target,)
+                .map(|app| app.pid),
+            Some(42)
+        );
+        assert!(
+            select_tray_wake_enumerated_app(vec![row(target, 42, 1), row(target, 42, 2)], target,)
+                .is_none()
         );
     }
 }
