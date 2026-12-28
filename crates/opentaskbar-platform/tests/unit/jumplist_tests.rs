@@ -331,3 +331,99 @@ fn explorer_quick_access_groups_pinned_first_even_when_enumerated_mixed() {
         assert!(entry.icon_source.is_some());
     }
 }
+
+#[test]
+fn invoke_command_dispatch_clones_descriptor_and_handles_missing_or_failed_dispatch() {
+    let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    let mut commands = HashMap::new();
+    commands.insert(
+        7,
+        Launch {
+            target: "wt.exe".to_owned(),
+            args: "-p PowerShell".to_owned(),
+            working_dir: r"C:\Windows".to_owned(),
+        },
+    );
+    commands.insert(
+        8,
+        Launch {
+            target: "   ".to_owned(),
+            args: String::new(),
+            working_dir: String::new(),
+        },
+    );
+    assert!(register_session(
+        session_id,
+        Session {
+            commands,
+            activation_hwnd: 123,
+            retained: false,
+        },
+    ));
+
+    // Missing session, missing command, and blank target never reach the dispatcher.
+    let mut called = false;
+    assert!(!invoke_command_with(i64::MAX, 7, 999, |_, _| {
+        called = true;
+        Ok(())
+    }));
+    assert!(!invoke_command_with(session_id, 99, 999, |_, _| {
+        called = true;
+        Ok(())
+    }));
+    assert!(!invoke_command_with(session_id, 8, 999, |_, _| {
+        called = true;
+        Ok(())
+    }));
+    assert!(!called);
+
+    // Worker spawn failure returns false cleanly.
+    assert!(!invoke_command_with(session_id, 7, 999, |_, _| {
+        Err(std::io::Error::other("spawn failed"))
+    }));
+
+    // Owned launch descriptor and activation_hwnd survive immediate session release.
+    let mut captured = None;
+    assert!(invoke_command_with(session_id, 7, 999, |launch, hwnd| {
+        release_session(session_id);
+        captured = Some((launch, hwnd));
+        Ok(())
+    }));
+    let (launch, hwnd) = captured.expect("dispatcher received cloned launch");
+    assert_eq!(launch.target, "wt.exe");
+    assert_eq!(launch.args, "-p PowerShell");
+    assert_eq!(launch.working_dir, r"C:\Windows");
+    assert_eq!(hwnd, 123);
+
+    // When activation_hwnd is 0, owner_hwnd is passed through as fallback.
+    let fallback_session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    let mut fallback_commands = HashMap::new();
+    fallback_commands.insert(
+        1,
+        Launch {
+            target: "explorer.exe".to_owned(),
+            args: String::new(),
+            working_dir: String::new(),
+        },
+    );
+    assert!(register_session(
+        fallback_session_id,
+        Session {
+            commands: fallback_commands,
+            activation_hwnd: 0,
+            retained: false,
+        },
+    ));
+    let mut fallback_hwnd = None;
+    assert!(invoke_command_with(
+        fallback_session_id,
+        1,
+        456,
+        |_, hwnd| {
+            fallback_hwnd = Some(hwnd);
+            Ok(())
+        },
+    ));
+    release_session(fallback_session_id);
+    assert_eq!(fallback_hwnd, Some(456));
+}

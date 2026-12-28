@@ -123,7 +123,6 @@ const VT_BSTR: u16 = 8;
 const VT_BOOL: u16 = 11;
 const VT_LPWSTR: u16 = 31;
 const SLGP_RAWPATH: u32 = 4;
-const SEE_MASK_FLAG_NO_UI: u32 = 0x0000_0400;
 const SW_SHOWNORMAL: i32 = 1;
 
 const MAX_CATEGORIES: u32 = 32;
@@ -382,32 +381,79 @@ pub fn read_jump_list(
     ))
 }
 
-/// Invokes a command previously returned by [`read_jump_list`].
+/// Dispatches a command previously returned by [`read_jump_list`] onto a
+/// background worker thread so `ShellExecuteExW` never blocks the caller's UI
+/// thread (for example, while elevated items wait on UAC or shell verbs).
 ///
-/// Uses the target application's window (captured at read time, falling back to
-/// `owner_hwnd`) as the ShellExecute activation-context owner. Returns `false`
-/// for unknown/expired sessions and for launch failures.
+/// Copies the owned launch descriptor before returning, so the caller may
+/// release the session immediately afterward. Uses the target application's
+/// window (captured at read time, falling back to `owner_hwnd`) as the
+/// ShellExecute activation-context owner when it is still live.
+///
+/// Returns `false` for unknown/expired sessions, empty targets, or worker
+/// spawn failures; shell execution failures (other than `ERROR_CANCELLED`)
+/// are logged on the worker thread.
 pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bool {
+    invoke_command_with(session_id, command_id, owner_hwnd, |launch, hwnd| {
+        opentaskbar_core::threads::spawn_shared(move || execute_launch(&launch, hwnd))
+    })
+}
+
+fn take_command_launch(
+    session_id: i64,
+    command_id: i32,
+    owner_hwnd: usize,
+) -> Option<(Launch, usize)> {
     let (launch, activation_hwnd) = {
         let sessions = lock_sessions();
-        let Some(session) = sessions.get(&session_id) else {
-            return false;
-        };
-        let Some(launch) = session.commands.get(&command_id) else {
-            return false;
-        };
-        let launch = launch.clone();
+        let session = sessions.get(&session_id)?;
+        let launch = session.commands.get(&command_id)?.clone();
         let activation_hwnd = session.activation_hwnd;
         drop(sessions);
         (launch, activation_hwnd)
     };
     if launch.target.trim().is_empty() {
+        return None;
+    }
+    let hwnd = if activation_hwnd != 0 {
+        activation_hwnd
+    } else {
+        owner_hwnd
+    };
+    Some((launch, hwnd))
+}
+
+fn invoke_command_with(
+    session_id: i64,
+    command_id: i32,
+    owner_hwnd: usize,
+    dispatch: impl FnOnce(Launch, usize) -> std::io::Result<()>,
+) -> bool {
+    let Some((launch, hwnd)) = take_command_launch(session_id, command_id, owner_hwnd) else {
+        return false;
+    };
+    if let Err(error) = dispatch(launch, hwnd) {
+        opentaskbar_core::log::warn(format!(
+            "Jump list launch worker could not start ({:?})",
+            error.kind()
+        ));
         return false;
     }
+    true
+}
 
-    // ShellExecuteExW does not require COM, but a valid apartment makes shell
-    // extensions and activation contexts behave consistently.
+fn execute_launch(launch: &Launch, hwnd: usize) {
+    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    // ShellExecuteExW does not require COM for plain executables, but a valid
+    // apartment makes shell extensions, verbs, and activation contexts behave
+    // consistently on the worker thread.
     let _sta = super::com::ComApartment::sta();
+    if _sta.is_none() {
+        opentaskbar_core::log::warn("Jump list launch COM initialization failed");
+    }
 
     let target = wide(&launch.target);
     let arguments = if launch.args.is_empty() {
@@ -420,19 +466,23 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
     } else {
         wide(&launch.working_dir)
     };
-    let hwnd = if activation_hwnd != 0 {
-        activation_hwnd
+    // SAFETY: `IsWindow` safely validates a numeric window handle; a stale or
+    // destroyed window must not be passed to `ShellExecuteExW`.
+    let owner = if hwnd != 0 && unsafe { IsWindow(hwnd as _) != 0 } {
+        hwnd as *mut c_void
     } else {
-        owner_hwnd
+        null_mut()
     };
 
     // SAFETY: all buffers outlive the synchronous ShellExecuteExW call and the
     // structure's field order matches SHELLEXECUTEINFOW on Windows.
-    unsafe {
+    let launched = unsafe {
         let mut info: ShellExecuteInfoW = zeroed();
         info.cb_size = size_of::<ShellExecuteInfoW>() as u32;
-        info.f_mask = SEE_MASK_FLAG_NO_UI;
-        info.hwnd = hwnd as *mut c_void;
+        // SEE_MASK_NOASYNC is required because pooled workers have no message loop
+        // and park immediately after the shell handoff completes.
+        info.f_mask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+        info.hwnd = owner;
         info.lp_file = target.as_ptr();
         info.lp_parameters = if arguments.is_empty() {
             null()
@@ -446,6 +496,15 @@ pub fn invoke_command(session_id: i64, command_id: i32, owner_hwnd: usize) -> bo
         };
         info.n_show = SW_SHOWNORMAL;
         ShellExecuteExW(&mut info) != 0
+    };
+    if !launched {
+        // SAFETY: called immediately after ShellExecuteExW failed on this thread.
+        let error = unsafe { GetLastError() };
+        if error != ERROR_CANCELLED {
+            opentaskbar_core::log::warn(format!(
+                "Jump list command launch failed (win32 error {error})"
+            ));
+        }
     }
 }
 
