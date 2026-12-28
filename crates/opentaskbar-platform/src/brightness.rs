@@ -1695,6 +1695,9 @@ struct ControllerShared {
     echo_suppression: Duration,
     refresh_cooldown: Duration,
     state: Mutex<ControllerState>,
+    /// Serializes synchronous backend writes across worker generations so an
+    /// in-flight write from a shut-down worker cannot finish after a newer write.
+    write_gate: Mutex<()>,
     wake: Condvar,
 }
 
@@ -1774,6 +1777,7 @@ impl BrightnessController {
                 echo_suppression,
                 refresh_cooldown,
                 state: Mutex::new(ControllerState::default()),
+                write_gate: Mutex::new(()),
                 wake: Condvar::new(),
             }),
             worker: Mutex::new(None),
@@ -2100,10 +2104,15 @@ fn worker_loop_inner(shared: &ControllerShared, my_gen: u64) {
             WorkerAction::Exit => break,
             WorkerAction::Writes(writes) => {
                 for (id, level) in writes {
+                    let _write_guard = shared
+                        .write_gate
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
                     if is_worker_cancelled(shared, my_gen) {
                         return;
                     }
                     let write_result = shared.backend.set_brightness(&id, level);
+                    drop(_write_guard);
                     let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
                     if state.worker_gen != my_gen {
                         return;

@@ -90,6 +90,42 @@ fn focus_mode_suppresses_when_respected() {
         None
     );
     assert_eq!(mirror.poll_msix(&settings, true), None);
+    // An MSIX notification collected while Focus Mode is active must be
+    // discarded rather than replayed in a burst once Focus Mode ends.
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let shared = Arc::new(MsixWorkerShared {
+        in_flight: AtomicBool::new(false),
+        fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(true),
+        pending: Mutex::new(VecDeque::new()),
+    });
+    shared
+        .pending
+        .lock()
+        .unwrap()
+        .push_back(IslandNotification {
+            prayer_reminder: false,
+            id: 0,
+            app_name: "Mail".to_owned(),
+            title: "During Focus".to_owned(),
+            body: "Should be discarded".to_owned(),
+            timestamp_unix: now_unix + 1,
+            target_hwnd: 0,
+        });
+    mirror.mode = NotificationMirrorMode::MsixNative;
+    mirror.worker = Some(MsixWorker {
+        tx: None,
+        shared: Arc::clone(&shared),
+        join: None,
+    });
+    assert_eq!(mirror.poll_msix(&settings, true), None);
+    assert!(shared.pending.lock().unwrap().is_empty());
+    assert_eq!(mirror.drain_worker_pending(&settings, Instant::now()), None);
+    mirror.worker = None;
+    mirror.mode = NotificationMirrorMode::ShellAlertFallback;
     settings.set_island_notifications_respect_focus(false);
     assert!(
         mirror

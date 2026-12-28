@@ -698,3 +698,28 @@ fn stable_id_cache_retries_paths_a_failed_query_could_not_resolve() {
     assert!(queried, "an unresolved path must be retried");
     assert_eq!(second["path-a"], "id-a");
 }
+
+#[test]
+fn spanning_fullscreen_window_suppresses_every_covered_monitor() {
+    let monitors = vec![
+        monitor_from_raw(1, "DISPLAY1".to_owned(), (0, 0, 1920, 1080), 96, true),
+        monitor_from_raw(2, "DISPLAY2".to_owned(), (1920, 0, 3840, 1080), 96, false),
+    ];
+    let mut tops = Vec::new();
+    record_window_fullscreen_steps(
+        &mut tops,
+        &monitors,
+        &FullscreenWindowProbe {
+            nearest: 1,
+            style: 0,
+            is_zoomed: false,
+            cloaked: false,
+            rect: (0, 0, 3840, 1080),
+            client_rect: None,
+            topmost: false,
+            pid: 42,
+        },
+    );
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 1), 42);
+    assert_eq!(fullscreen_pid_on_monitor(&tops, 2), 42);
+}

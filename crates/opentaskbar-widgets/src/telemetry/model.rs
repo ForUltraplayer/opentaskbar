@@ -128,7 +128,7 @@ pub(crate) fn ensure_catalog_worker<S, V, F, A>(
     F: FnOnce() -> Option<V> + Send + 'static,
     A: FnOnce(&'static Mutex<S>, V) -> bool + Send + 'static,
 {
-    let _ = spawn_named(
+    if spawn_named(
         thread_name.to_owned(),
         Box::new(move || {
             let applied = fetch().is_some_and(|value| apply(lock, value));
@@ -139,7 +139,14 @@ pub(crate) fn ensure_catalog_worker<S, V, F, A>(
                 *guard.catalog_status_mut() = SymbolCatalogStatus::Failed;
             }
         }),
-    );
+    )
+    .is_err()
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard.catalog_status_mut() = SymbolCatalogStatus::Failed;
+    }
 }
 
 /// Persisted symbol catalogs are reused for a day before the provider is queried again.

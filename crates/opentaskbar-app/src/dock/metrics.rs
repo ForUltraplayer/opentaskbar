@@ -103,7 +103,12 @@ impl EffectiveMetrics {
         let width = probe.dock_area_size(settings, monitor).0 as f32;
         Self {
             native_bar,
-            ..Self::for_monitor(settings, width / monitor.dpi_scale, monitor.dpi_scale)
+            ..Self::for_monitor_rect(
+                settings,
+                width / monitor.dpi_scale,
+                monitor.height() as f32 / monitor.dpi_scale,
+                monitor.dpi_scale,
+            )
         }
     }
 
@@ -181,7 +186,22 @@ impl EffectiveMetrics {
     /// `_dpi_scale` is retained for the existing callers only: the native
     /// taskbar thickness is resolved with Explorer's own tray DPI, never with
     /// the dock's combined DPI scale (which includes the user dock multiplier).
-    pub(crate) fn for_monitor(settings: &DockSettings, mon_w_dips: f32, _dpi_scale: f32) -> Self {
+    #[cfg(test)]
+    pub(crate) fn for_monitor(settings: &DockSettings, mon_w_dips: f32, dpi_scale: f32) -> Self {
+        Self::for_monitor_rect(
+            settings,
+            mon_w_dips,
+            opentaskbar_core::settings::dock_metrics::DEFAULT_MONITOR_EXTENT,
+            dpi_scale,
+        )
+    }
+
+    pub(crate) fn for_monitor_rect(
+        settings: &DockSettings,
+        mon_w_dips: f32,
+        mon_h_dips: f32,
+        _dpi_scale: f32,
+    ) -> Self {
         let positive = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
         let mut widget_densities = HashMap::new();
         let active_widgets = widgets::active_widgets(settings);
@@ -209,9 +229,14 @@ impl EffectiveMetrics {
         } else {
             positive(settings::effective_width(settings, mon_w_dips))
         };
+        let height_extent = if layout::is_vertical(effective_edge(settings)) {
+            mon_w_dips
+        } else {
+            mon_h_dips
+        };
         let height_dips = match settings.dock_height_mode {
             DockHeightMode::Pixels | DockHeightMode::Percent => {
-                positive(settings::effective_height(settings))
+                positive(settings::effective_height_for(settings, height_extent))
             }
             DockHeightMode::Auto | DockHeightMode::Unknown => None,
             DockHeightMode::Fill if settings.edge == DockEdge::Bottom => {
@@ -232,12 +257,12 @@ impl EffectiveMetrics {
             top_gap_dips: Some(if settings.dock_height_mode == DockHeightMode::Fill {
                 0
             } else {
-                settings::effective_top_gap(settings)
+                settings::effective_top_gap_for(settings, mon_h_dips)
             }),
             bottom_gap_dips: Some(if settings.dock_height_mode == DockHeightMode::Fill {
                 0
             } else {
-                settings::effective_bottom_gap(settings)
+                settings::effective_bottom_gap_for(settings, mon_h_dips)
             }),
             active_widgets: Some(active_widgets),
             window: std::cell::Cell::default(),
@@ -744,4 +769,31 @@ pub fn profile_widget_flags(enabled_widgets: &[String]) -> (bool, bool) {
             .any(|w| settings::canonical_widget_setting_id(w).eq_ignore_ascii_case(target))
     };
     (matches("Clock"), matches("SystemStats"))
+}
+
+#[cfg(test)]
+mod percent_extent_tests {
+    use super::*;
+
+    #[test]
+    fn percent_height_and_edge_gaps_use_target_monitor_height() {
+        let settings = DockSettings {
+            edge: DockEdge::Bottom,
+            dock_height_mode: DockHeightMode::Percent,
+            dock_height_percent: 10,
+            dock_top_gap_unit: opentaskbar_core::settings::DockGapUnit::Percent,
+            dock_top_gap_percent: 2,
+            dock_bottom_gap_unit: opentaskbar_core::settings::DockGapUnit::Percent,
+            dock_bottom_gap_percent: 5,
+            ..DockSettings::default()
+        };
+        let fhd = EffectiveMetrics::for_monitor_rect(&settings, 1920.0, 1080.0, 1.0);
+        let uhd = EffectiveMetrics::for_monitor_rect(&settings, 3840.0, 2160.0, 1.0);
+        assert_eq!(fhd.height_dips, Some(108.0));
+        assert_eq!(uhd.height_dips, Some(216.0));
+        assert_eq!(fhd.top_gap_dips, Some(22));
+        assert_eq!(uhd.top_gap_dips, Some(43));
+        assert_eq!(fhd.bottom_gap_dips, Some(54));
+        assert_eq!(uhd.bottom_gap_dips, Some(108));
+    }
 }

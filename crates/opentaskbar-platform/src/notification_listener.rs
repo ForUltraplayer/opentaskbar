@@ -281,6 +281,8 @@ impl NotificationMirror {
             return None;
         }
         if focus_active && respect_focus(settings) {
+            // Discard notifications queued during Focus so they do not burst once Focus ends.
+            self.discard_worker_pending();
             return None;
         }
         if self.mode != NotificationMirrorMode::MsixNative || !Self::is_msix_packaged() {
@@ -312,6 +314,19 @@ impl NotificationMirror {
             }
         }
         newest
+    }
+
+    fn discard_worker_pending(&mut self) {
+        if let Some(worker) = &self.worker {
+            if worker.shared.fallback_to_shell.load(Ordering::Acquire) {
+                self.worker = None;
+                self.mode = NotificationMirrorMode::ShellAlertFallback;
+                return;
+            }
+            if let Some(mut queue) = try_lock_pending(&worker.shared.pending) {
+                queue.clear();
+            }
+        }
     }
 
     fn drain_worker_pending(

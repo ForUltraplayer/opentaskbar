@@ -41,10 +41,10 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetClientRect, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SM_CMONITORS,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_THICKFRAME,
+    GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 use windows_sys::core::BOOL;
 
@@ -738,43 +738,69 @@ pub fn fullscreen_pid_on_monitor(tops: &[(usize, u32)], monitor: usize) -> u32 {
         .map_or(0, |&(_, pid)| pid)
 }
 
+struct FullscreenWindowProbe {
+    nearest: usize,
+    style: u32,
+    is_zoomed: bool,
+    cloaked: bool,
+    rect: (i32, i32, i32, i32),
+    client_rect: Option<(i32, i32, i32, i32)>,
+    topmost: bool,
+    pid: u32,
+}
+
+/// Evaluates one window rectangle against every unresolved monitor it covers
+/// (or its nearest monitor when it does not fully cover any monitor) so a
+/// borderless fullscreen window spanning two displays hides both docks.
+fn record_window_fullscreen_steps(
+    tops: &mut FullscreenTops,
+    monitors: &[MonitorInfo],
+    window: &FullscreenWindowProbe,
+) {
+    let mut matched_any = false;
+    for monitor in monitors {
+        if tops.iter().any(|&(handle, _)| handle == monitor.handle) {
+            continue;
+        }
+        if !rect_covers_monitor_exact(window.rect, monitor) {
+            continue;
+        }
+        matched_any = true;
+        let fullscreen = is_borderless_fullscreen_candidate(
+            window.style,
+            window.is_zoomed,
+            window.cloaked,
+            window.rect,
+            window.client_rect,
+            monitor,
+        );
+        record_fullscreen_step(tops, monitor.handle, fullscreen, window.topmost, window.pid);
+    }
+    if !matched_any
+        && let Some(monitor) = monitors
+            .iter()
+            .find(|monitor| monitor.handle == window.nearest)
+        && !tops.iter().any(|&(handle, _)| handle == window.nearest)
+    {
+        let fullscreen = is_borderless_fullscreen_candidate(
+            window.style,
+            window.is_zoomed,
+            window.cloaked,
+            window.rect,
+            window.client_rect,
+            monitor,
+        );
+        record_fullscreen_step(tops, window.nearest, fullscreen, window.topmost, window.pid);
+    }
+}
+
 /// One `EnumWindows` pass over the z-order that resolves every monitor at once,
 /// instead of one full walk per monitor.
 fn scan_fullscreen_tops() -> FullscreenTops {
     struct FullscreenScan {
         own_pid: u32,
-        monitor_count: usize,
-        rects: Vec<(usize, Option<MonitorInfo>)>,
+        monitors: Vec<MonitorInfo>,
         tops: FullscreenTops,
-    }
-    impl FullscreenScan {
-        fn monitor_rect(&mut self, hmon: HMONITOR) -> Option<&MonitorInfo> {
-            let handle = hmon as usize;
-            let index = if let Some(index) = self.rects.iter().position(|(h, _)| *h == handle) {
-                index
-            } else {
-                // SAFETY: `info` is a correctly sized, zeroed MONITORINFOEXW out-param.
-                let rect = unsafe {
-                    let mut info: MONITORINFOEXW = std::mem::zeroed();
-                    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-                    (GetMonitorInfoW(hmon, (&mut info as *mut MONITORINFOEXW).cast()) != 0).then(
-                        || {
-                            let rc = info.monitorInfo.rcMonitor;
-                            monitor_from_raw(
-                                handle,
-                                String::new(),
-                                (rc.left, rc.top, rc.right, rc.bottom),
-                                0,
-                                false,
-                            )
-                        },
-                    )
-                };
-                self.rects.push((handle, rect));
-                self.rects.len() - 1
-            };
-            self.rects[index].1.as_ref()
-        }
     }
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         unsafe {
@@ -787,11 +813,7 @@ fn scan_fullscreen_tops() -> FullscreenTops {
             if pid == scan.own_pid {
                 return 1;
             }
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if scan.tops.iter().any(|&(handle, _)| handle == hmon as usize) {
-                // This monitor's top-most application window was already decided.
-                return 1;
-            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) as usize;
             let mut cloaked_val: u32 = 0;
             let cloaked = DwmGetWindowAttribute(
                 hwnd,
@@ -836,9 +858,6 @@ fn scan_fullscreen_tops() -> FullscreenTops {
             if hr != 0 && GetWindowRect(hwnd, &mut rc) == 0 {
                 return 1;
             }
-            let Some(monitor) = scan.monitor_rect(hmon) else {
-                return 1;
-            };
             let client_rect =
                 if (style & WS_CAPTION) == WS_CAPTION && !is_zoomed && (style & WS_THICKFRAME) == 0
                 {
@@ -868,23 +887,22 @@ fn scan_fullscreen_tops() -> FullscreenTops {
                 } else {
                     None
                 };
-            let fullscreen = is_borderless_fullscreen_candidate(
-                style,
-                is_zoomed,
-                cloaked,
-                (rc.left, rc.top, rc.right, rc.bottom),
-                client_rect,
-                monitor,
-            );
-            record_fullscreen_step(
+            record_window_fullscreen_steps(
                 &mut scan.tops,
-                hmon as usize,
-                fullscreen,
-                (ex & WS_EX_TOPMOST) != 0,
-                pid,
+                &scan.monitors,
+                &FullscreenWindowProbe {
+                    nearest: hmon,
+                    style,
+                    is_zoomed,
+                    cloaked,
+                    rect: (rc.left, rc.top, rc.right, rc.bottom),
+                    client_rect,
+                    topmost: (ex & WS_EX_TOPMOST) != 0,
+                    pid,
+                },
             );
             // Every monitor resolved: the rest of the z-order cannot change anything.
-            if scan.tops.len() >= scan.monitor_count {
+            if scan.tops.len() >= scan.monitors.len() {
                 0
             } else {
                 1
@@ -892,13 +910,14 @@ fn scan_fullscreen_tops() -> FullscreenTops {
         }
     }
 
-    let monitor_count = usize::try_from(unsafe { GetSystemMetrics(SM_CMONITORS) })
-        .unwrap_or(0)
-        .max(1);
+    let monitors = enumerate_monitors();
+    if monitors.is_empty() {
+        return Vec::new();
+    }
+    let monitor_count = monitors.len();
     let mut scan = FullscreenScan {
         own_pid: unsafe { GetCurrentProcessId() },
-        monitor_count,
-        rects: Vec::with_capacity(monitor_count),
+        monitors,
         tops: Vec::with_capacity(monitor_count),
     };
     unsafe {
